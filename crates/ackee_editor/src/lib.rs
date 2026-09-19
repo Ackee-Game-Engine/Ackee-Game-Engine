@@ -2,7 +2,7 @@
 //!
 //! Panels: viewport (scene and game cameras, gizmos, picking, asset drops), hierarchy,
 //! inspector (engine components and reflected C++/Rust gameplay properties), content
-//! browser, console and scene settings, plus play-in-editor (alone, or as a server with
+//! browser, console, history and scene settings, plus play-in-editor (alone, or as a server with
 //! client worlds in their own viewports and a Network panel), undo/redo and project
 //! settings, and the graph editor for visual scripts (with the graph debugger). Run it with
 //! `ackee edit <project>`.
@@ -13,12 +13,16 @@ mod content;
 mod gpu;
 mod graph;
 mod hierarchy;
+mod history;
+pub mod icons;
 mod inspector;
 mod network;
 mod profiler;
 mod settings;
 mod terrain;
+pub mod theme;
 mod viewport;
+pub mod widgets;
 mod window;
 
 use std::time::Duration;
@@ -33,13 +37,9 @@ use ackee_engine::core::log::LogBuffer;
 use ackee_engine::ecs::World;
 use ackee_engine::render::{Renderer, read_texture, wgpu};
 
-/// The editor's look: egui's dark theme with a little more room.
+/// The editor's look: the Workbench theme (see [`theme`]).
 pub fn style(context: &egui::Context) {
-    context.set_visuals(egui::Visuals::dark());
-    context.global_style_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 5.0);
-        style.spacing.button_padding = egui::vec2(6.0, 3.0);
-    });
+    theme::apply(context);
 }
 
 /// Renders the editor without a window, as it looks after `frames` frames, into an

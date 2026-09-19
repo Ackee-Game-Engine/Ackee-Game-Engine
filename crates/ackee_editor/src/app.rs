@@ -14,6 +14,7 @@ use egui::{Key, KeyboardShortcut, Modifiers, RichText};
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 
 use crate::gpu::UiPainter;
+use crate::theme;
 
 /// The docked panels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,6 +30,8 @@ pub enum Tab {
     Network,
     /// Terrain creation, brushes and heightmaps.
     Terrain,
+    /// The scene's undo steps, the assistant's among them.
+    History,
     /// A client world's view in networked play (opened by Play, closed by Stop).
     Client(u8),
     /// A graph open in the graph editor, by its id in `UiState::graphs`.
@@ -37,7 +40,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Inspector,
@@ -47,6 +50,7 @@ impl Tab {
         Self::Profiler,
         Self::Network,
         Self::Terrain,
+        Self::History,
     ];
 
     pub fn title(self) -> &'static str {
@@ -54,24 +58,26 @@ impl Tab {
             Self::Viewport => "Viewport",
             Self::Hierarchy => "Hierarchy",
             Self::Inspector => "Inspector",
-            Self::Content => "Content Browser",
+            Self::Content => "Content",
             Self::Console => "Console",
             Self::Scene => "Scene Settings",
             Self::Profiler => "Profiler",
             Self::Network => "Network",
             Self::Terrain => "Terrain",
+            Self::History => "History",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
         }
     }
 }
 
-/// The default layout: hierarchy left, viewport center, inspector right, content and
-/// console below.
+/// The default layout: hierarchy over history on the left, viewport center, inspector right,
+/// content and console below.
 pub fn default_layout() -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::Viewport]);
     let surface = dock.main_surface_mut();
-    let [center, _left] = surface.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy]);
+    let [center, left] = surface.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy]);
+    let [_hierarchy, _history] = surface.split_below(left, 0.72, vec![Tab::History]);
     let [center, _right] =
         surface.split_right(center, 0.74, vec![Tab::Inspector, Tab::Scene, Tab::Terrain]);
     let [_viewport, _bottom] =
@@ -196,6 +202,14 @@ pub struct UiState {
     /// An action requested by a panel, run after the frame's UI.
     pub pending: Option<PendingAction>,
     pub console_filter: String,
+    /// Which severities the console shows, indexed by `theme::Severity::index`.
+    pub console_levels: [bool; 4],
+    /// The console folds runs of the same line into one with a count.
+    pub console_collapse: bool,
+    /// The content browser lists only this kind of asset (and folders).
+    pub content_kind: Option<ackee_editor_core::assets::AssetKind>,
+    /// Ranges of undo step ids recorded while an assistant had the editor.
+    pub assistant_edits: Vec<std::ops::Range<u64>>,
     pub log: LogBuffer,
     pub build: Option<BuildJob>,
     /// The running (or last) job is `ackee package` rather than `ackee build`.
@@ -229,6 +243,11 @@ impl UiState {
         let message = message.into();
         ackee_engine::core::log::error!("{message}");
         self.notice = Some((message, true, Instant::now()));
+    }
+
+    /// Whether the undo step with this id was an attached assistant's doing.
+    pub fn assistant_made(&self, id: u64) -> bool {
+        self.assistant_edits.iter().any(|range| range.contains(&id))
     }
 
     /// Reports the error of a fallible editor action, if any.
@@ -339,6 +358,10 @@ impl EditorApp {
                 name_buffer: None,
                 pending: None,
                 console_filter: String::new(),
+                console_levels: [true; 4],
+                console_collapse: true,
+                content_kind: None,
+                assistant_edits: Vec::new(),
                 log,
                 build: None,
                 packaging: false,
@@ -514,6 +537,7 @@ impl EditorApp {
         let Some(assistant) = self.assistant.as_mut() else {
             return;
         };
+        let before = self.editor.history().next_id();
         let Some(editor) = self.editor.lend() else {
             return;
         };
@@ -521,6 +545,15 @@ impl EditorApp {
         assistant.host.poll(&mut assistant.server);
         if let Some(editor) = assistant.session.borrow_mut().reclaim() {
             self.editor.give_back(editor);
+        }
+        // Whatever was recorded while the assistant had the editor is its doing; the History
+        // panel marks those steps.
+        let after = self.editor.history().next_id();
+        if after > before {
+            match self.ui.assistant_edits.last_mut() {
+                Some(last) if last.end == before => last.end = after,
+                _ => self.ui.assistant_edits.push(before..after),
+            }
         }
     }
 
@@ -600,11 +633,25 @@ impl EditorApp {
         self.sync_client_tabs();
         self.shortcuts(ui.ctx());
 
-        egui::Panel::top("ackee_menu").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| self.menu_bar(ui));
-        });
-        egui::Panel::top("ackee_toolbar").show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("ackee_status").show(ui, |ui| self.status_bar(ui));
+        let window = ui.max_rect();
+        let bar = |fill: egui::Color32, vertical: i8| {
+            egui::Frame::new()
+                .fill(fill)
+                .inner_margin(egui::Margin::symmetric(10, vertical))
+        };
+        egui::Panel::top("ackee_menu")
+            .frame(bar(theme::WINDOW, 4))
+            .show(ui, |ui| {
+                egui::MenuBar::new().ui(ui, |ui| self.menu_bar(ui));
+            });
+        egui::Panel::top("ackee_toolbar")
+            .exact_size(40.0)
+            .frame(bar(theme::PANEL, 0))
+            .show(ui, |ui| self.toolbar(ui));
+        egui::Panel::bottom("ackee_status")
+            .exact_size(24.0)
+            .frame(bar(theme::WINDOW, 0))
+            .show(ui, |ui| self.status_bar(ui));
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -614,10 +661,26 @@ impl EditorApp {
                     ui: &mut self.ui,
                 };
                 DockArea::new(&mut self.dock)
+                    .style(theme::dock(ui.style()))
                     .show_close_buttons(true)
                     .show_leaf_close_all_buttons(false)
+                    .show_leaf_collapse_buttons(false)
                     .show_inside(ui, &mut viewer);
             });
+
+        // While the game runs, the window wears the play color along its top edge.
+        if !self.editor.is_editing() {
+            ui.ctx()
+                .layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("ackee_play_frame"),
+                ))
+                .rect_filled(
+                    egui::Rect::from_min_size(window.min, egui::vec2(window.width(), 2.0)),
+                    0.0,
+                    theme::STOP,
+                );
+        }
 
         if let Some(action) = self.ui.pending.take() {
             if action.discards_document() {
@@ -990,6 +1053,10 @@ impl EditorApp {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let editing = self.editor.is_editing();
+        let bar = ui.max_rect();
+        let (mark, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+        crate::icons::paint_mark(ui.painter(), mark);
+        ui.add_space(4.0);
         ui.menu_button("File", |ui| {
             if ui.button("New Scene").clicked() {
                 self.guarded(PendingAction::NewScene);
@@ -1213,121 +1280,170 @@ impl EditorApp {
                 self.ui.dialog = Some(Dialog::About);
             }
         });
+
+        self.breadcrumb(ui, bar);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            self.assistant_pill(ui);
+        });
+    }
+
+    /// The project and the open document, in the middle of the menu bar, with a dot while
+    /// there are unsaved changes.
+    fn breadcrumb(&self, ui: &egui::Ui, bar: egui::Rect) {
+        let font = egui::FontId::monospace(11.0);
+        let painter = ui.painter();
+        let playing = !self.editor.is_editing();
+        let project = self
+            .editor
+            .project()
+            .map(|p| format!("{}  /  ", p.manifest.project.name))
+            .unwrap_or_default();
+        let scene = self.editor.scene_title();
+        let scene = scene.trim_end_matches('*');
+        let (lead, lead_color, name_color) = if playing {
+            ("PLAYING  ".to_owned(), theme::LIVE, theme::LIVE)
+        } else {
+            (project, theme::TEXT_TERTIARY, theme::TEXT)
+        };
+        let lead = painter.layout_no_wrap(lead, font.clone(), lead_color);
+        let name = painter.layout_no_wrap(scene.to_owned(), font, name_color);
+        let dirty = self.editor.is_dirty() && !playing;
+        let width = lead.size().x + name.size().x + if dirty { 12.0 } else { 0.0 };
+        let mut at = egui::pos2(
+            bar.center().x - width * 0.5,
+            bar.center().y - name.size().y * 0.5,
+        );
+        let lead_width = lead.size().x;
+        painter.galley(at, lead, lead_color);
+        at.x += lead_width;
+        let name_width = name.size().x;
+        painter.galley(at, name, name_color);
+        if dirty {
+            painter.circle_filled(
+                egui::pos2(at.x + name_width + 8.0, bar.center().y),
+                3.0,
+                theme::ACCENT,
+            );
+        }
+    }
+
+    /// Whether an assistant is attached and what it may do; clicking switches it between
+    /// editing and read-only.
+    fn assistant_pill(&mut self, ui: &mut egui::Ui) {
+        use crate::widgets::ButtonKind;
+        if self.assistant.is_none() {
+            return;
+        }
+        if !self.assistant_attached() {
+            crate::widgets::button(
+                ui,
+                Some(crate::icons::Icon::Spark),
+                "Assistant: waiting",
+                ButtonKind::Quiet,
+            )
+            .on_hover_text("An assistant can attach with `ackee mcp --attach`");
+            return;
+        }
+        let editing = self.assistant_editing();
+        let label = if editing {
+            "Assistant attached \u{b7} can edit"
+        } else {
+            "Assistant attached \u{b7} read-only"
+        };
+        let kind = if editing {
+            ButtonKind::Accent
+        } else {
+            ButtonKind::Quiet
+        };
+        if crate::widgets::button(ui, Some(crate::icons::Icon::Spark), label, kind)
+            .on_hover_text(if editing {
+                "Its edits show in the History panel and undo with Ctrl+Z. Click to make it read-only."
+            } else {
+                "It can look but not change anything. Click to let it edit."
+            })
+            .clicked()
+        {
+            self.set_assistant_editing(!editing);
+        }
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let state = self.editor.state();
-            let play_label = match (state, self.editor.net_play.mode) {
-                (PlayState::Editing, ackee_editor_core::NetPlayMode::Standalone) => "Play".to_owned(),
-                (PlayState::Editing, _) => format!(
-                    "Play ({}, {} client{})",
-                    match self.editor.net_play.mode {
-                        ackee_editor_core::NetPlayMode::ListenServer => "listen server",
-                        _ => "dedicated server",
-                    },
-                    self.editor.net_play.clients,
-                    if self.editor.net_play.clients == 1 { "" } else { "s" }
-                ),
-                _ => "Stop".to_owned(),
-            };
-            let play_color = if state == PlayState::Editing {
-                egui::Color32::from_rgb(90, 190, 110)
-            } else {
-                egui::Color32::from_rgb(230, 90, 80)
-            };
-            if ui
-                .button(
-                    RichText::new(format!(
-                        "{} {play_label}",
-                        if state == PlayState::Editing {
-                            "\u{25B6}"
-                        } else {
-                            "\u{25A0}"
-                        }
-                    ))
-                    .color(play_color),
-                )
-                .on_hover_text("Play the scene in the editor (Ctrl+P)")
-                .clicked()
-            {
-                self.toggle_play();
-            }
-            let paused = state == PlayState::Paused;
-            if ui
-                .add_enabled(
-                    state != PlayState::Editing,
-                    egui::Button::new(if paused { "Resume" } else { "Pause" }).selected(paused),
-                )
-                .clicked()
-            {
-                if paused {
-                    self.editor.play();
-                } else {
-                    self.editor.pause();
-                }
-            }
-            if ui
-                .add_enabled(paused, egui::Button::new("Step"))
-                .on_hover_text("Advance one frame")
-                .clicked()
-            {
-                self.editor.step();
-            }
+        use crate::icons::Icon;
+        use crate::widgets::{self, ButtonKind};
+        let bar = ui.max_rect();
+        let state = self.editor.state();
+        let editing = state == PlayState::Editing;
+        let paused = state == PlayState::Paused;
+        let scene_tools = !self.game_wants_input();
 
-            ui.separator();
-            for (kind, label, key) in [
-                (GizmoKind::Translate, "Move", "W"),
-                (GizmoKind::Rotate, "Rotate", "E"),
-                (GizmoKind::Scale, "Scale", "R"),
-            ] {
+        ui.horizontal_centered(|ui| {
+            // The tools belong to the scene view: they rest while the game has the keyboard.
+            ui.add_enabled_ui(scene_tools, |ui| {
+                egui::Frame::new()
+                    .fill(theme::INSET)
+                    .stroke(egui::Stroke::new(1.0, theme::LINE))
+                    .corner_radius(6)
+                    .inner_margin(2)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 1.0;
+                        for (kind, icon, tip) in [
+                            (GizmoKind::Translate, Icon::Move, "Move (W)"),
+                            (GizmoKind::Rotate, Icon::Rotate, "Rotate (E)"),
+                            (GizmoKind::Scale, Icon::Scale, "Scale (R)"),
+                        ] {
+                            if widgets::tool_button(ui, self.ui.gizmo_kind == kind, icon, tip)
+                                .clicked()
+                            {
+                                self.ui.gizmo_kind = kind;
+                            }
+                        }
+                    });
+                let local = self.ui.gizmo_local;
+                if widgets::button(
+                    ui,
+                    Some(if local { Icon::Local } else { Icon::Globe }),
+                    if local { "Local" } else { "World" },
+                    if local { ButtonKind::On } else { ButtonKind::Normal },
+                )
+                .on_hover_text("Move along the world's axes, or the entity's own")
+                .clicked()
+                {
+                    self.ui.gizmo_local = !local;
+                }
+                let snapping = self.ui.snapping;
+                if widgets::button(
+                    ui,
+                    Some(Icon::Magnet),
+                    "Snap",
+                    if snapping { ButtonKind::On } else { ButtonKind::Normal },
+                )
+                .on_hover_text("Snap to 0.5 m, 15 degrees and 0.1 scale steps (or hold Ctrl)")
+                .clicked()
+                {
+                    self.ui.snapping = !snapping;
+                }
+                let can_simulate = self.editor.is_editing() && self.editor.selection().is_some();
                 if ui
-                    .selectable_label(self.ui.gizmo_kind == kind, label)
-                    .on_hover_text(format!("{label} tool ({key})"))
+                    .add_enabled_ui(can_simulate, |ui| {
+                        widgets::button(ui, Some(Icon::Physics), "Simulate", ButtonKind::Quiet)
+                    })
+                    .inner
+                    .on_hover_text("Run two seconds of physics on the selected bodies (everything else stays put) and keep where they land; undo restores them")
                     .clicked()
                 {
-                    self.ui.gizmo_kind = kind;
+                    self.ui.pending = Some(PendingAction::SimulateSelection);
                 }
-            }
-            ui.toggle_value(&mut self.ui.gizmo_local, "Local")
-                .on_hover_text("Use the entity's axes instead of the world's");
-            ui.toggle_value(&mut self.ui.snapping, "Snap")
-                .on_hover_text("Snap to 0.5 m, 15 degrees and 0.1 scale steps (or hold Ctrl)");
-
-            ui.separator();
-            ui.label("View:");
-            ui.selectable_value(&mut self.ui.view, ViewCamera::Scene, "Scene");
-            ui.selectable_value(&mut self.ui.view, ViewCamera::Game, "Game");
-            egui::ComboBox::from_id_salt("debug_view")
-                .selected_text(self.ui.debug_view.label())
-                .show_ui(ui, |ui| {
-                    for view in ackee_engine::render::DebugView::ALL {
-                        ui.selectable_value(&mut self.ui.debug_view, view, view.label());
-                    }
-                })
-                .response
-                .on_hover_text(
-                    "Albedo, normals, how many lights shade each cluster, shadow cascades,                      overdraw, the voxel clipmap, the dynamic probes, the traced reflections                      and how far their rays went, the meshlets the GPU draws, or what the                      depth pyramid culled",
-                );
-            ui.toggle_value(&mut self.ui.physics_debug, "Physics")
-                .on_hover_text("Draw collider shapes, joints and contacts");
-            ui.toggle_value(&mut self.ui.collider_handles, "Collider")
-                .on_hover_text("The scale tool resizes the selection's collider shape instead of the entity");
-            let can_simulate = self.editor.is_editing() && self.editor.selection().is_some();
-            if ui
-                .add_enabled(can_simulate, egui::Button::new("Simulate"))
-                .on_hover_text("Run two seconds of physics on the selected bodies (everything else stays put) and keep where they land; undo restores them")
-                .clicked()
-            {
-                self.ui.pending = Some(PendingAction::SimulateSelection);
-            }
+            });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let building = self.ui.build.as_ref().is_some_and(|b| b.result().is_none());
                 if self.editor.project().is_some() {
                     let label = if building { "Building..." } else { "Build" };
                     if ui
-                        .add_enabled(!building, egui::Button::new(label))
+                        .add_enabled_ui(!building, |ui| {
+                            widgets::button(ui, Some(Icon::Box), label, ButtonKind::Normal)
+                        })
+                        .inner
                         .on_hover_text("Build the gameplay module; the editor hot-reloads it")
                         .clicked()
                     {
@@ -1339,12 +1455,88 @@ impl EditorApp {
                 }
             });
         });
+
+        // Play, pause and step sit in the middle of the bar whatever is either side of them.
+        let net = self.editor.net_play.mode;
+        let play_label = match (editing, net) {
+            (false, _) => "Stop".to_owned(),
+            (true, ackee_editor_core::NetPlayMode::Standalone) => "Play".to_owned(),
+            (true, _) => format!(
+                "Play ({}, {} client{})",
+                match net {
+                    ackee_editor_core::NetPlayMode::ListenServer => "listen server",
+                    _ => "dedicated server",
+                },
+                self.editor.net_play.clients,
+                if self.editor.net_play.clients == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ),
+        };
+        let label_width = ui
+            .painter()
+            .layout_no_wrap(
+                play_label.clone(),
+                egui::FontId::proportional(12.5),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x;
+        let width = 38.0 + label_width + 2.0 * (28.0 + 6.0);
+        let cluster = egui::Rect::from_center_size(bar.center(), egui::vec2(width, bar.height()));
+        let mut cluster_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(cluster)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let ui = &mut cluster_ui;
+        let kind = if editing {
+            ButtonKind::Solid(theme::PLAY, theme::ON_PLAY)
+        } else {
+            ButtonKind::Solid(theme::STOP, egui::Color32::WHITE)
+        };
+        let icon = if editing { Icon::Play } else { Icon::Stop };
+        if widgets::button(ui, Some(icon), &play_label, kind)
+            .on_hover_text("Play the scene in the editor (Ctrl+P)")
+            .clicked()
+        {
+            self.toggle_play();
+        }
+        ui.add_enabled_ui(!editing, |ui| {
+            let tip = if paused { "Resume" } else { "Pause" };
+            if widgets::tool_button(ui, paused, Icon::Pause, tip).clicked() {
+                if paused {
+                    self.editor.play();
+                } else {
+                    self.editor.pause();
+                }
+            }
+        });
+        ui.add_enabled_ui(paused, |ui| {
+            if widgets::tool_button(ui, false, Icon::Step, "Advance one frame").clicked() {
+                self.editor.step();
+            }
+        });
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(self.editor.scene_title());
-            ui.separator();
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.style_mut().override_font_id = Some(egui::FontId::proportional(11.5));
+            ui.visuals_mut().override_text_color = Some(theme::TEXT_TERTIARY);
+            match self.editor.state() {
+                PlayState::Editing => {
+                    ui.label(RichText::new(self.editor.scene_title()).color(theme::TEXT_SECONDARY));
+                }
+                PlayState::Playing => {
+                    ui.label(RichText::new("Playing").color(theme::LIVE));
+                }
+                PlayState::Paused => {
+                    ui.label(RichText::new("Paused").color(theme::LIVE));
+                }
+            }
             let count = self.editor.selected().len();
             let selection = self
                 .editor
@@ -1361,17 +1553,23 @@ impl EditorApp {
             if let Some((message, error, since)) = &self.ui.notice
                 && since.elapsed() < Duration::from_secs(6)
             {
-                ui.separator();
-                let color = if *error {
-                    egui::Color32::from_rgb(240, 110, 100)
+                ui.spacing_mut().item_spacing.x = 5.0;
+                crate::widgets::dot(ui, if *error { theme::ERROR } else { theme::OK });
+                ui.label(RichText::new(message).color(if *error {
+                    theme::ERROR
                 } else {
-                    ui.visuals().text_color()
-                };
-                ui.label(RichText::new(message).color(color));
+                    theme::TEXT_SECONDARY
+                }));
+                ui.spacing_mut().item_spacing.x = 12.0;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ms = self.ui.frame_time.as_secs_f32() * 1000.0;
-                ui.label(format!("{ms:.1} ms"));
+                ui.label(
+                    RichText::new(format!("{ms:.1} ms"))
+                        .monospace()
+                        .size(10.5)
+                        .color(theme::TEXT_SECONDARY),
+                );
                 if let Some(renderer) = self.editor.world().resource::<Renderer>() {
                     let info = renderer.info();
                     let label = if info.ray_query {
@@ -1379,17 +1577,17 @@ impl EditorApp {
                     } else {
                         format!("{} · {}", info.adapter_name, info.tier.name())
                     };
-                    ui.label(label).on_hover_text(if info.ray_query {
-                        "This GPU traces reflections and probe rays in hardware"
-                    } else {
-                        "This GPU has no ray queries: reflections stay screen-space"
-                    });
-                    ui.separator();
+                    ui.label(RichText::new(label).monospace().size(10.5))
+                        .on_hover_text(if info.ray_query {
+                            "This GPU traces reflections and probe rays in hardware"
+                        } else {
+                            "This GPU has no ray queries: reflections stay screen-space"
+                        });
                 }
                 if self.game_wants_input() {
                     ui.label(
                         RichText::new("Game has keyboard focus (Esc to release)")
-                            .color(egui::Color32::from_rgb(120, 200, 255)),
+                            .color(theme::LIVE),
                     );
                 }
             });
@@ -1569,11 +1767,24 @@ impl TabViewer for Panels<'_> {
             Tab::Profiler => crate::profiler::show(ui, self.ui),
             Tab::Network => crate::network::panel(ui, self.editor, self.ui),
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
+            Tab::History => crate::history::show(ui, self.editor, self.ui),
             Tab::Client(index) => {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }
             Tab::Graph(id) => crate::graph::show(ui, self.editor, self.ui, *id),
         }
+    }
+
+    fn tab_style_override(
+        &self,
+        tab: &Tab,
+        global: &egui_dock::TabStyle,
+    ) -> Option<egui_dock::TabStyle> {
+        matches!(tab, Tab::Viewport | Tab::Client(_) | Tab::Graph(_)).then(|| {
+            let mut style = global.clone();
+            style.tab_body.inner_margin = egui::Margin::ZERO;
+            style
+        })
     }
 
     fn is_closeable(&self, tab: &Tab) -> bool {
@@ -1599,7 +1810,15 @@ impl TabViewer for Panels<'_> {
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Viewport | Tab::Client(_) | Tab::Graph(_) => [false, false],
+            // These scroll their own lists, under headers that stay put.
+            Tab::Viewport
+            | Tab::Client(_)
+            | Tab::Graph(_)
+            | Tab::Hierarchy
+            | Tab::Inspector
+            | Tab::Content
+            | Tab::Console
+            | Tab::History => [false, false],
             _ => [true, true],
         }
     }

@@ -21,12 +21,19 @@ use egui::{Color32, RichText, Ui};
 
 use crate::app::{PendingAction, UiState};
 use crate::hierarchy::RowPayload;
+use crate::icons::Icon;
+use crate::theme;
 use crate::viewport::AssetPayload;
+use crate::widgets;
 
 pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
     let Some(entity) = editor.selection() else {
-        ui.add_space(8.0);
-        ui.label(RichText::new("Select an entity in the viewport or hierarchy.").weak());
+        widgets::empty_state(
+            ui,
+            Icon::Cube,
+            "Nothing selected",
+            "Click an entity in the viewport or the hierarchy.",
+        );
         return;
     };
     let Some(original) = editor.description(entity) else {
@@ -244,10 +251,26 @@ fn header(
         _ => current.clone(),
     };
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Name").strong());
+        let kind = editor
+            .hierarchy()
+            .into_iter()
+            .find(|row| row.entity == entity)
+            .map_or(ackee_editor_core::EntityKind::Empty, |row| row.kind);
+        let (icon, tint) = crate::hierarchy::kind_icon(kind);
+        let (tile, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+        ui.painter().rect_filled(tile, 6.0, theme::RAISED);
+        crate::icons::paint(
+            ui.painter(),
+            egui::Rect::from_center_size(tile.center(), egui::Vec2::splat(15.0)),
+            icon,
+            tint,
+        );
         let response = ui.add_enabled(
             editor.is_editing(),
-            egui::TextEdit::singleline(&mut buffer).desired_width(f32::INFINITY),
+            egui::TextEdit::singleline(&mut buffer)
+                .font(egui::FontId::proportional(13.5))
+                .margin(egui::Margin::symmetric(8, 5))
+                .desired_width(f32::INFINITY),
         );
         if response.lost_focus() && buffer != current {
             let result = editor.rename(entity, &buffer);
@@ -258,14 +281,34 @@ fn header(
     });
     state.name_buffer = Some((entity, buffer));
     if let Some(prefab) = editor.instance(entity).and_then(|i| i.prefab.clone()) {
-        ui.label(
-            RichText::new(format!("Prefab instance of {prefab}"))
-                .small()
-                .color(Color32::from_rgb(120, 190, 255)),
-        )
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            widgets::icon(ui, Icon::Link, theme::BLUE);
+            ui.label(RichText::new(prefab).size(11.5).color(theme::BLUE));
+            ui.label(
+                RichText::new("prefab instance")
+                    .size(11.5)
+                    .color(theme::TEXT_TERTIARY),
+            );
+        })
+        .response
         .on_hover_text("Changes are saved as overrides on this instance.");
     }
-    ui.separator();
+    if !editor.is_editing() {
+        egui::Frame::new()
+            .fill(theme::STOP.gamma_multiply(0.18))
+            .corner_radius(theme::RADIUS)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("Live values: changes are discarded on Stop")
+                        .size(11.5)
+                        .color(theme::LIVE),
+                );
+            });
+    }
+    ui.add_space(4.0);
 }
 
 /// The camera's lens and sensor, under the rest of it.
@@ -311,13 +354,44 @@ fn camera_lens(ui: &mut Ui, camera: &mut CameraDesc, asset_root: &Path) {
     .on_hover_text("What the lens and the exposure triangle above come to");
 }
 
+/// The icon a component's card wears, and its color: neutral for what an entity looks like,
+/// green for physics, the accent for light.
+fn component_icon(title: &str) -> (Icon, Color32) {
+    let physics = Color32::from_rgb(0x8F, 0xD6, 0x94);
+    match title {
+        "Transform" => (Icon::Axes, theme::TEXT_SECONDARY),
+        "Mesh" => (Icon::Cube, theme::TEXT_SECONDARY),
+        "Material" => (Icon::Sphere, theme::TEXT_SECONDARY),
+        "Camera" | "2D Camera" => (Icon::Camera, Color32::from_rgb(0x8C, 0xC3, 0xF5)),
+        "Directional Light" | "Point Light" | "Spot Light" => (Icon::Sun, theme::ACCENT),
+        "Light Probes" => (Icon::Grid, theme::ACCENT),
+        "Render Volume" => (Icon::Box, Color32::from_rgb(0xC8, 0xA0, 0xFF)),
+        "Terrain" => (Icon::Mountain, Color32::from_rgb(0x8C, 0xBE, 0x6E)),
+        "Streaming Source" => (Icon::Globe, theme::TEXT_SECONDARY),
+        "Rigid Body" | "Joint" => (Icon::Physics, physics),
+        "Collider" => (Icon::Capsule, physics),
+        "Character Controller" | "Ragdoll" | "Animator" => (Icon::Person, physics),
+        "Replicated" => (Icon::Network, theme::BLUE),
+        "Sprite" => (Icon::Image, Color32::from_rgb(0xF0, 0x96, 0x6E)),
+        "Particles" => (Icon::Particles, Color32::from_rgb(0xFF, 0x96, 0x3C)),
+        _ => (Icon::Box, theme::TEXT_SECONDARY),
+    }
+}
+
 fn section(ui: &mut Ui, title: &str, enabled: bool, add: impl FnOnce(&mut Ui)) {
-    egui::CollapsingHeader::new(RichText::new(title).strong())
-        .id_salt(title)
-        .default_open(true)
-        .show(ui, |ui| {
+    let (icon, tint) = component_icon(title);
+    widgets::card(
+        ui,
+        title,
+        icon,
+        tint,
+        title,
+        None,
+        |_| {},
+        |ui| {
             ui.add_enabled_ui(enabled, add);
-        });
+        },
+    );
 }
 
 fn optional<T>(
@@ -331,19 +405,26 @@ fn optional<T>(
         return;
     };
     let mut remove = false;
-    egui::CollapsingHeader::new(RichText::new(title).strong())
-        .id_salt(title)
-        .default_open(true)
-        .show(ui, |ui| {
-            add(ui, inner);
+    let (icon, tint) = component_icon(title);
+    widgets::card(
+        ui,
+        title,
+        icon,
+        tint,
+        title,
+        // A prefab's own components stay with it: they can be overridden, not removed.
+        (!removable).then_some(("PREFAB", theme::BLUE)),
+        |ui| {
             if removable {
-                if ui.small_button("Remove").clicked() {
-                    remove = true;
-                }
-            } else {
-                ui.label(RichText::new("From the prefab").small().weak());
+                widgets::kebab_menu(ui, |ui| {
+                    if ui.button("Remove component").clicked() {
+                        remove = true;
+                    }
+                });
             }
-        });
+        },
+        |ui| add(ui, inner),
+    );
     if remove {
         *value = None;
     }
@@ -1619,35 +1700,40 @@ fn gameplay_component(
     component: &ComponentView,
 ) {
     let editing = editor.is_editing();
-    let mut title = egui::text::LayoutJob::default();
-    title.append(
-        &component.type_name,
-        0.0,
-        egui::TextFormat::simple(
-            egui::FontId::proportional(14.0),
-            ui.visuals().strong_text_color(),
-        ),
-    );
-    if let Some(language) = &component.language {
-        let color = if language.starts_with("C++") {
-            Color32::from_rgb(110, 160, 255)
+    // The language a component is written in is the engine's promise in one tag: Rust in the
+    // mark's orange, C++ in its blue.
+    let tag = component.language.as_deref().map(|language| {
+        if language.starts_with("C++") {
+            (language, theme::BLUE)
+        } else if language.starts_with("Rust") {
+            (language, Color32::from_rgb(0xF0, 0x8C, 0x50))
         } else {
-            Color32::from_rgb(240, 140, 80)
-        };
-        title.append(
-            language,
-            8.0,
-            egui::TextFormat::simple(egui::FontId::proportional(11.0), color),
-        );
-    }
-    egui::CollapsingHeader::new(title)
-        .id_salt(("gameplay", &component.type_name))
-        .default_open(true)
-        .show(ui, |ui| {
+            (language, theme::GRAPH)
+        }
+    });
+    let mut remove = false;
+    let removable = editing && !component.inherited;
+    widgets::card(
+        ui,
+        ("gameplay", &component.type_name),
+        Icon::Code,
+        tag.map_or(theme::TEXT_SECONDARY, |(_, color)| color),
+        &component.type_name,
+        tag,
+        |ui| {
+            if removable {
+                widgets::kebab_menu(ui, |ui| {
+                    if ui.button("Remove component").clicked() {
+                        remove = true;
+                    }
+                });
+            }
+        },
+        |ui| {
             if component.qualified.is_none() {
                 ui.label(
                     RichText::new("No loaded gameplay module defines this component. Build the module to edit it.")
-                        .color(Color32::from_rgb(240, 180, 90)),
+                        .color(theme::WARNING),
                 );
             }
             // Properties grouped by category, in declaration order; hidden ones are skipped.
@@ -1675,11 +1761,12 @@ fn gameplay_component(
                     }
                 });
             }
-            if editing && !component.inherited && ui.small_button("Remove").clicked() {
-                let result = editor.remove_component(entity, &component.type_name);
-                state.report(result);
-            }
-        });
+        },
+    );
+    if remove {
+        let result = editor.remove_component(entity, &component.type_name);
+        state.report(result);
+    }
 }
 
 fn property_row(

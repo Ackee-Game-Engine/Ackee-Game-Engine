@@ -94,10 +94,15 @@
                 clear_color: (0.0, 0.0, 0.0, 1.0),
                 // A 35 mm lens wide open on a full frame: shallow enough that a focus pull is
                 // something you can see, and slow enough that the whole terrace is not mush.
+                // f/2 at a thousandth, ISO 100: EV100 12, which is what a terrace lit by a
+                // four-degree sun actually meters at once the atmosphere has taken its share
+                // of the light. It shipped at 1/125 and ISO 200 -- an indoor exposure, seven
+                // stops open -- and the sample was a white rectangle until `docs/perf.md`
+                // needed a frame of it.
                 physical: Some((
                     aperture: 2.0,
-                    shutter: 0.008,
-                    iso: 200.0,
+                    shutter: 0.001,
+                    iso: 100.0,
                     focal_length: 35.0,
                     sensor_height: 24.0,
                     focus_distance: 14.0,

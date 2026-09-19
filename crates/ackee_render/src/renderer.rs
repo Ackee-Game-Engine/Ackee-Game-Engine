@@ -4603,7 +4603,34 @@ impl Renderer {
             virtual_geometry.stream(&self.device, &self.queue, &virtual_requests);
         }
 
+        // The sun's own colour, through the air between it and the camera.
+        //
+        // The sky has been the real sky since 19j and the light falling out of it had stayed
+        // white, so a sun four degrees up lit a red sky and a neutral floor. Every photograph
+        // ever taken at that hour says otherwise: what reddens the sky is the same air the
+        // sunlight came through, and the model already computes it -- `sun_transmittance` is
+        // what the sky-view table itself is built on.
+        //
+        // Without an atmosphere the scene's own light colour stands, as it did before: a
+        // scene lit by a cooked HDR sky says what colour its sun is and means it.
         let color = light.color.map(|c| c * light.intensity);
+        // What reaches a *surface*, which is not what reaches the sky. The sky-view table
+        // holds scattering per unit of sun irradiance and the disc applies its own
+        // transmittance (`atmosphere.wgsl`), so the atmosphere is given `color` as it is;
+        // attenuating it here as well would count the same air twice and darken the sky.
+        let surface_light = match &self.atmosphere_settings {
+            Some(settings) => {
+                let through = settings
+                    .air
+                    .sun_transmittance(settings.altitude_km, -light_transform.forward());
+                [
+                    color[0] * through.x,
+                    color[1] * through.y,
+                    color[2] * through.z,
+                ]
+            }
+            None => color,
+        };
         let (view_proj, camera_position, clear_color) =
             (camera.view_proj, camera.position, camera.clear_color);
         // The main light's cascades.
@@ -4887,7 +4914,7 @@ impl Renderer {
             view_proj: draw_view_proj.to_cols_array_2d(),
             camera_position: camera_position.extend(1.0).to_array(),
             light_direction: light_transform.forward().extend(0.0).to_array(),
-            light_color: [color[0], color[1], color[2], 1.0],
+            light_color: [surface_light[0], surface_light[1], surface_light[2], 1.0],
             ambient_color: [light.ambient[0], light.ambient[1], light.ambient[2], 1.0],
             cascade_view_proj: std::array::from_fn(|i| {
                 cascades

@@ -492,16 +492,18 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     if args.connect.is_some() && args.listen.is_some() {
         return Err("--connect and --listen can't be used together".into());
     }
-    // Both only mean anything for the offscreen render a screenshot run does.
-    if args.screenshot.is_none() {
-        for (given, name) in [
-            (args.headless_size.is_some(), "--headless-size"),
-            (args.frame_times.is_some(), "--frame-times"),
-        ] {
-            if given {
-                return Err(format!("{name} needs --screenshot"));
-            }
+    // Both only mean anything for an offscreen render. A screenshot is one; so is a capture,
+    // which is the same loop keeping every frame -- and `ackee render` passes `--headless-size`
+    // with `--capture` and nothing else, so leaving a capture out here made that command
+    // impossible to run at all.
+    if args.screenshot.is_none() && args.capture.is_none() {
+        if args.headless_size.is_some() {
+            return Err("--headless-size needs --screenshot or --capture".into());
         }
+    }
+    // Frame times are the screenshot run's alone: a capture is not timing anything.
+    if args.screenshot.is_none() && args.frame_times.is_some() {
+        return Err("--frame-times needs --screenshot".into());
     }
     // Resolve the server's address now, so a bad name fails before a window opens.
     let connect = args

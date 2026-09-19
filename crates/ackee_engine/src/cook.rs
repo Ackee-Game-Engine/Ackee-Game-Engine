@@ -883,6 +883,17 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
         entity.collider.as_ref().and_then(|c| c.shape.mesh()),
         entity.ragdoll.as_ref().and_then(|r| r.asset.as_deref()),
         entity.terrain.as_ref().map(|t| t.asset.as_str()),
+        // The spot light's `.ies` photometric profile, and the material's diffusion profile.
+        // A scene that names one and ships without it is a light with the wrong shape and a
+        // surface that stopped scattering, neither of which says anything at runtime.
+        entity
+            .spot_light
+            .as_ref()
+            .and_then(|l| l.profile.as_deref()),
+        entity
+            .material
+            .as_ref()
+            .and_then(|m| m.diffusion.as_deref()),
     ];
     std::iter::once(mesh)
         .chain(material)
@@ -902,7 +913,7 @@ pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, Str
 /// File types that go into a pack; anything else is skipped.
 const PACKED_EXTENSIONS: &[&str] = &[
     "gltf", "glb", "png", "jpg", "jpeg", "hdr", "cube", "probes", "tile", "wav", "ogg", "flac",
-    "mp3", "ttf", "otf", "ron", "txt", "json", "toml", "csv",
+    "mp3", "ttf", "otf", "ron", "txt", "json", "toml", "csv", "ies",
 ];
 
 fn collect(

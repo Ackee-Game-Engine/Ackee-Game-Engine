@@ -1012,12 +1012,13 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
     }
     world.insert_resource(GameRandom(Rng::new(u64::from(environment.seed))));
     world.insert_resource(SceneEnvironment(environment));
-    // The volumes blend on top of this next frame; until then the scene's own settings are
-    // what is in force, and a scene with no volumes never leaves this state.
-    world.insert_resource(crate::render_volumes::ActiveRenderSettings {
-        settings: base,
-        sources: Default::default(),
-    });
+    // And *not* `ActiveRenderSettings`. Seeding it here with `base` used to look like a
+    // helpful head start and was the opposite: `update_render_volumes` skips its work when the
+    // settings it blended equal the ones already in force, so a scene with no volumes -- which
+    // blends to exactly `base` -- pushed nothing at all. Everything the load path above sets
+    // itself was fine; everything only the volume path sets, which is the fog and the shadow
+    // settings, silently never reached the renderer. The first `PostUpdate` applies them now.
+    world.remove_resource::<crate::render_volumes::ActiveRenderSettings>();
 }
 
 /// The renderer's grade for the settings in force, with the lookup table loaded.

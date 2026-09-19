@@ -82,6 +82,74 @@ fn pick_up(view: Vec3) -> Vec3 {
     }
 }
 
+/// The sky reddens the sun, and the sun reddens what it lands on.
+///
+/// This is the half that was missing until the measurements for `docs/perf.md` were taken: the
+/// sky had been the real sky since 19j and the light falling out of it stayed white, so a sun
+/// four degrees up lit a red sky and a neutral floor. Every photograph taken at that hour says
+/// otherwise -- the air that reddens the sky is the air the sunlight came through.
+#[test]
+fn a_low_sun_lands_redder_than_a_high_one() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let floor = renderer.upload_mesh(&MeshData::plane(200.0, 1.0));
+    let white = renderer.create_material(MaterialDesc {
+        base_color: [1.0; 4],
+        roughness: 1.0,
+        metallic: 0.0,
+        ..Default::default()
+    });
+    let lit = |renderer: &mut Renderer, elevation: f32, sky: bool| {
+        renderer.set_atmosphere(sky.then(AtmosphereSettings::default));
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 4.0, 0.001).looking_at(Vec3::ZERO, Vec3::NEG_Z),
+            Camera {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(-sun_at(elevation), Vec3::Y),
+            DirectionalLight {
+                color: [1.0; 3],
+                intensity: 1.0,
+                ambient: [0.0; 3],
+                shadows: false,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default(),
+            MeshRenderer {
+                mesh: floor,
+                material: white,
+            },
+        ));
+        centre(&render(renderer, &world))
+    };
+    // Red over blue: how warm the light on the floor is, whatever its brightness.
+    let warmth = |c: [f32; 3]| f64::from(c[0]) / f64::from(c[2]).max(1e-6);
+
+    let noon = warmth(lit(&mut renderer, 90.0, true));
+    let dusk = warmth(lit(&mut renderer, 3.0, true));
+    assert!(
+        dusk > noon * 1.5,
+        "a three-degree sun should land far warmer than an overhead one: {noon} -> {dusk}",
+    );
+
+    // And without an atmosphere nothing reddens anything: a scene lit by a cooked sky says
+    // what colour its sun is and keeps it, at any elevation.
+    let plain_noon = warmth(lit(&mut renderer, 90.0, false));
+    let plain_dusk = warmth(lit(&mut renderer, 3.0, false));
+    assert!(
+        (plain_dusk - plain_noon).abs() < 0.05,
+        "no atmosphere, no reddening: {plain_noon} -> {plain_dusk}",
+    );
+}
+
 /// The linear radiance at the middle of the frame.
 fn centre(image: &ImageData) -> [f32; 3] {
     let pixel = image.pixel(SIZE / 2, SIZE / 2);
@@ -202,6 +270,14 @@ fn the_sky_lights_the_ground_and_a_lower_sun_lights_it_less() {
     // scattered, so a sun of no brightness leaves no sky either. It is isolated by taking the
     // frame away instead: the same scene with and without an atmosphere differs by exactly
     // what the sky added, because without one and without a cube map the ambient is nothing.
+    //
+    // With one caveat that is the whole reason this is fiddly: an atmosphere also *takes* --
+    // it reddens and dims the sun on the way in. So the frame without a sky is given a sun
+    // already attenuated by the same air, and what is left between the two really is the sky.
+    let sun_colour = |elevation: f32, sky: bool| match sky {
+        true => [0.2; 3],
+        false => (Atmosphere::default().sun_transmittance(0.0, sun_at(elevation)) * 0.2).to_array(),
+    };
     let lit = |renderer: &mut Renderer, elevation: f32, sky: bool| {
         renderer.set_atmosphere(sky.then(AtmosphereSettings::default));
         let mut world = World::new();
@@ -215,9 +291,10 @@ fn the_sky_lights_the_ground_and_a_lower_sun_lights_it_less() {
         world.spawn_bundle((
             Transform::default().looking_to(-sun_at(elevation), Vec3::Y),
             DirectionalLight {
-                color: [1.0; 3],
-                // Dim, so that the sun's own light leaves room in the frame for the sky's.
-                intensity: 0.2,
+                // Dim, so that the sun's own light leaves room in the frame for the sky's,
+                // and pre-attenuated where there is no atmosphere to do it.
+                color: sun_colour(elevation, sky),
+                intensity: 1.0,
                 ambient: [0.0; 3],
                 shadows: false,
                 ..Default::default()

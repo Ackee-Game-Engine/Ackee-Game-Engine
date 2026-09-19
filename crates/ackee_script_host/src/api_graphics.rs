@@ -146,7 +146,7 @@ pub(crate) unsafe extern "C" fn graphics_get(
     let Some(name) = (unsafe { text(name, length) }) else {
         return 0.0;
     };
-    with_host(host, 0.0, |_, world| get(world, &name))
+    with_host(host, 0.0, |_, world| get(world, name))
 }
 
 pub(crate) unsafe extern "C" fn graphics_set(
@@ -159,7 +159,7 @@ pub(crate) unsafe extern "C" fn graphics_set(
     let Some(name) = (unsafe { text(name, length) }) else {
         return false;
     };
-    with_host(host, false, |_, world| set(world, &name, value))
+    with_host(host, false, |_, world| set(world, name, value))
 }
 
 pub(crate) unsafe extern "C" fn resolution_get(host: *mut c_void, out: *mut AckeeVec2) {
@@ -236,7 +236,7 @@ pub(crate) unsafe extern "C" fn save_peek(
     let found = with_host(host, None, |_, world| {
         world
             .resource::<SavePeek>()
-            .and_then(|peek| (peek.0)(&slot, &name))
+            .and_then(|peek| (peek.0)(slot, name))
     });
     match found {
         Some(value) => {

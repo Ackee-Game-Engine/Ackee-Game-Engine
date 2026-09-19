@@ -220,7 +220,7 @@ impl Game {
             Some(1) => self.open_slots(ctx, true),
             Some(2) => self.open_slots(ctx, false),
             Some(3) => self.open_options(ctx),
-            Some(4) => self.to_main_menu(ctx),
+            Some(4) => self.return_to_main_menu(ctx),
             Some(5) => ctx.quit(),
             _ => {}
         }
@@ -357,7 +357,7 @@ impl Game {
             ];
             match column(&mut self.ui, ctx, centre, 400.0, &items) {
                 Some(0) => self.new_game(ctx),
-                Some(1) => self.to_main_menu(ctx),
+                Some(1) => self.return_to_main_menu(ctx),
                 Some(2) => ctx.quit(),
                 _ => {}
             }
@@ -375,7 +375,7 @@ impl Game {
                     }
                 }
                 Some(1) => self.new_game(ctx),
-                Some(2) => self.to_main_menu(ctx),
+                Some(2) => self.return_to_main_menu(ctx),
                 Some(3) => ctx.quit(),
                 _ => {}
             }
@@ -511,7 +511,7 @@ impl Game {
         }
 
         let row_height = 27.0;
-        for action in 0..ACTION_COUNT {
+        for (action, action_name) in ACTION_NAMES.iter().enumerate() {
             let y = top + 20.0 + action as f32 * (row_height + 2.0);
             ctx.ui_rect(
                 Rect::new(left, y, name_width - 6.0, row_height),
@@ -520,7 +520,7 @@ impl Game {
             ctx.ui_text(
                 Vec2::new(left + 12.0, y + 5.0),
                 16.0,
-                ACTION_NAMES[action],
+                action_name,
                 TEXT,
                 Align::Left,
             );

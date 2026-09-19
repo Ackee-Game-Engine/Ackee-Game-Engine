@@ -145,8 +145,7 @@ impl Game {
             }
             1 => {
                 let mut any = false;
-                for slot in 0..3 {
-                    let weapon = &WEAPONS[slot];
+                for (slot, weapon) in WEAPONS.iter().enumerate() {
                     if self.owned[slot] && self.reserve[slot] < weapon.reserve_max {
                         self.reserve[slot] =
                             (self.reserve[slot] + weapon.pickup).min(weapon.reserve_max);
@@ -182,10 +181,10 @@ impl Game {
 
     /// Doors where their progress says, and each one's light red or green.
     pub(crate) fn place_doors(&self, ctx: &mut Context<'_>) {
-        for door in 0..5 {
+        for (door, door_z) in DOOR_Z.iter().enumerate() {
             self.place_door(ctx, door);
             let open = self.door_progress[door] > 0.0;
-            let lamp = Vec3::new(0.0, DOOR_HEIGHT + 0.3, DOOR_Z[door] + 0.9);
+            let lamp = Vec3::new(0.0, DOOR_HEIGHT + 0.3, door_z + 0.9);
             let away = Vec3::new(door as f32 * 2.0, PARK_Y, 30.0);
             let (red, green) = if open { (away, lamp) } else { (lamp, away) };
             ctx.set_transform_of(self.handles.door_locked[door], &flat(red.x, red.y, red.z));

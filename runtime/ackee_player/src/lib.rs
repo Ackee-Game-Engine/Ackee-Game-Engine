@@ -501,10 +501,8 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     // which is the same loop keeping every frame -- and `ackee render` passes `--headless-size`
     // with `--capture` and nothing else, so leaving a capture out here made that command
     // impossible to run at all.
-    if args.screenshot.is_none() && args.capture.is_none() {
-        if args.headless_size.is_some() {
-            return Err("--headless-size needs --screenshot or --capture".into());
-        }
+    if args.screenshot.is_none() && args.capture.is_none() && args.headless_size.is_some() {
+        return Err("--headless-size needs --screenshot or --capture".into());
     }
     // Frame times are the screenshot run's alone: a capture is not timing anything.
     if args.screenshot.is_none() && args.frame_times.is_some() {

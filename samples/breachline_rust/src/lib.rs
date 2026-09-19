@@ -399,7 +399,7 @@ impl Game {
         ctx.capture_mouse(false);
     }
 
-    pub(crate) fn to_main_menu(&mut self, ctx: &mut Context<'_>) {
+    pub(crate) fn return_to_main_menu(&mut self, ctx: &mut Context<'_>) {
         ctx.set_global("boot", BOOT_MENU);
         ctx.reload_scene();
     }

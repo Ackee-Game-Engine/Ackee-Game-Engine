@@ -1133,7 +1133,12 @@ impl ScriptHost {
     fn finish(&mut self, world: &mut World, mut state: HostState) {
         let mut events = std::mem::take(&mut state.events);
         let mut despawns = state.take_despawns();
-        for name in state.take_refusals() {
+        let refusals = if state.refused.is_empty() {
+            Vec::new()
+        } else {
+            state.take_refusals()
+        };
+        for name in refusals {
             if self.warned_parallel.insert(name.clone()) {
                 ackee_core::log::warn!(
                     component = %name,
@@ -1144,7 +1149,9 @@ impl ScriptHost {
         for entity in despawns.drain(..) {
             self.despawn(world, entity);
         }
-        self.deliver(&mut events);
+        if !events.is_empty() {
+            self.deliver(&mut events);
+        }
         state.events = events;
         state.despawns = despawns;
         self.pass_buffers = state.into_buffers();

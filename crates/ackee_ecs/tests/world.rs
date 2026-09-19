@@ -681,3 +681,28 @@ fn splitting_part_way_through_is_refused() {
     let _first = query.next();
     let _ = query.split(1);
 }
+
+/// `entities_with` follows components through archetype moves and lists archetypes in the
+/// order they were created, which is the order callbacks run in.
+#[test]
+fn entities_with_follows_components_across_archetypes() {
+    let mut world = World::new();
+    let id = world.register_component::<Position>();
+    assert!(
+        world.entities_with(id).is_empty(),
+        "no archetype has it yet"
+    );
+
+    let a = world.spawn_bundle((Position(1.0, 0.0),));
+    let b = world.spawn_bundle((Position(2.0, 0.0), Name("b".into())));
+    let c = world.spawn_bundle((Name("c".into()),));
+    assert_eq!(world.entities_with(id), vec![a, b]);
+
+    // Adding the component moves `c` into an archetype that has it; removing it moves `a` out.
+    world.insert(c, Position(3.0, 0.0)).unwrap();
+    assert_eq!(world.entities_with(id), vec![a, b, c]);
+    world.remove::<Position>(a);
+    assert_eq!(world.entities_with(id), vec![b, c]);
+    world.despawn(b);
+    assert_eq!(world.entities_with(id), vec![c]);
+}

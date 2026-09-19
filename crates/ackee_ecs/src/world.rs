@@ -112,6 +112,12 @@ pub struct World {
     entities: Entities,
     components: Components,
     archetypes: Vec<Archetype>,
+    /// For each component id, the archetypes that have a column for it, in creation order.
+    /// Archetypes are only ever added, so this is filled once, where they are, and lets
+    /// [`World::entities_with`] visit only the archetypes that matter instead of asking every
+    /// one -- a cost that otherwise grows with every component type times every archetype,
+    /// and is paid each frame for each script type whether or not it has an instance.
+    component_archetypes: Vec<Vec<ArchetypeId>>,
     archetype_ids: HashMap<Box<[ComponentId]>, ArchetypeId>,
     resources: TypeIdMap<ResourceCell>,
     non_send: MainThreadOnly<TypeIdMap<Box<dyn Any>>>,
@@ -147,6 +153,7 @@ impl World {
             entities: Entities::default(),
             components: Components::default(),
             archetypes: Vec::new(),
+            component_archetypes: Vec::new(),
             archetype_ids: HashMap::new(),
             resources: TypeIdMap::default(),
             non_send: MainThreadOnly::new(TypeIdMap::default()),
@@ -479,12 +486,12 @@ impl World {
     /// that asks every frame allocates nothing once it has grown.
     pub fn entities_with_into(&self, id: ComponentId, out: &mut Vec<Entity>) {
         out.clear();
-        out.extend(
-            self.archetypes
-                .iter()
-                .filter(|archetype| archetype.has(id))
-                .flat_map(|archetype| archetype.entities.iter().copied()),
-        );
+        let Some(archetypes) = self.component_archetypes.get(id.index() as usize) else {
+            return;
+        };
+        for &archetype in archetypes {
+            out.extend(self.archetypes[archetype.index()].entities.iter().copied());
+        }
     }
 
     // ----- Queries -----------------------------------------------------------------------
@@ -698,6 +705,13 @@ impl World {
         let id = ArchetypeId(u32::try_from(self.archetypes.len()).expect("too many archetypes"));
         self.archetypes.push(Archetype::new(sorted.into(), columns));
         self.archetype_ids.insert(sorted.into(), id);
+        for &component in sorted {
+            let slot = component.index() as usize;
+            if self.component_archetypes.len() <= slot {
+                self.component_archetypes.resize_with(slot + 1, Vec::new);
+            }
+            self.component_archetypes[slot].push(id);
+        }
         id
     }
 

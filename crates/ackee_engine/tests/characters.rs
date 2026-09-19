@@ -25,7 +25,11 @@ const TEETH_COLOUR: [f32; 4] = [0.95, 0.93, 0.88, 1.0];
 const CLOTH_COLOUR: [f32; 4] = [0.2, 0.3, 0.5, 1.0];
 
 fn headless_renderer() -> Option<Renderer> {
-    match pollster::block_on(Renderer::headless(64, 64)) {
+    headless_renderer_sized(64, 64)
+}
+
+fn headless_renderer_sized(width: u32, height: u32) -> Option<Renderer> {
+    match pollster::block_on(Renderer::headless(width, height)) {
         Ok(renderer) => Some(renderer),
         Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
             eprintln!("skipping GPU test: no adapter available ({e})");
@@ -185,6 +189,146 @@ fn a_character_wears_its_variant_and_can_change() {
     assert!(
         !set_character_variant(&mut world, guard, "Ballgown"),
         "a variant the model has not got changes nothing"
+    );
+}
+
+/// Changing the outfit changes the outfit and nothing else -- in the frame, not just in the
+/// components.
+///
+/// This is the shape of a bug that shipped: `set_character_variant` took the shared-material
+/// cache out of the world before rebuilding the slots, so the release that gave the previous
+/// materials back counted nothing and freed all of them, the unchanged ones included. Every
+/// primitive went undrawn and the character vanished from the frame while her components still
+/// said she was wearing an outfit, which is why the component tests above stayed green.
+///
+/// Two framings, so what is asserted is what a viewer would see: one on the head, where the
+/// figure's garment cannot reach (the clothes mesh is the torso and the shins, and its topmost
+/// ring is at y = 1.35 against a head centred at y = 1.66), and one on the whole figure.
+#[test]
+fn changing_the_variant_leaves_the_head_frame_untouched_and_the_garment_frame_changed() {
+    let Some(renderer) = headless_renderer_sized(200, 200) else {
+        return;
+    };
+    let dir = assets("variant-frames");
+    std::fs::write(
+        dir.join("human.character.ron"),
+        "(model: \"models/human.glb\")",
+    )
+    .unwrap();
+    // `cloth: Cpu` takes the garment's solver off the GPU, where the draw would have stepped
+    // it: the figure's clothes carry `_CLOTH` paint, so every render would move the skirt a
+    // little and no two frames of it would match. Nothing steps it here, so it stays skinned.
+    let scene = r#"(
+    environment: (cloth: Cpu),
+    entities: [
+        (name: Some("Camera"), transform: (translation: (0.0, 1.66, -0.45), look_at: Some((0.0, 1.66, 0.0))),
+         camera: Some((fov_degrees: 30.0))),
+        (name: Some("Key"), transform: (rotation: (-30.0, 20.0, 0.0)),
+         directional_light: Some((intensity: 3.0, ambient: (0.10, 0.10, 0.12), shadows: false))),
+        (name: Some("Guard"), character: Some((
+            asset: "human.character.ron",
+            variant: Some("Casual"),
+        ))),
+    ],
+)"#;
+    let mut world = world_with(&dir, scene, Some(renderer));
+    let guard = named(&world, "Guard");
+    let camera = named(&world, "Camera");
+
+    // Where the camera stands for each framing, and what it looks at.
+    const ON_THE_HEAD: (Vec3, Vec3) = (Vec3::new(0.0, 1.66, -0.45), Vec3::new(0.0, 1.66, 0.0));
+    const ON_THE_FIGURE: (Vec3, Vec3) = (Vec3::new(0.0, 1.05, -3.60), Vec3::new(0.0, 1.05, 0.0));
+
+    let shoot = |world: &mut World, (from, at): (Vec3, Vec3)| -> Vec<u8> {
+        let transform = Transform {
+            translation: from,
+            ..Default::default()
+        }
+        .looking_at(at, Vec3::Y);
+        let _ = world.insert(camera, transform);
+        let mut renderer = world.remove_resource::<Renderer>().expect("a renderer");
+        renderer.render_world(world).unwrap();
+        let pixels = renderer.read_pixels().unwrap().rgba8;
+        world.insert_resource(renderer);
+        pixels
+    };
+    let lit = |pixels: &[u8]| {
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[..3] != [0, 0, 0])
+            .count()
+    };
+    let differing = |a: &[u8], b: &[u8]| {
+        a.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count()
+    };
+    let alive = |world: &World| {
+        let renderer = world.resource::<Renderer>().unwrap();
+        let slot0 = world.get::<SkinnedMeshRenderer>(guard).unwrap().material;
+        let parts = world.get::<MeshParts>(guard).unwrap();
+        std::iter::once(slot0)
+            .chain(parts.parts.iter().map(|part| part.material))
+            .all(|material| renderer.material_desc(material).is_some())
+    };
+
+    let head = shoot(&mut world, ON_THE_HEAD);
+    let figure = shoot(&mut world, ON_THE_FIGURE);
+    assert!(
+        lit(&head) > 4_000 && lit(&figure) > 4_000,
+        "the figure has to be in both frames before any of this means anything: {} and {} lit \
+         pixels of 40,000",
+        lit(&head),
+        lit(&figure)
+    );
+    // Nothing here is temporal, so the same world twice is the same picture twice. Everything
+    // below compares frames byte for byte and would read a drifting renderer as a fault.
+    assert_eq!(
+        shoot(&mut world, ON_THE_HEAD),
+        head,
+        "the same world rendered twice"
+    );
+    let materials = world.resource::<Renderer>().unwrap().material_count();
+
+    assert!(set_character_variant(&mut world, guard, "Formal"));
+    assert!(alive(&world), "every slot's material survived the change");
+    let head_after = shoot(&mut world, ON_THE_HEAD);
+    let figure_after = shoot(&mut world, ON_THE_FIGURE);
+    assert_eq!(
+        head_after, head,
+        "the head, the eyes, the teeth and the neck are drawn exactly as they were: the variant \
+         does not name their materials"
+    );
+    let changed = differing(&figure, &figure_after);
+    assert!(
+        changed > 1_000,
+        "the garment is a different colour, so the wide frame has to change: {changed} pixels of \
+         40,000 differ"
+    );
+    assert!(
+        lit(&figure_after) >= lit(&figure),
+        "she is still drawn: {} lit pixels against {} before the change",
+        lit(&figure_after),
+        lit(&figure)
+    );
+
+    assert!(set_character_variant(&mut world, guard, "Casual"));
+    assert!(alive(&world));
+    assert_eq!(shoot(&mut world, ON_THE_HEAD), head);
+    assert_eq!(
+        differing(&shoot(&mut world, ON_THE_FIGURE), &figure),
+        0,
+        "back in the first outfit is back to the first frame"
+    );
+    assert_eq!(
+        world.resource::<Renderer>().unwrap().material_count(),
+        materials,
+        "the outfit came and went, so the renderer holds what it held"
     );
 }
 

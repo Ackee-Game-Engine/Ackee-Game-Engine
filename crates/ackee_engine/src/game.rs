@@ -1690,9 +1690,33 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
 
 /// Drops an entity's use of a material, freeing it with its last user. Materials the game
 /// plugin didn't create (by gameplay or tool code) are freed right away.
+///
+/// The cache is taken out of the world rather than borrowed from it, because the count and the
+/// renderer are needed at once; it goes back before this returns. Callers that already hold the
+/// cache out of the world must use [`release_shared_material`] instead and hand it theirs --
+/// releasing against a cache that is not there frees every handle, whatever its share count.
 fn release_material(world: &mut World, material: Handle<Material>) {
+    let mut cache = world.remove_resource::<RenderAssetCache>();
+    release_shared_material(cache.as_mut(), world.resource_mut::<Renderer>(), material);
+    if let Some(cache) = cache {
+        world.insert_resource(cache);
+    }
+}
+
+/// Drops one use of a material against the cache that counts its users, freeing it in the
+/// renderer with the last of them.
+///
+/// `cache` of `None` means "this material is not shared", which frees it at once; that is the
+/// answer for a material gameplay or tool code created, and the wrong answer for one
+/// [`shared_material`] handed out. `renderer` of `None` keeps the count and frees nothing,
+/// which is what a caller passes for a handle the entity is still wearing.
+fn release_shared_material(
+    cache: Option<&mut RenderAssetCache>,
+    renderer: Option<&mut Renderer>,
+    material: Handle<Material>,
+) {
     let mut free = true;
-    if let Some(cache) = world.resource_mut::<RenderAssetCache>()
+    if let Some(cache) = cache
         && let Some((key, shared)) = cache
             .materials
             .iter_mut()
@@ -1705,7 +1729,7 @@ fn release_material(world: &mut World, material: Handle<Material>) {
             cache.materials.remove(&key);
         }
     }
-    if free && let Some(renderer) = world.resource_mut::<Renderer>() {
+    if free && let Some(renderer) = renderer {
         renderer.remove_material(material);
     }
 }
@@ -2266,8 +2290,22 @@ fn wear_variant_materials(
             previous.push(std::mem::replace(&mut part.material, material));
         }
     }
+    // Acquired above, released here, and released against the cache this function was handed:
+    // the cache is out of the world for the whole call, so `release_material` would find none,
+    // count nothing and free every previous handle -- including the body's, the head's, the
+    // eyes' and the teeth's, which the variant did not change and which `shared_material` gave
+    // straight back. A slot whose material is no longer in the renderer is dropped from the
+    // frame, so that freed the whole figure the moment the outfit changed.
+    //
+    // A handle she is still wearing is counted down and never freed: the unchanged slots took
+    // the same handle again above, so their count is back where it started and the renderer
+    // must not be told about it at all.
     for material in previous {
-        release_material(world, material);
+        let renderer = match materials.contains(&material) {
+            true => None,
+            false => world.resource_mut::<Renderer>(),
+        };
+        release_shared_material(Some(cache), renderer, material);
     }
 }
 

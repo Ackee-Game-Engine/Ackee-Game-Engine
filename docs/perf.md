@@ -715,76 +715,84 @@ ray_query=true` -- with a release build, timing 200 frames after 200 of warm-up.
 
 ### The scene
 
-A head-and-shoulders portrait: Ada on the flagstones in front of a paper backdrop, lit by a rect
-panel high on the camera's left and a dim second panel opposite it, with a low sun behind the room
+A head-and-shoulders portrait: Ada on the flagstones in front of a paper backdrop, lit by a
+shadow-casting spot forty-five degrees round from the way she faces and forty above, a weak fill
+opposite it, a rim behind her shoulder and a wash on the paper, with a low sun behind the room
 lighting the lawn. An 85 mm physical camera at f/2.8 swings through a thirty-degree arc. Her skin,
 eyes and teeth are on the `Skin`, `Eye` and `Teeth` templates with subsurface scattering on; she
-wears three grooms (a bob of 841 guide strands, brows and lashes of 136 each), a dress whose skirt
-is a cloth region of a thousand-odd particles, fifty-two blendshapes driven by a facial
-performance, a look-at rig on the head and both eyes, and a ragdoll. Soft shadows, the contact
-march, ambient occlusion, the atmosphere and TAA are all on. There is no crowd and no second
-character.
+wears three grooms (a bob of 456 guide strands of ten points with 56 children each, brows and
+lashes of 228 guides each), a dress whose skirt is a cloth region of eight hundred-odd particles,
+fifty-two blendshapes driven by a facial performance, a look-at rig on the head and both eyes, and
+a ragdoll. Soft shadows, the contact march, ambient occlusion, the atmosphere and TAA are all on.
+There is no crowd and no second character.
 
 | Scene | Frame (mean) | Median | 99th percentile | GPU total |
 |---|---|---|---|---|
-| As it ships (`hair: Cpu`, `cloth: Cpu`) | 9.73 ms | 9.66 ms | 10.95 ms | 3.70 ms |
-| Both solvers on the GPU (`hair: Gpu`, `cloth: Gpu`) | 5.87 ms | 5.78 ms | 6.95 ms | 3.96 ms |
+| As it ships (`hair: Cpu`, `cloth: Cpu`) | 9.78 ms | 9.77 ms | 11.11 ms | 4.37 ms |
+| Both solvers on the GPU (`hair: Gpu`, `cloth: Gpu`) | 7.18 ms | 7.16 ms | 8.86 ms | 4.70 ms |
 
 **The 10 ms target is met on the mean and the median as the sample ships, and missed at the 99th
-percentile** by 0.95 ms. With the two solvers where a game that did not need a comparable replay
-would put them, every figure is inside the budget with three milliseconds to spare.
+percentile** by 1.11 ms. With the two solvers where a game that did not need a comparable replay
+would put them, every figure is inside the budget with more than a millisecond to spare.
+
+The mean is where it was before the relighting and the regrown hair (9.73 ms), by two movements
+that nearly cancel. The key is a shadow-casting lamp now, and the lamps are three where they were
+two, which put 0.31 ms on the forward pass and added a spot shadow map; the groom went from 841
+guides of seven points to 456 of ten, which took 1.21 ms off the CPU solver and put 0.21 ms on the
+strand draw, because the mass moved from guides (a solve each) to children (a draw each).
 
 The gap between the two rows is all CPU. The profiler's own scopes, per frame:
 
 | CPU scope | As it ships | Both on the GPU |
 |---|---|---|
-| frame | 5.742 ms | 1.654 ms |
-| hair (the XPBD strand solver) | 2.963 ms | -- |
-| render (building and submitting the frame) | 1.674 ms | 1.351 ms |
-| cloth (the XPBD cloth solver) | 0.786 ms | -- |
-| physics | 0.137 ms | 0.133 ms |
+| frame | 4.864 ms | 2.078 ms |
+| render (building and submitting the frame) | 1.898 ms | 1.709 ms |
+| hair (the XPBD strand solver) | 1.749 ms | 0.007 ms |
+| cloth (the XPBD cloth solver) | 0.814 ms | 0.004 ms |
+| physics | 0.169 ms | 0.158 ms |
 
 The GPU passes, per frame:
 
 | Pass | As it ships | Both on the GPU |
 |---|---|---|
-| forward pass | 1.768 ms | 1.745 ms |
-| ambient occlusion | 0.338 ms | 0.335 ms |
-| atmosphere (four tables) | 0.276 ms | 0.273 ms |
-| cloth | -- | 0.225 ms |
-| contact shadows | 0.184 ms | 0.183 ms |
-| temporal anti-aliasing | 0.177 ms | 0.175 ms |
-| hair strands | 0.153 ms | 0.151 ms |
-| subsurface scattering | 0.141 ms | 0.140 ms |
-| post-processing | 0.118 ms | 0.116 ms |
-| shadow cascades | 0.117 ms | 0.114 ms |
-| depth and motion | 0.103 ms | 0.101 ms |
-| hair simulation | 0.007 ms | 0.078 ms |
-| hair opacity (the deep opacity maps) | 0.076 ms | 0.075 ms |
-| depth pyramid | 0.056 ms | 0.056 ms |
-| skinning (with the blendshape accumulation) | 0.053 ms | 0.055 ms |
-| meshlet cull | 0.046 ms | 0.047 ms |
-| hair expansion | 0.033 ms | 0.034 ms |
-| hair depth and motion | 0.017 ms | 0.016 ms |
+| forward pass | 2.074 ms | 2.075 ms |
+| hair strands | 0.362 ms | 0.376 ms |
+| ambient occlusion | 0.349 ms | 0.354 ms |
+| atmosphere (four tables) | 0.274 ms | 0.298 ms |
+| cloth | -- | 0.226 ms |
+| contact shadows | 0.188 ms | 0.201 ms |
+| temporal anti-aliasing | 0.181 ms | 0.192 ms |
+| subsurface scattering | 0.145 ms | 0.138 ms |
+| shadow cascades | 0.141 ms | 0.117 ms |
+| depth and motion | 0.126 ms | 0.109 ms |
+| post-processing | 0.125 ms | 0.124 ms |
+| hair opacity (the deep opacity maps) | 0.111 ms | 0.110 ms |
+| hair simulation | 0.007 ms | 0.081 ms |
+| depth pyramid | 0.057 ms | 0.056 ms |
+| hair expansion | 0.056 ms | 0.057 ms |
+| skinning (with the blendshape accumulation) | 0.052 ms | 0.054 ms |
+| meshlet cull | 0.047 ms | 0.060 ms |
+| hair depth and motion | 0.025 ms | 0.026 ms |
 | hair resolve | 0.010 ms | 0.010 ms |
-| everything else | 0.028 ms | 0.027 ms |
-| **GPU total** | **3.701 ms** | **3.956 ms** |
+| spot and point shadows (the key's map) | 0.009 ms | 0.009 ms |
+| everything else | 0.039 ms | 0.037 ms |
+| **GPU total** | **4.368 ms** | **4.700 ms** |
 
 Against the budget the roadmap set, line by line:
 
 | Budget | Allowed | As it ships | Both on the GPU |
 |---|---|---|---|
-| hair | 3 ms | **0.30 ms** on the GPU, **2.96 ms** on the CPU | **0.36 ms**, met |
-| cloth | 0.5 ms | **no GPU pass at all**, **0.79 ms** on the CPU | **0.23 ms**, met |
-| skinning and shapes | 0.5 ms | **0.05 ms**, met | **0.06 ms**, met |
-| skin and eyes | 1 ms | **0.36 ms**, met (the bust below is where that comes from) | the same |
+| hair | 3 ms | **0.57 ms** on the GPU, **1.75 ms** on the CPU, met either way | **0.66 ms**, met |
+| cloth | 0.5 ms | **no GPU pass at all**, **0.81 ms** on the CPU | **0.23 ms**, met |
+| skinning and shapes | 0.5 ms | **0.05 ms**, met | **0.05 ms**, met |
+| skin and eyes | 1 ms | **0.38 ms**, met (the bust below is where that comes from) | the same |
 
 **Cloth runs on the CPU in the committed scene, so the 0.5 ms GPU line has nothing to measure
-against it.** What the scene actually spends is 0.79 ms of CPU a tick, which is over the 0.5 ms the
+against it.** What the scene actually spends is 0.81 ms of CPU a tick, which is over the 0.5 ms the
 roadmap allowed -- but the roadmap allowed it for a *GPU* pass, and that pass, measured on the copy
 of the level with `cloth: Gpu` in it, is 0.23 ms. The same distinction governs the hair line: the
-strands cost 0.30 ms of GPU work to draw whichever solver moved them, and 2.96 ms of CPU a tick to
-move 841 guides in a way two languages and two runs can be held to.
+six strand passes cost 0.57 ms of GPU work to draw whichever solver moved them, and 1.75 ms of CPU
+a tick to move 456 guides in a way two languages and two runs can be held to.
 
 **Skin and eyes are worth measuring twice**, because the portrait's forward pass draws the room as
 well as the face and no per-pass split can separate them. `examples/bust` puts the head alone on
@@ -795,61 +803,83 @@ between the two is what the templates cost.
 
 | Benchmark | Frame (mean) | Median | 95th | GPU total | The pass the budget is about | Budget |
 |---|---|---|---|---|---|---|
-| `crowd` -- 100 characters, 600 skinned draws, 386,000 morph records | 5.14 ms | 5.10 ms | 5.58 ms | 2.674 ms | skinning **0.699 ms** | under 4 ms |
-| `bust` -- skin, eye and teeth templates | 1.67 ms | 1.66 ms | 1.80 ms | 1.136 ms | subsurface **0.349 ms**, forward 0.263 ms | 1 ms |
-| `bust --plain` -- the same head, plain PBR | 1.25 ms | 1.25 ms | 1.35 ms | 0.773 ms | forward 0.239 ms | -- |
-| `bust --downlevel` -- shapes in the vertex shader | 1.18 ms | 1.18 ms | 1.29 ms | 0.702 ms | forward **0.230 ms**, no skinning pass | -- |
-| `hair` -- 1,563 guides by 63 children = 100,032 strands, 800,256 points, self-shadow on | 4.24 ms | 4.23 ms | 4.36 ms | 3.588 ms | the five hair passes, **2.974 ms** | 3 ms |
-| `cloth` -- one 1,936-particle cape, 11,094 constraints in 13 colours | 1.56 ms | 1.56 ms | 1.72 ms | 0.994 ms | cloth **0.390 ms** | 0.5 ms |
+| `crowd` -- 100 characters, 600 skinned draws, 386,000 morph records | 5.64 ms | 5.57 ms | 6.30 ms | 2.803 ms | skinning **0.717 ms** | under 4 ms |
+| `bust` -- skin, eye and teeth templates | 1.79 ms | 1.70 ms | 2.37 ms | 1.189 ms | subsurface **0.364 ms**, forward 0.295 ms | 1 ms |
+| `bust --plain` -- the same head, plain PBR | 1.32 ms | 1.25 ms | 1.80 ms | 0.810 ms | forward 0.273 ms | -- |
+| `bust --downlevel` -- shapes in the vertex shader | 1.23 ms | 1.18 ms | 1.65 ms | 0.728 ms | forward **0.250 ms**, no skinning pass | -- |
+| `hair` -- 1,563 guides by 63 children = 100,032 strands, 800,256 points, self-shadow on | 4.55 ms | 4.38 ms | 5.29 ms | 3.740 ms | the six hair passes, **3.105 ms** | 3 ms |
+| `cloth` -- one 1,936-particle cape, 11,094 constraints in 13 colours | 1.62 ms | 1.54 ms | 2.22 ms | 1.041 ms | cloth **0.409 ms** | 0.5 ms |
 
-- **A hundred instanced characters: met on the GPU, missed on the frame.** 2.674 ms of GPU work
-  against a 4 ms budget, inside it; the wall-clock frame with the GPU waited for is 5.14 ms. The
+These six are the renderer's own content and none of them changed in this pass; they are re-run
+here because the portrait's lines are quoted against them. They read a few per cent over the
+figures Phase 20 first recorded, on the same machine and the same build settings, which is what
+run-to-run variation on this card looks like -- and it is enough to move one verdict, below.
+
+- **A hundred instanced characters: met on the GPU, missed on the frame.** 2.803 ms of GPU work
+  against a 4 ms budget, inside it; the wall-clock frame with the GPU waited for is 5.64 ms. The
   skinning pass itself -- a hundred 150-joint characters with blendshapes open, 92.2 MiB of posed
-  copies -- is 0.699 ms of that, and the shadow cascades (0.639 ms) cost nearly as much as the pass
+  copies -- is 0.717 ms of that, and the shadow cascades (0.681 ms) cost nearly as much as the pass
   that posed what they draw.
-- **Skin and eyes: 0.363 ms.** 1.136 ms with the templates against 0.773 ms without them, well
+- **Skin and eyes: 0.379 ms.** 1.189 ms with the templates against 0.810 ms without them, well
   inside the 1 ms allowed. Nearly all of it is the subsurface blur.
-- **The Downlevel path is the cheapest of the three**, at 0.702 ms of GPU work with no skinning
+- **The Downlevel path is the cheapest of the three**, at 0.728 ms of GPU work with no skinning
   pass at all: eight shapes and the palette go through the vertex shader instead, the subsurface
   blur becomes wrap lighting and the two specular lobes become one. It is cheaper because it does
   less, which is what the tier is for.
-- **A hundred thousand strands with self-shadow: 2.974 ms against 3 ms**, of which 2.560 ms is the
-  strand draw itself. The margin is twenty-six microseconds; a groom of this size is exactly at the
-  budget and not inside it.
-- **A two-thousand-particle cape: 0.390 ms against 0.5 ms**, one compute dispatch, self-collision
+- **A hundred thousand strands with self-shadow: 3.105 ms against 3 ms -- missed**, of which
+  2.685 ms is the strand draw itself. Phase 20 first measured 2.974 ms and called it met by
+  twenty-six microseconds; this run is over by a hundred and five. Either way the honest reading is
+  the one the first pass wrote down: a groom of this size sits *at* the budget and the sign of the
+  margin is inside the noise of a single run. The portrait's own groom, which is what a scene
+  actually ships, is a fifth of it.
+- **A two-thousand-particle cape: 0.409 ms against 0.5 ms**, one compute dispatch, self-collision
   off.
 
 ### What taking these numbers found
 
-- **Changing the outfit makes the character disappear.** From the frame after the replay presses W
-  (frame 420) Ada is not drawn at all -- only her hair is left, hanging in the air -- and she does
-  not come back for the remaining fifteen seconds. `set_character_variant` in
+All three of the faults this section recorded when the numbers were first taken have been fixed;
+what each one was, and what fixing it did, is below. The fourth entry is what the fixes found in
+turn.
+
+- **Changing the outfit made the character disappear. Fixed.** From the frame after the replay
+  pressed W (frame 420) Ada was not drawn at all -- only her hair was left, hanging in the air --
+  and she did not come back for the remaining fifteen seconds. `set_character_variant` in
   `crates/ackee_engine/src/game.rs` takes the `RenderAssetCache` *out of the world* before calling
-  `wear_variant_materials`, so the `release_material` that gives the previous materials back cannot
-  find the cache, its `free` flag stays true whatever the share count was, and
-  `Renderer::remove_material` frees every one of them -- including the body's, the head's, the
+  `wear_variant_materials`, so the `release_material` that gave the previous materials back could
+  not find the cache, its `free` flag stayed true whatever the share count was, and
+  `Renderer::remove_material` freed every one of them -- including the body's, the head's, the
   eyes' and the teeth's, which the variant never changed and which `shared_material` had just
   handed back as the same handles. A primitive whose material is no longer in the renderer is
-  dropped from the frame, so the whole figure goes. Nothing caught it: the parity screenshot is
-  frame 240, a hundred and eighty frames before the wardrobe change, and the wardrobe test asks the
-  `Character` component rather than a frame. The hair survives because hair is not drawn through
-  the material system at all -- which is also what made this visible, since until Phase 20f's
-  rooting fix the strands were a metre and a half above her head and out of shot.
-- **The deterministic hair solver is the portrait's frame.** 2.96 ms of CPU a tick to step 841
-  guides of eight points, against 0.30 ms of GPU work to draw them. That is what `hair: Cpu` buys,
-  and it is four fifths of the difference between the 9.73 ms frame and the 5.87 ms one.
-- **The bob is a fringe over the whole face.** Its roots are on the scalp, within three centimetres
-  of the skinned head at every point of a walk, which is what `crates/ackee_engine/tests/hair.rs`
-  now holds them to -- but a 15.5 cm groom rooted at a hairline that starts low on the forehead
-  reaches the chin, and 841 guides over lit skin read as separate strands rather than as hair. It
-  is a shape in the groom library rather than a rooting fault. Swapping in the pack's other grooms
-  on a scratch copy clears the face and costs more than it buys: the ponytail gathers everything
-  behind the head and reads as bald from the lens, and the short crop leaves the crown thin.
-- **The portrait's key light casts no shadow on her.** A softbox of 1.35 by 0.95 m a metre and a
-  half away, with a fill panel opposite it, lights the face between luminance 150 and 165 out of
-  255 from side to side. That is a defensible portrait lighting and it means the shot shows neither
-  of the two features that need a shadow to be visible -- subsurface scattering and the contact
-  march -- although both run and both are paid for every frame. See the fidelity review.
+  dropped from the frame, so the whole figure went. The release now takes the cache it is counting
+  against as an argument (`release_shared_material`), and a handle the entity still wears is
+  counted down and never freed. Nothing had caught it: the parity screenshot was frame 240, a
+  hundred and eighty frames before the wardrobe change, and the wardrobe test asks the `Character`
+  component rather than a frame. Both of those are fixed too -- the parity frame is 500, after the
+  change, and `crates/ackee_engine/tests/characters.rs` renders the switch and compares pixels.
+- **The deterministic hair solver is the portrait's frame.** 1.75 ms of CPU a tick to step 456
+  guides of ten points, against 0.57 ms of GPU work to draw them and their children. That is what
+  `hair: Cpu` buys, and it is two thirds of the difference between the 9.78 ms frame and the
+  7.18 ms one. It was 2.96 ms when the groom was 841 guides: the solver's cost follows the guides,
+  so the regrown library buys its extra density in children, which cost a draw and not a solve.
+- **The bob was a fringe over the whole face. Fixed.** Its roots were on the scalp, within three
+  centimetres of the skinned head at every point of a walk, which is what
+  `crates/ackee_engine/tests/hair.rs` holds them to -- but a strand that left its root along the
+  surface normal and then turned towards the ground did the one thing a hairline cannot survive:
+  the normal at the front of the scalp points out of the forehead, so every front strand was thrown
+  clear of the brow and fell across the eyes, the nose and the mouth. A scalp strand now travels
+  over the scalp itself, in the head's own longitude and latitude, and its longitude is carried
+  away from the face before its latitude is allowed to descend; it reaches the air at the temple.
+  `crates/ackee_character/src/hair.rs` holds all four scalp grooms to it, at the density the pack
+  ships, against the figure's own landmarks.
+- **The portrait's key light cast no shadow on her, and nothing a lamp did could have changed
+  that. Fixed.** The old key was a rect panel, and `rect_light` has no `shadows` field -- the
+  renderer's area lights do not cast at all. Worse, measuring the scene one lamp at a time showed
+  that the lamps were not what lit her: with all three at zero intensity her cheeks still read 132
+  of 255, and with the *sun* at zero the whole frame went black. The sun drives the atmosphere and
+  the atmosphere's ambient reaches everything, so a directional light at intensity 0.22, placed to
+  light the lawn, was nine tenths of the portrait. The key is a shadow-casting spot now, the sun is
+  at 0.020, and the lit cheek measures 160 against a shadow cheek of 86 -- a stop and three
+  quarters, where the whole face used to sit between 150 and 165.
 
 ### Fidelity review
 
@@ -858,24 +888,26 @@ line ticked with the frame that shows it. The frames are in `docs/book/src/image
 from the committed scene at 1920x1080 along `samples/portrait_assets/replays/portrait.ron` and
 scaled down for the book.
 
-Three of the seven lines are ticked and four are not. What follows is what the frames show, not
+Four of the seven lines are ticked and three are not. What follows is what the frames show, not
 what the scene switches on; a feature whose pass runs and whose effect the picture does not carry
-is written down as not shown.
+is written down as not shown, and that is still true of one pass the scene pays 0.188 ms a frame
+for.
 
 | Line | Frame | What is visible |
 |---|---|---|
-| Strand hair with self-shadow | `frame-240-hair.png` (4 s, magnified) | **Ticked.** The mass over the ear runs from a lit outer surface to a dark interior over about a centimetre, which is the deep opacity map and not the shading model -- a groom drawn without one is flat through. The brows and the lashes are strand grooms too, and each fibre is separate at this magnification. |
-| Eye refraction | `frame-240-eyes.png` (4 s, magnified) | **Ticked, thinly.** The iris reads as a disc lying *under* the corneal surface, with the panel's highlight on that surface and a darker rim where the iris meets the sclera. What the crop cannot settle is the parallax over a turn, which is the half of the template that matters; the renderer's own test measures that against the formula. |
-| A facial performance | `frame-240.png` (4 s), against `frame-090.png` and `frame-400.png` | **Ticked.** The jaw opens and closes between the three frames -- the mouth is a different shape in each -- and the lids are at a different aperture in each too, which is the blink track running under the visemes. It is a poor thing to look at: the generated base has teeth and no lips, so an open mouth is a pale rectangle. |
-| Contact shadows | -- | **Not shown.** The pass runs (0.184 ms a frame) and the scene asks for it, but there is nothing in any frame for it to darken: a scan across the cheeks at 1.5 s moves between luminance 150 and 165 out of 255, and the jaw casts nothing onto the neck. A 1.35 x 0.95 m softbox a metre and a half away with a fill panel opposite is a lighting design with no contact in it. |
-| Subsurface on skin | -- | **Not shown**, for the same reason. The blur runs (0.141 ms a frame) and the material is on the `Skin` template, but what would show it is light carrying round a terminator, and this face has no terminator to carry round. `examples/bust`, whose key is a 0.6 x 0.9 m panel with only a dim ambient opposite it, is where the 0.363 ms it costs has a shadow side to be seen against. |
+| Strand hair with self-shadow | `frame-240-hair.png` (4 s, magnified) | **Ticked.** The crown is separate fibres at this magnification, each one catching the key along its length, and the mass darkens from the lit parting outwards over about a centimetre into black at the temple -- which is the deep opacity map and not the shading model; a groom drawn without one is flat through. The hairline is the other thing this crop is here for: it runs above the brow and the temples, and no strand is in front of the face. |
+| Eye refraction | `frame-240-eyes.png` and `frame-150-eyes.png` (4 s and 2.5 s, magnified) | **Ticked, thinly.** The iris reads as a disc lying *under* the corneal surface, with the key's highlight on that surface and a darker rim where the iris meets the sclera. The two frames are eight degrees of camera arc apart, and the iris sits differently under its highlight in each -- but the eyes are also tracking the lens and blinking between them, so the crops cannot separate parallax from gaze. The renderer's own test measures the parallax against the formula. |
+| A facial performance | `frame-240.png` (4 s) against `frame-500.png` (8.3 s) | **Ticked.** The jaw is open at 4 s, part way through the performance, and shut at 8.3 s, where the face has fallen back to blinking; the lids are at a different aperture in each too. It is a poor thing to look at: the generated base has teeth and no lips, so an open mouth is a pale rectangle. |
+| Subsurface on skin | `frame-240-face.png` (4 s, magnified) | **Ticked.** The terminator runs down the middle of the face and the light carries round it: the nose wings, the corners of the mouth, the chin and the edge of the shadow are warm where the lit skin beside them is neutral. Rendering the same frame on a scratch copy with the skin material's template switched to plain `Lit` settles what is doing it -- that frame is grey where this one is warm, its terminator is an edge rather than a gradient, and every pore is crisp through the shadow side. That comparison is not in the repository; it is a two-line change to `Ada.Skin.material.ron` on a copy. |
+| Contact shadows | -- | **Not shown.** The pass runs (0.188 ms a frame) and the scene asks for it, and there are cast shadows on her face now -- the brow into the eye socket, the nose across the shadow cheek, the jaw onto the neck. They are the key's shadow map, not the march. Rendering frame 240 again with `contact: false` and differencing the two 1920x1080 frames gives a maximum difference of **5 of 255** and not one pixel over 8: at this scale, with a soft map already covering the contact, the screen-space march has nothing left to add. |
 | Eye wetness | -- | **Not shown, and cannot be.** Wetness is the `Tearline` template and the generated base has no tearline mesh: `samples/portrait_assets/Ada.character.ron` names `Skin`, `Eyes` and `Teeth` and nothing else, and `crates/ackee_character/src/figure.rs` builds five primitives -- body, head, eyes, teeth and lashes. The renderer's own tests cover the template; this character cannot demonstrate it. |
-| Cloth | `frame-415.png` (6.9 s) | **Not shown.** The simulated region is the skirt and the shot is a head-and-shoulders portrait: the dress reaches the bottom of the frame as a skinned bodice and the skirt is never in it. The frames that would have shown it are after the wardrobe change, where the material fault above leaves nothing drawn at all. `crates/ackee_engine/tests/portrait.rs` holds the skirt to a hash and to staying out of her legs; the picture does not show it. |
+| Cloth | `frame-500.png` (8.3 s) | **Not shown.** The simulated region is the skirt and the shot is a head-and-shoulders portrait: the camera keeps her head at 1.615 m with a 34-degree lens 2.6 m away, so the bottom of the frame is at about 0.82 m and the skirt hangs below it. The frame above is the one where the most of the garment is in shot -- the indigo dress after the wardrobe change, a third of a second into the stroll -- and what it shows is the bodice. `crates/ackee_engine/tests/portrait.rs` holds the skirt to a hash and to staying out of her legs; no frame of this camera shows it. |
 
-None of the four that are not shown is a renderer that cannot do the thing. Three are the sample's
-own doing -- a shadowless key light, which costs two lines, and a frame too tight for the garment
-it simulates -- and the fourth is the generated base, which has no tearline. All four are fixable
-in `level.ron` and in `crates/ackee_character`, and none of them was fixed here.
+The three that are not shown are three different things. The tearline is content the generated base
+has not got. The skirt is a framing decision -- a second camera, or a wider one, would show it, and
+would not be a portrait. The contact march is the only one that is a genuine "runs and does not
+show": it is measured at 0.188 ms and worth at most five levels of grey in this scene, which is an
+argument for switching it off here rather than for lighting the scene differently again.
 
 ### What this sample does not measure
 

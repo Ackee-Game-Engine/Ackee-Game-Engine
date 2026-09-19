@@ -1,9 +1,9 @@
 // The portrait, shared by samples/portrait_rust and samples/portrait_cpp.
 //
-// A room with one light in it and a lawn where its far wall would be. Ada stands on the
-// flagstones in front of a paper backdrop, lit by a rect panel high on the camera's left and a
-// dim second panel opposite it, and behind her the ground rises: she walks off the stone and up
-// the slope with her feet on it.
+// A room with a photographer's lamps in it and a lawn where its far wall would be. Ada stands on
+// the flagstones in front of a paper backdrop, lit by a key at forty-five degrees to the side and
+// forty above with a fill and a rim under it, and behind her the ground rises: she walks off the
+// stone, out of the light and up the slope with her feet on it.
 //
 // Everything here is generated. Ada is a character built in the creator and baked into the
 // repository by
@@ -71,12 +71,19 @@
         ),
         (
             name: Some("Sun"),
-            // Low and behind the room, so the lawn is lit and the portrait is not: the panel
-            // is what lights her, and this is what stops the ground going black behind her.
+            // Low and behind the room, so the lawn is lit and the portrait is not: the key is
+            // what lights her, and this is what stops the ground going black behind her.
+            //
+            // It is turned down to a eleventh of what it was, and that is the whole of why this
+            // scene has a terminator on it now. This sun drives the atmosphere, and the
+            // atmosphere's ambient reaches everything: at 0.22 it lit her cheeks to 132 of 255
+            // on its own, which is nine tenths of what the picture was, so nothing any lamp did
+            // could model her. At 0.020 it is what it says it is -- a light on the lawn, and the
+            // floor the shadow side of her face sits on.
             transform: (rotation: (-16.0, 168.0, 0.0)),
             directional_light: Some((
                 color: (1.0, 0.98, 0.93),
-                intensity: 0.22,
+                intensity: 0.020,
                 ambient: (0.012, 0.015, 0.020),
                 shadows: true,
                 temperature: 5600.0,
@@ -114,32 +121,96 @@
             })],
         ),
 
-        // ----- The light -------------------------------------------------------------------------
+        // ----- The lights ------------------------------------------------------------------------
+        //
+        // A portrait photographer's lamps: a key forty-five degrees round from the way she faces
+        // and forty above, a fill well under it on the other side, a rim behind her shoulder and a
+        // wash on the paper. The key is what the scene is lit by; the rest is there to stop the
+        // shadow side and the backdrop going to black.
+        //
+        // The lit cheek measures 160 of 255 at the parity frame and the shadow cheek 86, which is
+        // the stop and three quarters between them that the picture needed and did not have.
+        //
+        // The key is a **spot**, not a rect panel, and that is the engine's doing rather than the
+        // photographer's: `rect_light` has no `shadows` field and the renderer's area lights do
+        // not cast, so a softbox here lit her from one side and threw nothing -- which is what
+        // left the subsurface line and the contact-shadow line of the fidelity review with no
+        // frame to tick them with. A spot with a `radius` is the lamp the engine will shadow: the
+        // radius gives the highlight on her skin a size rather than a point, and the shadow under
+        // her nose and her jaw a penumbra.
         (
-            name: Some("Panel"),
-            // A softbox a metre and a half up on the camera's left, turned down onto her face.
-            // It is an area light, so the shadow under her chin has a penumbra the size of the
-            // panel and her skin has a highlight with a shape rather than a point.
-            transform: (translation: (-1.10, 2.16, -1.62), look_at: Some((0.0, 1.55, 0.0))),
-            rect_light: Some((
-                color: (1.0, 0.98, 0.96),
-                intensity: 1250.0,
-                size: (1.35, 0.95),
-                range: 9.0,
-                temperature: 5200.0,
+            name: Some("Key"),
+            // Rembrandt: forty-five degrees round from the way she faces and forty up, one metre
+            // eighty from her face. The nose throws across the shadow cheek and meets the
+            // terminator coming the other way, the brow throws into the eye socket under it, and
+            // the jaw throws onto the neck.
+            //
+            // It is aimed half a metre in front of where she stands rather than at her, and its
+            // cone is wide, so that the first steps of the stroll are still in it: she is lit
+            // through the wardrobe change and out of the light by the time she is three strides
+            // up the lawn, which is what walking off a set looks like.
+            transform: (translation: (-1.02, 2.76, -0.17), look_at: Some((0.0, 1.50, 0.35))),
+            spot_light: Some((
+                color: (1.0, 0.98, 0.95),
+                intensity: 3600.0,
+                range: 12.0,
+                inner_degrees: 16.0,
+                outer_degrees: 38.0,
+                shadows: true,
+                temperature: 5400.0,
+                radius: 0.30,
             )),
         ),
         (
             name: Some("Fill"),
-            // Four stops down and the other side: enough to keep the shadow side from closing
-            // up, not enough to have an opinion.
-            transform: (translation: (1.55, 1.62, -1.10), look_at: Some((0.0, 1.45, 0.0))),
+            // Four stops under the key and the other side, low and broad: enough to keep the
+            // shadow side readable, not enough to have an opinion about where the light is
+            // coming from. An area light, because a fill is a bounce card and a bounce card has
+            // a size.
+            transform: (translation: (1.60, 1.45, -1.05), look_at: Some((0.0, 1.45, 0.85))),
             rect_light: Some((
                 color: (0.94, 0.96, 1.0),
-                intensity: 55.0,
-                size: (1.05, 1.05),
-                range: 7.0,
+                intensity: 130.0,
+                size: (1.10, 1.10),
+                range: 6.0,
                 temperature: 6400.0,
+            )),
+        ),
+        (
+            name: Some("Rim"),
+            // Behind her right shoulder and above, pointing back at the camera: it catches the
+            // top of the bob and the edge of her jaw and neck, and separates her from a backdrop
+            // that is darker than she is. It casts nothing -- there is nothing behind her for it
+            // to cast onto, and a second shadow map on a face is a lighting mistake anyway.
+            transform: (translation: (1.45, 2.42, 2.05), look_at: Some((0.0, 1.62, 0.85))),
+            spot_light: Some((
+                color: (0.96, 0.97, 1.0),
+                intensity: 340.0,
+                range: 9.0,
+                inner_degrees: 12.0,
+                outer_degrees: 24.0,
+                shadows: false,
+                temperature: 6200.0,
+                radius: 0.18,
+            )),
+        ),
+        (
+            name: Some("Backdrop wash"),
+            // A lamp on the paper and on nothing else: it stands beside her, points past her at
+            // the roll and is cropped by its own cone before it reaches her. Without it the
+            // backdrop is black, because the key is a spot a metre and a half in front of it and
+            // the sun below is turned down to almost nothing. The pool it throws is off to the
+            // shadow side, which is the side of her the eye needs an edge on.
+            transform: (translation: (-1.95, 2.30, 0.55), look_at: Some((-0.55, 1.45, 2.35))),
+            spot_light: Some((
+                color: (0.90, 0.92, 1.0),
+                intensity: 260.0,
+                range: 8.0,
+                inner_degrees: 16.0,
+                outer_degrees: 34.0,
+                shadows: false,
+                temperature: 7000.0,
+                radius: 0.40,
             )),
         ),
 

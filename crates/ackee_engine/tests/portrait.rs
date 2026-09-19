@@ -333,6 +333,72 @@ fn the_wardrobe_changes_what_she_is_wearing() {
     );
 }
 
+/// And she is still drawn afterwards: every one of her slots still resolves to a material the
+/// renderer holds, in both outfits and back again.
+///
+/// The test above asks her `Character` component, which is what the wardrobe writes; it went on
+/// passing through the whole of the run in which she was invisible from frame 420 on. This one
+/// asks the renderer. Ada's own model and her own two variants, because the fault was in what
+/// `set_character_variant` does to shared materials and hers are shared five ways.
+///
+/// Skips (passing, with a message) when no GPU adapter is available, unless
+/// `ACKEE_REQUIRE_GPU=1` is set; the rest of this file is headless.
+#[test]
+fn every_slot_she_wears_is_a_material_the_renderer_still_holds() {
+    use ackee_engine::game::{set_character_variant, spawn_scene};
+    use ackee_engine::render::{MeshParts, RenderError, SkinnedMeshRenderer};
+    use ackee_engine::scene::format::SceneFile;
+
+    let renderer = match pollster::block_on(Renderer::headless(64, 64)) {
+        Ok(renderer) => renderer,
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            return;
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    };
+    let assets = assets();
+    let source = std::fs::read_to_string(assets.join("level.ron")).unwrap();
+    let file = SceneFile::parse(&source, &assets.join("level.ron")).unwrap();
+    let mut world = World::new();
+    world.insert_resource(renderer);
+    spawn_scene(&mut world, &file, &assets).unwrap();
+    let ada = support::named(&world, "Ada");
+
+    let slots = |world: &World| {
+        let slot0 = world.get::<SkinnedMeshRenderer>(ada).unwrap().material;
+        let parts = world.get::<MeshParts>(ada).unwrap();
+        let materials: Vec<_> = std::iter::once(slot0)
+            .chain(parts.parts.iter().map(|part| part.material))
+            .collect();
+        materials
+    };
+    let all_held = |world: &World| {
+        let renderer = world.resource::<Renderer>().unwrap();
+        slots(world)
+            .iter()
+            .all(|&material| renderer.material_desc(material).is_some())
+    };
+
+    // Her body, her head, her eyes, her teeth and the dress: the figure the creator builds.
+    assert!(slots(&world).len() >= 5, "{} slots", slots(&world).len());
+    assert!(all_held(&world), "as she spawns");
+    let materials = world.resource::<Renderer>().unwrap().material_count();
+
+    assert!(set_character_variant(&mut world, ada, "Indigo"));
+    assert!(
+        all_held(&world),
+        "after the wardrobe change the replay presses"
+    );
+    assert!(set_character_variant(&mut world, ada, "Ivory"));
+    assert!(all_held(&world), "and after it changes back");
+    assert_eq!(
+        world.resource::<Renderer>().unwrap().material_count(),
+        materials,
+        "two changes back to where she started leave the renderer holding what it held"
+    );
+}
+
 #[test]
 fn the_stroll_counts_its_footsteps_and_keeps_her_soles_on_the_slope() {
     let observed = observed();

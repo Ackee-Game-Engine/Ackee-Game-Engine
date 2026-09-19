@@ -340,6 +340,7 @@ pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, detail: &str) {
 /// adds at its right end, such as a menu) over a body that folds away.
 ///
 /// `extra` is given the header's right-hand strip, laid out right to left.
+#[allow(clippy::too_many_arguments)]
 pub fn card(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,

@@ -237,7 +237,7 @@ pub struct UiState {
     pub content_dir: Option<PathBuf>,
     pub content_listing: Option<(PathBuf, Instant, Vec<AssetEntry>)>,
     /// The asset directory's folders, for the content browser's tree: depth, path and name.
-    pub content_tree: Option<(Instant, Vec<(usize, PathBuf, String)>)>,
+    pub content_tree: Option<(Instant, Vec<crate::content::Folder>)>,
     /// Thumbnails of the textures the content browser has shown.
     pub thumbnails: crate::thumbnails::Thumbnails,
     pub hierarchy_filter: String,

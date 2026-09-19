@@ -14,6 +14,9 @@ use crate::theme;
 use crate::viewport::AssetPayload;
 use crate::widgets;
 
+/// A folder in the tree: how deep it is, where it is, and its name.
+pub type Folder = (usize, PathBuf, String);
+
 /// A tile: a thumbnail over a name and a kind.
 const TILE: Vec2 = Vec2::new(92.0, 104.0);
 const THUMBNAIL: f32 = 62.0;
@@ -258,7 +261,7 @@ fn folder_tree(ui: &mut egui::Ui, state: &mut UiState, root: &Path, dir: &Path) 
 }
 
 /// The folders under `dir`, depth first, to a depth and a count no project should reach.
-fn collect_folders(dir: &Path, depth: usize, out: &mut Vec<(usize, PathBuf, String)>) {
+fn collect_folders(dir: &Path, depth: usize, out: &mut Vec<Folder>) {
     if depth > 6 {
         return;
     }

@@ -414,6 +414,17 @@ fn visit_node(
                 .read_colors(0)
                 .map(|colors| colors.into_rgba_f32().collect())
                 .unwrap_or_default();
+            let cloth: Vec<f32> = primitive
+                // The crate keeps a custom attribute's name without its underscore.
+                .get(&gltf::Semantic::Extras("CLOTH".into()))
+                .and_then(|accessor| {
+                    gltf::accessor::Iter::<f32>::new(accessor, |buffer| {
+                        buffers.get(buffer.index()).map(|data| &data.0[..])
+                    })
+                })
+                .map(|weights| weights.map(|w| w.clamp(0.0, 1.0)).collect())
+                .filter(|weights: &Vec<f32>| weights.len() == vertex_count)
+                .unwrap_or_default();
 
             let remap = skin.and_then(|skin| rig.and_then(|rig| rig.skin_joints.get(skin)));
             let mut influences = Influences::default();
@@ -470,6 +481,7 @@ fn visit_node(
                 joints1: influences.joints1,
                 weights1: influences.weights1,
                 colors,
+                cloth,
                 morph_targets,
                 meshlets: None,
             };

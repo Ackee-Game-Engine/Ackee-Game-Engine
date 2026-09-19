@@ -534,6 +534,8 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
         }
         w.len(mesh.colors.len());
         mesh.colors.iter().for_each(|v| w.f32s(v));
+        w.len(mesh.cloth.len());
+        mesh.cloth.iter().for_each(|&v| w.f32(v));
         w.len(mesh.morph_targets.len());
         for (t, target) in mesh.morph_targets.iter().enumerate() {
             w.str(&target.name);
@@ -789,6 +791,7 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
         let (joints, weights) = influences()?;
         let (joints1, weights1) = influences()?;
         let colors = r.vec(|r| r.f32s())?;
+        let cloth = r.vec(|r| r.f32())?;
         let morph_targets = r.vec(|r| {
             let name = r.str()?;
             let indices = r.vec(|r| r.u32())?;
@@ -844,6 +847,7 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
             joints1,
             weights1,
             colors,
+            cloth,
             morph_targets,
             meshlets: r.meshlets()?,
         };
@@ -1219,6 +1223,7 @@ mod tests {
         mesh.joints1 = vec![[1, 0, 0, 0]; mesh.positions.len()];
         mesh.weights1 = vec![[0.1, 0.0, 0.0, 0.0]; mesh.positions.len()];
         mesh.colors = vec![[0.1, 0.2, 0.3, 1.0]; mesh.positions.len()];
+        mesh.cloth = (0..mesh.positions.len()).map(|i| i as f32 / 24.0).collect();
         mesh.morph_targets = vec![
             MorphTarget {
                 name: "jawOpen".into(),
@@ -1488,7 +1493,12 @@ mod tests {
         );
         let small = encode_model(&model);
         assert_eq!(decode_model(&small).unwrap(), model, "bit for bit");
-        assert!(small.len() * 2 < raw.len(), "{} -> {}", raw.len(), small.len());
+        assert!(
+            small.len() * 2 < raw.len(),
+            "{} -> {}",
+            raw.len(),
+            small.len()
+        );
     }
 
     #[test]

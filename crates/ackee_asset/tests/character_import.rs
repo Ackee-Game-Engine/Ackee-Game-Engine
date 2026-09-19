@@ -50,6 +50,10 @@ fn a_150_joint_eight_influence_human_with_52_shapes_round_trips() {
         assert_eq!(mesh.tangents, source_mesh.tangents);
         assert_eq!(mesh.indices, source_mesh.indices);
         assert_eq!(mesh.colors, source_mesh.colors);
+        assert_eq!(
+            mesh.cloth, source_mesh.cloth,
+            "cloth paint rides in `_CLOTH`"
+        );
         assert_eq!(mesh.joints, source_mesh.joints);
         assert_eq!(mesh.joints1, source_mesh.joints1);
         // The importer normalizes weights, which may move the last bit.

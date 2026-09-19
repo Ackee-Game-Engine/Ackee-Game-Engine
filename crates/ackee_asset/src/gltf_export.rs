@@ -581,6 +581,12 @@ fn mesh_json(
             bin.floats(&mesh.colors, Some(ARRAY_BUFFER), false),
         );
     }
+    if mesh.cloth.len() == count {
+        let accessor = bin.scalars(&mesh.cloth, false);
+        bin.views[bin.accessors[accessor]["bufferView"].as_u64().unwrap_or(0) as usize]["target"] =
+            json!(ARRAY_BUFFER);
+        attribute("_CLOTH", accessor);
+    }
     if mesh.is_skinned() {
         attribute("JOINTS_0", bin.joints(&mesh.joints));
         attribute(

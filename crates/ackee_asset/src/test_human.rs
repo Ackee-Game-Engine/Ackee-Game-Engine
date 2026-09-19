@@ -115,6 +115,12 @@ pub fn test_human(options: TestHumanOptions) -> ModelData {
     }
     bind(&mut body, &body_joints, 8);
     bind(&mut clothes, &body_joints, 4);
+    // Painted for the cloth simulation below the waist, pinned above it.
+    clothes.cloth = clothes
+        .positions
+        .iter()
+        .map(|p| ((0.95 - p[1]) / 0.4).clamp(0.0, 1.0))
+        .collect();
 
     // The head, with the fifty-two shapes.
     let head_centre = origin("head") + Vec3::new(0.0, 0.06, 0.0);

@@ -24,6 +24,11 @@ pub struct MeshData {
     /// Linear RGBA vertex colours (`COLOR_0`), multiplied into the base colour. Empty if the
     /// mesh has none.
     pub colors: Vec<[f32; 4]>,
+    /// Cloth paint (glTF's custom `_CLOTH` attribute, which the Blender add-on writes from a
+    /// vertex group): 0 pins a vertex to the skinned mesh, 1 lets the cloth simulation have
+    /// it. Empty where the mesh has none. It is a vertex attribute and not a side-car list
+    /// because a glTF's vertex order is not the authoring tool's.
+    pub cloth: Vec<f32>,
     /// Morph targets (blendshapes), in the file's order. Every primitive of one glTF mesh
     /// has the same list; the weights live on the model ([`ModelData::morph_names`]).
     pub morph_targets: Vec<MorphTarget>,

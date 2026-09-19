@@ -44,7 +44,9 @@ impl Default for AnimationTolerance {
 
 /// Compresses every clip of a model in place.
 pub fn compress_animations(clips: &mut [AnimationClip], tolerance: &AnimationTolerance) {
-    clips.iter_mut().for_each(|clip| compress_clip(clip, tolerance));
+    clips
+        .iter_mut()
+        .for_each(|clip| compress_clip(clip, tolerance));
 }
 
 /// Compresses one clip in place.
@@ -146,7 +148,11 @@ pub(crate) fn vector_scale(values: &[Vec3]) -> f32 {
 }
 
 pub(crate) fn to_scaled16(v: f32, scale: f32) -> i16 {
-    if scale > 0.0 { to_snorm16(v / scale) } else { 0 }
+    if scale > 0.0 {
+        to_snorm16(v / scale)
+    } else {
+        0
+    }
 }
 
 pub(crate) fn from_scaled16(q: i16, scale: f32) -> f32 {
@@ -156,14 +162,18 @@ pub(crate) fn from_scaled16(q: i16, scale: f32) -> f32 {
 fn snap_scaled(values: &mut [Vec3]) {
     let scale = vector_scale(values);
     for v in values.iter_mut() {
-        *v = Vec3::from_array(v.to_array().map(|c| from_scaled16(to_scaled16(c, scale), scale)));
+        *v = Vec3::from_array(
+            v.to_array()
+                .map(|c| from_scaled16(to_scaled16(c, scale), scale)),
+        );
     }
 }
 
 /// The 16-bit form of a linear channel's values, if every one sits on its grid: the scale
 /// (1 for rotations) and the components of each key.
 pub(crate) fn quantized_keys(channel: &Channel) -> Option<(f32, Vec<i16>)> {
-    let exact = |value: f32, q: i16, scale: f32| from_scaled16(q, scale).to_bits() == value.to_bits();
+    let exact =
+        |value: f32, q: i16, scale: f32| from_scaled16(q, scale).to_bits() == value.to_bits();
     match &channel.values {
         Keyframes::Translation(values) | Keyframes::Scale(values) => {
             let scale = vector_scale(values);
@@ -195,7 +205,11 @@ pub(crate) fn quantized_keys(channel: &Channel) -> Option<(f32, Vec<i16>)> {
 /// How many keys a clip holds, joints and morphs together.
 pub fn key_count(clip: &AnimationClip) -> usize {
     let joints: usize = clip.channels.iter().map(|c| c.times.len()).sum();
-    let morphs: usize = clip.morph_channels.iter().map(|c: &MorphChannel| c.times.len()).sum();
+    let morphs: usize = clip
+        .morph_channels
+        .iter()
+        .map(|c: &MorphChannel| c.times.len())
+        .sum();
     joints + morphs
 }
 
@@ -227,7 +241,10 @@ mod tests {
                     joint: 0,
                     times: times.clone(),
                     values: Keyframes::Translation(
-                        times.iter().map(|t| Vec3::new(0.0, 0.95, -1.4 * t)).collect(),
+                        times
+                            .iter()
+                            .map(|t| Vec3::new(0.0, 0.95, -1.4 * t))
+                            .collect(),
                     ),
                     step: false,
                 },
@@ -260,7 +277,11 @@ mod tests {
             key_count(&clip),
             key_count(&source)
         );
-        assert_eq!(clip.channels[1].times.len(), 2, "a straight line is two keys");
+        assert_eq!(
+            clip.channels[1].times.len(),
+            2,
+            "a straight line is two keys"
+        );
         assert_eq!(clip.channels[2].times.len(), 2, "a constant is two keys");
         assert_eq!(clip.morph_channels[0].times.len(), 3, "a ramp and a hold");
 
@@ -272,18 +293,28 @@ mod tests {
             source.sample(time, &mut a);
             clip.sample(time, &mut b);
             for (x, y) in a.iter().zip(&b) {
-                worst_angle = worst_angle.max((x.rotation * y.rotation.inverse()).xyz().length() * 2.0);
+                worst_angle =
+                    worst_angle.max((x.rotation * y.rotation.inverse()).xyz().length() * 2.0);
                 worst_distance = worst_distance.max(x.translation.distance(y.translation));
             }
         }
         // The tolerance, plus the grid: a 16-bit fraction of a unit quaternion and of 2.8 m.
         assert!(worst_angle < tolerance.rotation + 0.0002, "{worst_angle}");
-        assert!(worst_distance < tolerance.translation + 0.0002, "{worst_distance}");
+        assert!(
+            worst_distance < tolerance.translation + 0.0002,
+            "{worst_distance}"
+        );
 
         for channel in &clip.channels {
-            assert!(quantized_keys(channel).is_some(), "every channel is on its grid");
+            assert!(
+                quantized_keys(channel).is_some(),
+                "every channel is on its grid"
+            );
         }
-        assert!(quantized_keys(&source.channels[0]).is_none(), "the source is not");
+        assert!(
+            quantized_keys(&source.channels[0]).is_none(),
+            "the source is not"
+        );
         // A second pass may find a few more keys to drop (it fits the fitted curve), but it
         // never adds any and never leaves the grid; cooking always starts from the source.
         let mut again = clip.clone();

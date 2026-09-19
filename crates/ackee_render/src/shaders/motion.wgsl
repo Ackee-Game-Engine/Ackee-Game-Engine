@@ -158,6 +158,32 @@ fn vs_motion_skinned(
     );
 }
 
+// A copy the skinning pass posed (skinning.rs). Its vertices are already deformed, so this is
+// the static path in every way but one: where the vertex *was*. Last frame's model matrix does
+// not say — the character's own motion is in the vertices, not in the matrix — so last frame's
+// copy is bound as a second vertex buffer and the position comes straight out of it.
+@vertex
+fn vs_motion_posed(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(5) tangent: vec4<f32>,
+    @location(6) uv1: vec2<f32>,
+    @location(9) previous_position: vec3<f32>,
+    @builtin(instance_index) instance: u32,
+) -> MotionOut {
+    let object = objects[instance];
+    return motion_out(
+        object.model * vec4<f32>(position, 1.0),
+        previous_model(instance) * vec4<f32>(previous_position, 1.0),
+        uv,
+        uv1,
+        (object.normal_matrix * vec4<f32>(normal, 0.0)).xyz,
+        vec4<f32>((object.model * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w),
+        object_fade(object),
+    );
+}
+
 struct MotionTargets {
     @location(0) velocity: vec4<f32>,
     // The depth buffer's value.

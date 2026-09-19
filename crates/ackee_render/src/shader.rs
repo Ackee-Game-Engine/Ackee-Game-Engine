@@ -207,7 +207,7 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/ray_reflections.wgsl"),
     ),
     ("ray_denoise.wgsl", include_str!("shaders/ray_denoise.wgsl")),
-    ("ray_skin.wgsl", include_str!("shaders/ray_skin.wgsl")),
+    ("skin.wgsl", include_str!("shaders/skin.wgsl")),
     ("ray_terrain.wgsl", include_str!("shaders/ray_terrain.wgsl")),
     (
         "probe_rays_traced.wgsl",

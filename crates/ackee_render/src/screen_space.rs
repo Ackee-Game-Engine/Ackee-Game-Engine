@@ -153,6 +153,19 @@ pub(crate) struct ScreenCaps {
     pub mesh_shaders: bool,
 }
 
+/// How the pre-pass works out where a vertex was last frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MotionPath {
+    /// An unskinned mesh: last frame's model matrix times the same vertex.
+    Static,
+    /// A mesh skinned in the vertex shader: last frame's palette as well.
+    Skinned,
+    /// A copy the skinning pass posed: last frame's copy, bound as a second vertex buffer.
+    /// Neither the matrix nor the palette says where these vertices were — the blendshapes
+    /// alone can move them — so the positions themselves are what is kept.
+    Posed,
+}
+
 pub(crate) struct MotionVertexLayouts<'a> {
     pub vertex_stride: u64,
     pub position: wgpu::VertexAttribute,
@@ -203,8 +216,8 @@ pub(crate) struct ScreenSpace {
     blur_layout: wgpu::BindGroupLayout,
     ssr_layout: wgpu::BindGroupLayout,
     taa_layout: wgpu::BindGroupLayout,
-    /// `[opaque, masked]` × `[static, skinned]`.
-    motion: [[wgpu::RenderPipeline; 2]; 2],
+    /// `[opaque, masked]` × [`MotionPath`].
+    motion: [[wgpu::RenderPipeline; 3]; 2],
     ao: wgpu::RenderPipeline,
     contact: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
@@ -926,8 +939,8 @@ impl ScreenSpace {
         depth_copy_format(self.packed_depth)
     }
 
-    pub fn motion_pipeline(&self, masked: bool, skinned: bool) -> &wgpu::RenderPipeline {
-        &self.motion[usize::from(masked)][usize::from(skinned)]
+    pub fn motion_pipeline(&self, masked: bool, path: MotionPath) -> &wgpu::RenderPipeline {
+        &self.motion[usize::from(masked)][path as usize]
     }
 
     /// Uploads the frame's pre-pass data: the view, last frame's model matrices (indexed like
@@ -1241,7 +1254,7 @@ impl ScreenSpace {
 }
 
 struct Pipelines {
-    motion: [[wgpu::RenderPipeline; 2]; 2],
+    motion: [[wgpu::RenderPipeline; 3]; 2],
     ao: wgpu::RenderPipeline,
     contact: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
@@ -1282,7 +1295,16 @@ impl Pipelines {
             vertex.tangent,
             vertex.uv1,
         ];
-        let motion_pipeline = |masked: bool, skinned: bool| {
+        // A posed copy reads last frame's positions from the copy the skinning pass did not
+        // write this frame, as a second vertex buffer: an ordinary unskinned draw's previous
+        // position is its model matrix times the same vertex, and a character's is not.
+        let previous_position = [wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 0,
+            shader_location: 9,
+        }];
+        let motion_pipeline = |masked: bool, path: MotionPath| {
+            let skinned = path == MotionPath::Skinned;
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("ackee motion layout"),
                 // The material is bound for every draw now, not only masked ones: the normal
@@ -1301,20 +1323,27 @@ impl Pipelines {
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &attributes,
                 }),
-                Some(vertex.skin.clone()),
+                Some(match path {
+                    MotionPath::Posed => wgpu::VertexBufferLayout {
+                        array_stride: crate::skinning::POSITION_STRIDE,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &previous_position,
+                    },
+                    _ => vertex.skin.clone(),
+                }),
             ];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ackee motion pipeline"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &motion_shader,
-                    entry_point: Some(if skinned {
-                        "vs_motion_skinned"
-                    } else {
-                        "vs_motion"
+                    entry_point: Some(match path {
+                        MotionPath::Static => "vs_motion",
+                        MotionPath::Skinned => "vs_motion_skinned",
+                        MotionPath::Posed => "vs_motion_posed",
                     }),
                     compilation_options: Default::default(),
-                    buffers: &buffers[..1 + usize::from(skinned)],
+                    buffers: &buffers[..1 + usize::from(path != MotionPath::Static)],
                 },
                 // Double-sided surfaces must reach the depth buffer from both sides.
                 primitive: wgpu::PrimitiveState {
@@ -1379,8 +1408,16 @@ impl Pipelines {
             };
         Self {
             motion: [
-                [motion_pipeline(false, false), motion_pipeline(false, true)],
-                [motion_pipeline(true, false), motion_pipeline(true, true)],
+                [
+                    motion_pipeline(false, MotionPath::Static),
+                    motion_pipeline(false, MotionPath::Skinned),
+                    motion_pipeline(false, MotionPath::Posed),
+                ],
+                [
+                    motion_pipeline(true, MotionPath::Static),
+                    motion_pipeline(true, MotionPath::Skinned),
+                    motion_pipeline(true, MotionPath::Posed),
+                ],
             ],
             ao: fullscreen_pipeline("ackee ao", &ao_shader, ao_layout, "fs_ao", AO_FORMAT),
             contact: fullscreen_pipeline(

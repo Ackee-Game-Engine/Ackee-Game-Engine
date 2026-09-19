@@ -55,6 +55,7 @@ fn clips() -> Vec<AnimationClip> {
         name: name.into(),
         duration: 1.0,
         channels: Vec::new(),
+        morph_channels: Vec::new(),
     };
     // The hips walk along +X at 1 m/s for ten seconds.
     let walk = AnimationClip {
@@ -69,6 +70,7 @@ fn clips() -> Vec<AnimationClip> {
             ]),
             step: false,
         }],
+        morph_channels: Vec::new(),
     };
     // Both arms raised 60° about Z, the head turned 30° about Y, held.
     let pose = AnimationClip {
@@ -94,6 +96,7 @@ fn clips() -> Vec<AnimationClip> {
                 step: true,
             },
         ],
+        morph_channels: Vec::new(),
     };
     vec![
         still("Idle"),

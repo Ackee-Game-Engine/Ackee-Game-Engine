@@ -269,11 +269,13 @@ fn animator() -> Animator {
             name: "Idle".into(),
             duration: 1.0,
             channels: Vec::new(),
+            morph_channels: Vec::new(),
         },
         AnimationClip {
             name: "Run".into(),
             duration: 2.0,
             channels: Vec::new(),
+            morph_channels: Vec::new(),
         },
     ]);
     Animator::new(skeleton, clips)

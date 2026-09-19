@@ -2,6 +2,14 @@
 
 use glam::{Mat4, Quat, Vec3};
 
+/// The most joints a skeleton may have. The renderer's Full tier keeps the palette in a
+/// storage buffer of this many matrices; importing a larger skeleton is an error that says
+/// how many it has.
+pub const MAX_JOINTS: usize = 256;
+/// The most joints the Downlevel tier can skin: its palette is a uniform, and 192 matrices
+/// are the 12 KiB that fit WebGL2's guaranteed 16 KiB block beside the rest of the draw.
+pub const MAX_JOINTS_DOWNLEVEL: usize = 192;
+
 /// Local transform of one joint relative to its parent.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JointPose {
@@ -44,7 +52,7 @@ pub struct Joint {
     pub rest: JointPose,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Skeleton {
     /// In skin order: vertex joint indices and inverse bind matrices refer to this order.
     pub joints: Vec<Joint>,
@@ -204,6 +212,64 @@ pub enum Keyframes {
     Translation(Vec<Vec3>),
     Rotation(Vec<Quat>),
     Scale(Vec<Vec3>),
+    /// glTF's `CUBICSPLINE`: each key is its in-tangent, its value and its out-tangent, the
+    /// tangents in units per second. Sampled as a cubic Hermite spline, so an animator's
+    /// eased curve arrives as the curve and not as the straight lines between its keys.
+    CubicTranslation(Vec<[Vec3; 3]>),
+    /// Interpolated by component and normalized, as the glTF specification asks.
+    CubicRotation(Vec<[Quat; 3]>),
+    CubicScale(Vec<[Vec3; 3]>),
+}
+
+impl Keyframes {
+    /// How many keys there are.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Translation(v) | Self::Scale(v) => v.len(),
+            Self::Rotation(v) => v.len(),
+            Self::CubicTranslation(v) | Self::CubicScale(v) => v.len(),
+            Self::CubicRotation(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Keyframes for one morph target's weight.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MorphChannel {
+    /// Index into the model's morph names.
+    pub target: usize,
+    /// Increasing times in seconds.
+    pub times: Vec<f32>,
+    pub values: Vec<f32>,
+    /// Cubic-spline channels only: each key's in- and out-tangent. Empty otherwise.
+    pub tangents: Vec<[f32; 2]>,
+    pub step: bool,
+}
+
+impl MorphChannel {
+    /// The weight at `time` (clamped to the channel), or `None` for a channel with no keys.
+    pub fn sample(&self, time: f32) -> Option<f32> {
+        let (i, t) = key_position(&self.times, time, self.step)?;
+        let a = *self.values.get(i)?;
+        let Some(&b) = self.values.get(i + 1).filter(|_| t > 0.0) else {
+            return Some(a);
+        };
+        if self.tangents.len() == self.values.len() {
+            let span = self.times[i + 1] - self.times[i];
+            let [h00, h10, h01, h11] = hermite(t);
+            return Some(
+                h00 * a
+                    + h10 * span * self.tangents[i][1]
+                    + h01 * b
+                    + h11 * span * self.tangents[i + 1][0],
+            );
+        }
+        Some(a + (b - a) * t)
+    }
 }
 
 /// Keyframes for one property of one joint.
@@ -217,12 +283,14 @@ pub struct Channel {
     pub step: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AnimationClip {
     pub name: String,
     /// Time of the last keyframe.
     pub duration: f32,
     pub channels: Vec<Channel>,
+    /// glTF's `weights` channels, split into one channel per morph target.
+    pub morph_channels: Vec<MorphChannel>,
 }
 
 impl AnimationClip {
@@ -253,9 +321,75 @@ impl AnimationClip {
                         pose.scale = v;
                     }
                 }
+                Keyframes::CubicTranslation(keys) => {
+                    if let Some(v) = spline(keys, &channel.times, i, t) {
+                        pose.translation = v;
+                    }
+                }
+                Keyframes::CubicRotation(keys) => {
+                    if let Some(q) = spline_rotation(keys, &channel.times, i, t) {
+                        pose.rotation = q;
+                    }
+                }
+                Keyframes::CubicScale(keys) => {
+                    if let Some(v) = spline(keys, &channel.times, i, t) {
+                        pose.scale = v;
+                    }
+                }
             }
         }
     }
+
+    /// Writes the clip's morph weights at `time` over `weights` (indexed like the model's
+    /// morph names). Targets without channels keep their values.
+    pub fn sample_morphs(&self, time: f32, weights: &mut [f32]) {
+        let time = time.clamp(0.0, self.duration.max(0.0));
+        for channel in &self.morph_channels {
+            if let (Some(slot), Some(value)) =
+                (weights.get_mut(channel.target), channel.sample(time))
+            {
+                *slot = value;
+            }
+        }
+    }
+}
+
+/// The cubic Hermite basis at `t`: the weights of the first value, the first out-tangent,
+/// the second value and the second in-tangent (tangents still to be scaled by the span).
+fn hermite(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [
+        2.0 * t3 - 3.0 * t2 + 1.0,
+        t3 - 2.0 * t2 + t,
+        -2.0 * t3 + 3.0 * t2,
+        t3 - t2,
+    ]
+}
+
+fn spline(keys: &[[Vec3; 3]], times: &[f32], i: usize, t: f32) -> Option<Vec3> {
+    let a = keys.get(i)?;
+    let Some(b) = keys.get(i + 1).filter(|_| t > 0.0) else {
+        return Some(a[1]);
+    };
+    let span = times.get(i + 1)? - times.get(i)?;
+    let [h00, h10, h01, h11] = hermite(t);
+    Some(a[1] * h00 + a[2] * (h10 * span) + b[1] * h01 + b[0] * (h11 * span))
+}
+
+fn spline_rotation(keys: &[[Quat; 3]], times: &[f32], i: usize, t: f32) -> Option<Quat> {
+    let a = keys.get(i)?;
+    let Some(b) = keys.get(i + 1).filter(|_| t > 0.0) else {
+        return Some(a[1].normalize());
+    };
+    let span = times.get(i + 1)? - times.get(i)?;
+    let [h00, h10, h01, h11] = hermite(t);
+    let q = a[1] * h00 + a[2] * (h10 * span) + b[1] * h01 + b[0] * (h11 * span);
+    // A spline through two opposite quaternions can pass through zero; hold the key then.
+    Some(if q.length_squared() > 1e-12 {
+        q.normalize()
+    } else {
+        a[1].normalize()
+    })
 }
 
 /// The key before `time` and how far towards the next one it is.
@@ -344,6 +478,7 @@ mod tests {
                 ]),
                 step: false,
             }],
+            morph_channels: Vec::new(),
         };
         let mut pose = arm.rest_pose();
         clip.sample(1.0, &mut pose);
@@ -375,6 +510,53 @@ mod tests {
         assert_eq!(mask.weights, [0.0, 0.0, 0.0, 1.0]);
         assert_eq!(mask.weight(7), 0.0);
         assert_eq!(JointMask::all(2).weight(1), 1.0);
+    }
+
+    /// A cubic-spline channel with flat tangents eases in and out: at a quarter of the way
+    /// it has covered less than a quarter of the distance, and it still lands on its keys.
+    #[test]
+    fn cubic_splines_ease_and_land_on_their_keys() {
+        let key = |x: f32| [Vec3::ZERO, Vec3::new(x, 0.0, 0.0), Vec3::ZERO];
+        let clip = AnimationClip {
+            name: "slide".into(),
+            duration: 2.0,
+            channels: vec![Channel {
+                joint: 0,
+                times: vec![0.0, 2.0],
+                values: Keyframes::CubicTranslation(vec![key(0.0), key(4.0)]),
+                step: false,
+            }],
+            morph_channels: vec![MorphChannel {
+                target: 1,
+                times: vec![0.0, 2.0],
+                values: vec![0.0, 1.0],
+                tangents: Vec::new(),
+                step: false,
+            }],
+        };
+        let at = |time: f32| {
+            let mut pose = vec![JointPose::default()];
+            clip.sample(time, &mut pose);
+            pose[0].translation.x
+        };
+        assert_eq!(at(0.0), 0.0);
+        assert_eq!(at(2.0), 4.0);
+        assert!((at(1.0) - 2.0).abs() < 1e-6, "symmetric at the middle");
+        assert!(
+            at(0.5) < 1.0,
+            "eased: {} is behind the straight line",
+            at(0.5)
+        );
+
+        // A tangent of 2 units/s over a 2 s span is the straight line again.
+        let line = [Vec3::X * 2.0, Vec3::ZERO, Vec3::X * 2.0];
+        let end = [Vec3::X * 2.0, Vec3::X * 4.0, Vec3::X * 2.0];
+        let v = spline(&[line, end], &[0.0, 2.0], 0, 0.25).unwrap();
+        assert!((v.x - 1.0).abs() < 1e-6, "{v}");
+
+        let mut weights = [0.5, 0.0];
+        clip.sample_morphs(0.5, &mut weights);
+        assert_eq!(weights, [0.5, 0.25], "untouched targets keep their weight");
     }
 
     #[test]

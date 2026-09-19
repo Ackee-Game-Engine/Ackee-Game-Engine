@@ -9,6 +9,8 @@ pub mod cooked;
 mod cooked_texture;
 pub mod environment;
 pub mod extensions;
+pub mod face;
+mod gltf_export;
 mod gltf_import;
 pub mod ies;
 mod loader;
@@ -17,12 +19,14 @@ mod mesh;
 pub mod meshlets;
 pub mod probes;
 mod tangents;
+pub mod test_human;
 mod texture;
 pub mod virtual_geometry;
 
 pub use cooked_texture::{CookedTexture, TextureData, TextureEncoding, TextureUsage};
 pub use extensions::{MaterialExtensions, TextureTransform};
-pub use gltf_import::load_gltf;
+pub use gltf_export::export_glb;
+pub use gltf_import::{load_gltf, load_gltf_slice};
 pub use loader::{AssetLoader, Decode, LoadState};
 pub use tangents::generate_tangents;
 pub use texture::{ColorSpace, mip_level_count};
@@ -117,7 +121,9 @@ pub fn decode_image(path: &std::path::Path, bytes: &[u8]) -> Result<ImageData, A
         rgba8: image.into_raw(),
     })
 }
-pub use mesh::{AlphaMode, ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
+pub use mesh::{
+    AlphaMode, ImageData, MaterialData, MeshData, ModelData, MorphTarget, Primitive, TextureRef,
+};
 
 use std::fmt;
 use std::path::PathBuf;

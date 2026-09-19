@@ -532,3 +532,33 @@ pub struct SkinnedMeshRenderer {
 }
 
 impl Component for SkinnedMeshRenderer {}
+
+/// One more primitive of a model: a mesh and the material slot it wears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeshPart {
+    pub mesh: Handle<GpuMesh>,
+    pub material: Handle<Material>,
+}
+
+/// The primitives of a model beyond its first, drawn with the entity's [`MeshRenderer`] or
+/// [`SkinnedMeshRenderer`]: at the same transform, and for a skinned model with the same
+/// joints. A character is a body, eyes, teeth, lashes and clothes, each its own primitive
+/// with its own material; the renderer component holds the first (material slot 0) and this
+/// holds the rest (slot 1 is `parts[0]`), so the ninety places that build a one-primitive
+/// `MeshRenderer` stay as they are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MeshParts {
+    pub parts: Vec<MeshPart>,
+}
+
+impl Component for MeshParts {}
+
+/// Morph target weights, indexed like the model's morph names
+/// (`ackee_asset::ModelData::morph_names`). One set drives every primitive of the entity
+/// that has a target of that name.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MorphWeights {
+    pub weights: Vec<f32>,
+}
+
+impl Component for MorphWeights {}

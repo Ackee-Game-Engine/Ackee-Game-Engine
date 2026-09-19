@@ -9,16 +9,22 @@
 
 use glam::{Mat4, Quat, Vec3};
 
-use crate::animation::{AnimationClip, Channel, Joint, JointPose, Keyframes, Skeleton};
+use crate::animation::{
+    AnimationClip, Channel, Joint, JointPose, Keyframes, MorphChannel, Skeleton,
+};
 use crate::cooked_texture::{CookedTexture, TextureData, TextureEncoding, TextureUsage};
-use crate::mesh::{AlphaMode, ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
+use crate::mesh::{
+    AlphaMode, ImageData, MaterialData, MeshData, ModelData, MorphTarget, Primitive, TextureRef,
+};
 use crate::meshlets::{Meshlet, MeshletData};
 
 pub const MODEL_MAGIC: &[u8; 8] = b"ACKMODEL";
 /// Version 2 added tangents, the second UV set and the material maps; version 3 cooked
 /// images; version 4 alpha modes and double-sided materials; version 5 meshlets; version 6
-/// the glTF material extensions and their maps.
-pub const MODEL_VERSION: u32 = 6;
+/// the glTF material extensions and their maps; version 7 characters: eight influences,
+/// vertex colours, morph targets, cubic-spline and morph weight keys, material variants,
+/// and quantized attributes (see [`quantize_character_meshes`]).
+pub const MODEL_VERSION: u32 = 7;
 
 pub const TEXTURE_MAGIC: &[u8; 8] = b"ACKTEXTR";
 pub const TEXTURE_VERSION: u32 = 1;
@@ -234,6 +240,144 @@ pub fn cook_model_textures(model: &mut ModelData, compress: bool) {
     }
 }
 
+/// Snaps the attributes of the model's character meshes -- the ones with morph targets or
+/// eight influences, whose size is what quantizing is for -- onto the grids the cooked format
+/// stores in 16 bits: normals, tangents and morph deltas as signed fractions (the deltas
+/// scaled by each target's largest), weights as unsigned ones. Positions and texture
+/// coordinates stay as they are: collision, parity and tiling all read them exactly.
+///
+/// This is where the precision is given up, once and visibly. [`encode_model`] stays
+/// lossless: it writes a mesh's attributes in 16 bits only when every value already sits on
+/// the grid, so whatever goes in comes out bit for bit, quantized or not.
+pub fn quantize_character_meshes(model: &mut ModelData) {
+    for primitive in &mut model.primitives {
+        let mesh = &mut primitive.mesh;
+        if mesh.morph_targets.is_empty() && !mesh.has_eight_influences() {
+            continue;
+        }
+        let snorm = |v: &mut f32| *v = from_snorm16(to_snorm16(*v));
+        let unorm = |v: &mut f32| *v = from_unorm16(to_unorm16(*v));
+        mesh.normals.iter_mut().flatten().for_each(snorm);
+        mesh.tangents.iter_mut().flatten().for_each(snorm);
+        mesh.weights.iter_mut().flatten().for_each(unorm);
+        mesh.weights1.iter_mut().flatten().for_each(unorm);
+        for target in &mut mesh.morph_targets {
+            for deltas in [
+                &mut target.positions,
+                &mut target.normals,
+                &mut target.tangents,
+            ] {
+                let scale = delta_scale(deltas);
+                for v in deltas.iter_mut().flatten() {
+                    *v = from_scaled16(to_scaled16(*v, scale), scale);
+                }
+            }
+        }
+    }
+}
+
+fn to_snorm16(v: f32) -> i16 {
+    (v.clamp(-1.0, 1.0) * 32767.0).round() as i16
+}
+
+fn from_snorm16(q: i16) -> f32 {
+    f32::from(q) / 32767.0
+}
+
+fn to_unorm16(v: f32) -> u16 {
+    (v.clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
+fn from_unorm16(q: u16) -> f32 {
+    f32::from(q) / 65535.0
+}
+
+/// The largest component of a delta list: what its 16-bit values are fractions of.
+fn delta_scale(deltas: &[[f32; 3]]) -> f32 {
+    deltas.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()))
+}
+
+fn to_scaled16(v: f32, scale: f32) -> i16 {
+    if scale > 0.0 {
+        to_snorm16(v / scale)
+    } else {
+        0
+    }
+}
+
+fn from_scaled16(q: i16, scale: f32) -> f32 {
+    from_snorm16(q) * scale
+}
+
+/// The 16-bit form of a list of vectors, if every component sits exactly on the grid.
+fn on_grid<const N: usize, Q: Copy + Default>(
+    values: &[[f32; N]],
+    to: impl Fn(f32) -> Q,
+    from: impl Fn(Q) -> f32,
+) -> Option<Vec<[Q; N]>> {
+    values
+        .iter()
+        .map(|v| {
+            let mut out = [Q::default(); N];
+            for (slot, &component) in out.iter_mut().zip(v) {
+                let q = to(component);
+                if from(q).to_bits() != component.to_bits() {
+                    return None;
+                }
+                *slot = q;
+            }
+            Some(out)
+        })
+        .collect()
+}
+
+/// A mesh's attributes in 16 bits, where all of them are on the grid.
+struct QuantizedMesh {
+    normals: Vec<[i16; 3]>,
+    tangents: Vec<[i16; 4]>,
+    weights: Vec<[u16; 4]>,
+    weights1: Vec<[u16; 4]>,
+    /// Per target: positions, normals and tangents, each with its scale.
+    targets: Vec<[(f32, Vec<[i16; 3]>); 3]>,
+}
+
+impl QuantizedMesh {
+    fn of(mesh: &MeshData) -> Option<Self> {
+        // Meshes that were never quantized fail on their first normal, so asking is cheap.
+        let normals = on_grid(&mesh.normals, to_snorm16, from_snorm16)?;
+        let tangents = on_grid(&mesh.tangents, to_snorm16, from_snorm16)?;
+        let weights = on_grid(&mesh.weights, to_unorm16, from_unorm16)?;
+        let weights1 = on_grid(&mesh.weights1, to_unorm16, from_unorm16)?;
+        let targets = mesh
+            .morph_targets
+            .iter()
+            .map(|target| {
+                let list = |deltas: &[[f32; 3]]| {
+                    let scale = delta_scale(deltas);
+                    on_grid(
+                        deltas,
+                        |v| to_scaled16(v, scale),
+                        |q| from_scaled16(q, scale),
+                    )
+                    .map(|q| (scale, q))
+                };
+                Some([
+                    list(&target.positions)?,
+                    list(&target.normals)?,
+                    list(&target.tangents)?,
+                ])
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            normals,
+            tangents,
+            weights,
+            weights1,
+            targets,
+        })
+    }
+}
+
 /// Serializes a cooked texture.
 pub fn encode_texture(texture: &CookedTexture) -> Vec<u8> {
     let mut w = Writer(Vec::new());
@@ -334,25 +478,89 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
     w.len(model.primitives.len());
     for primitive in &model.primitives {
         let mesh = &primitive.mesh;
+        let quantized = QuantizedMesh::of(mesh);
+        let narrow_joints = mesh
+            .joints
+            .iter()
+            .chain(&mesh.joints1)
+            .flatten()
+            .all(|&j| j <= u16::from(u8::MAX));
+        w.u8(u8::from(quantized.is_some()) | u8::from(narrow_joints) << 1);
         w.len(mesh.positions.len());
         mesh.positions.iter().for_each(|v| w.f32s(v));
-        w.len(mesh.normals.len());
-        mesh.normals.iter().for_each(|v| w.f32s(v));
-        w.len(mesh.tangents.len());
-        mesh.tangents.iter().for_each(|v| w.f32s(v));
+        match &quantized {
+            Some(q) => {
+                w.len(q.normals.len());
+                q.normals.iter().flatten().for_each(|&v| w.i16(v));
+                w.len(q.tangents.len());
+                q.tangents.iter().flatten().for_each(|&v| w.i16(v));
+            }
+            None => {
+                w.len(mesh.normals.len());
+                mesh.normals.iter().for_each(|v| w.f32s(v));
+                w.len(mesh.tangents.len());
+                mesh.tangents.iter().for_each(|v| w.f32s(v));
+            }
+        }
         w.len(mesh.uvs.len());
         mesh.uvs.iter().for_each(|v| w.f32s(v));
         w.len(mesh.uvs1.len());
         mesh.uvs1.iter().for_each(|v| w.f32s(v));
         w.len(mesh.indices.len());
         mesh.indices.iter().for_each(|&i| w.u32(i));
-        w.len(mesh.joints.len());
-        mesh.joints.iter().flatten().for_each(|&j| w.u16(j));
-        w.len(mesh.weights.len());
-        mesh.weights.iter().for_each(|v| w.f32s(v));
+        for (s, (joints, weights)) in [
+            (&mesh.joints, &mesh.weights),
+            (&mesh.joints1, &mesh.weights1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            w.len(joints.len());
+            for &j in joints.iter().flatten() {
+                if narrow_joints {
+                    w.u8(j as u8);
+                } else {
+                    w.u16(j);
+                }
+            }
+            w.len(weights.len());
+            match &quantized {
+                Some(q) => {
+                    let set = if s == 0 { &q.weights } else { &q.weights1 };
+                    set.iter().flatten().for_each(|&v| w.u16(v));
+                }
+                None => weights.iter().for_each(|v| w.f32s(v)),
+            }
+        }
+        w.len(mesh.colors.len());
+        mesh.colors.iter().for_each(|v| w.f32s(v));
+        w.len(mesh.morph_targets.len());
+        for (t, target) in mesh.morph_targets.iter().enumerate() {
+            w.str(&target.name);
+            w.len(target.indices.len());
+            target.indices.iter().for_each(|&i| w.u32(i));
+            let lists = [&target.positions, &target.normals, &target.tangents];
+            for (l, deltas) in lists.into_iter().enumerate() {
+                w.len(deltas.len());
+                match &quantized {
+                    Some(q) => {
+                        let (scale, values) = &q.targets[t][l];
+                        w.f32(*scale);
+                        values.iter().flatten().for_each(|&v| w.i16(v));
+                    }
+                    None => deltas.iter().for_each(|v| w.f32s(v)),
+                }
+            }
+        }
         w.meshlets(mesh.meshlets.as_ref());
         w.opt_index(primitive.material);
         primitive.transform.iter().for_each(|column| w.f32s(column));
+        w.opt_str(primitive.name.as_deref());
+        w.len(primitive.variant_materials.len());
+        for &(variant, material) in &primitive.variant_materials {
+            w.len(variant);
+            w.len(material);
+        }
     }
     match &model.skeleton {
         None => w.u8(0),
@@ -400,9 +608,42 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
                     w.len(values.len());
                     values.iter().for_each(|v| w.f32s(&v.to_array()));
                 }
+                Keyframes::CubicTranslation(keys) => {
+                    w.u8(3);
+                    w.len(keys.len());
+                    keys.iter().flatten().for_each(|v| w.f32s(&v.to_array()));
+                }
+                Keyframes::CubicRotation(keys) => {
+                    w.u8(4);
+                    w.len(keys.len());
+                    keys.iter().flatten().for_each(|v| w.f32s(&v.to_array()));
+                }
+                Keyframes::CubicScale(keys) => {
+                    w.u8(5);
+                    w.len(keys.len());
+                    keys.iter().flatten().for_each(|v| w.f32s(&v.to_array()));
+                }
             }
         }
+        w.len(clip.morph_channels.len());
+        for channel in &clip.morph_channels {
+            w.len(channel.target);
+            w.u8(u8::from(channel.step));
+            w.len(channel.times.len());
+            channel.times.iter().for_each(|&t| w.f32(t));
+            w.len(channel.values.len());
+            channel.values.iter().for_each(|&v| w.f32(v));
+            w.len(channel.tangents.len());
+            channel.tangents.iter().for_each(|v| w.f32s(v));
+        }
     }
+    w.len(model.morph_names.len());
+    model.morph_names.iter().for_each(|name| w.str(name));
+    w.len(model.morph_defaults.len());
+    model.morph_defaults.iter().for_each(|&v| w.f32(v));
+    w.len(model.variants.len());
+    model.variants.iter().for_each(|name| w.str(name));
+    w.opt_str(model.copyright.as_deref());
     w.0
 }
 
@@ -493,23 +734,113 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
         });
     }
     for _ in 0..r.len()? {
+        let flags = r.u8()?;
+        if flags > 3 {
+            return Err(format!("unknown mesh flags {flags}"));
+        }
+        let (quantized, narrow_joints) = (flags & 1 != 0, flags & 2 != 0);
+        let positions = r.vec(|r| r.f32s())?;
+        let (normals, tangents) = if quantized {
+            (
+                r.vec(|r| r.i16s().map(|q: [i16; 3]| q.map(from_snorm16)))?,
+                r.vec(|r| r.i16s().map(|q: [i16; 4]| q.map(from_snorm16)))?,
+            )
+        } else {
+            (r.vec(|r| r.f32s())?, r.vec(|r| r.f32s())?)
+        };
+        let uvs = r.vec(|r| r.f32s())?;
+        let uvs1 = r.vec(|r| r.f32s())?;
+        let indices = r.vec(|r| r.u32())?;
+        let mut influences = || -> Result<(Vec<[u16; 4]>, Vec<[f32; 4]>), String> {
+            let joints = r.vec(|r| {
+                let mut out = [0u16; 4];
+                for j in &mut out {
+                    *j = if narrow_joints {
+                        u16::from(r.u8()?)
+                    } else {
+                        r.u16()?
+                    };
+                }
+                Ok(out)
+            })?;
+            let weights = if quantized {
+                r.vec(|r| Ok([r.u16()?, r.u16()?, r.u16()?, r.u16()?].map(from_unorm16)))?
+            } else {
+                r.vec(|r| r.f32s())?
+            };
+            Ok((joints, weights))
+        };
+        let (joints, weights) = influences()?;
+        let (joints1, weights1) = influences()?;
+        let colors = r.vec(|r| r.f32s())?;
+        let morph_targets = r.vec(|r| {
+            let name = r.str()?;
+            let indices = r.vec(|r| r.u32())?;
+            let list = |r: &mut Reader<'_>| -> Result<Vec<[f32; 3]>, String> {
+                if !quantized {
+                    return r.vec(|r| r.f32s());
+                }
+                // The count comes first, then the scale the 16-bit values are fractions of.
+                let count = r.len()?;
+                let scale = r.f32()?;
+                if count.saturating_mul(6) > r.0.len() {
+                    return Err("cooked model is truncated".into());
+                }
+                (0..count)
+                    .map(|_| Ok(r.i16s::<3>()?.map(|q| from_scaled16(q, scale))))
+                    .collect()
+            };
+            let positions = list(r)?;
+            let normals = list(r)?;
+            let tangents = list(r)?;
+            if positions.len() != indices.len()
+                || (!normals.is_empty() && normals.len() != indices.len())
+                || (!tangents.is_empty() && tangents.len() != indices.len())
+            {
+                return Err(format!(
+                    "morph target `{name}` has lists of different lengths"
+                ));
+            }
+            Ok(MorphTarget {
+                name,
+                indices,
+                positions,
+                normals,
+                tangents,
+            })
+        })?;
+        let vertex_count = positions.len();
+        if morph_targets
+            .iter()
+            .any(|t| t.indices.iter().any(|&i| i as usize >= vertex_count))
+        {
+            return Err("a morph target moves a vertex the mesh does not have".into());
+        }
         let mesh = MeshData {
-            positions: r.vec(|r| r.f32s())?,
-            normals: r.vec(|r| r.f32s())?,
-            tangents: r.vec(|r| r.f32s())?,
-            uvs: r.vec(|r| r.f32s())?,
-            uvs1: r.vec(|r| r.f32s())?,
-            indices: r.vec(|r| r.u32())?,
-            joints: r.vec(|r| Ok([r.u16()?, r.u16()?, r.u16()?, r.u16()?]))?,
-            weights: r.vec(|r| r.f32s())?,
+            positions,
+            normals,
+            tangents,
+            uvs,
+            uvs1,
+            indices,
+            joints,
+            weights,
+            joints1,
+            weights1,
+            colors,
+            morph_targets,
             meshlets: r.meshlets()?,
         };
         let material = r.opt_index()?;
         let transform = [r.f32s()?, r.f32s()?, r.f32s()?, r.f32s()?];
+        let name = r.opt_str()?;
+        let variant_materials = r.vec(|r| Ok((r.len()?, r.len()?)))?;
         model.primitives.push(Primitive {
             mesh,
             material,
             transform,
+            name,
+            variant_materials,
         });
     }
     if r.u8()? == 1 {
@@ -543,6 +874,15 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
                 0 => Keyframes::Translation(r.vec(|r| Ok(Vec3::from_array(r.f32s()?)))?),
                 1 => Keyframes::Rotation(r.vec(|r| Ok(Quat::from_array(r.f32s()?)))?),
                 2 => Keyframes::Scale(r.vec(|r| Ok(Vec3::from_array(r.f32s()?)))?),
+                3 => Keyframes::CubicTranslation(
+                    r.vec(|r| Ok([r.f32s()?, r.f32s()?, r.f32s()?].map(Vec3::from_array)))?,
+                ),
+                4 => Keyframes::CubicRotation(
+                    r.vec(|r| Ok([r.f32s()?, r.f32s()?, r.f32s()?].map(Quat::from_array)))?,
+                ),
+                5 => Keyframes::CubicScale(
+                    r.vec(|r| Ok([r.f32s()?, r.f32s()?, r.f32s()?].map(Vec3::from_array)))?,
+                ),
                 other => return Err(format!("unknown keyframe kind {other}")),
             };
             Ok(Channel {
@@ -552,12 +892,26 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
                 step,
             })
         })?;
+        let morph_channels = r.vec(|r| {
+            Ok(MorphChannel {
+                target: r.len()?,
+                step: r.u8()? != 0,
+                times: r.vec(|r| r.f32())?,
+                values: r.vec(|r| r.f32())?,
+                tangents: r.vec(|r| r.f32s())?,
+            })
+        })?;
         Ok(AnimationClip {
             name,
             duration,
             channels,
+            morph_channels,
         })
     })?;
+    model.morph_names = r.vec(|r| r.str())?;
+    model.morph_defaults = r.vec(|r| r.f32())?;
+    model.variants = r.vec(|r| r.str())?;
+    model.copyright = r.opt_str()?;
     if !r.0.is_empty() {
         return Err("trailing bytes after the model".into());
     }
@@ -571,6 +925,9 @@ impl Writer {
         self.0.push(v);
     }
     fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn i16(&mut self, v: i16) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
     fn u32(&mut self, v: u32) {
@@ -660,6 +1017,13 @@ impl<'a> Reader<'a> {
     }
     fn u16(&mut self) -> Result<u16, String> {
         Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("2")))
+    }
+    fn i16s<const N: usize>(&mut self) -> Result<[i16; N], String> {
+        let mut out = [0; N];
+        for v in &mut out {
+            *v = i16::from_le_bytes(self.take(2)?.try_into().expect("2"));
+        }
+        Ok(out)
     }
     fn u32(&mut self) -> Result<u32, String> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4")))
@@ -806,24 +1170,43 @@ mod tests {
         mesh.uvs1 = mesh.uvs.iter().map(|[u, v]| [v * 0.5, u * 0.5]).collect();
         mesh.joints = vec![[0, 1, 0, 0]; mesh.positions.len()];
         mesh.weights = vec![[0.25, 0.75, 0.0, 0.0]; mesh.positions.len()];
+        // Off the 16-bit grids on purpose: this mesh must take the exact path.
+        mesh.joints1 = vec![[1, 0, 0, 0]; mesh.positions.len()];
+        mesh.weights1 = vec![[0.1, 0.0, 0.0, 0.0]; mesh.positions.len()];
+        mesh.colors = vec![[0.1, 0.2, 0.3, 1.0]; mesh.positions.len()];
+        mesh.morph_targets = vec![
+            MorphTarget {
+                name: "jawOpen".into(),
+                indices: vec![1, 5],
+                positions: vec![[0.0, -0.013, 0.002], [0.1, 0.2, 0.3]],
+                normals: vec![[0.0, 0.1, 0.0], [0.0; 3]],
+                tangents: Vec::new(),
+            },
+            MorphTarget {
+                name: "empty".into(),
+                ..Default::default()
+            },
+        ];
         ModelData {
             primitives: vec![
                 Primitive {
                     mesh,
                     material: Some(0),
                     transform: Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)).to_cols_array_2d(),
+                    name: Some("Body".into()),
+                    variant_materials: vec![(1, 0)],
                 },
-                Primitive {
-                    // Unskinned, so it carries meshlets: one primitive of the sample has
-                    // them and the other has none, and both round-trip.
-                    mesh: {
+                // Unskinned, so it carries meshlets: one primitive of the sample has
+                // them and the other has none, and both round-trip.
+                Primitive::new(
+                    {
                         let mut plane = MeshData::plane(2.0, 1.0);
                         plane.build_meshlets();
                         plane
                     },
-                    material: None,
-                    transform: Mat4::IDENTITY.to_cols_array_2d(),
-                },
+                    None,
+                    Mat4::IDENTITY.to_cols_array_2d(),
+                ),
             ],
             materials: vec![MaterialData {
                 name: Some("Body".into()),
@@ -942,9 +1325,97 @@ mod tests {
                         values: Keyframes::Scale(vec![Vec3::ONE]),
                         step: false,
                     },
+                    Channel {
+                        joint: 1,
+                        times: vec![0.0, 1.0],
+                        values: Keyframes::CubicRotation(vec![
+                            [Quat::IDENTITY, Quat::IDENTITY, Quat::from_rotation_x(0.1)],
+                            [
+                                Quat::from_rotation_x(0.2),
+                                Quat::from_rotation_x(1.0),
+                                Quat::IDENTITY,
+                            ],
+                        ]),
+                        step: false,
+                    },
+                    Channel {
+                        joint: 0,
+                        times: vec![0.25],
+                        values: Keyframes::CubicTranslation(vec![[Vec3::X, Vec3::Y, Vec3::Z]]),
+                        step: false,
+                    },
+                    Channel {
+                        joint: 0,
+                        times: vec![0.75],
+                        values: Keyframes::CubicScale(vec![[Vec3::ZERO, Vec3::ONE, Vec3::X]]),
+                        step: false,
+                    },
                 ],
+                morph_channels: vec![MorphChannel {
+                    target: 0,
+                    times: vec![0.0, 1.5],
+                    values: vec![0.0, 0.8],
+                    tangents: vec![[0.0, 0.5], [0.5, 0.0]],
+                    step: false,
+                }],
             }],
+            morph_names: vec!["jawOpen".into(), "empty".into()],
+            morph_defaults: vec![0.25, 0.0],
+            variants: vec!["Casual".into(), "Armour".into()],
+            copyright: Some("CC0, nobody in particular".into()),
         }
+    }
+
+    /// Quantizing snaps a character mesh onto the 16-bit grids, after which the encoder
+    /// takes the short form for it on its own -- and the round trip is still exact.
+    #[test]
+    fn quantized_character_meshes_are_smaller_and_still_round_trip_exactly() {
+        let exact = sample();
+        let mut snapped = exact.clone();
+        quantize_character_meshes(&mut snapped);
+        assert_ne!(snapped, exact, "the sample is off the grid to begin with");
+        let (before, after) = (&exact.primitives[0].mesh, &snapped.primitives[0].mesh);
+        assert_eq!(
+            after.positions, before.positions,
+            "positions are never touched"
+        );
+        assert_eq!(after.uvs, before.uvs);
+        for (a, b) in after
+            .normals
+            .iter()
+            .flatten()
+            .zip(before.normals.iter().flatten())
+        {
+            assert!((a - b).abs() <= 0.5 / 32767.0 + f32::EPSILON, "{a} vs {b}");
+        }
+        let jaw = &after.morph_targets[0];
+        for (a, b) in jaw
+            .positions
+            .iter()
+            .flatten()
+            .zip(before.morph_targets[0].positions.iter().flatten())
+        {
+            assert!((a - b).abs() <= 0.3 / 32767.0, "{a} vs {b}");
+        }
+        assert_eq!(
+            snapped.primitives[1], exact.primitives[1],
+            "a mesh with no shapes and four influences is left alone"
+        );
+
+        let bytes = encode_model(&snapped);
+        assert_eq!(decode_model(&bytes).unwrap(), snapped, "bit for bit");
+        assert!(bytes.len() < encode_model(&exact).len());
+        let mut again = snapped.clone();
+        quantize_character_meshes(&mut again);
+        assert_eq!(again, snapped, "quantizing twice changes nothing");
+    }
+
+    #[test]
+    fn a_morph_target_that_names_a_missing_vertex_is_refused() {
+        let mut model = sample();
+        model.primitives[0].mesh.morph_targets[0].indices[1] = 9_999;
+        let error = decode_model(&encode_model(&model)).unwrap_err();
+        assert!(error.contains("morph target"), "{error}");
     }
 
     #[test]

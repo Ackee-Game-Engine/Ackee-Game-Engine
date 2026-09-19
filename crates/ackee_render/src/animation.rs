@@ -557,6 +557,7 @@ mod tests {
                 values: Keyframes::Translation(vec![Vec3::ZERO, Vec3::new(x, 0.0, 0.0)]),
                 step: false,
             }],
+            morph_channels: Vec::new(),
         };
         // Spin turns both joints by 1 rad about Y.
         let spin = AnimationClip {
@@ -570,6 +571,7 @@ mod tests {
                     step: true,
                 })
                 .collect(),
+            morph_channels: Vec::new(),
         };
         Animator::new(
             Arc::new(skeleton),

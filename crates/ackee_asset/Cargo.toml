@@ -17,6 +17,8 @@ block_compression.workspace = true
 glam.workspace = true
 gltf.workspace = true
 image.workspace = true
+# The glTF exporter writes its JSON chunk with it.
+serde_json.workspace = true
 
 [lints]
 workspace = true

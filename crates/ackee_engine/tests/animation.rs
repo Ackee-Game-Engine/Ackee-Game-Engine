@@ -31,6 +31,7 @@ fn slider() -> Animator {
             values: Keyframes::Translation(vec![Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)]),
             step: false,
         }],
+        morph_channels: Vec::new(),
     };
     let mut animator = Animator::new(Arc::new(skeleton), Arc::new(vec![clip]));
     animator.play("Slide", 0.0, false);

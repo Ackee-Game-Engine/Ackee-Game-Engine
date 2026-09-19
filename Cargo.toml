@@ -93,6 +93,8 @@ gltf = { version = "1.4", features = [
     # The material extensions Phase 19 reads. The four the crate has no typed API for --
     # clearcoat, sheen, anisotropy and iridescence -- come out of the raw `extensions` map.
     "extensions",
+    # Mesh `extras.targetNames`: what morph targets are called.
+    "extras",
     "KHR_materials_emissive_strength",
     "KHR_materials_ior",
     "KHR_materials_specular",

@@ -4,6 +4,7 @@
 //! file format ([`format`]). Spawning scenes into a world lives in `ackee_engine`, which
 //! knows every subsystem.
 
+pub mod character;
 pub mod format;
 pub mod hierarchy;
 pub mod ids;

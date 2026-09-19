@@ -15,8 +15,18 @@ pub struct MeshData {
     pub indices: Vec<u32>,
     /// Skinned meshes only: up to four joint indices per vertex (into the skeleton)...
     pub joints: Vec<[u16; 4]>,
-    /// ...and their weights, summing to 1.
+    /// ...and their weights, summing to 1 (together with [`MeshData::weights1`]).
     pub weights: Vec<[f32; 4]>,
+    /// Influences five to eight (glTF's `JOINTS_1` and `WEIGHTS_1`). Empty where no vertex of
+    /// the mesh has more than four, which is every mesh before Phase 20 and most after it.
+    pub joints1: Vec<[u16; 4]>,
+    pub weights1: Vec<[f32; 4]>,
+    /// Linear RGBA vertex colours (`COLOR_0`), multiplied into the base colour. Empty if the
+    /// mesh has none.
+    pub colors: Vec<[f32; 4]>,
+    /// Morph targets (blendshapes), in the file's order. Every primitive of one glTF mesh
+    /// has the same list; the weights live on the model ([`ModelData::morph_names`]).
+    pub morph_targets: Vec<MorphTarget>,
     /// The mesh cut into clusters for the GPU-driven path, where it has been. Built at import
     /// and carried by cooked models; [`MeshData::build_meshlets`] fills it in for a mesh made
     /// some other way. Skinned meshes never have any: they stay on the vertex path.
@@ -30,6 +40,34 @@ impl MeshData {
 
     pub fn is_skinned(&self) -> bool {
         !self.joints.is_empty() && self.joints.len() == self.positions.len()
+    }
+
+    /// Whether the mesh carries influences five to eight.
+    pub fn has_eight_influences(&self) -> bool {
+        self.is_skinned() && self.joints1.len() == self.positions.len()
+    }
+
+    /// The most joints any one vertex is bound to with a weight above zero (0 to 8).
+    pub fn max_influences(&self) -> usize {
+        (0..self.weights.len())
+            .map(|vertex| {
+                let count = |w: &[f32; 4]| w.iter().filter(|&&w| w > 0.0).count();
+                count(&self.weights[vertex]) + self.weights1.get(vertex).map_or(0, count)
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The highest joint index a weighted influence names, if the mesh is skinned.
+    pub fn max_joint(&self) -> Option<u16> {
+        let pairs = self
+            .joints
+            .iter()
+            .zip(&self.weights)
+            .chain(self.joints1.iter().zip(&self.weights1));
+        pairs
+            .flat_map(|(j, w)| j.iter().zip(w).filter(|(_, w)| **w > 0.0).map(|(j, _)| *j))
+            .max()
     }
 
     /// Cuts the mesh into meshlets if it has none yet, and returns them.
@@ -146,6 +184,66 @@ impl MeshData {
         }
         mesh.generate_tangents();
         mesh
+    }
+}
+
+/// One morph target of a mesh: what to add to the vertices it moves, at weight 1.
+///
+/// Stored sparse. A face has fifty-two of these and most move a few hundred vertices around
+/// the mouth or one eye, so a dense target would be mostly zeros: `indices` names the
+/// vertices that move and the delta lists run parallel to it. `normals` and `tangents` are
+/// empty where the file has none (the shading then keeps the base normal).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MorphTarget {
+    /// From the mesh's `extras.targetNames`, or `target<N>`.
+    pub name: String,
+    /// Increasing vertex indices.
+    pub indices: Vec<u32>,
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub tangents: Vec<[f32; 3]>,
+}
+
+impl MorphTarget {
+    /// A target from dense deltas (one per vertex), keeping the vertices that move at all.
+    pub fn from_dense(
+        name: impl Into<String>,
+        positions: &[[f32; 3]],
+        normals: Option<&[[f32; 3]]>,
+        tangents: Option<&[[f32; 3]]>,
+    ) -> Self {
+        let zero = [0.0; 3];
+        let moves = |i: usize| {
+            positions[i] != zero
+                || normals.is_some_and(|n| n.get(i).is_some_and(|n| *n != zero))
+                || tangents.is_some_and(|t| t.get(i).is_some_and(|t| *t != zero))
+        };
+        let indices: Vec<u32> = (0..positions.len())
+            .filter(|&i| moves(i))
+            .map(|i| i as u32)
+            .collect();
+        let pick = |deltas: &[[f32; 3]]| -> Vec<[f32; 3]> {
+            indices
+                .iter()
+                .map(|&i| deltas.get(i as usize).copied().unwrap_or(zero))
+                .collect()
+        };
+        Self {
+            name: name.into(),
+            positions: pick(positions),
+            normals: normals.map(pick).unwrap_or_default(),
+            tangents: tangents.map(pick).unwrap_or_default(),
+            indices,
+        }
+    }
+
+    /// Adds the target at `weight` to `positions` (the CPU path and the tests' reference).
+    pub fn apply(&self, weight: f32, positions: &mut [[f32; 3]]) {
+        for (&vertex, delta) in self.indices.iter().zip(&self.positions) {
+            if let Some(p) = positions.get_mut(vertex as usize) {
+                (0..3).for_each(|k| p[k] += delta[k] * weight);
+            }
+        }
     }
 }
 
@@ -292,6 +390,32 @@ pub struct Primitive {
     /// Node transform (column-major 4x4) accumulated from the scene graph. Identity for
     /// skinned primitives, whose vertices are placed by the skeleton.
     pub transform: [[f32; 4]; 4],
+    /// The glTF mesh's name: what an outfit, a LOD group or a cloth side-car calls it.
+    pub name: Option<String>,
+    /// `KHR_materials_variants`: the material this primitive wears under each variant that
+    /// names one, as (index into [`ModelData::variants`], index into the materials).
+    pub variant_materials: Vec<(usize, usize)>,
+}
+
+impl Primitive {
+    /// A primitive with no name and no variants.
+    pub fn new(mesh: MeshData, material: Option<usize>, transform: [[f32; 4]; 4]) -> Self {
+        Self {
+            mesh,
+            material,
+            transform,
+            name: None,
+            variant_materials: Vec::new(),
+        }
+    }
+
+    /// The material under `variant` (an index into [`ModelData::variants`]), which is the
+    /// default material wherever the variant does not name another.
+    pub fn material_for(&self, variant: Option<usize>) -> Option<usize> {
+        variant
+            .and_then(|v| self.variant_materials.iter().find(|(i, _)| *i == v))
+            .map_or(self.material, |(_, material)| Some(*material))
+    }
 }
 
 /// Everything imported from one model file.
@@ -301,9 +425,34 @@ pub struct ModelData {
     pub materials: Vec<MaterialData>,
     /// Decoded images from the file, or cooked textures in a cooked model.
     pub images: Vec<crate::TextureData>,
-    /// The first skin in the file, if any (skinned primitives refer to its joints).
+    /// Every skin in the file merged into one skeleton (skinned primitives refer to its
+    /// joints), plus the nodes below joints that carry no weights: sockets. A model with
+    /// animated nodes and no skin gets a skeleton of those nodes, each primitive bound
+    /// rigidly to its own.
     pub skeleton: Option<crate::animation::Skeleton>,
     pub animations: Vec<crate::animation::AnimationClip>,
+    /// The names of the model's morph targets: the union over its meshes, in first-seen
+    /// order. A morph weight is an index into this list, so one weight drives the same
+    /// shape on the face, the lashes and the beard.
+    pub morph_names: Vec<String>,
+    /// The weights the file starts with (glTF's mesh and node `weights`), one per name.
+    pub morph_defaults: Vec<f32>,
+    /// `KHR_materials_variants` names: outfits.
+    pub variants: Vec<String>,
+    /// From the file's `asset.copyright`, which is where a CC-BY author is credited.
+    pub copyright: Option<String>,
+}
+
+impl ModelData {
+    /// The index of a morph target by name.
+    pub fn morph_index(&self, name: &str) -> Option<usize> {
+        self.morph_names.iter().position(|n| n == name)
+    }
+
+    /// The index of a material variant by name.
+    pub fn variant_index(&self, name: &str) -> Option<usize> {
+        self.variants.iter().position(|n| n == name)
+    }
 }
 
 #[cfg(test)]

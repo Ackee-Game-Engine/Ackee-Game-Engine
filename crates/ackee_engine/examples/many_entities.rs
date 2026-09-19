@@ -114,6 +114,7 @@ fn skeleton_and_clips(joints: usize) -> (Arc<Skeleton>, Arc<Vec<AnimationClip>>)
                 step: false,
             })
             .collect(),
+        morph_channels: Vec::new(),
     };
     (Arc::new(skeleton), Arc::new(vec![wave]))
 }

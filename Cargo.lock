@@ -48,6 +48,7 @@ dependencies = [
  "glam 0.33.7",
  "gltf",
  "image",
+ "serde_json",
 ]
 
 [[package]]

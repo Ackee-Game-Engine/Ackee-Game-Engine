@@ -12,6 +12,16 @@ if(NOT TARGET ackee_sdk)
     target_compile_features(ackee_sdk INTERFACE cxx_std_20)
     if(MSVC)
         target_compile_options(ackee_sdk INTERFACE /Zc:__cplusplus /permissive- /utf-8)
+    else()
+        # Optimize Debug builds too, as the engine's development profile does for Rust
+        # (`opt-level = 1`): `ackee build` configures a module as Debug, and at -O0 a component's
+        # tick costs two to three times what the same code costs in Rust. Assertions stay on,
+        # which RelWithDebInfo would not give. And no floating-point contraction: at -O2 clang
+        # fuses `a * b + c` into one FMA wherever the target has it (every arm64), which rounds
+        # differently from the Rust module next to it and from this module on another machine;
+        # `ackee parity` requires byte-identical frames from C++ and Rust. MSVC's Debug runtime
+        # checks (/RTC1) cannot be combined with /O2, so Windows keeps CMake's defaults.
+        target_compile_options(ackee_sdk INTERFACE $<$<CONFIG:Debug>:-O2> -ffp-contract=off)
     endif()
 endif()
 

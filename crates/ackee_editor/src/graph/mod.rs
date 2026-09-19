@@ -265,13 +265,52 @@ impl GraphTabs {
         &self.registry.as_ref().expect("just built").1
     }
 
-    /// Saves a tab's graph; the running game reloads graph modules that change on disk.
-    pub fn save(&mut self, id: u32) -> Result<(), String> {
+    /// The open tab of the graph that defines the component type `type_name`.
+    pub fn tab_of_type(&self, type_name: &str) -> Option<&GraphTab> {
+        self.tabs.iter().find(|tab| {
+            tab.type_name
+                .as_deref()
+                .is_some_and(|name| name == type_name || name.rsplit('.').next() == Some(type_name))
+        })
+    }
+
+    /// What an open graph calls one of its nodes, for panels that list nodes by id. `None`
+    /// when the graph isn't open in a tab, or the node is gone.
+    pub(crate) fn node_title(
+        &mut self,
+        editor: &Editor,
+        type_name: &str,
+        section: &Section,
+        node: NodeId,
+    ) -> Option<String> {
+        self.tab_of_type(type_name)?;
+        let registry = self.registry(editor).clone();
+        let tab = self.tab_of_type(type_name)?;
+        tab.doc
+            .resolve(&registry, section, node)
+            .map(|def| def.title.clone())
+    }
+
+    /// Saves a tab's graph, and compiles it so its problems are current; the running game
+    /// reloads graph modules that change on disk.
+    pub fn save(&mut self, editor: &Editor, id: u32) -> Result<(), String> {
         let tab = self.tab_mut(id).ok_or("the graph is closed")?;
         tab.doc.save()?;
         tab.message = Some(Ok("Saved".into()));
         self.registry = None;
+        let registry = self.registry(editor).clone();
+        if let Some(tab) = self.tab_mut(id) {
+            tab.diagnostics = tab.doc.compile(&registry);
+        }
         Ok(())
+    }
+
+    /// Compiles every open graph, for the problems panel.
+    pub fn compile_all(&mut self, editor: &Editor) {
+        let registry = self.registry(editor).clone();
+        for tab in &mut self.tabs {
+            tab.diagnostics = tab.doc.compile(&registry);
+        }
     }
 }
 

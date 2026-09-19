@@ -27,6 +27,7 @@ use ackee_engine::reflect::TypeDesc;
 use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 use super::{Drag, GraphTab, Naming, Search};
+use crate::theme;
 
 pub const NODE_WIDTH: f32 = 210.0;
 const HEADER: f32 = 24.0;
@@ -96,7 +97,7 @@ fn layout(node: &Node, def: Option<&NodeDef>) -> NodeLayout {
     }
 }
 
-fn type_color(kind: &PinKind) -> Color32 {
+pub(super) fn type_color(kind: &PinKind) -> Color32 {
     match kind {
         PinKind::Exec => Color32::from_gray(235),
         PinKind::Wildcard(_) => Color32::from_gray(150),
@@ -119,11 +120,11 @@ fn type_color(kind: &PinKind) -> Color32 {
 
 fn header_color(kind: Option<NodeKind>) -> Color32 {
     match kind {
-        Some(NodeKind::Entry) => Color32::from_rgb(150, 45, 45),
-        Some(NodeKind::Impure) => Color32::from_rgb(45, 85, 140),
-        Some(NodeKind::Pure) => Color32::from_rgb(55, 110, 60),
-        Some(NodeKind::Latent) => Color32::from_rgb(110, 60, 140),
-        None => Color32::from_rgb(90, 90, 90),
+        Some(NodeKind::Entry) => theme::graph::ENTRY,
+        Some(NodeKind::Impure) => theme::graph::IMPURE,
+        Some(NodeKind::Pure) => theme::graph::PURE,
+        Some(NodeKind::Latent) => theme::graph::LATENT,
+        None => theme::graph::UNKNOWN,
     }
 }
 
@@ -191,7 +192,7 @@ pub fn show(
         Sense::click_and_drag(),
     );
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, Color32::from_gray(28));
+    painter.rect_filled(rect, 0.0, theme::graph::CANVAS);
     tab.rect = rect;
 
     let section = tab.section.clone();
@@ -483,7 +484,7 @@ pub fn show(
         );
         painter.rect_filled(r, 4.0, tint);
         let stroke = if tab.selection.contains(&comment.id) {
-            Stroke::new(2.0, Color32::from_rgb(250, 200, 80))
+            Stroke::new(2.0, theme::ACCENT)
         } else {
             Stroke::new(1.0, Color32::from_white_alpha(60))
         };
@@ -507,7 +508,7 @@ pub fn show(
             let highlighted =
                 debug.traced.contains(&link.from.node()) && debug.traced.contains(&link.to.node());
             let color = if highlighted {
-                Color32::from_rgb(120, 255, 140)
+                theme::graph::TRACED
             } else {
                 type_color(&kind)
             };
@@ -536,7 +537,7 @@ pub fn show(
                 Color32::from_gray(200),
             );
         } else {
-            painter.rect_filled(r, 6.0, Color32::from_rgba_unmultiplied(22, 24, 28, 235));
+            painter.rect_filled(r, 6.0, theme::graph::NODE);
             let header = Rect::from_min_size(r.min, vec2(r.width(), HEADER * frame.zoom));
             painter.rect_filled(header, 6.0, header_color(l.kind));
             painter.text(
@@ -552,7 +553,7 @@ pub fn show(
                     Align2::LEFT_BOTTOM,
                     "unknown node",
                     small.clone(),
-                    Color32::from_rgb(240, 120, 120),
+                    theme::ERROR,
                 );
             }
             if let Some(note) = &node.comment {
@@ -619,17 +620,17 @@ pub fn show(
             painter.circle_filled(
                 r.left_top() + vec2(9.0, HEADER * 0.5) * frame.zoom,
                 5.0 * frame.zoom.clamp(0.6, 1.4),
-                Color32::from_rgb(230, 50, 50),
+                theme::graph::BREAKPOINT,
             );
         }
         let outline = if debug.paused_at == Some(l.id) {
-            Some(Stroke::new(3.0, Color32::from_rgb(255, 220, 60)))
+            Some(Stroke::new(3.0, theme::graph::PAUSED))
         } else if debug.callers.contains(&l.id) {
-            Some(Stroke::new(2.0, Color32::from_rgb(240, 150, 60)))
+            Some(Stroke::new(2.0, theme::graph::CALLER))
         } else if selected {
-            Some(Stroke::new(2.0, Color32::from_rgb(250, 200, 80)))
+            Some(Stroke::new(2.0, theme::ACCENT))
         } else if debug.traced.contains(&l.id) {
-            Some(Stroke::new(2.0, Color32::from_rgb(120, 255, 140)))
+            Some(Stroke::new(2.0, theme::graph::TRACED))
         } else {
             None
         };
@@ -668,15 +669,11 @@ pub fn show(
     }
     if let (Some(Drag::Select { start }), Some(at)) = (&tab.drag, pointer) {
         let area = Rect::from_two_pos(frame.screen(*start), at);
-        painter.rect_filled(
-            area,
-            0.0,
-            Color32::from_rgba_unmultiplied(120, 160, 255, 30),
-        );
+        painter.rect_filled(area, 0.0, theme::ACCENT.gamma_multiply(0.12));
         painter.rect_stroke(
             area,
             0.0,
-            Stroke::new(1.0, Color32::from_rgb(120, 160, 255)),
+            Stroke::new(1.0, theme::ACCENT),
             StrokeKind::Inside,
         );
     }
@@ -693,7 +690,7 @@ pub fn show(
             Align2::LEFT_BOTTOM,
             message,
             FontId::proportional(13.0),
-            Color32::from_rgb(255, 220, 60),
+            theme::graph::PAUSED,
         );
     }
 
@@ -772,7 +769,7 @@ fn draw_grid(painter: &egui::Painter, frame: Frame) {
     if step < 8.0 {
         return;
     }
-    let color = Color32::from_gray(38);
+    let color = theme::graph::GRID;
     let start = frame.canvas(frame.rect.min);
     let first = pos2(
         (start.x / spacing).floor() * spacing,
@@ -1095,8 +1092,12 @@ fn search_popup(ui: &egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry) {
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(320.0);
-                let field =
-                    ui.add(egui::TextEdit::singleline(&mut search.query).hint_text("Search nodes"));
+                let field = crate::widgets::filter_field(
+                    ui,
+                    &mut search.query,
+                    "Search nodes",
+                    f32::INFINITY,
+                );
                 if search.focus {
                     field.request_focus();
                     search.focus = false;
@@ -1107,24 +1108,83 @@ fn search_popup(ui: &egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry) {
                 if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     chosen = search.hits.first().cloned();
                 }
+                // Dragged from a pin, the list is only the nodes that pin can connect to.
                 if let Some((pin, _, kind)) = &search.from {
-                    ui.small(format!("Connecting to `{}` ({kind})", pin.pin()));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        crate::widgets::dot(ui, type_color(kind));
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Nodes that connect to `{}` ({kind})",
+                                pin.pin()
+                            ))
+                            .size(11.0)
+                            .color(theme::TEXT_TERTIARY),
+                        );
+                    });
                 }
                 egui::ScrollArea::vertical()
                     .max_height(360.0)
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        // Grouped by category, in the order the best hits put them, so the
+                        // first row is still the one Enter takes.
+                        let mut categories: Vec<&str> = Vec::new();
                         for hit in &search.hits {
-                            let text = format!("{}  —  {}", hit.entry.title, hit.entry.category);
-                            if ui
-                                .selectable_label(false, text)
-                                .on_hover_text(&hit.entry.key)
-                                .clicked()
-                            {
-                                chosen = Some(hit.clone());
+                            if !categories.contains(&hit.entry.category.as_str()) {
+                                categories.push(&hit.entry.category);
+                            }
+                        }
+                        let mut first = true;
+                        for category in categories {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(category.to_uppercase())
+                                    .monospace()
+                                    .size(9.5)
+                                    .color(theme::TEXT_TERTIARY),
+                            );
+                            for hit in search.hits.iter().filter(|h| h.entry.category == category) {
+                                let (rect, response) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), theme::ROW),
+                                    Sense::click(),
+                                );
+                                if first {
+                                    ui.painter().rect_filled(rect, 4.0, theme::ACCENT_TINT);
+                                } else if response.hovered() {
+                                    ui.painter().rect_filled(rect, 4.0, theme::HOVER);
+                                }
+                                ui.painter().with_clip_rect(rect).text(
+                                    pos2(rect.left() + 8.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &hit.entry.title,
+                                    FontId::proportional(12.5),
+                                    if first {
+                                        theme::TEXT
+                                    } else {
+                                        theme::TEXT_SECONDARY
+                                    },
+                                );
+                                if first {
+                                    ui.painter().text(
+                                        pos2(rect.right() - 8.0, rect.center().y),
+                                        Align2::RIGHT_CENTER,
+                                        "Enter",
+                                        FontId::monospace(10.0),
+                                        theme::TEXT_TERTIARY,
+                                    );
+                                }
+                                first = false;
+                                if response.on_hover_text(&hit.entry.key).clicked() {
+                                    chosen = Some(hit.clone());
+                                }
                             }
                         }
                         if search.hits.is_empty() {
-                            ui.weak("No nodes match");
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new("No node matches").color(theme::TEXT_TERTIARY),
+                            );
                         }
                     });
             });

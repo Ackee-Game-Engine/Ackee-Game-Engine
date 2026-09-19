@@ -1,14 +1,40 @@
 //! The content browser: the asset directory's folders, scenes, prefabs, models, textures
 //! and sounds. Drag prefabs and models into the viewport, textures onto materials.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ackee_editor_core::Editor;
-use ackee_editor_core::assets::{AssetKind, list_directory};
-use egui::{Color32, RichText};
+use ackee_editor_core::assets::{AssetEntry, AssetKind, list_directory};
+use egui::{Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Vec2};
 
 use crate::app::{PendingAction, UiState};
+use crate::icons::{self, Icon};
+use crate::theme;
 use crate::viewport::AssetPayload;
+use crate::widgets;
+
+/// A folder in the tree: how deep it is, where it is, and its name.
+pub type Folder = (usize, PathBuf, String);
+
+/// A tile: a thumbnail over a name and a kind.
+const TILE: Vec2 = Vec2::new(92.0, 104.0);
+const THUMBNAIL: f32 = 62.0;
+
+/// The kinds the chips above the grid filter by. Folders always show, so a filter never
+/// hides the way to the assets it is looking for.
+const FILTERS: [(&str, &[AssetKind]); 7] = [
+    ("Models", &[AssetKind::Model, AssetKind::VirtualMesh]),
+    ("Textures", &[AssetKind::Texture]),
+    (
+        "Materials",
+        &[AssetKind::Material, AssetKind::PhysicsMaterial],
+    ),
+    ("Prefabs", &[AssetKind::Prefab]),
+    ("Scenes", &[AssetKind::Scene]),
+    ("Graphs", &[AssetKind::Graph]),
+    ("Sounds", &[AssetKind::Sound]),
+];
 
 pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let root = editor.asset_root().to_path_buf();
@@ -18,31 +44,27 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         .filter(|d| d.starts_with(&root) && d.is_dir())
         .unwrap_or_else(|| root.clone());
 
-    // Breadcrumbs.
-    ui.horizontal(|ui| {
-        let mut crumb = root.clone();
-        let root_name = root
-            .file_name()
-            .map_or_else(|| "assets".into(), |n| n.to_string_lossy().into_owned());
-        if ui.link(root_name).clicked() {
-            state.content_dir = Some(root.clone());
+    folder_tree(ui, state, &root, &dir);
+
+    // Wrapped, so a narrow dock gets a second row of chips rather than half a chip.
+    ui.horizontal_wrapped(|ui| {
+        breadcrumbs(ui, state, &root, &dir);
+        if widgets::icon_button(ui, Icon::Refresh, "List the folder again").clicked() {
+            state.content_listing = None;
+            state.content_tree = None;
         }
-        if let Ok(relative) = dir.strip_prefix(&root) {
-            for part in relative.components() {
-                crumb.push(part);
-                ui.label("/");
-                if ui.link(part.as_os_str().to_string_lossy()).clicked() {
-                    state.content_dir = Some(crumb.clone());
-                }
+        ui.add_space(4.0);
+        if widgets::chip(ui, state.content_kind.is_none(), "All").clicked() {
+            state.content_kind = None;
+        }
+        for (label, kinds) in FILTERS {
+            let selected = state.content_kind.is_some_and(|kind| kinds.contains(&kind));
+            if widgets::chip(ui, selected, label).clicked() {
+                state.content_kind = (!selected).then_some(kinds[0]);
             }
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("Refresh").clicked() {
-                state.content_listing = None;
-            }
-        });
     });
-    ui.separator();
+    ui.add_space(2.0);
 
     let stale = match &state.content_listing {
         Some((listed, at, _)) => *listed != dir || at.elapsed() > Duration::from_secs(2),
@@ -57,22 +79,46 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         .as_ref()
         .map(|(_, _, e)| e.clone())
         .unwrap_or_default();
+    let shown_kinds = state.content_kind.and_then(|kind| {
+        FILTERS
+            .iter()
+            .find(|(_, kinds)| kinds.contains(&kind))
+            .map(|(_, kinds)| *kinds)
+    });
+    let visible: Vec<&AssetEntry> = entries
+        .iter()
+        .filter(|entry| {
+            entry.kind == AssetKind::Folder
+                || shown_kinds.is_none_or(|kinds| kinds.contains(&entry.kind))
+        })
+        .collect();
 
     let mut action = None;
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
+            if visible.is_empty() {
+                if entries.is_empty() {
+                    widgets::empty_state(
+                        ui,
+                        Icon::Folder,
+                        "This folder is empty",
+                        "Files saved into it show here within a couple of seconds.",
+                    );
+                } else {
+                    widgets::empty_state(
+                        ui,
+                        Icon::Search,
+                        "Nothing of that kind here",
+                        "Choose All to see everything in this folder.",
+                    );
+                }
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                for entry in entries {
-                    let (badge, color) = badge(entry.kind);
-                    let tile = egui::Button::new(
-                        RichText::new(format!("{badge}\n{}", truncate(&entry.name, 16))).size(13.0),
-                    )
-                    .min_size(egui::vec2(104.0, 58.0))
-                    .fill(color.gamma_multiply(0.18))
-                    .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.6)));
-                    let response = ui.add(tile).on_hover_text(format!(
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                for entry in visible {
+                    let response = tile(ui, entry, &mut state.thumbnails).on_hover_text(format!(
                         "{}\n{}{}",
                         entry.name,
                         entry.kind.label(),
@@ -91,60 +137,271 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         });
 
     if let Some(entry) = action {
-        match entry.kind {
-            AssetKind::Folder => state.content_dir = Some(entry.path),
-            AssetKind::Scene => {
-                if editor.is_editing() {
-                    state.pending = Some(PendingAction::OpenScene(entry.path));
-                } else {
-                    state.error("stop play mode before opening another scene");
-                }
-            }
-            AssetKind::Graph => state.pending = Some(PendingAction::OpenGraph(entry.path)),
-            AssetKind::Prefab | AssetKind::Model | AssetKind::VirtualMesh => {
-                let point = editor.placement_point();
-                let result = editor.instantiate(&entry.path, point);
-                state.report(result);
-            }
-            AssetKind::Texture => match editor.selection() {
-                Some(entity) => {
-                    let result = editor.assign_texture(entity, &entry.path);
-                    state.report(result);
-                }
-                None => state.error("select an entity to assign the texture to"),
-            },
-            AssetKind::Material => match editor.selection() {
-                Some(entity) => {
-                    let result = editor.assign_material(entity, &entry.path);
-                    state.report(result);
-                }
-                None => state.error("select an entity to assign the material to"),
-            },
-            _ => {}
+        open(editor, state, entry);
+    }
+}
+
+/// The path from the asset root to `dir`, each part a link to it.
+fn breadcrumbs(ui: &mut egui::Ui, state: &mut UiState, root: &Path, dir: &Path) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let root_name = root
+        .file_name()
+        .map_or_else(|| "assets".into(), |n| n.to_string_lossy().into_owned());
+    let mut parts: Vec<(String, PathBuf)> = vec![(root_name, root.to_path_buf())];
+    if let Ok(relative) = dir.strip_prefix(root) {
+        let mut crumb = root.to_path_buf();
+        for part in relative.components() {
+            crumb.push(part);
+            parts.push((
+                part.as_os_str().to_string_lossy().into_owned(),
+                crumb.clone(),
+            ));
+        }
+    }
+    let last = parts.len() - 1;
+    for (index, (name, path)) in parts.into_iter().enumerate() {
+        if index > 0 {
+            ui.label(RichText::new("/").monospace().color(theme::TEXT_TERTIARY));
+        }
+        let color = if index == last {
+            theme::TEXT
+        } else {
+            theme::TEXT_TERTIARY
+        };
+        let link = ui.add(
+            egui::Label::new(RichText::new(name).monospace().color(color)).sense(Sense::click()),
+        );
+        if link
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            state.content_dir = Some(path);
         }
     }
 }
 
-fn badge(kind: AssetKind) -> (&'static str, Color32) {
-    match kind {
-        AssetKind::Folder => ("[folder]", Color32::from_rgb(220, 190, 110)),
-        AssetKind::Scene => ("[scene]", Color32::from_rgb(120, 200, 140)),
-        AssetKind::Prefab => ("[prefab]", Color32::from_rgb(120, 170, 255)),
-        AssetKind::Model => ("[model]", Color32::from_rgb(200, 150, 255)),
-        AssetKind::VirtualMesh => ("[virtual]", Color32::from_rgb(170, 130, 255)),
-        AssetKind::ModelSettings => ("[model cfg]", Color32::from_rgb(180, 170, 210)),
-        AssetKind::Material => ("[material]", Color32::from_rgb(230, 200, 120)),
-        AssetKind::PhysicsMaterial => ("[physmat]", Color32::from_rgb(160, 210, 120)),
-        AssetKind::Ragdoll => ("[ragdoll]", Color32::from_rgb(210, 160, 120)),
-        AssetKind::Terrain => ("[terrain]", Color32::from_rgb(140, 190, 110)),
-        AssetKind::Foliage => ("[foliage]", Color32::from_rgb(110, 170, 90)),
-        AssetKind::Texture => ("[texture]", Color32::from_rgb(240, 150, 110)),
-        AssetKind::Sound => ("[sound]", Color32::from_rgb(110, 210, 220)),
-        AssetKind::InputMap | AssetKind::InputRecording => {
-            ("[input]", Color32::from_rgb(190, 190, 190))
+/// The asset directory's folders down the panel's left side, the open one lit. The tree is
+/// walked when the listing is, every couple of seconds, not every frame.
+fn folder_tree(ui: &mut egui::Ui, state: &mut UiState, root: &Path, dir: &Path) {
+    let stale = state
+        .content_tree
+        .as_ref()
+        .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(2));
+    if stale {
+        let root_name = root
+            .file_name()
+            .map_or_else(|| "assets".into(), |n| n.to_string_lossy().into_owned());
+        let mut folders = vec![(0, root.to_path_buf(), root_name)];
+        collect_folders(root, 1, &mut folders);
+        state.content_tree = Some((Instant::now(), folders));
+    }
+    let folders = state
+        .content_tree
+        .as_ref()
+        .map(|(_, folders)| folders.clone())
+        .unwrap_or_default();
+    egui::Panel::left("ackee_content_tree")
+        .resizable(true)
+        .default_size(168.0)
+        .size_range(110.0..=320.0)
+        .frame(egui::Frame::new().inner_margin(egui::Margin {
+            left: 0,
+            right: 6,
+            top: 0,
+            bottom: 0,
+        }))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for (depth, path, name) in &folders {
+                        let (rect, response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), theme::ROW - 1.0),
+                            Sense::click(),
+                        );
+                        let open = path == dir;
+                        if open {
+                            ui.painter()
+                                .rect_filled(rect, theme::RADIUS, theme::ACCENT_TINT);
+                        } else if response.hovered() {
+                            ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER);
+                        }
+                        let left = rect.left() + 8.0 + *depth as f32 * 12.0;
+                        icons::paint(
+                            ui.painter(),
+                            Rect::from_center_size(
+                                egui::pos2(left + 6.0, rect.center().y),
+                                Vec2::splat(12.0),
+                            ),
+                            Icon::Folder,
+                            if open {
+                                theme::ACCENT
+                            } else {
+                                look(AssetKind::Folder).1
+                            },
+                        );
+                        ui.painter().with_clip_rect(rect).text(
+                            egui::pos2(left + 18.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            name,
+                            FontId::proportional(12.0),
+                            if open {
+                                theme::TEXT
+                            } else {
+                                theme::TEXT_SECONDARY
+                            },
+                        );
+                        if response.clicked() {
+                            state.content_dir = Some(path.clone());
+                        }
+                    }
+                });
+        });
+}
+
+/// The folders under `dir`, depth first, to a depth and a count no project should reach.
+fn collect_folders(dir: &Path, depth: usize, out: &mut Vec<Folder>) {
+    if depth > 6 {
+        return;
+    }
+    for entry in list_directory(dir).unwrap_or_default() {
+        if out.len() >= 400 {
+            return;
         }
-        AssetKind::Graph => ("[graph]", Color32::from_rgb(230, 130, 200)),
-        AssetKind::Other => ("[file]", Color32::from_rgb(150, 150, 150)),
+        if entry.kind == AssetKind::Folder {
+            out.push((depth, entry.path.clone(), entry.name.clone()));
+            collect_folders(&entry.path, depth + 1, out);
+        }
+    }
+}
+
+fn tile(
+    ui: &mut egui::Ui,
+    entry: &AssetEntry,
+    thumbnails: &mut crate::thumbnails::Thumbnails,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(TILE, Sense::click_and_drag());
+    let (icon, color) = look(entry.kind);
+    // A texture shows itself; everything else, its kind's icon (and a texture too, until its
+    // thumbnail has been made).
+    let picture = (entry.kind == AssetKind::Texture && ui.is_rect_visible(rect))
+        .then(|| thumbnails.get(ui.ctx(), &entry.path))
+        .flatten();
+    let painter = ui.painter();
+    if response.hovered() || response.dragged() {
+        painter.rect_filled(rect, CornerRadius::same(6), theme::HOVER);
+    }
+    let thumbnail = Rect::from_min_size(
+        rect.min + egui::vec2(4.0, 4.0),
+        egui::vec2(rect.width() - 8.0, THUMBNAIL),
+    );
+    painter.rect_filled(thumbnail, CornerRadius::same(4), theme::RAISED);
+    match &picture {
+        Some(texture) => {
+            // Fitted inside the thumbnail at the image's own shape.
+            let size = texture.size_vec2();
+            let scale = (thumbnail.width() / size.x).min(thumbnail.height() / size.y);
+            egui::Image::new(texture)
+                .corner_radius(3)
+                .paint_at(ui, Rect::from_center_size(thumbnail.center(), size * scale));
+        }
+        None => icons::paint(
+            painter,
+            Rect::from_center_size(thumbnail.center(), Vec2::splat(28.0)),
+            icon,
+            color,
+        ),
+    }
+    // The kind's color runs along the thumbnail's foot, so a folder of one kind still reads
+    // at a glance beside a folder of another.
+    painter.rect_filled(
+        Rect::from_min_max(
+            egui::pos2(thumbnail.left(), thumbnail.bottom() - 3.0),
+            thumbnail.max,
+        ),
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 4,
+            se: 4,
+        },
+        color,
+    );
+    let text = painter.with_clip_rect(rect.shrink2(egui::vec2(4.0, 0.0)));
+    text.text(
+        egui::pos2(rect.left() + 6.0, thumbnail.bottom() + 12.0),
+        Align2::LEFT_CENTER,
+        &entry.name,
+        FontId::proportional(11.5),
+        theme::TEXT,
+    );
+    text.text(
+        egui::pos2(rect.left() + 6.0, thumbnail.bottom() + 27.0),
+        Align2::LEFT_CENTER,
+        entry.kind.label().to_uppercase(),
+        FontId::monospace(9.5),
+        theme::TEXT_TERTIARY,
+    );
+    response
+}
+
+/// What double-clicking an asset does, which the command palette does too.
+pub(crate) fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) {
+    match entry.kind {
+        AssetKind::Folder => state.content_dir = Some(entry.path),
+        AssetKind::Scene => {
+            if editor.is_editing() {
+                state.pending = Some(PendingAction::OpenScene(entry.path));
+            } else {
+                state.error("stop play mode before opening another scene");
+            }
+        }
+        AssetKind::Graph => state.pending = Some(PendingAction::OpenGraph(entry.path)),
+        AssetKind::Prefab | AssetKind::Model | AssetKind::VirtualMesh => {
+            let point = editor.placement_point();
+            let result = editor.instantiate(&entry.path, point);
+            state.report(result);
+        }
+        AssetKind::Texture => match editor.selection() {
+            Some(entity) => {
+                let result = editor.assign_texture(entity, &entry.path);
+                state.report(result);
+            }
+            None => state.error("select an entity to assign the texture to"),
+        },
+        AssetKind::Material => match editor.selection() {
+            Some(entity) => {
+                let result = editor.assign_material(entity, &entry.path);
+                state.report(result);
+            }
+            None => state.error("select an entity to assign the material to"),
+        },
+        _ => {}
+    }
+}
+
+/// The icon and the color a kind of asset wears.
+pub(crate) fn look(kind: AssetKind) -> (Icon, Color32) {
+    match kind {
+        AssetKind::Folder => (Icon::Folder, Color32::from_rgb(220, 190, 110)),
+        AssetKind::Scene => (Icon::Mountain, Color32::from_rgb(120, 200, 140)),
+        AssetKind::Prefab => (Icon::Box, Color32::from_rgb(120, 170, 255)),
+        AssetKind::Model => (Icon::Cube, Color32::from_rgb(200, 150, 255)),
+        AssetKind::VirtualMesh => (Icon::Cube, Color32::from_rgb(170, 130, 255)),
+        AssetKind::ModelSettings => (Icon::File, Color32::from_rgb(180, 170, 210)),
+        AssetKind::Material => (Icon::Sphere, Color32::from_rgb(230, 200, 120)),
+        AssetKind::PhysicsMaterial => (Icon::Physics, Color32::from_rgb(160, 210, 120)),
+        AssetKind::Ragdoll => (Icon::Person, Color32::from_rgb(210, 160, 120)),
+        AssetKind::Terrain => (Icon::Mountain, Color32::from_rgb(140, 190, 110)),
+        AssetKind::Foliage => (Icon::Particles, Color32::from_rgb(110, 170, 90)),
+        AssetKind::Texture => (Icon::Image, Color32::from_rgb(240, 150, 110)),
+        AssetKind::Sound => (Icon::Sound, Color32::from_rgb(110, 210, 220)),
+        AssetKind::InputMap | AssetKind::InputRecording => {
+            (Icon::File, Color32::from_rgb(190, 190, 190))
+        }
+        AssetKind::Graph => (Icon::Graph, theme::GRAPH),
+        AssetKind::Other => (Icon::File, Color32::from_rgb(150, 150, 150)),
     }
 }
 
@@ -165,13 +422,5 @@ fn hint(kind: AssetKind) -> &'static str {
         AssetKind::Foliage => "\nName it in a terrain manifest's grass or trees",
         AssetKind::Graph => "\nDouble-click to open in the graph editor",
         _ => "",
-    }
-}
-
-fn truncate(name: &str, max: usize) -> String {
-    if name.chars().count() <= max {
-        name.to_owned()
-    } else {
-        format!("{}...", name.chars().take(max - 3).collect::<String>())
     }
 }

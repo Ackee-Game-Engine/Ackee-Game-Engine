@@ -1392,7 +1392,10 @@ fn screen_reflection(environment: vec3<f32>, frag_coord: vec4<f32>, n: vec3<f32>
     let n_dot_v = max(dot(n, v), 1e-4);
     let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
     let sharpness = 1.0 - roughness / cut;
-    return mix(environment, traced.rgb * fresnel, traced.a * sharpness);
+    // The colour comes premultiplied by its confidence (ssr.wgsl), so that this filtered read
+    // across the edge of a reflection does not mix in the black of a texel that found nothing.
+    let colour = traced.rgb / max(traced.a, 1e-4);
+    return mix(environment, colour * fresnel, traced.a * sharpness);
 #else
     return environment;
 #endif

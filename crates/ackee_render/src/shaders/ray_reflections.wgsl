@@ -117,9 +117,19 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let texel = vec2<i32>(id.xy);
     textureStore(traced_motion, texel, vec4<f32>(0.0));
 
-    // The full-resolution pixel this traced one stands for.
+    // The full-resolution pixel this traced one stands for: at half resolution, a different
+    // one of its four each frame, in an order that crosses the block before it goes round it.
+    // Always tracing the same one leaves every edge in a reflection stepped two pixels at a
+    // time for good, however long the denoiser accumulates, because three pixels in four are
+    // never asked what they see. Taking them in turn, the accumulation is an average over the
+    // block, which is what a half-resolution texel ought to hold.
     let scale = i32(reflection.size.z);
-    let full = texel * scale + vec2<i32>(scale / 2);
+    let turn = u32(reflection.size.w) & 3u;
+    let corner = vec2<i32>(i32(((turn + 1u) >> 1u) & 1u), i32(turn & 1u));
+    let full = min(
+        texel * scale + corner * (scale - 1),
+        vec2<i32>(textureDimensions(scene_depth, 0)) - vec2<i32>(1),
+    );
     let depth = unpack_depth(textureLoad(scene_depth, full, 0));
     if depth >= 1.0 {
         // The sky: nothing to reflect off.
@@ -179,12 +189,24 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     radiance = min(radiance, vec3<f32>(16.0));
     textureStore(traced, texel, vec4<f32>(radiance, distance));
 
-    // Where the reflected point was on screen last frame, minus where it is now: the denoiser
+    // Where the reflected *image* was on screen last frame, minus where it is now: the denoiser
     // follows the reflection rather than the surface, so a mirror's image tracks what moves in
-    // it. The current point is the hit as it is now, not the surface that saw it.
-    let now = reflection.view_proj * vec4<f32>(origin + direction * distance, 1.0);
-    let before = reflection.previous_view_proj * vec4<f32>(previous_world, 1.0);
+    // it and how the eye moves past it. The image of a thing in a mirror is not where the
+    // thing is: it lies behind the glass, on the line of sight, as far past the surface as the
+    // ray travelled to reach the thing. That virtual point is what is reprojected. Projecting
+    // the hit point itself is right only while the eye turns on the spot; once it walks, the
+    // hit point and its image slide across the screen at different rates, the history is read
+    // from the wrong place, and the clamp throws it away: a reflection that crawls with grain
+    // whenever the player moves. A wide lobe's rays end at all sorts of distances, so its
+    // image is taken to lie nearer the surface, where its history is steadier.
+    let sharp = 1.0 - 0.5 * clamp(roughness / max(reflection.settings.y, 1e-3), 0.0, 1.0);
+    let image = position - v * (distance * sharp);
+    // And if what was hit has moved since, so has its image, by as much.
+    let moved = previous_world - (origin + direction * distance);
+    let now = reflection.view_proj * vec4<f32>(image, 1.0);
+    let before = reflection.previous_view_proj * vec4<f32>(image + moved, 1.0);
     if now.w > 0.0 && before.w > 0.0 {
-        textureStore(traced_motion, texel, vec4<f32>(now.xy / now.w - before.xy / before.w, 0.0, 0.0));
+        // Blue says a ray was traced here, which is what the temporal anti-aliasing asks.
+        textureStore(traced_motion, texel, vec4<f32>(now.xy / now.w - before.xy / before.w, 1.0, 0.0));
     }
 }

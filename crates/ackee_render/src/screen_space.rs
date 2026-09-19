@@ -111,8 +111,12 @@ struct ContactParams {
 struct SsrParams {
     inverse_projection: [[f32; 4]; 4],
     projection: [[f32; 4]; 4],
+    /// World space to view space, for the pre-pass normals.
+    view: [[f32; 4]; 4],
     settings: [f32; 4],
     texel: [f32; 4],
+    /// x: the frame counter, which the march's jitter turns with.
+    frame: [f32; 4],
 }
 
 #[repr(C)]
@@ -329,6 +333,8 @@ impl ScreenSpace {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // The pre-pass normals and roughness.
+                texture(5, float),
             ],
         });
         let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -345,6 +351,9 @@ impl ScreenSpace {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // The reflected image's motion, and the normals for their roughness.
+                texture(6, float),
+                texture(7, float),
             ],
         });
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -700,6 +709,10 @@ impl ScreenSpace {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&normal),
+                },
             ],
         });
         let ao_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -792,12 +805,16 @@ impl ScreenSpace {
         &self,
         queue: &wgpu::Queue,
         projection: &Mat4,
+        view_proj: &Mat4,
         settings: crate::post::Reflections,
     ) {
         let targets = self.targets.as_ref().expect("targets are created first");
         let params = SsrParams {
             inverse_projection: projection.inverse().to_cols_array_2d(),
             projection: projection.to_cols_array_2d(),
+            // The view alone: what the projection did to it, undone.
+            view: (projection.inverse() * *view_proj).to_cols_array_2d(),
+            frame: [self.frame as f32, 0.0, 0.0, 0.0],
             settings: [
                 settings.steps.clamp(8, 256) as f32,
                 settings.thickness.max(0.01),
@@ -1165,7 +1182,11 @@ impl ScreenSpace {
     }
 
     /// Writes the TAA parameters: the camera's reprojection and whether history exists.
-    pub fn prepare_taa(&self, queue: &wgpu::Queue, current: &Mat4) {
+    ///
+    /// `mirror_roughness` is the roughness below which a surface shows a traced reflection, or
+    /// zero when nothing is tracing them: under it, the resolve looks for a pixel's history
+    /// where the reflection in it was as well as where the surface was.
+    pub fn prepare_taa(&self, queue: &wgpu::Queue, current: &Mat4, mirror_roughness: f32) {
         let targets = self.targets.as_ref().expect("targets are created first");
         let previous = self.history.view_proj.unwrap_or(*current);
         let params = TaaParams {
@@ -1173,7 +1194,7 @@ impl ScreenSpace {
             settings: [
                 f32::from(u8::from(self.history_valid)),
                 TAA_FEEDBACK,
-                0.0,
+                mirror_roughness.max(0.0),
                 0.0,
             ],
         };
@@ -1181,11 +1202,15 @@ impl ScreenSpace {
     }
 
     /// Resolves `hdr` against the history and writes the result back into `hdr` and the history.
+    ///
+    /// `reflection_motion` is how the image in each traced reflection moved since last frame
+    /// (`ray_reflections.rs`), where reflections were traced this frame.
     pub fn run_taa(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         hdr: &wgpu::TextureView,
+        reflection_motion: Option<&wgpu::TextureView>,
     ) {
         let targets = self.targets.as_ref().expect("targets are created first");
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1215,6 +1240,16 @@ impl ScreenSpace {
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(
+                        reflection_motion.unwrap_or(&self.no_reflections),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&targets.normal),
                 },
             ],
         });

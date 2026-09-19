@@ -5571,11 +5571,21 @@ impl Renderer {
                 );
             }
             if let Some(settings) = reflections {
-                self.screen_space
-                    .prepare_reflections(&self.queue, &camera.projection, settings);
+                self.screen_space.prepare_reflections(
+                    &self.queue,
+                    &camera.projection,
+                    &camera.view_proj,
+                    settings,
+                );
             }
             if taa {
-                self.screen_space.prepare_taa(&self.queue, &view_proj);
+                // Where reflections are traced, a smooth surface's history is looked for where
+                // its reflection was too: see taa.wgsl.
+                let mirror_roughness = reflections
+                    .filter(|_| traced_reflections)
+                    .map_or(0.0, |settings| settings.cut(true));
+                self.screen_space
+                    .prepare_taa(&self.queue, &view_proj, mirror_roughness);
             }
         }
         let chunk = self.objects.chunked().then_some(OBJECT_CHUNK as u32);
@@ -6701,9 +6711,14 @@ impl Renderer {
                 let traced = graph.import("reflections", screen_space.reflection_view(true));
                 // Before the forward pass, which blends them into its own specular: a forward
                 // renderer has nowhere to composite reflections afterwards.
-                graph.add_pass("reflections", &[scene_depth, velocity], &[traced], |ctx| {
-                    screen_space.run_reflections(ctx.encoder);
-                });
+                graph.add_pass(
+                    "reflections",
+                    &[scene_depth, velocity, normals],
+                    &[traced],
+                    |ctx| {
+                        screen_space.run_reflections(ctx.encoder);
+                    },
+                );
                 forward_reads.push(traced);
             }
             if ambient_occlusion.is_some() {
@@ -6955,7 +6970,11 @@ impl Renderer {
                 &[hdr, scene_depth, velocity],
                 &[hdr],
                 |ctx| {
-                    screen_space.run_taa(device, ctx.encoder, &post.hdr_view);
+                    let reflection_motion = ray_reflections
+                        .as_ref()
+                        .filter(|_| traced_reflections)
+                        .and_then(|traced| traced.motion_view());
+                    screen_space.run_taa(device, ctx.encoder, &post.hdr_view, reflection_motion);
                 },
             );
         }

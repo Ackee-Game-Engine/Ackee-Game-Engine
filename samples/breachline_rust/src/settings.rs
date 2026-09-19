@@ -8,6 +8,8 @@
 use ackee::prelude::*;
 
 pub const SETTINGS_SLOT: &str = "settings";
+/// Raised when what a saved number means changes; an older file is left unread.
+const SETTINGS_VERSION: f64 = 2.0;
 
 /// Things the player does, in the order the controls menu lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,17 +205,23 @@ pub const WINDOW_SIZES: [(u32, u32); 5] =
 pub const PRESET_NAMES: [&str; 5] = ["Low", "Medium", "High", "Ultra", "Custom"];
 pub const PRESET_CUSTOM: usize = 4;
 pub const AA_NAMES: [&str; 3] = ["Off", "FXAA", "TAA"];
+/// Reflections: 0 off, 1 marched across the screen, 2 traced against the scene itself.
+pub const REFLECTION_NAMES: [&str; 3] = ["Off", "Screen space", "Ray traced"];
+pub const REFLECTION_TRACED: usize = 2;
+/// A reflection ray for every four pixels, or for every one.
+pub const REFLECTION_DETAIL_NAMES: [&str; 2] = ["Half", "Full"];
 pub const BLOOM_LEVELS: [(f32, &str); 3] = [(0.0, "Off"), (0.15, "Subtle"), (0.3, "Full")];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Settings {
     pub bindings: [[Binding; 2]; ACTION_COUNT],
     pub sensitivity: f32,
     pub invert_y: bool,
     pub preset: usize,
     pub dynamic_gi: bool,
-    pub reflections: bool,
-    pub ray_tracing: bool,
+    /// Index into [`REFLECTION_NAMES`] and [`REFLECTION_DETAIL_NAMES`].
+    pub reflections: usize,
+    pub reflection_detail: usize,
     pub ambient_occlusion: bool,
     pub anti_aliasing: usize,
     pub bloom: usize,
@@ -230,6 +238,23 @@ pub struct Settings {
     pub refused: Vec<&'static str>,
 }
 
+/// Two sets of settings are equal if the player chose the same things: what the GPU refused
+/// is not a choice, and is left out.
+impl PartialEq for Settings {
+    fn eq(&self, other: &Self) -> bool {
+        let choices = |s: &Self| {
+            (
+                s.bindings,
+                (s.sensitivity, s.invert_y, s.preset, s.dynamic_gi),
+                (s.reflections, s.reflection_detail, s.ambient_occlusion),
+                (s.anti_aliasing, s.bloom, s.brightness, s.render_target),
+                (s.window_size, s.difficulty, s.volume),
+            )
+        };
+        choices(self) == choices(other)
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -238,8 +263,8 @@ impl Default for Settings {
             invert_y: false,
             preset: 2,
             dynamic_gi: true,
-            reflections: true,
-            ray_tracing: false,
+            reflections: REFLECTION_TRACED,
+            reflection_detail: 0,
             ambient_occlusion: true,
             anti_aliasing: 2,
             bloom: 2,
@@ -293,16 +318,16 @@ impl Settings {
 
     pub fn apply_preset(&mut self, preset: usize) {
         self.preset = preset;
-        let (gi, reflections, rt, ao, aa, bloom) = match preset {
-            0 => (false, false, false, false, 1, 0),
-            1 => (false, true, false, true, 1, 1),
-            2 => (true, true, false, true, 2, 2),
-            3 => (true, true, true, true, 2, 2),
+        let (gi, reflections, detail, ao, aa, bloom) = match preset {
+            0 => (false, 0, 0, false, 1, 0),
+            1 => (false, 1, 0, true, 2, 1),
+            2 => (true, REFLECTION_TRACED, 0, true, 2, 2),
+            3 => (true, REFLECTION_TRACED, 1, true, 2, 2),
             _ => return,
         };
         self.dynamic_gi = gi;
         self.reflections = reflections;
-        self.ray_tracing = rt;
+        self.reflection_detail = detail;
         self.ambient_occlusion = ao;
         self.anti_aliasing = aa;
         self.bloom = bloom;
@@ -322,7 +347,9 @@ impl Settings {
             ..Self::default()
         };
         let peek = |ctx: &Context<'_>, name: &str| ctx.save_peek(SETTINGS_SLOT, name);
-        if !ctx.save_exists(SETTINGS_SLOT) || peek(ctx, "opt_version").unwrap_or(0.0) < 1.0 {
+        if !ctx.save_exists(SETTINGS_SLOT)
+            || peek(ctx, "opt_version").unwrap_or(0.0) < SETTINGS_VERSION
+        {
             return settings;
         }
         let number = |ctx: &Context<'_>, name: &str| peek(ctx, name).unwrap_or(0.0);
@@ -341,8 +368,9 @@ impl Settings {
         settings.invert_y = number(ctx, "opt_invert_y") > 0.5;
         settings.preset = index(ctx, "opt_preset", PRESET_NAMES.len());
         settings.dynamic_gi = number(ctx, "opt_gi") > 0.5;
-        settings.reflections = number(ctx, "opt_reflections") > 0.5;
-        settings.ray_tracing = number(ctx, "opt_ray_tracing") > 0.5;
+        settings.reflections = index(ctx, "opt_reflections", REFLECTION_NAMES.len());
+        settings.reflection_detail =
+            index(ctx, "opt_reflection_detail", REFLECTION_DETAIL_NAMES.len());
         settings.ambient_occlusion = number(ctx, "opt_ao") > 0.5;
         settings.anti_aliasing = index(ctx, "opt_aa", AA_NAMES.len());
         settings.bloom = index(ctx, "opt_bloom", BLOOM_LEVELS.len());
@@ -357,7 +385,7 @@ impl Settings {
     /// Writes the settings slot. The save holds the whole scene as every save does, but only
     /// these globals are ever read back out of it.
     pub fn save(&self, ctx: &mut Context<'_>) {
-        ctx.set_global("opt_version", 1.0);
+        ctx.set_global("opt_version", SETTINGS_VERSION);
         for action in 0..ACTION_COUNT {
             for column in 0..2 {
                 let code = f64::from(self.bindings[action][column].0);
@@ -369,8 +397,8 @@ impl Settings {
         ctx.set_global("opt_invert_y", flag(self.invert_y));
         ctx.set_global("opt_preset", self.preset as f64);
         ctx.set_global("opt_gi", flag(self.dynamic_gi));
-        ctx.set_global("opt_reflections", flag(self.reflections));
-        ctx.set_global("opt_ray_tracing", flag(self.ray_tracing));
+        ctx.set_global("opt_reflections", self.reflections as f64);
+        ctx.set_global("opt_reflection_detail", self.reflection_detail as f64);
         ctx.set_global("opt_ao", flag(self.ambient_occlusion));
         ctx.set_global("opt_aa", self.anti_aliasing as f64);
         ctx.set_global("opt_bloom", self.bloom as f64);
@@ -382,18 +410,21 @@ impl Settings {
         ctx.save_game(SETTINGS_SLOT);
     }
 
-    /// Hands the graphics settings to the renderer, and notes what it refused.
+    /// Hands the graphics settings to the engine, and notes what it refused. They take hold in
+    /// the frame they are handed over in, in a menu or in the middle of a fight alike.
     pub fn apply_graphics(&mut self, ctx: &mut Context<'_>) {
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         self.refused.clear();
-        let reflections = self.reflections;
+        let reflections = self.reflections > 0;
+        let traced = self.reflections == REFLECTION_TRACED;
         let wanted = [
             ("dynamic_gi", flag(self.dynamic_gi), self.dynamic_gi),
             ("reflections", flag(reflections), reflections),
+            ("ray_traced_reflections", flag(traced), traced),
             (
-                "ray_traced_reflections",
-                flag(self.ray_tracing && reflections),
-                self.ray_tracing && reflections,
+                "reflection_resolution",
+                self.reflection_detail as f32,
+                reflections,
             ),
             (
                 "ambient_occlusion",

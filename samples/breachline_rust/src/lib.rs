@@ -86,7 +86,9 @@ pub struct Game {
     pub(crate) world_mask: u32,
     pub(crate) shot_mask: u32,
 
+    /// The settings in force, and the copy the options screens edit until Apply is pressed.
     pub(crate) settings: Settings,
+    pub(crate) pending: Settings,
     pub(crate) ui: ui::Ui,
     pub(crate) screen: Screen,
     /// Where Back goes from the options and the slot list.
@@ -95,7 +97,6 @@ pub struct Game {
     /// The binding cell waiting for a key: action and column.
     pub(crate) binding: Option<(usize, usize)>,
     pub(crate) saving: bool,
-    pub(crate) settings_dirty: bool,
     pub(crate) window_height: u32,
     pub(crate) clock: f32,
 

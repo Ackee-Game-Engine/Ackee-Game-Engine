@@ -11,14 +11,37 @@ use std::ffi::{c_char, c_void};
 use ackee_ecs::World;
 use ackee_platform::Input;
 use ackee_render::{ReflectionMode, Renderer};
-use ackee_scene::{PendingMouseCapture, PendingResolution, QuitRequested, SavePeek};
+use ackee_scene::{
+    GraphicsOverrides, PendingMouseCapture, PendingResolution, QuitRequested, SavePeek,
+};
 use ackee_script_api::*;
 
 use crate::api::with_host;
 use crate::api_gameplay::text;
 
-/// Reads a setting off the live renderer. Switches read back as 0 or 1.
+/// The settings that are laid over the render-volume blend rather than written to the renderer
+/// (see [`GraphicsOverrides`]).
+const BLENDED: [&str; 9] = [
+    "dynamic_gi",
+    "reflections",
+    "ray_traced_reflections",
+    "reflection_resolution",
+    "ambient_occlusion",
+    "bloom",
+    "tonemapping",
+    "anti_aliasing",
+    "exposure",
+];
+
+/// Reads a setting: gameplay's own choice where it has made one, and otherwise what the live
+/// renderer is doing. Switches read back as 0 or 1.
 fn get(world: &World, name: &str) -> f32 {
+    if let Some(value) = world
+        .resource::<GraphicsOverrides>()
+        .and_then(|overrides| overrides.0.get(name))
+    {
+        return *value;
+    }
     let Some(renderer) = world.resource::<Renderer>() else {
         return 0.0;
     };
@@ -26,11 +49,15 @@ fn get(world: &World, name: &str) -> f32 {
     match name {
         "dynamic_gi" => f32::from(renderer.probe_settings().enabled),
         "reflections" => f32::from(post.reflections.is_some()),
-        "ray_traced_reflections" => {
-            f32::from(post.reflections.is_some_and(|r| {
-                matches!(r.mode, ReflectionMode::RayTraced | ReflectionMode::Auto)
-            }))
-        }
+        "ray_traced_reflections" => f32::from(post.reflections.is_some_and(|r| match r.mode {
+            ReflectionMode::RayTraced => true,
+            ReflectionMode::Auto => renderer.caps().ray_query,
+            ReflectionMode::ScreenSpace => false,
+        })),
+        "reflection_resolution" => f32::from(
+            post.reflections
+                .is_some_and(|r| r.resolution == ackee_render::ReflectionResolution::Full),
+        ),
         "ambient_occlusion" => f32::from(post.ambient_occlusion.is_some()),
         "bloom" => post.bloom_intensity,
         "tonemapping" => f32::from(post.tonemapping),
@@ -51,67 +78,36 @@ fn get(world: &World, name: &str) -> f32 {
     }
 }
 
-/// Writes a setting to the live renderer. False for a name the engine doesn't know, or a
-/// setting this GPU can't do.
+/// Sets a setting. False for a name the engine doesn't know, or a setting this GPU can't do.
+///
+/// Most settings are not written to the renderer: they become the last layer of the
+/// render-volume blend, which is what owns the renderer's settings and is worked out again
+/// every frame, this one included. So the change shows in the frame it was asked for, and
+/// nothing the scene or a volume does later takes it back.
 fn set(world: &mut World, name: &str, value: f32) -> bool {
     let Some(renderer) = world.resource_mut::<Renderer>() else {
         return false;
     };
     let full_tier = renderer.caps().tier == ackee_render::Tier::Full;
     let traces = renderer.caps().ray_query;
-    let mut post = renderer.post_settings();
     let on = value != 0.0;
     match name {
         "dynamic_gi" => {
             if !full_tier {
                 return false;
             }
-            let probes = ackee_render::ProbeSettings {
-                enabled: on,
-                ..renderer.probe_settings()
-            };
-            renderer.set_probe_settings(probes);
             // The clipmap is what probes trace where the GPU has no ray queries; it also backs
             // the reflection probes, so it follows the probes rather than being its own switch.
+            // Nothing else sets it, so it is written straight to the renderer.
             let voxels = ackee_render::VoxelSettings {
                 enabled: on,
                 ..renderer.voxel_settings()
             };
             renderer.set_voxel_settings(voxels);
-            return true;
         }
-        "reflections" => {
-            if !full_tier {
-                return false;
-            }
-            post.reflections = on.then(|| post.reflections.unwrap_or_default());
-        }
-        "ray_traced_reflections" => {
-            if !full_tier || (on && !traces) {
-                return false;
-            }
-            let mut reflections = post.reflections.unwrap_or_default();
-            reflections.mode = if on {
-                ReflectionMode::RayTraced
-            } else {
-                ReflectionMode::ScreenSpace
-            };
-            post.reflections = Some(reflections);
-        }
-        "ambient_occlusion" => {
-            post.ambient_occlusion = on.then(|| post.ambient_occlusion.unwrap_or_default());
-        }
-        "bloom" => post.bloom_intensity = value.max(0.0),
-        "tonemapping" => post.tonemapping = on,
-        "anti_aliasing" => {
-            post.anti_aliasing = match value as i32 {
-                0 => ackee_render::AntiAliasing::None,
-                1 => ackee_render::AntiAliasing::Fxaa,
-                2 => ackee_render::AntiAliasing::Taa,
-                _ => return false,
-            };
-        }
-        "exposure" => post.exposure = ackee_render::Exposure::Manual(value.max(0.0)),
+        "reflections" | "reflection_resolution" if !full_tier => return false,
+        "ray_traced_reflections" if !full_tier || (on && !traces) => return false,
+        "anti_aliasing" if !(0.0..3.0).contains(&value) => return false,
         "virtual_geometry_error" => {
             let mut settings = renderer.virtual_geometry_settings();
             settings.error = value.max(0.0);
@@ -124,9 +120,19 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
             renderer.set_render_scale(value);
             return true;
         }
-        _ => return false,
+        _ => {}
     }
-    renderer.set_post_settings(post);
+    if !BLENDED.contains(&name) {
+        return false;
+    }
+    if world.resource::<GraphicsOverrides>().is_none() {
+        world.insert_resource(GraphicsOverrides::default());
+    }
+    world
+        .resource_mut::<GraphicsOverrides>()
+        .expect("inserted above")
+        .0
+        .insert(name.to_owned(), value);
     true
 }
 

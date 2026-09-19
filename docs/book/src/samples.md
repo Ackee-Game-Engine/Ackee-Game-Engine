@@ -412,8 +412,12 @@ What it is for is everything round the shooting:
   mouse over a widget and arrowing to it are the same thing, so the two never disagree.
 - **Key bindings**: two per action, keys or mouse buttons. Click a cell and press something; a
   key already in use moves to the new action. The HUD's prompts name whatever is bound.
-- **Graphics options**: quality presets and the settings under them through `set_graphics`,
-  with anything the GPU refuses shown as refused; the window's size through `set_resolution`;
+- **Nothing changes until Apply.** The options screens edit a copy; Apply puts it in force in
+  the frame it is pressed - from the pause menu the ship behind the menu changes as you watch -
+  and Back without Apply throws the copy away.
+- **Graphics options**: quality presets and the settings under them through `set_graphics` -
+  reflections off, screen-space or ray traced, and at half or full detail - with anything the
+  GPU refuses shown as refused; the window's size through `set_resolution`;
   and a **render resolution** - 540p to 2160p, or native - which sets `render_scale` to that
   height over the window's. The scene is rendered at that size and scaled up, and the menus and
   HUD stay at the window's, so dropping the render resolution never blurs the text.

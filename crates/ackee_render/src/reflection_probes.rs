@@ -140,10 +140,13 @@ impl ReflectionProbes {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // One entry per dispatch a frame can make: a face, then its mips.
+        // One entry per dispatch a frame can make: every face of every probe, and each of
+        // its mips after it. A scene's first frame traces them all at once, so this is the
+        // product and not the sum: sized as the sum, a second probe in a scene wrote past the
+        // end of it.
         let faces = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee reflection probe faces"),
-            size: 256 * (MIPS as u64 + 6 * MAX_REFLECTION_PROBES as u64),
+            size: 256 * MIPS as u64 * 6 * MAX_REFLECTION_PROBES as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

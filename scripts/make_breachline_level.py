@@ -41,11 +41,17 @@ DOOR_Z = [-14.5, -49.5, -90.5, -123.5, -160.5]
 CORE = (0.0, 4.5, -142.0)
 
 HULL = "(base_color: (0.34, 0.36, 0.4, 1.0), roughness: 0.6, metallic: 0.2)"
-DECK = "(base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.2, metallic: 0.35)"
+# Polished, and nearly a mirror on purpose. A reflection ray off a rougher deck is scattered,
+# and scattered rays hunting for small bright lights are what speckle and flicker; off this
+# one they all go the same way, so the reflection is sharp and still.
+DECK = "(base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.07, metallic: 0.35)"
 CEILING = "(base_color: (0.2, 0.21, 0.23, 1.0), roughness: 0.75, metallic: 0.15)"
-DOOR = "(base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.45, metallic: 0.3, emissive: (0.06, 0.04, 0.0))"
-DARK = "(base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)"
-GUNMETAL = "(base_color: (0.2, 0.21, 0.24, 1.0), roughness: 0.4, metallic: 0.5)"
+# Everything that is not the deck is rougher than the scene's `max_roughness`, so it takes its
+# reflections from the ambient term and none of them is traced: a traced reflection on a
+# surface this rough is mostly noise, and on the gun it is noise a hand's width from the eye.
+DOOR = "(base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.6, metallic: 0.3, emissive: (0.06, 0.04, 0.0))"
+DARK = "(base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)"
+GUNMETAL = "(base_color: (0.2, 0.21, 0.24, 1.0), roughness: 0.6, metallic: 0.5)"
 
 # Kinds, as the code numbers them.
 SCOUT, TURRET, CRAWLER, BULWARK = 0, 1, 2, 3
@@ -125,7 +131,7 @@ class Scene:
 
     def glow(self, name, centre, size, colour, strength):
         emissive = [c * strength for c in colour]
-        material = f"(base_color: {vec(list(colour) + [1.0])}, roughness: 0.4, emissive: {vec(emissive)})"
+        material = f"(base_color: {vec(list(colour) + [1.0])}, roughness: 0.6, emissive: {vec(emissive)})"
         self.box(name, centre, size, material, collide=False)
 
     def light(self, name, at, colour, intensity, reach, shadows=False):
@@ -162,7 +168,7 @@ def mesh_child(name, mesh, material, at, scale, rotation=None):
     ])
 
 
-def emissive(colour, strength, rough=0.3):
+def emissive(colour, strength, rough=0.6):
     glow = [c * strength for c in colour]
     return f"(base_color: {vec(list(colour) + [1.0])}, roughness: {fmt(rough)}, emissive: {vec(glow)})"
 
@@ -181,14 +187,19 @@ def build_shell(scene):
         scene.box(f"WallEast{n}", (s["x1"] + 0.5, h / 2, cz), (1.0, h, depth + 1.0), HULL)
         # Strips of light along both walls, under the ceiling, in the sector's colour.
         for side, x in (("W", s["x0"] + 0.06), ("E", s["x1"] - 0.06)):
-            scene.glow(f"Strip{n}{side}", (x, h - 0.7, cz), (0.1, 0.16, depth - 3.0), s["tint"], 3.5)
-            scene.glow(f"Kick{n}{side}", (x, 0.12, cz), (0.08, 0.06, depth - 3.0), s["tint"], 1.2)
+            # Wide and not very bright. A strip a few pixels across and several times brighter
+            # than white is what temporal anti-aliasing shimmers on and what a reflection ray
+            # rarely finds, so these are panels, and the bloom does the glowing.
+            scene.glow(f"Strip{n}{side}", (x, h - 0.75, cz), (0.1, 0.45, depth - 3.0), s["tint"], 1.6)
+        # No reflection probe: the engine's probes are 32-pixel cube maps whose coarse mips are
+        # filtered a face at a time, and in a room lit this starkly a rough wall shows the faces'
+        # seams. Without one, a rough surface reflects the sky's ambient term and nothing else.
         # Lamps down the middle. The first one in each sector casts shadows.
         count = max(2, int(depth // 10))
         for k in range(count):
             z = s["z0"] - (k + 0.5) * (depth - 1.0) / count
             scene.light(f"Lamp{n}_{k + 1}", (cx, h - 0.9, z), s["tint"], 1500.0 + 160.0 * h, 12.0 + h * 1.5, shadows=(k == 0))
-            scene.glow(f"LampBody{n}_{k + 1}", (cx, h - 0.25, z), (1.6, 0.12, 0.5), s["tint"], 5.0)
+            scene.glow(f"LampBody{n}_{k + 1}", (cx, h - 0.2, z), (2.4, 0.12, 1.0), s["tint"], 2.2)
 
     # The wall behind the start, and the dividers between sectors, each with a doorway.
     first = SECTORS[0]
@@ -529,7 +540,7 @@ def write_scene(path=SCENE, dev=False):
     globals: {{ "saved": 0.0, "base_exposure": 1.35, "dev_mode": {dev_mode} }},
     environment: (
         exposure: 1.35,
-        bloom_threshold: 1.1,
+        bloom_threshold: 1.0,
         bloom_intensity: 0.3,
         ambient_occlusion: Some((radius: 0.6, intensity: 1.1)),
         anti_aliasing: Taa,

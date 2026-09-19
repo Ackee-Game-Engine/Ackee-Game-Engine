@@ -408,7 +408,7 @@ impl<'a> Context<'a> {
     /// A named graphics setting, for a game that puts its own options menu on screen.
     ///
     /// `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`,
-    /// `tonemapping` read back 0 or 1; `bloom`, `exposure` and `virtual_geometry_error` read
+    /// `tonemapping` read back 0 or 1; `reflection_resolution` is 0 half, 1 full; `bloom`, `exposure` and `virtual_geometry_error` read
     /// their value; `anti_aliasing` is 0 off, 1 FXAA, 2 TAA; `render_scale` is the scene's size
     /// over the window's (0.25 to 2), which the composite scales up while the UI stays at the
     /// window's size. An unknown name reads 0.

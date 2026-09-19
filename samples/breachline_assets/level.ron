@@ -5,7 +5,7 @@
     globals: { "saved": 0.0, "base_exposure": 1.35, "dev_mode": 0.0 },
     environment: (
         exposure: 1.35,
-        bloom_threshold: 1.1,
+        bloom_threshold: 1.0,
         bloom_intensity: 0.3,
         ambient_occlusion: Some((radius: 0.6, intensity: 1.1)),
         anti_aliasing: Taa,
@@ -23,7 +23,7 @@
         (
             name: Some("Deck1"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.2, metallic: 0.35)),
+            material: Some((base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.07, metallic: 0.35)),
             transform: (translation: (0.0, -0.5, -4.0), scale: (16.0, 1.0, 21.0)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (8.0, 0.5, 10.5)))),
@@ -55,26 +55,14 @@
         (
             name: Some("Strip1W"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.75, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (2.625, 2.975, 3.5))),
-            transform: (translation: (-6.94, 4.3, -4.0), scale: (0.1, 0.16, 18.0)),
-        ),
-        (
-            name: Some("Kick1W"),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.75, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (0.9, 1.02, 1.2))),
-            transform: (translation: (-6.94, 0.12, -4.0), scale: (0.08, 0.06, 18.0)),
+            material: Some((base_color: (0.75, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (1.2, 1.36, 1.6))),
+            transform: (translation: (-6.94, 4.25, -4.0), scale: (0.1, 0.45, 18.0)),
         ),
         (
             name: Some("Strip1E"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.75, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (2.625, 2.975, 3.5))),
-            transform: (translation: (6.94, 4.3, -4.0), scale: (0.1, 0.16, 18.0)),
-        ),
-        (
-            name: Some("Kick1E"),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.75, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (0.9, 1.02, 1.2))),
-            transform: (translation: (6.94, 0.12, -4.0), scale: (0.08, 0.06, 18.0)),
+            material: Some((base_color: (0.75, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (1.2, 1.36, 1.6))),
+            transform: (translation: (6.94, 4.25, -4.0), scale: (0.1, 0.45, 18.0)),
         ),
         (
             name: Some("Lamp1_1"),
@@ -84,8 +72,8 @@
         (
             name: Some("LampBody1_1"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.75, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (3.75, 4.25, 5.0))),
-            transform: (translation: (0.0, 4.75, 1.0), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (0.75, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (1.65, 1.87, 2.2))),
+            transform: (translation: (0.0, 4.8, 1.0), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Lamp1_2"),
@@ -95,13 +83,13 @@
         (
             name: Some("LampBody1_2"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.75, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (3.75, 4.25, 5.0))),
-            transform: (translation: (0.0, 4.75, -9.0), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (0.75, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (1.65, 1.87, 2.2))),
+            transform: (translation: (0.0, 4.8, -9.0), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Deck2"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.2, metallic: 0.35)),
+            material: Some((base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.07, metallic: 0.35)),
             transform: (translation: (0.0, -0.5, -32.0), scale: (34.0, 1.0, 35.0)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (17.0, 0.5, 17.5)))),
@@ -133,26 +121,14 @@
         (
             name: Some("Strip2W"),
             mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.72, 0.4, 1.0), roughness: 0.4, emissive: (3.5, 2.52, 1.4))),
-            transform: (translation: (-15.94, 6.3, -32.0), scale: (0.1, 0.16, 32.0)),
-        ),
-        (
-            name: Some("Kick2W"),
-            mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.72, 0.4, 1.0), roughness: 0.4, emissive: (1.2, 0.864, 0.48))),
-            transform: (translation: (-15.94, 0.12, -32.0), scale: (0.08, 0.06, 32.0)),
+            material: Some((base_color: (1.0, 0.72, 0.4, 1.0), roughness: 0.6, emissive: (1.6, 1.152, 0.64))),
+            transform: (translation: (-15.94, 6.25, -32.0), scale: (0.1, 0.45, 32.0)),
         ),
         (
             name: Some("Strip2E"),
             mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.72, 0.4, 1.0), roughness: 0.4, emissive: (3.5, 2.52, 1.4))),
-            transform: (translation: (15.94, 6.3, -32.0), scale: (0.1, 0.16, 32.0)),
-        ),
-        (
-            name: Some("Kick2E"),
-            mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.72, 0.4, 1.0), roughness: 0.4, emissive: (1.2, 0.864, 0.48))),
-            transform: (translation: (15.94, 0.12, -32.0), scale: (0.08, 0.06, 32.0)),
+            material: Some((base_color: (1.0, 0.72, 0.4, 1.0), roughness: 0.6, emissive: (1.6, 1.152, 0.64))),
+            transform: (translation: (15.94, 6.25, -32.0), scale: (0.1, 0.45, 32.0)),
         ),
         (
             name: Some("Lamp2_1"),
@@ -162,8 +138,8 @@
         (
             name: Some("LampBody2_1"),
             mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.72, 0.4, 1.0), roughness: 0.4, emissive: (5.0, 3.6, 2.0))),
-            transform: (translation: (0.0, 6.75, -20.6667), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (1.0, 0.72, 0.4, 1.0), roughness: 0.6, emissive: (2.2, 1.584, 0.88))),
+            transform: (translation: (0.0, 6.8, -20.6667), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Lamp2_2"),
@@ -173,8 +149,8 @@
         (
             name: Some("LampBody2_2"),
             mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.72, 0.4, 1.0), roughness: 0.4, emissive: (5.0, 3.6, 2.0))),
-            transform: (translation: (0.0, 6.75, -32.0), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (1.0, 0.72, 0.4, 1.0), roughness: 0.6, emissive: (2.2, 1.584, 0.88))),
+            transform: (translation: (0.0, 6.8, -32.0), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Lamp2_3"),
@@ -184,13 +160,13 @@
         (
             name: Some("LampBody2_3"),
             mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.72, 0.4, 1.0), roughness: 0.4, emissive: (5.0, 3.6, 2.0))),
-            transform: (translation: (0.0, 6.75, -43.3333), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (1.0, 0.72, 0.4, 1.0), roughness: 0.6, emissive: (2.2, 1.584, 0.88))),
+            transform: (translation: (0.0, 6.8, -43.3333), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Deck3"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.2, metallic: 0.35)),
+            material: Some((base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.07, metallic: 0.35)),
             transform: (translation: (0.0, -0.5, -70.0), scale: (12.0, 1.0, 41.0)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (6.0, 0.5, 20.5)))),
@@ -222,26 +198,14 @@
         (
             name: Some("Strip3W"),
             mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.4, emissive: (3.5, 0.875, 0.7))),
-            transform: (translation: (-4.94, 3.8, -70.0), scale: (0.1, 0.16, 38.0)),
-        ),
-        (
-            name: Some("Kick3W"),
-            mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.4, emissive: (1.2, 0.3, 0.24))),
-            transform: (translation: (-4.94, 0.12, -70.0), scale: (0.08, 0.06, 38.0)),
+            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.6, emissive: (1.6, 0.4, 0.32))),
+            transform: (translation: (-4.94, 3.75, -70.0), scale: (0.1, 0.45, 38.0)),
         ),
         (
             name: Some("Strip3E"),
             mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.4, emissive: (3.5, 0.875, 0.7))),
-            transform: (translation: (4.94, 3.8, -70.0), scale: (0.1, 0.16, 38.0)),
-        ),
-        (
-            name: Some("Kick3E"),
-            mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.4, emissive: (1.2, 0.3, 0.24))),
-            transform: (translation: (4.94, 0.12, -70.0), scale: (0.08, 0.06, 38.0)),
+            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.6, emissive: (1.6, 0.4, 0.32))),
+            transform: (translation: (4.94, 3.75, -70.0), scale: (0.1, 0.45, 38.0)),
         ),
         (
             name: Some("Lamp3_1"),
@@ -251,8 +215,8 @@
         (
             name: Some("LampBody3_1"),
             mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.4, emissive: (5.0, 1.25, 1.0))),
-            transform: (translation: (0.0, 4.25, -55.0), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.6, emissive: (2.2, 0.55, 0.44))),
+            transform: (translation: (0.0, 4.3, -55.0), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Lamp3_2"),
@@ -262,8 +226,8 @@
         (
             name: Some("LampBody3_2"),
             mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.4, emissive: (5.0, 1.25, 1.0))),
-            transform: (translation: (0.0, 4.25, -65.0), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.6, emissive: (2.2, 0.55, 0.44))),
+            transform: (translation: (0.0, 4.3, -65.0), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Lamp3_3"),
@@ -273,8 +237,8 @@
         (
             name: Some("LampBody3_3"),
             mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.4, emissive: (5.0, 1.25, 1.0))),
-            transform: (translation: (0.0, 4.25, -75.0), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.6, emissive: (2.2, 0.55, 0.44))),
+            transform: (translation: (0.0, 4.3, -75.0), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Lamp3_4"),
@@ -284,13 +248,13 @@
         (
             name: Some("LampBody3_4"),
             mesh: Some(Cube),
-            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.4, emissive: (5.0, 1.25, 1.0))),
-            transform: (translation: (0.0, 4.25, -85.0), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (1.0, 0.25, 0.2, 1.0), roughness: 0.6, emissive: (2.2, 0.55, 0.44))),
+            transform: (translation: (0.0, 4.3, -85.0), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Deck4"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.2, metallic: 0.35)),
+            material: Some((base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.07, metallic: 0.35)),
             transform: (translation: (0.0, -0.5, -107.0), scale: (32.0, 1.0, 33.0)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (16.0, 0.5, 16.5)))),
@@ -322,26 +286,14 @@
         (
             name: Some("Strip4W"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.6, 1.0, 0.7, 1.0), roughness: 0.4, emissive: (2.1, 3.5, 2.45))),
-            transform: (translation: (-14.94, 5.3, -107.0), scale: (0.1, 0.16, 30.0)),
-        ),
-        (
-            name: Some("Kick4W"),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.6, 1.0, 0.7, 1.0), roughness: 0.4, emissive: (0.72, 1.2, 0.84))),
-            transform: (translation: (-14.94, 0.12, -107.0), scale: (0.08, 0.06, 30.0)),
+            material: Some((base_color: (0.6, 1.0, 0.7, 1.0), roughness: 0.6, emissive: (0.96, 1.6, 1.12))),
+            transform: (translation: (-14.94, 5.25, -107.0), scale: (0.1, 0.45, 30.0)),
         ),
         (
             name: Some("Strip4E"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.6, 1.0, 0.7, 1.0), roughness: 0.4, emissive: (2.1, 3.5, 2.45))),
-            transform: (translation: (14.94, 5.3, -107.0), scale: (0.1, 0.16, 30.0)),
-        ),
-        (
-            name: Some("Kick4E"),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.6, 1.0, 0.7, 1.0), roughness: 0.4, emissive: (0.72, 1.2, 0.84))),
-            transform: (translation: (14.94, 0.12, -107.0), scale: (0.08, 0.06, 30.0)),
+            material: Some((base_color: (0.6, 1.0, 0.7, 1.0), roughness: 0.6, emissive: (0.96, 1.6, 1.12))),
+            transform: (translation: (14.94, 5.25, -107.0), scale: (0.1, 0.45, 30.0)),
         ),
         (
             name: Some("Lamp4_1"),
@@ -351,8 +303,8 @@
         (
             name: Some("LampBody4_1"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.6, 1.0, 0.7, 1.0), roughness: 0.4, emissive: (3.0, 5.0, 3.5))),
-            transform: (translation: (0.0, 5.75, -96.3333), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (0.6, 1.0, 0.7, 1.0), roughness: 0.6, emissive: (1.32, 2.2, 1.54))),
+            transform: (translation: (0.0, 5.8, -96.3333), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Lamp4_2"),
@@ -362,8 +314,8 @@
         (
             name: Some("LampBody4_2"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.6, 1.0, 0.7, 1.0), roughness: 0.4, emissive: (3.0, 5.0, 3.5))),
-            transform: (translation: (0.0, 5.75, -107.0), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (0.6, 1.0, 0.7, 1.0), roughness: 0.6, emissive: (1.32, 2.2, 1.54))),
+            transform: (translation: (0.0, 5.8, -107.0), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Lamp4_3"),
@@ -373,13 +325,13 @@
         (
             name: Some("LampBody4_3"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.6, 1.0, 0.7, 1.0), roughness: 0.4, emissive: (3.0, 5.0, 3.5))),
-            transform: (translation: (0.0, 5.75, -117.6667), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (0.6, 1.0, 0.7, 1.0), roughness: 0.6, emissive: (1.32, 2.2, 1.54))),
+            transform: (translation: (0.0, 5.8, -117.6667), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Deck5"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.2, metallic: 0.35)),
+            material: Some((base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.07, metallic: 0.35)),
             transform: (translation: (0.0, -0.5, -142.0), scale: (36.0, 1.0, 37.0)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (18.0, 0.5, 18.5)))),
@@ -411,26 +363,14 @@
         (
             name: Some("Strip5W"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (1.225, 2.975, 3.5))),
-            transform: (translation: (-16.94, 9.3, -142.0), scale: (0.1, 0.16, 34.0)),
-        ),
-        (
-            name: Some("Kick5W"),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (0.42, 1.02, 1.2))),
-            transform: (translation: (-16.94, 0.12, -142.0), scale: (0.08, 0.06, 34.0)),
+            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (0.56, 1.36, 1.6))),
+            transform: (translation: (-16.94, 9.25, -142.0), scale: (0.1, 0.45, 34.0)),
         ),
         (
             name: Some("Strip5E"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (1.225, 2.975, 3.5))),
-            transform: (translation: (16.94, 9.3, -142.0), scale: (0.1, 0.16, 34.0)),
-        ),
-        (
-            name: Some("Kick5E"),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (0.42, 1.02, 1.2))),
-            transform: (translation: (16.94, 0.12, -142.0), scale: (0.08, 0.06, 34.0)),
+            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (0.56, 1.36, 1.6))),
+            transform: (translation: (16.94, 9.25, -142.0), scale: (0.1, 0.45, 34.0)),
         ),
         (
             name: Some("Lamp5_1"),
@@ -440,8 +380,8 @@
         (
             name: Some("LampBody5_1"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (1.75, 4.25, 5.0))),
-            transform: (translation: (0.0, 9.75, -130.0), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (0.77, 1.87, 2.2))),
+            transform: (translation: (0.0, 9.8, -130.0), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Lamp5_2"),
@@ -451,8 +391,8 @@
         (
             name: Some("LampBody5_2"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (1.75, 4.25, 5.0))),
-            transform: (translation: (0.0, 9.75, -142.0), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (0.77, 1.87, 2.2))),
+            transform: (translation: (0.0, 9.8, -142.0), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("Lamp5_3"),
@@ -462,8 +402,8 @@
         (
             name: Some("LampBody5_3"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (1.75, 4.25, 5.0))),
-            transform: (translation: (0.0, 9.75, -154.0), scale: (1.6, 0.12, 0.5)),
+            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (0.77, 1.87, 2.2))),
+            transform: (translation: (0.0, 9.8, -154.0), scale: (2.4, 0.12, 1.0)),
         ),
         (
             name: Some("WallAft"),
@@ -476,7 +416,7 @@
         (
             name: Some("AftHatch"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.9, 0.5, 0.1, 1.0), roughness: 0.4, emissive: (0.72, 0.4, 0.08))),
+            material: Some((base_color: (0.9, 0.5, 0.1, 1.0), roughness: 0.6, emissive: (0.72, 0.4, 0.08))),
             transform: (translation: (0.0, 1.7, 5.98), scale: (3.2, 3.2, 0.06)),
         ),
         (
@@ -506,7 +446,7 @@
         (
             name: Some("Door1"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.45, metallic: 0.3, emissive: (0.06, 0.04, 0.0))),
+            material: Some((base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.6, metallic: 0.3, emissive: (0.06, 0.04, 0.0))),
             transform: (translation: (0.0, 1.7, -14.5), scale: (3.5, 3.4, 0.5)),
             rigid_body: Some((kind: Kinematic)),
             collider: Some((shape: Cuboid(half_extents: (1.75, 1.7, 0.25)))),
@@ -514,7 +454,7 @@
         (
             name: Some("Console1"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (2.6, 0.6, -13.6), scale: (0.5, 1.2, 0.4)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (0.25, 0.6, 0.2)))),
@@ -522,7 +462,7 @@
         (
             name: Some("Console1Screen"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.3, 0.8, 1.0, 1.0), roughness: 0.4, emissive: (0.9, 2.4, 3.0))),
+            material: Some((base_color: (0.3, 0.8, 1.0, 1.0), roughness: 0.6, emissive: (0.9, 2.4, 3.0))),
             transform: (translation: (2.6, 1.25, -13.6), scale: (0.42, 0.1, 0.32)),
         ),
         (
@@ -562,7 +502,7 @@
         (
             name: Some("Door2"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.45, metallic: 0.3, emissive: (0.06, 0.04, 0.0))),
+            material: Some((base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.6, metallic: 0.3, emissive: (0.06, 0.04, 0.0))),
             transform: (translation: (0.0, 1.7, -49.5), scale: (3.5, 3.4, 0.5)),
             rigid_body: Some((kind: Kinematic)),
             collider: Some((shape: Cuboid(half_extents: (1.75, 1.7, 0.25)))),
@@ -570,7 +510,7 @@
         (
             name: Some("Console2"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (2.6, 0.6, -48.6), scale: (0.5, 1.2, 0.4)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (0.25, 0.6, 0.2)))),
@@ -578,7 +518,7 @@
         (
             name: Some("Console2Screen"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.3, 0.8, 1.0, 1.0), roughness: 0.4, emissive: (0.9, 2.4, 3.0))),
+            material: Some((base_color: (0.3, 0.8, 1.0, 1.0), roughness: 0.6, emissive: (0.9, 2.4, 3.0))),
             transform: (translation: (2.6, 1.25, -48.6), scale: (0.42, 0.1, 0.32)),
         ),
         (
@@ -618,7 +558,7 @@
         (
             name: Some("Door3"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.45, metallic: 0.3, emissive: (0.06, 0.04, 0.0))),
+            material: Some((base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.6, metallic: 0.3, emissive: (0.06, 0.04, 0.0))),
             transform: (translation: (0.0, 1.7, -90.5), scale: (3.5, 3.4, 0.5)),
             rigid_body: Some((kind: Kinematic)),
             collider: Some((shape: Cuboid(half_extents: (1.75, 1.7, 0.25)))),
@@ -626,7 +566,7 @@
         (
             name: Some("Console3"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (2.6, 0.6, -89.6), scale: (0.5, 1.2, 0.4)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (0.25, 0.6, 0.2)))),
@@ -634,7 +574,7 @@
         (
             name: Some("Console3Screen"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.3, 0.8, 1.0, 1.0), roughness: 0.4, emissive: (0.9, 2.4, 3.0))),
+            material: Some((base_color: (0.3, 0.8, 1.0, 1.0), roughness: 0.6, emissive: (0.9, 2.4, 3.0))),
             transform: (translation: (2.6, 1.25, -89.6), scale: (0.42, 0.1, 0.32)),
         ),
         (
@@ -674,7 +614,7 @@
         (
             name: Some("Door4"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.45, metallic: 0.3, emissive: (0.06, 0.04, 0.0))),
+            material: Some((base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.6, metallic: 0.3, emissive: (0.06, 0.04, 0.0))),
             transform: (translation: (0.0, 1.7, -123.5), scale: (3.5, 3.4, 0.5)),
             rigid_body: Some((kind: Kinematic)),
             collider: Some((shape: Cuboid(half_extents: (1.75, 1.7, 0.25)))),
@@ -682,7 +622,7 @@
         (
             name: Some("Console4"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (2.6, 0.6, -122.6), scale: (0.5, 1.2, 0.4)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (0.25, 0.6, 0.2)))),
@@ -690,7 +630,7 @@
         (
             name: Some("Console4Screen"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.3, 0.8, 1.0, 1.0), roughness: 0.4, emissive: (0.9, 2.4, 3.0))),
+            material: Some((base_color: (0.3, 0.8, 1.0, 1.0), roughness: 0.6, emissive: (0.9, 2.4, 3.0))),
             transform: (translation: (2.6, 1.25, -122.6), scale: (0.42, 0.1, 0.32)),
         ),
         (
@@ -730,7 +670,7 @@
         (
             name: Some("Door5"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.45, metallic: 0.3, emissive: (0.06, 0.04, 0.0))),
+            material: Some((base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.6, metallic: 0.3, emissive: (0.06, 0.04, 0.0))),
             transform: (translation: (0.0, 1.7, -160.5), scale: (3.5, 3.4, 0.5)),
             rigid_body: Some((kind: Kinematic)),
             collider: Some((shape: Cuboid(half_extents: (1.75, 1.7, 0.25)))),
@@ -738,7 +678,7 @@
         (
             name: Some("Console5"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (2.6, 0.6, -159.6), scale: (0.5, 1.2, 0.4)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (0.25, 0.6, 0.2)))),
@@ -746,7 +686,7 @@
         (
             name: Some("Console5Screen"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.3, 0.8, 1.0, 1.0), roughness: 0.4, emissive: (0.9, 2.4, 3.0))),
+            material: Some((base_color: (0.3, 0.8, 1.0, 1.0), roughness: 0.6, emissive: (0.9, 2.4, 3.0))),
             transform: (translation: (2.6, 1.25, -159.6), scale: (0.42, 0.1, 0.32)),
         ),
         (
@@ -906,13 +846,13 @@
         (
             name: Some("ConduitWest"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (-3.6, 4.05, -70.0), scale: (0.5, 0.5, 38.0)),
         ),
         (
             name: Some("ConduitEast"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (3.6, 4.05, -70.0), scale: (0.5, 0.5, 38.0)),
         ),
         (
@@ -966,7 +906,7 @@
         (
             name: Some("Planter1"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (-12.5, 0.45, -102.0), scale: (3.0, 0.9, 1.4)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (1.5, 0.45, 0.7)))),
@@ -974,13 +914,13 @@
         (
             name: Some("Planter1Bed"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.2, 1.0, 0.35, 1.0), roughness: 0.4, emissive: (0.32, 1.6, 0.56))),
+            material: Some((base_color: (0.2, 1.0, 0.35, 1.0), roughness: 0.6, emissive: (0.32, 1.6, 0.56))),
             transform: (translation: (-12.5, 0.93, -102.0), scale: (2.7, 0.06, 1.1)),
         ),
         (
             name: Some("Planter2"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (12.5, 0.45, -102.0), scale: (3.0, 0.9, 1.4)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (1.5, 0.45, 0.7)))),
@@ -988,13 +928,13 @@
         (
             name: Some("Planter2Bed"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.2, 1.0, 0.35, 1.0), roughness: 0.4, emissive: (0.32, 1.6, 0.56))),
+            material: Some((base_color: (0.2, 1.0, 0.35, 1.0), roughness: 0.6, emissive: (0.32, 1.6, 0.56))),
             transform: (translation: (12.5, 0.93, -102.0), scale: (2.7, 0.06, 1.1)),
         ),
         (
             name: Some("Planter3"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (-12.5, 0.45, -112.0), scale: (3.0, 0.9, 1.4)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (1.5, 0.45, 0.7)))),
@@ -1002,13 +942,13 @@
         (
             name: Some("Planter3Bed"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.2, 1.0, 0.35, 1.0), roughness: 0.4, emissive: (0.32, 1.6, 0.56))),
+            material: Some((base_color: (0.2, 1.0, 0.35, 1.0), roughness: 0.6, emissive: (0.32, 1.6, 0.56))),
             transform: (translation: (-12.5, 0.93, -112.0), scale: (2.7, 0.06, 1.1)),
         ),
         (
             name: Some("Planter4"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (12.5, 0.45, -112.0), scale: (3.0, 0.9, 1.4)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (1.5, 0.45, 0.7)))),
@@ -1016,13 +956,13 @@
         (
             name: Some("Planter4Bed"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.2, 1.0, 0.35, 1.0), roughness: 0.4, emissive: (0.32, 1.6, 0.56))),
+            material: Some((base_color: (0.2, 1.0, 0.35, 1.0), roughness: 0.6, emissive: (0.32, 1.6, 0.56))),
             transform: (translation: (12.5, 0.93, -112.0), scale: (2.7, 0.06, 1.1)),
         ),
         (
             name: Some("Planter5"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (0.0, 0.45, -95.5), scale: (3.0, 0.9, 1.4)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (1.5, 0.45, 0.7)))),
@@ -1030,7 +970,7 @@
         (
             name: Some("Planter5Bed"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.2, 1.0, 0.35, 1.0), roughness: 0.4, emissive: (0.32, 1.6, 0.56))),
+            material: Some((base_color: (0.2, 1.0, 0.35, 1.0), roughness: 0.6, emissive: (0.32, 1.6, 0.56))),
             transform: (translation: (0.0, 0.93, -95.5), scale: (2.7, 0.06, 1.1)),
         ),
         (
@@ -1044,7 +984,7 @@
         (
             name: Some("CorePlinth"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (0.0, 0.5, -142.0), scale: (4.0, 1.0, 4.0)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (2.0, 0.5, 2.0)))),
@@ -1052,7 +992,7 @@
         (
             name: Some("CorePlinthRing"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (1.4, 3.4, 4.0))),
+            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (1.4, 3.4, 4.0))),
             transform: (translation: (0.0, 1.03, -142.0), scale: (3.4, 0.06, 3.4)),
         ),
         (
@@ -1122,7 +1062,7 @@
         (
             name: Some("Pylon1"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (13.0, 5.0, -129.0), scale: (1.6, 10.0, 1.6)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (0.8, 5.0, 0.8)))),
@@ -1130,13 +1070,13 @@
         (
             name: Some("Pylon1Glow"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (0.875, 2.125, 2.5))),
+            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (0.875, 2.125, 2.5))),
             transform: (translation: (13.0, 5.0, -129.0), scale: (1.7, 9.0, 0.2)),
         ),
         (
             name: Some("Pylon2"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (-13.0, 5.0, -129.0), scale: (1.6, 10.0, 1.6)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (0.8, 5.0, 0.8)))),
@@ -1144,13 +1084,13 @@
         (
             name: Some("Pylon2Glow"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (0.875, 2.125, 2.5))),
+            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (0.875, 2.125, 2.5))),
             transform: (translation: (-13.0, 5.0, -129.0), scale: (1.7, 9.0, 0.2)),
         ),
         (
             name: Some("Pylon3"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (13.0, 5.0, -155.0), scale: (1.6, 10.0, 1.6)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (0.8, 5.0, 0.8)))),
@@ -1158,13 +1098,13 @@
         (
             name: Some("Pylon3Glow"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (0.875, 2.125, 2.5))),
+            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (0.875, 2.125, 2.5))),
             transform: (translation: (13.0, 5.0, -155.0), scale: (1.7, 9.0, 0.2)),
         ),
         (
             name: Some("Pylon4"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
             transform: (translation: (-13.0, 5.0, -155.0), scale: (1.6, 10.0, 1.6)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (0.8, 5.0, 0.8)))),
@@ -1172,7 +1112,7 @@
         (
             name: Some("Pylon4Glow"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.4, emissive: (0.875, 2.125, 2.5))),
+            material: Some((base_color: (0.35, 0.85, 1.0, 1.0), roughness: 0.6, emissive: (0.875, 2.125, 2.5))),
             transform: (translation: (-13.0, 5.0, -155.0), scale: (1.7, 9.0, 0.2)),
         ),
         (
@@ -1270,7 +1210,7 @@
                 (
                     name: Some("Barrel01Band"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.3, emissive: (2.5, 1.375, 0.125))),
+                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.6, emissive: (2.5, 1.375, 0.125))),
                     transform: (translation: (0.0, 0.1, 0.0), scale: (0.79, 0.12, 0.79)),
                 ),
             ],
@@ -1290,7 +1230,7 @@
                 (
                     name: Some("Barrel02Band"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.3, emissive: (2.5, 1.375, 0.125))),
+                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.6, emissive: (2.5, 1.375, 0.125))),
                     transform: (translation: (0.0, 0.1, 0.0), scale: (0.79, 0.12, 0.79)),
                 ),
             ],
@@ -1310,7 +1250,7 @@
                 (
                     name: Some("Barrel03Band"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.3, emissive: (2.5, 1.375, 0.125))),
+                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.6, emissive: (2.5, 1.375, 0.125))),
                     transform: (translation: (0.0, 0.1, 0.0), scale: (0.79, 0.12, 0.79)),
                 ),
             ],
@@ -1330,7 +1270,7 @@
                 (
                     name: Some("Barrel04Band"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.3, emissive: (2.5, 1.375, 0.125))),
+                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.6, emissive: (2.5, 1.375, 0.125))),
                     transform: (translation: (0.0, 0.1, 0.0), scale: (0.79, 0.12, 0.79)),
                 ),
             ],
@@ -1350,7 +1290,7 @@
                 (
                     name: Some("Barrel05Band"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.3, emissive: (2.5, 1.375, 0.125))),
+                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.6, emissive: (2.5, 1.375, 0.125))),
                     transform: (translation: (0.0, 0.1, 0.0), scale: (0.79, 0.12, 0.79)),
                 ),
             ],
@@ -1370,7 +1310,7 @@
                 (
                     name: Some("Barrel06Band"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.3, emissive: (2.5, 1.375, 0.125))),
+                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.6, emissive: (2.5, 1.375, 0.125))),
                     transform: (translation: (0.0, 0.1, 0.0), scale: (0.79, 0.12, 0.79)),
                 ),
             ],
@@ -1390,7 +1330,7 @@
                 (
                     name: Some("Barrel07Band"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.3, emissive: (2.5, 1.375, 0.125))),
+                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.6, emissive: (2.5, 1.375, 0.125))),
                     transform: (translation: (0.0, 0.1, 0.0), scale: (0.79, 0.12, 0.79)),
                 ),
             ],
@@ -1410,7 +1350,7 @@
                 (
                     name: Some("Barrel08Band"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.3, emissive: (2.5, 1.375, 0.125))),
+                    material: Some((base_color: (1.0, 0.55, 0.05, 1.0), roughness: 0.6, emissive: (2.5, 1.375, 0.125))),
                     transform: (translation: (0.0, 0.1, 0.0), scale: (0.79, 0.12, 0.79)),
                 ),
             ],
@@ -1444,25 +1384,25 @@
                         (
                             name: Some("CarbineBody"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.2, 0.21, 0.24, 1.0), roughness: 0.4, metallic: 0.5)),
+                            material: Some((base_color: (0.2, 0.21, 0.24, 1.0), roughness: 0.6, metallic: 0.5)),
                             transform: (translation: (0.0, 0.0, 0.0), scale: (0.045, 0.07, 0.4)),
                         ),
                         (
                             name: Some("CarbineBarrel"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                             transform: (translation: (0.0, 0.015, -0.3), scale: (0.03, 0.03, 0.22)),
                         ),
                         (
                             name: Some("CarbineCell"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.2, 0.9, 1.0, 1.0), roughness: 0.3, emissive: (0.28, 1.26, 1.4))),
+                            material: Some((base_color: (0.2, 0.9, 1.0, 1.0), roughness: 0.6, emissive: (0.28, 1.26, 1.4))),
                             transform: (translation: (0.0, 0.038, 0.02), scale: (0.02, 0.008, 0.18)),
                         ),
                         (
                             name: Some("CarbineGrip"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                             transform: (translation: (0.0, -0.08, 0.1), scale: (0.045, 0.1, 0.06)),
                         ),
                     ],
@@ -1474,31 +1414,31 @@
                         (
                             name: Some("ScatterBody"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.2, 0.21, 0.24, 1.0), roughness: 0.4, metallic: 0.5)),
+                            material: Some((base_color: (0.2, 0.21, 0.24, 1.0), roughness: 0.6, metallic: 0.5)),
                             transform: (translation: (0.0, 0.0, 0.0), scale: (0.075, 0.08, 0.36)),
                         ),
                         (
                             name: Some("ScatterBarrelL"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                             transform: (translation: (-0.022, 0.01, -0.28), scale: (0.04, 0.04, 0.24)),
                         ),
                         (
                             name: Some("ScatterBarrelR"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                             transform: (translation: (0.022, 0.01, -0.28), scale: (0.04, 0.04, 0.24)),
                         ),
                         (
                             name: Some("ScatterCell"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (1.0, 0.6, 0.1, 1.0), roughness: 0.3, emissive: (1.4, 0.84, 0.14))),
+                            material: Some((base_color: (1.0, 0.6, 0.1, 1.0), roughness: 0.6, emissive: (1.4, 0.84, 0.14))),
                             transform: (translation: (0.0, 0.043, 0.04), scale: (0.03, 0.008, 0.14)),
                         ),
                         (
                             name: Some("ScatterGrip"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                             transform: (translation: (0.0, -0.085, 0.1), scale: (0.05, 0.1, 0.06)),
                         ),
                     ],
@@ -1510,31 +1450,31 @@
                         (
                             name: Some("LanceBody"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.2, 0.21, 0.24, 1.0), roughness: 0.4, metallic: 0.5)),
+                            material: Some((base_color: (0.2, 0.21, 0.24, 1.0), roughness: 0.6, metallic: 0.5)),
                             transform: (translation: (0.0, 0.0, 0.0), scale: (0.05, 0.065, 0.5)),
                         ),
                         (
                             name: Some("LanceRailTop"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                             transform: (translation: (0.0, 0.04, -0.42), scale: (0.018, 0.018, 0.5)),
                         ),
                         (
                             name: Some("LanceRailLow"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                             transform: (translation: (0.0, -0.02, -0.42), scale: (0.018, 0.018, 0.5)),
                         ),
                         (
                             name: Some("LanceCell"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.8, 0.3, 1.0, 1.0), roughness: 0.3, emissive: (1.6, 0.6, 2.0))),
+                            material: Some((base_color: (0.8, 0.3, 1.0, 1.0), roughness: 0.6, emissive: (1.6, 0.6, 2.0))),
                             transform: (translation: (0.0, 0.01, -0.42), scale: (0.008, 0.02, 0.46)),
                         ),
                         (
                             name: Some("LanceGrip"),
                             mesh: Some(Cube),
-                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                             transform: (translation: (0.0, -0.08, 0.14), scale: (0.045, 0.1, 0.06)),
                         ),
                     ],
@@ -1558,19 +1498,19 @@
                 (
                     name: Some("Scout01Eye"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 0.72, 0.48))),
+                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 0.72, 0.48))),
                     transform: (translation: (0.0, 0.0, -0.4), scale: (0.34, 0.34, 0.34)),
                 ),
                 (
                     name: Some("Scout01Wing"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.0, 0.05), scale: (1.7, 0.05, 0.4)),
                 ),
                 (
                     name: Some("Scout01Fin"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.3, 0.25), scale: (0.05, 0.5, 0.4)),
                 ),
                 (
@@ -1595,19 +1535,19 @@
                 (
                     name: Some("Scout02Eye"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 0.72, 0.48))),
+                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 0.72, 0.48))),
                     transform: (translation: (0.0, 0.0, -0.4), scale: (0.34, 0.34, 0.34)),
                 ),
                 (
                     name: Some("Scout02Wing"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.0, 0.05), scale: (1.7, 0.05, 0.4)),
                 ),
                 (
                     name: Some("Scout02Fin"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.3, 0.25), scale: (0.05, 0.5, 0.4)),
                 ),
                 (
@@ -1632,19 +1572,19 @@
                 (
                     name: Some("Scout03Eye"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 0.72, 0.48))),
+                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 0.72, 0.48))),
                     transform: (translation: (0.0, 0.0, -0.4), scale: (0.34, 0.34, 0.34)),
                 ),
                 (
                     name: Some("Scout03Wing"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.0, 0.05), scale: (1.7, 0.05, 0.4)),
                 ),
                 (
                     name: Some("Scout03Fin"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.3, 0.25), scale: (0.05, 0.5, 0.4)),
                 ),
                 (
@@ -1669,19 +1609,19 @@
                 (
                     name: Some("Scout04Eye"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 0.72, 0.48))),
+                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 0.72, 0.48))),
                     transform: (translation: (0.0, 0.0, -0.4), scale: (0.34, 0.34, 0.34)),
                 ),
                 (
                     name: Some("Scout04Wing"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.0, 0.05), scale: (1.7, 0.05, 0.4)),
                 ),
                 (
                     name: Some("Scout04Fin"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.3, 0.25), scale: (0.05, 0.5, 0.4)),
                 ),
                 (
@@ -1706,19 +1646,19 @@
                 (
                     name: Some("Scout05Eye"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 0.72, 0.48))),
+                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 0.72, 0.48))),
                     transform: (translation: (0.0, 0.0, -0.4), scale: (0.34, 0.34, 0.34)),
                 ),
                 (
                     name: Some("Scout05Wing"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.0, 0.05), scale: (1.7, 0.05, 0.4)),
                 ),
                 (
                     name: Some("Scout05Fin"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.3, 0.25), scale: (0.05, 0.5, 0.4)),
                 ),
                 (
@@ -1743,19 +1683,19 @@
                 (
                     name: Some("Scout06Eye"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 0.72, 0.48))),
+                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 0.72, 0.48))),
                     transform: (translation: (0.0, 0.0, -0.4), scale: (0.34, 0.34, 0.34)),
                 ),
                 (
                     name: Some("Scout06Wing"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.0, 0.05), scale: (1.7, 0.05, 0.4)),
                 ),
                 (
                     name: Some("Scout06Fin"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.3, 0.25), scale: (0.05, 0.5, 0.4)),
                 ),
                 (
@@ -1780,19 +1720,19 @@
                 (
                     name: Some("Scout07Eye"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 0.72, 0.48))),
+                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 0.72, 0.48))),
                     transform: (translation: (0.0, 0.0, -0.4), scale: (0.34, 0.34, 0.34)),
                 ),
                 (
                     name: Some("Scout07Wing"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.0, 0.05), scale: (1.7, 0.05, 0.4)),
                 ),
                 (
                     name: Some("Scout07Fin"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.3, 0.25), scale: (0.05, 0.5, 0.4)),
                 ),
                 (
@@ -1817,19 +1757,19 @@
                 (
                     name: Some("Scout08Eye"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 0.72, 0.48))),
+                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 0.72, 0.48))),
                     transform: (translation: (0.0, 0.0, -0.4), scale: (0.34, 0.34, 0.34)),
                 ),
                 (
                     name: Some("Scout08Wing"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.0, 0.05), scale: (1.7, 0.05, 0.4)),
                 ),
                 (
                     name: Some("Scout08Fin"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.3, 0.25), scale: (0.05, 0.5, 0.4)),
                 ),
                 (
@@ -1848,13 +1788,13 @@
                 (
                     name: Some("Turret01Base"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.55, 0.0), scale: (1.0, 0.9, 1.0)),
                 ),
                 (
                     name: Some("Turret01Collar"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.3, emissive: (1.5, 0.675, 0.12))),
+                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.6, emissive: (1.5, 0.675, 0.12))),
                     transform: (translation: (0.0, -0.08, 0.0), scale: (0.7, 0.06, 0.7)),
                 ),
                 (
@@ -1870,13 +1810,13 @@
                     (
                         name: Some("Turret01Barrel"),
                         mesh: Some(Cube),
-                        material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                        material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                         transform: (translation: (0.0, 0.0, -0.62), scale: (0.16, 0.16, 0.8)),
                     ),
                     (
                         name: Some("Turret01Eye"),
                         mesh: Some(Cube),
-                        material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 2.7, 0.48))),
+                        material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 2.7, 0.48))),
                         transform: (translation: (0.0, 0.17, -0.34), scale: (0.3, 0.07, 0.12)),
                     ),
                 ],
@@ -1892,13 +1832,13 @@
                 (
                     name: Some("Turret02Base"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.55, 0.0), scale: (1.0, 0.9, 1.0)),
                 ),
                 (
                     name: Some("Turret02Collar"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.3, emissive: (1.5, 0.675, 0.12))),
+                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.6, emissive: (1.5, 0.675, 0.12))),
                     transform: (translation: (0.0, -0.08, 0.0), scale: (0.7, 0.06, 0.7)),
                 ),
                 (
@@ -1914,13 +1854,13 @@
                     (
                         name: Some("Turret02Barrel"),
                         mesh: Some(Cube),
-                        material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                        material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                         transform: (translation: (0.0, 0.0, -0.62), scale: (0.16, 0.16, 0.8)),
                     ),
                     (
                         name: Some("Turret02Eye"),
                         mesh: Some(Cube),
-                        material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 2.7, 0.48))),
+                        material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 2.7, 0.48))),
                         transform: (translation: (0.0, 0.17, -0.34), scale: (0.3, 0.07, 0.12)),
                     ),
                 ],
@@ -1936,13 +1876,13 @@
                 (
                     name: Some("Turret03Base"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.55, 0.0), scale: (1.0, 0.9, 1.0)),
                 ),
                 (
                     name: Some("Turret03Collar"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.3, emissive: (1.5, 0.675, 0.12))),
+                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.6, emissive: (1.5, 0.675, 0.12))),
                     transform: (translation: (0.0, -0.08, 0.0), scale: (0.7, 0.06, 0.7)),
                 ),
                 (
@@ -1958,13 +1898,13 @@
                     (
                         name: Some("Turret03Barrel"),
                         mesh: Some(Cube),
-                        material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                        material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                         transform: (translation: (0.0, 0.0, -0.62), scale: (0.16, 0.16, 0.8)),
                     ),
                     (
                         name: Some("Turret03Eye"),
                         mesh: Some(Cube),
-                        material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 2.7, 0.48))),
+                        material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 2.7, 0.48))),
                         transform: (translation: (0.0, 0.17, -0.34), scale: (0.3, 0.07, 0.12)),
                     ),
                 ],
@@ -1980,13 +1920,13 @@
                 (
                     name: Some("Turret04Base"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.55, 0.0), scale: (1.0, 0.9, 1.0)),
                 ),
                 (
                     name: Some("Turret04Collar"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.3, emissive: (1.5, 0.675, 0.12))),
+                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.6, emissive: (1.5, 0.675, 0.12))),
                     transform: (translation: (0.0, -0.08, 0.0), scale: (0.7, 0.06, 0.7)),
                 ),
                 (
@@ -2002,13 +1942,13 @@
                     (
                         name: Some("Turret04Barrel"),
                         mesh: Some(Cube),
-                        material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                        material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                         transform: (translation: (0.0, 0.0, -0.62), scale: (0.16, 0.16, 0.8)),
                     ),
                     (
                         name: Some("Turret04Eye"),
                         mesh: Some(Cube),
-                        material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 2.7, 0.48))),
+                        material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 2.7, 0.48))),
                         transform: (translation: (0.0, 0.17, -0.34), scale: (0.3, 0.07, 0.12)),
                     ),
                 ],
@@ -2024,13 +1964,13 @@
                 (
                     name: Some("Turret05Base"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.55, 0.0), scale: (1.0, 0.9, 1.0)),
                 ),
                 (
                     name: Some("Turret05Collar"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.3, emissive: (1.5, 0.675, 0.12))),
+                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.6, emissive: (1.5, 0.675, 0.12))),
                     transform: (translation: (0.0, -0.08, 0.0), scale: (0.7, 0.06, 0.7)),
                 ),
                 (
@@ -2046,13 +1986,13 @@
                     (
                         name: Some("Turret05Barrel"),
                         mesh: Some(Cube),
-                        material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                        material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                         transform: (translation: (0.0, 0.0, -0.62), scale: (0.16, 0.16, 0.8)),
                     ),
                     (
                         name: Some("Turret05Eye"),
                         mesh: Some(Cube),
-                        material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.3, emissive: (6.0, 2.7, 0.48))),
+                        material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.6, emissive: (6.0, 2.7, 0.48))),
                         transform: (translation: (0.0, 0.17, -0.34), scale: (0.3, 0.07, 0.12)),
                     ),
                 ],
@@ -2074,19 +2014,19 @@
                 (
                     name: Some("Crawler01Charge"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.8, 0.1, 1.0), roughness: 0.3, emissive: (5.0, 4.0, 0.5))),
+                    material: Some((base_color: (1.0, 0.8, 0.1, 1.0), roughness: 0.6, emissive: (5.0, 4.0, 0.5))),
                     transform: (translation: (0.0, 0.18, 0.05), scale: (0.5, 0.5, 0.5)),
                 ),
                 (
                     name: Some("Crawler01LegsFront"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.3, -0.35), scale: (1.3, 0.12, 0.14)),
                 ),
                 (
                     name: Some("Crawler01LegsBack"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.3, 0.35), scale: (1.3, 0.12, 0.14)),
                 ),
                 (
@@ -2111,19 +2051,19 @@
                 (
                     name: Some("Crawler02Charge"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.8, 0.1, 1.0), roughness: 0.3, emissive: (5.0, 4.0, 0.5))),
+                    material: Some((base_color: (1.0, 0.8, 0.1, 1.0), roughness: 0.6, emissive: (5.0, 4.0, 0.5))),
                     transform: (translation: (0.0, 0.18, 0.05), scale: (0.5, 0.5, 0.5)),
                 ),
                 (
                     name: Some("Crawler02LegsFront"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.3, -0.35), scale: (1.3, 0.12, 0.14)),
                 ),
                 (
                     name: Some("Crawler02LegsBack"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.3, 0.35), scale: (1.3, 0.12, 0.14)),
                 ),
                 (
@@ -2148,19 +2088,19 @@
                 (
                     name: Some("Crawler03Charge"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.8, 0.1, 1.0), roughness: 0.3, emissive: (5.0, 4.0, 0.5))),
+                    material: Some((base_color: (1.0, 0.8, 0.1, 1.0), roughness: 0.6, emissive: (5.0, 4.0, 0.5))),
                     transform: (translation: (0.0, 0.18, 0.05), scale: (0.5, 0.5, 0.5)),
                 ),
                 (
                     name: Some("Crawler03LegsFront"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.3, -0.35), scale: (1.3, 0.12, 0.14)),
                 ),
                 (
                     name: Some("Crawler03LegsBack"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.3, 0.35), scale: (1.3, 0.12, 0.14)),
                 ),
                 (
@@ -2185,19 +2125,19 @@
                 (
                     name: Some("Crawler04Charge"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.8, 0.1, 1.0), roughness: 0.3, emissive: (5.0, 4.0, 0.5))),
+                    material: Some((base_color: (1.0, 0.8, 0.1, 1.0), roughness: 0.6, emissive: (5.0, 4.0, 0.5))),
                     transform: (translation: (0.0, 0.18, 0.05), scale: (0.5, 0.5, 0.5)),
                 ),
                 (
                     name: Some("Crawler04LegsFront"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.3, -0.35), scale: (1.3, 0.12, 0.14)),
                 ),
                 (
                     name: Some("Crawler04LegsBack"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.3, 0.35), scale: (1.3, 0.12, 0.14)),
                 ),
                 (
@@ -2222,19 +2162,19 @@
                 (
                     name: Some("Crawler05Charge"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.8, 0.1, 1.0), roughness: 0.3, emissive: (5.0, 4.0, 0.5))),
+                    material: Some((base_color: (1.0, 0.8, 0.1, 1.0), roughness: 0.6, emissive: (5.0, 4.0, 0.5))),
                     transform: (translation: (0.0, 0.18, 0.05), scale: (0.5, 0.5, 0.5)),
                 ),
                 (
                     name: Some("Crawler05LegsFront"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.3, -0.35), scale: (1.3, 0.12, 0.14)),
                 ),
                 (
                     name: Some("Crawler05LegsBack"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.3, 0.35), scale: (1.3, 0.12, 0.14)),
                 ),
                 (
@@ -2259,19 +2199,19 @@
                 (
                     name: Some("Crawler06Charge"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (1.0, 0.8, 0.1, 1.0), roughness: 0.3, emissive: (5.0, 4.0, 0.5))),
+                    material: Some((base_color: (1.0, 0.8, 0.1, 1.0), roughness: 0.6, emissive: (5.0, 4.0, 0.5))),
                     transform: (translation: (0.0, 0.18, 0.05), scale: (0.5, 0.5, 0.5)),
                 ),
                 (
                     name: Some("Crawler06LegsFront"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.3, -0.35), scale: (1.3, 0.12, 0.14)),
                 ),
                 (
                     name: Some("Crawler06LegsBack"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, -0.3, 0.35), scale: (1.3, 0.12, 0.14)),
                 ),
                 (
@@ -2296,43 +2236,43 @@
                 (
                     name: Some("Bulwark01Head"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 1.15, 0.0), scale: (0.55, 0.5, 0.55)),
                 ),
                 (
                     name: Some("Bulwark01Visor"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.3, emissive: (7.0, 0.84, 0.56))),
+                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.6, emissive: (7.0, 0.84, 0.56))),
                     transform: (translation: (0.0, 1.17, -0.24), scale: (0.36, 0.08, 0.1)),
                 ),
                 (
                     name: Some("Bulwark01ArmL"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (-0.95, 0.3, -0.15), scale: (0.4, 0.45, 1.1)),
                 ),
                 (
                     name: Some("Bulwark01ArmR"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.95, 0.3, -0.15), scale: (0.4, 0.45, 1.1)),
                 ),
                 (
                     name: Some("Bulwark01LegL"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (-0.4, -0.9, 0.0), scale: (0.45, 1.0, 0.55)),
                 ),
                 (
                     name: Some("Bulwark01LegR"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.4, -0.9, 0.0), scale: (0.45, 1.0, 0.55)),
                 ),
                 (
                     name: Some("Bulwark01Reactor"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.3, emissive: (4.0, 1.8, 0.32))),
+                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.6, emissive: (4.0, 1.8, 0.32))),
                     transform: (translation: (0.0, 0.3, 0.46), scale: (0.5, 0.5, 0.06)),
                 ),
             ],
@@ -2352,43 +2292,43 @@
                 (
                     name: Some("Bulwark02Head"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 1.15, 0.0), scale: (0.55, 0.5, 0.55)),
                 ),
                 (
                     name: Some("Bulwark02Visor"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.3, emissive: (7.0, 0.84, 0.56))),
+                    material: Some((base_color: (1.0, 0.12, 0.08, 1.0), roughness: 0.6, emissive: (7.0, 0.84, 0.56))),
                     transform: (translation: (0.0, 1.17, -0.24), scale: (0.36, 0.08, 0.1)),
                 ),
                 (
                     name: Some("Bulwark02ArmL"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (-0.95, 0.3, -0.15), scale: (0.4, 0.45, 1.1)),
                 ),
                 (
                     name: Some("Bulwark02ArmR"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.95, 0.3, -0.15), scale: (0.4, 0.45, 1.1)),
                 ),
                 (
                     name: Some("Bulwark02LegL"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (-0.4, -0.9, 0.0), scale: (0.45, 1.0, 0.55)),
                 ),
                 (
                     name: Some("Bulwark02LegR"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.4, -0.9, 0.0), scale: (0.45, 1.0, 0.55)),
                 ),
                 (
                     name: Some("Bulwark02Reactor"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.3, emissive: (4.0, 1.8, 0.32))),
+                    material: Some((base_color: (1.0, 0.45, 0.08, 1.0), roughness: 0.6, emissive: (4.0, 1.8, 0.32))),
                     transform: (translation: (0.0, 0.3, 0.46), scale: (0.5, 0.5, 0.06)),
                 ),
             ],
@@ -2402,7 +2342,7 @@
                 (
                     name: Some("WardenCore"),
                     mesh: Some(Sphere),
-                    material: Some((base_color: (0.3, 0.9, 1.0, 1.0), roughness: 0.3, emissive: (2.1, 6.3, 7.0))),
+                    material: Some((base_color: (0.3, 0.9, 1.0, 1.0), roughness: 0.6, emissive: (2.1, 6.3, 7.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (2.6, 2.6, 2.6)),
                 ),
                 (
@@ -2414,13 +2354,13 @@
                 (
                     name: Some("WardenBandA"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.3, 0.9, 1.0, 1.0), roughness: 0.3, emissive: (0.9, 2.7, 3.0))),
+                    material: Some((base_color: (0.3, 0.9, 1.0, 1.0), roughness: 0.6, emissive: (0.9, 2.7, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (3.6, 0.12, 3.6)),
                 ),
                 (
                     name: Some("WardenBandB"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.3, 0.9, 1.0, 1.0), roughness: 0.3, emissive: (0.9, 2.7, 3.0))),
+                    material: Some((base_color: (0.3, 0.9, 1.0, 1.0), roughness: 0.6, emissive: (0.9, 2.7, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.12, 3.6, 3.6)),
                 ),
                 (
@@ -2439,13 +2379,13 @@
                 (
                     name: Some("WardenNode1Cube"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.2, 0.8, 1.0), roughness: 0.3, emissive: (5.0, 1.0, 4.0))),
+                    material: Some((base_color: (1.0, 0.2, 0.8, 1.0), roughness: 0.6, emissive: (5.0, 1.0, 4.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.9, 0.9, 0.9)),
                 ),
                 (
                     name: Some("WardenNode1Cage"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (1.1, 0.2, 1.1)),
                 ),
                 (
@@ -2464,13 +2404,13 @@
                 (
                     name: Some("WardenNode2Cube"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.2, 0.8, 1.0), roughness: 0.3, emissive: (5.0, 1.0, 4.0))),
+                    material: Some((base_color: (1.0, 0.2, 0.8, 1.0), roughness: 0.6, emissive: (5.0, 1.0, 4.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.9, 0.9, 0.9)),
                 ),
                 (
                     name: Some("WardenNode2Cage"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (1.1, 0.2, 1.1)),
                 ),
                 (
@@ -2489,13 +2429,13 @@
                 (
                     name: Some("WardenNode3Cube"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.2, 0.8, 1.0), roughness: 0.3, emissive: (5.0, 1.0, 4.0))),
+                    material: Some((base_color: (1.0, 0.2, 0.8, 1.0), roughness: 0.6, emissive: (5.0, 1.0, 4.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.9, 0.9, 0.9)),
                 ),
                 (
                     name: Some("WardenNode3Cage"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (1.1, 0.2, 1.1)),
                 ),
                 (
@@ -2514,13 +2454,13 @@
                 (
                     name: Some("WardenNode4Cube"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.2, 0.8, 1.0), roughness: 0.3, emissive: (5.0, 1.0, 4.0))),
+                    material: Some((base_color: (1.0, 0.2, 0.8, 1.0), roughness: 0.6, emissive: (5.0, 1.0, 4.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.9, 0.9, 0.9)),
                 ),
                 (
                     name: Some("WardenNode4Cage"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)),
+                    material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (1.1, 0.2, 1.1)),
                 ),
                 (
@@ -2534,305 +2474,305 @@
             name: Some("Bolt01"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt02"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt03"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt04"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt05"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt06"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt07"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt08"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt09"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt10"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt11"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt12"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt13"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt14"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt15"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt16"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
             point_light: Some((color: (1.0, 0.45, 0.12), intensity: 90.0, range: 4.5)),
         ),
         (
             name: Some("Bolt17"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt18"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt19"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt20"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt21"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt22"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt23"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt24"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt25"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt26"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt27"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt28"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt29"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt30"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt31"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt32"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt33"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt34"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt35"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt36"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt37"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt38"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt39"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Bolt40"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
             mesh: Some(Sphere),
-            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.3, emissive: (9.0, 3.78, 0.72))),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
             name: Some("Tracer01"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.02, 0.02, 1.0)),
             mesh: Some(Cube),
-            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.3, emissive: (5.0, 9.0, 10.0))),
+            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.6, emissive: (5.0, 9.0, 10.0))),
         ),
         (
             name: Some("Tracer02"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.02, 0.02, 1.0)),
             mesh: Some(Cube),
-            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.3, emissive: (5.0, 9.0, 10.0))),
+            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.6, emissive: (5.0, 9.0, 10.0))),
         ),
         (
             name: Some("Tracer03"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.02, 0.02, 1.0)),
             mesh: Some(Cube),
-            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.3, emissive: (5.0, 9.0, 10.0))),
+            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.6, emissive: (5.0, 9.0, 10.0))),
         ),
         (
             name: Some("Tracer04"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.02, 0.02, 1.0)),
             mesh: Some(Cube),
-            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.3, emissive: (5.0, 9.0, 10.0))),
+            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.6, emissive: (5.0, 9.0, 10.0))),
         ),
         (
             name: Some("Tracer05"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.02, 0.02, 1.0)),
             mesh: Some(Cube),
-            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.3, emissive: (5.0, 9.0, 10.0))),
+            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.6, emissive: (5.0, 9.0, 10.0))),
         ),
         (
             name: Some("Tracer06"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.02, 0.02, 1.0)),
             mesh: Some(Cube),
-            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.3, emissive: (5.0, 9.0, 10.0))),
+            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.6, emissive: (5.0, 9.0, 10.0))),
         ),
         (
             name: Some("Tracer07"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.02, 0.02, 1.0)),
             mesh: Some(Cube),
-            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.3, emissive: (5.0, 9.0, 10.0))),
+            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.6, emissive: (5.0, 9.0, 10.0))),
         ),
         (
             name: Some("Tracer08"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.02, 0.02, 1.0)),
             mesh: Some(Cube),
-            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.3, emissive: (5.0, 9.0, 10.0))),
+            material: Some((base_color: (0.5, 0.9, 1.0, 1.0), roughness: 0.6, emissive: (5.0, 9.0, 10.0))),
         ),
         (
             name: Some("FxSpark01"),
@@ -2921,13 +2861,13 @@
                 (
                     name: Some("Pickup01Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.5, 0.16, 0.16)),
                 ),
                 (
                     name: Some("Pickup01Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.16, 0.5, 0.16)),
                 ),
                 (
@@ -2944,13 +2884,13 @@
                 (
                     name: Some("Pickup02Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.42, 0.28, 0.28)),
                 ),
                 (
                     name: Some("Pickup02Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.46, 0.06, 0.32)),
                 ),
                 (
@@ -2967,13 +2907,13 @@
                 (
                     name: Some("Pickup03Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.6, 0.1, 1.0), roughness: 0.3, emissive: (3.0, 1.8, 0.3))),
+                    material: Some((base_color: (1.0, 0.6, 0.1, 1.0), roughness: 0.6, emissive: (3.0, 1.8, 0.3))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.75, 0.12, 0.14)),
                 ),
                 (
                     name: Some("Pickup03Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (1.0, 0.6, 0.1, 1.0), roughness: 0.3, emissive: (3.0, 1.8, 0.3))),
+                    material: Some((base_color: (1.0, 0.6, 0.1, 1.0), roughness: 0.6, emissive: (3.0, 1.8, 0.3))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.2, 0.22, 0.1)),
                 ),
                 (
@@ -2990,13 +2930,13 @@
                 (
                     name: Some("Pickup04Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.5, 0.16, 0.16)),
                 ),
                 (
                     name: Some("Pickup04Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.16, 0.5, 0.16)),
                 ),
                 (
@@ -3013,13 +2953,13 @@
                 (
                     name: Some("Pickup05Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.42, 0.28, 0.28)),
                 ),
                 (
                     name: Some("Pickup05Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.46, 0.06, 0.32)),
                 ),
                 (
@@ -3036,13 +2976,13 @@
                 (
                     name: Some("Pickup06Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.5, 0.16, 0.16)),
                 ),
                 (
                     name: Some("Pickup06Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.16, 0.5, 0.16)),
                 ),
                 (
@@ -3059,13 +2999,13 @@
                 (
                     name: Some("Pickup07Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.42, 0.28, 0.28)),
                 ),
                 (
                     name: Some("Pickup07Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.46, 0.06, 0.32)),
                 ),
                 (
@@ -3082,13 +3022,13 @@
                 (
                     name: Some("Pickup08Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.8, 0.3, 1.0, 1.0), roughness: 0.3, emissive: (2.4, 0.9, 3.0))),
+                    material: Some((base_color: (0.8, 0.3, 1.0, 1.0), roughness: 0.6, emissive: (2.4, 0.9, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.95, 0.08, 0.1)),
                 ),
                 (
                     name: Some("Pickup08Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.8, 0.3, 1.0, 1.0), roughness: 0.3, emissive: (2.4, 0.9, 3.0))),
+                    material: Some((base_color: (0.8, 0.3, 1.0, 1.0), roughness: 0.6, emissive: (2.4, 0.9, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.2, 0.2, 0.1)),
                 ),
                 (
@@ -3105,13 +3045,13 @@
                 (
                     name: Some("Pickup09Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.5, 0.16, 0.16)),
                 ),
                 (
                     name: Some("Pickup09Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.16, 0.5, 0.16)),
                 ),
                 (
@@ -3128,13 +3068,13 @@
                 (
                     name: Some("Pickup10Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.42, 0.28, 0.28)),
                 ),
                 (
                     name: Some("Pickup10Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.46, 0.06, 0.32)),
                 ),
                 (
@@ -3151,13 +3091,13 @@
                 (
                     name: Some("Pickup11Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.5, 0.16, 0.16)),
                 ),
                 (
                     name: Some("Pickup11Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.16, 0.5, 0.16)),
                 ),
                 (
@@ -3174,13 +3114,13 @@
                 (
                     name: Some("Pickup12Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.5, 0.16, 0.16)),
                 ),
                 (
                     name: Some("Pickup12Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.16, 0.5, 0.16)),
                 ),
                 (
@@ -3197,13 +3137,13 @@
                 (
                     name: Some("Pickup13Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.42, 0.28, 0.28)),
                 ),
                 (
                     name: Some("Pickup13Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.46, 0.06, 0.32)),
                 ),
                 (
@@ -3220,13 +3160,13 @@
                 (
                     name: Some("Pickup14Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.5, 0.16, 0.16)),
                 ),
                 (
                     name: Some("Pickup14Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.16, 0.5, 0.16)),
                 ),
                 (
@@ -3243,13 +3183,13 @@
                 (
                     name: Some("Pickup15Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.42, 0.28, 0.28)),
                 ),
                 (
                     name: Some("Pickup15Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.46, 0.06, 0.32)),
                 ),
                 (
@@ -3266,13 +3206,13 @@
                 (
                     name: Some("Pickup16Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.5, 0.16, 0.16)),
                 ),
                 (
                     name: Some("Pickup16Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.16, 0.5, 0.16)),
                 ),
                 (
@@ -3289,13 +3229,13 @@
                 (
                     name: Some("Pickup17Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.42, 0.28, 0.28)),
                 ),
                 (
                     name: Some("Pickup17Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.46, 0.06, 0.32)),
                 ),
                 (
@@ -3312,13 +3252,13 @@
                 (
                     name: Some("Pickup18Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.5, 0.16, 0.16)),
                 ),
                 (
                     name: Some("Pickup18Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.3, emissive: (0.45, 3.0, 0.9))),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.45, 3.0, 0.9))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.16, 0.5, 0.16)),
                 ),
                 (
@@ -3335,13 +3275,13 @@
                 (
                     name: Some("Pickup19Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.42, 0.28, 0.28)),
                 ),
                 (
                     name: Some("Pickup19Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.46, 0.06, 0.32)),
                 ),
                 (
@@ -3358,13 +3298,13 @@
                 (
                     name: Some("Pickup20Part1"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.42, 0.28, 0.28)),
                 ),
                 (
                     name: Some("Pickup20Part2"),
                     mesh: Some(Cube),
-                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.3, emissive: (0.6, 1.65, 3.0))),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.6, 1.65, 3.0))),
                     transform: (translation: (0.0, 0.0, 0.0), scale: (0.46, 0.06, 0.32)),
                 ),
                 (
@@ -3377,13 +3317,13 @@
         (
             name: Some("ExitBeacon"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.2, 1.0, 0.4, 1.0), roughness: 0.4, emissive: (1.2, 6.0, 2.4))),
+            material: Some((base_color: (0.2, 1.0, 0.4, 1.0), roughness: 0.6, emissive: (1.2, 6.0, 2.4))),
             transform: (translation: (0.0, 2.2, -163.5), scale: (2.4, 0.2, 0.2)),
         ),
         (
             name: Some("PodDeck"),
             mesh: Some(Cube),
-            material: Some((base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.2, metallic: 0.35)),
+            material: Some((base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.07, metallic: 0.35)),
             transform: (translation: (0.0, -0.5, -164.0), scale: (8.0, 1.0, 6.0)),
             rigid_body: Some((kind: Fixed)),
             collider: Some((shape: Cuboid(half_extents: (4.0, 0.5, 3.0)))),

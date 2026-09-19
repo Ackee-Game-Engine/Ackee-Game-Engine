@@ -77,6 +77,17 @@ pub struct EngineRequests {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PendingResolution(pub Option<(u32, u32)>);
 
+/// Graphics settings gameplay has set by name (ABI 1.11): an options menu's choices.
+///
+/// They are not written to the renderer. The renderer's settings belong to the blend of the
+/// scene's `environment` and the render volumes the camera is inside, which is worked out
+/// again every frame; anything written past it lasts until the blend next changes, and a
+/// setting applied on begin play does not survive the frame. So these are the blend's last
+/// layer: whatever the scene and its volumes say, the player's choice is on top. They outlive
+/// a scene load, which a player's options should.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct GraphicsOverrides(pub std::collections::BTreeMap<String, f32>);
+
 /// Whether gameplay wants the mouse captured - confined to the window and hidden (ABI 1.12).
 /// The runner owns the window and applies it at the end of the frame.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

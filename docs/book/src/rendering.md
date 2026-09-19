@@ -328,6 +328,12 @@ Every field defaults to the value that means *this layer is not there*, so a mat
 `layers` section is exactly the material it was. A layer costs what it is used for and nothing
 where it is not: they switch on uniform flags in one shader rather than on a pipeline each.
 
+**Every light sees the layers**, not only the sun: a point, spot, rect or disc light shades a
+layered surface through the same coat, sheen and second specular lobe the directional light does,
+and so does the environment. A portrait lit by a softbox and nothing else is the case that
+requires it — a face shaded by a panel through the base surface alone would read as though the
+`Skin` template were not there.
+
 Clearcoat and sheen take maps of their own. Transmission, thickness, iridescence thickness and
 anisotropy share one packed map, which is the Full tier's: a WebGL2-class device is promised
 sixteen sampled textures a stage and the forward pass has spent all sixteen. There those four

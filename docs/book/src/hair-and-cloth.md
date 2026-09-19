@@ -38,7 +38,11 @@ default in the reference's table:
 | `ackee_hair_tip_colour` | 0.20 0.12 0.07 | |
 
 Each groom is written as its own `<stem>.<Name>.ackhair` beside the `.glb`, in the character's
-space — the armature object's local space, +Y up, metres.
+space — the armature object's local space, +Y up, metres. Not in the joint's: a bob is a cap of
+points at head height about the armature's origin, and what carries such a point to the posed scalp
+is the head joint's *skinning* matrix (its transform times its inverse bind), which is an entry of
+the palette the skin is already drawn with. Groom the hair where the body is and the engine roots
+it; move the points to the joint's origin and it will sit a head's height too high.
 
 **Cloth paint** is a **vertex group** on the garment mesh, named `cloth` by default (the export
 panel's *Cloth Group* changes it). The add-on writes its weights into the `_CLOTH` point attribute,
@@ -252,7 +256,10 @@ What a groom or a garment does with it is theirs: `physics: (wind: ...)` on a gr
 `params.wind` on cloth scale the world's, and zero ignores it. A strand is dragged towards the
 wind's own speed, because a fibre has no face to catch it with; a cloth triangle is pushed by how
 squarely it faces the wind. Both wobble on a small deterministic gust drawn from `seed`, so a flag
-does not hang still in a perfectly even breeze.
+does not hang still in a perfectly even breeze. A groom's seed is the engine's to pick and is a
+hash of the wearer's scene id — its name, where a scene gave it no id — and the groom's own path,
+never of anything the run decides: a crowd wearing one bob gusts thirty different ways, and the
+same scene twice gusts the same way.
 
 ## What they collide with
 

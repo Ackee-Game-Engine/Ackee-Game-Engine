@@ -3,13 +3,17 @@
 //!
 //! The figure is `ackee_asset::test_human`, written into a scratch asset directory as a `.glb`
 //! the way `tests/characters.rs` does it, so the tests meet the model through the importer.
-//! The grooms are a ring of strands grown round the figure's own head joint (the ones the
-//! repository ships are grown on the character creator's base, whose scalp is somewhere else
-//! entirely) and, where what is being tested is the loading rather than the motion,
+//! The grooms are a ring of strands grown about the figure's head, in the character's space as
+//! an `.ackhair` is, and, where what is being tested is the loading rather than the motion,
 //! `content/humans/hair/bob.ackhair` copied in as it is.
 //!
-//! Everything is headless but the last test: hair is simulation, and a headless world takes
-//! the CPU path by itself, which is the path that has anything to say.
+//! **Where a shipped groom is asked about, the shipped base comes with it.** The repository's
+//! grooms were cut from `content/humans/base.humanbase.glb` and their roots mean nothing
+//! against another figure's scalp, so the two tests that ask where bob lands put that base in
+//! the scratch directory instead of the coarse test figure.
+//!
+//! Everything is headless but the two tests at the end: hair is simulation, and a headless
+//! world takes the CPU path by itself, which is the path that has anything to say.
 
 use std::path::{Path, PathBuf};
 
@@ -50,13 +54,16 @@ fn human() -> ModelData {
     })
 }
 
-/// A ring of `strands` strands standing out from the origin of the head joint, each of eight
-/// points three centimetres apart.
+/// A ring of `strands` strands standing out from the figure's head, each of eight points three
+/// centimetres apart.
 ///
-/// In the head joint's space, which is the space an `.ackhair` is in: the first point of every
-/// strand is a tenth of a metre out, which puts it just outside the skull the generated ragdoll
-/// gives the figure, and the strand runs outwards and up from there.
+/// In the *character's* space, which is the space an `.ackhair` is in (see
+/// `docs/book/src/reference/character-sidecars.md`): the ring is grown about where the head
+/// joint sits when the figure is in its bind pose, not about the origin. The first point of
+/// every strand is a tenth of a metre out, which puts it just outside the skull the generated
+/// ragdoll gives the figure, and the strand runs outwards and up from there.
 fn ring(strands: u32) -> Groom {
+    let centre = head_bind_origin();
     let mut groom = Groom {
         name: "ring".into(),
         children: 2,
@@ -69,10 +76,19 @@ fn ring(strands: u32) -> Groom {
         for k in 0..POINTS {
             groom
                 .positions
-                .push((out * (0.1 + k as f32 * 0.03)).to_array());
+                .push((centre + out * (0.1 + k as f32 * 0.03)).to_array());
         }
     }
     groom
+}
+
+/// Where the head joint is in the character's space with the figure in its bind pose: the
+/// inverse of the joint's inverse bind, which is the bind-space global the skin was built
+/// against. The grooms here are grown about it, as a groomer's would be.
+fn head_bind_origin() -> Vec3 {
+    let skeleton = human().skeleton.expect("the figure is skinned");
+    let head = skeleton.joint_index("head").expect("a head joint");
+    skeleton.inverse_bind[head].inverse().w_axis.truncate()
 }
 
 /// Writes a groom into the scratch directory and gives back its path relative to it.
@@ -80,6 +96,25 @@ fn write_groom(dir: &Path, name: &str, groom: &Groom) -> String {
     let file = format!("hair/{name}.ackhair");
     std::fs::write(dir.join(&file), ackhair::encode(groom)).unwrap();
     file
+}
+
+/// The figure the repository's own grooms were cut from: `content/humans/base.humanbase.glb`,
+/// which is what the character creator builds on and what `content/humans/hair` is grown on.
+fn shipped_base() -> ModelData {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../content/humans/base.humanbase.glb");
+    let bytes =
+        std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read `{}`: {e}", path.display()));
+    ackee_engine::asset::load_gltf_slice(&path, &bytes).expect("the shipped base loads")
+}
+
+/// A scratch directory whose model is that base rather than the coarse test figure. Where a
+/// shipped groom's roots land is only a question worth asking against the scalp they were cut
+/// from.
+fn scratch_on_the_shipped_base(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    std::fs::write(dir.join("models/human.glb"), export_glb(&shipped_base())).unwrap();
+    dir
 }
 
 /// One of the grooms the repository ships, copied in as it is.
@@ -125,11 +160,20 @@ fn named(world: &World, name: &str) -> Entity {
         .unwrap_or_else(|| panic!("no entity named {name}"))
 }
 
-/// A joint's model-space transform in the animator's final pose.
+/// A joint's model-space transform in the animator's final pose: where the bone itself is,
+/// which is what the collision capsules are placed with.
 fn joint_matrix(world: &World, entity: Entity, joint: &str) -> Mat4 {
     let animator = world.get::<Animator>(entity).expect("an animator");
     let index = animator.joint_index(joint).expect("a joint");
     animator.skeleton().global_poses(&animator.final_pose())[index]
+}
+
+/// A joint's *skinning* matrix in the animator's final pose -- its global transform times its
+/// inverse bind -- which is what roots a groom, whose points are in the character's space.
+fn joint_skinning(world: &World, entity: Entity, joint: &str) -> Mat4 {
+    let animator = world.get::<Animator>(entity).expect("an animator");
+    let index = animator.joint_index(joint).expect("a joint");
+    animator.skeleton().palette(&animator.final_pose())[index]
 }
 
 /// Where the entity is, as everything that reads a pose out of the simulation works it out.
@@ -295,26 +339,30 @@ fn strands_follow_a_walking_turning_character_and_stay_outside_its_head() {
         }
         step(&mut world);
 
-        let head = entity_matrix(&world, hero) * joint_matrix(&world, hero, "head");
+        // The groom's points are in the character's space, so what puts them on the scalp is
+        // the head's skinning matrix; the skull itself is at the head joint's transform.
+        let scalp = entity_matrix(&world, hero) * joint_skinning(&world, hero, "head");
+        let skull = (entity_matrix(&world, hero) * joint_matrix(&world, hero, "head"))
+            .transform_point3(Vec3::ZERO);
         let hair = world.get::<HairSimulation>(hair).expect("a simulation");
         let (rest, points) = (hair.rest(), hair.positions());
         assert_eq!(points.len(), rest.len());
         for guide in 0..hair.guide_count() {
             let root = points[guide * POINTS];
-            let wanted = head.transform_point3(rest[guide * POINTS]);
+            let wanted = scalp.transform_point3(rest[guide * POINTS]);
             assert!(
                 root.distance(wanted) < 1e-4,
                 "tick {tick}: a root left the scalp by {}",
                 root.distance(wanted),
             );
             let tip = points[guide * POINTS + POINTS - 1];
-            let groomed = head.transform_point3(rest[guide * POINTS + POINTS - 1]);
+            let groomed = scalp.transform_point3(rest[guide * POINTS + POINTS - 1]);
             trailed = trailed.max(tip.distance(groomed));
             // The skull is a ball at the head joint; every point of every strand has to be
             // outside it, root and all.
             for k in 0..POINTS {
                 let point = points[guide * POINTS + k];
-                let from_centre = point.distance(head.transform_point3(Vec3::ZERO));
+                let from_centre = point.distance(skull);
                 assert!(
                     from_centre > radius - 0.005,
                     "tick {tick}: a point is {from_centre} from the head's centre, \
@@ -348,8 +396,8 @@ fn a_teleport_puts_the_strands_back_rather_than_whipping_them_across_the_world()
     // Hanging, well away from where it was groomed.
     let hanging = {
         let sim = world.get::<HairSimulation>(hair).unwrap();
-        let head = entity_matrix(&world, hero) * joint_matrix(&world, hero, "head");
-        drift(sim, head)
+        let scalp = entity_matrix(&world, hero) * joint_skinning(&world, hero, "head");
+        drift(sim, scalp)
     };
     assert!(
         hanging > 0.005,
@@ -361,9 +409,11 @@ fn a_teleport_puts_the_strands_back_rather_than_whipping_them_across_the_world()
     }
     step(&mut world);
     let sim = world.get::<HairSimulation>(hair).unwrap();
-    let head = entity_matrix(&world, hero) * joint_matrix(&world, hero, "head");
+    let scalp = entity_matrix(&world, hero) * joint_skinning(&world, hero, "head");
+    let skull = (entity_matrix(&world, hero) * joint_matrix(&world, hero, "head"))
+        .transform_point3(Vec3::ZERO);
     assert_eq!(
-        drift(sim, head),
+        drift(sim, scalp),
         0.0,
         "a teleport is a reset: every point is exactly where the groom has it",
     );
@@ -371,11 +421,147 @@ fn a_teleport_puts_the_strands_back_rather_than_whipping_them_across_the_world()
     step(&mut world);
     let sim = world.get::<HairSimulation>(hair).unwrap();
     assert!(
-        sim.positions()
-            .iter()
-            .all(|p| p.distance(head.transform_point3(Vec3::ZERO)) < 1.0),
+        sim.positions().iter().all(|p| p.distance(skull) < 1.0),
         "the strands came with the character",
     );
+}
+
+/// The character's head mesh skinned on the CPU into world space: the surface a strand's root
+/// has to be sitting on, whatever the walk has done to it.
+///
+/// Worked out from the model file and the skeleton's own palette rather than from anything
+/// [`update_hair`] produced, so that this is a mesh and a groom being compared and not one
+/// piece of arithmetic checking itself.
+fn skinned_head(world: &World, entity: Entity) -> Vec<Vec3> {
+    let model = shipped_base();
+    let head = model
+        .primitives
+        .iter()
+        .find(|primitive| primitive.name.as_deref() == Some("Head"))
+        .expect("the base has a head of its own");
+    let animator = world.get::<Animator>(entity).expect("an animator");
+    let palette = animator.skeleton().palette(&animator.final_pose());
+    let place = entity_matrix(world, entity);
+    let mesh = &head.mesh;
+    (0..mesh.positions.len())
+        .map(|vertex| {
+            let rest = Vec3::from(mesh.positions[vertex]);
+            let mut skinned = Vec3::ZERO;
+            let mut influences = vec![(mesh.joints[vertex], mesh.weights[vertex])];
+            if !mesh.weights1.is_empty() {
+                influences.push((mesh.joints1[vertex], mesh.weights1[vertex]));
+            }
+            for (joints, weights) in influences {
+                for slot in 0..4 {
+                    let weight = weights[slot];
+                    if weight == 0.0 {
+                        continue;
+                    }
+                    skinned += palette[usize::from(joints[slot])].transform_point3(rest) * weight;
+                }
+            }
+            place.transform_point3(skinned)
+        })
+        .collect()
+}
+
+/// The furthest any strand root of `hair` is from the skinned head it grows out of.
+fn off_the_scalp(hair: &HairSimulation, scalp: &[Vec3]) -> f32 {
+    (0..hair.guide_count())
+        .map(|guide| {
+            let root = hair.positions()[guide * POINTS];
+            scalp
+                .iter()
+                .map(|vertex| vertex.distance(root))
+                .fold(f32::MAX, f32::min)
+        })
+        .fold(0.0f32, f32::max)
+}
+
+/// The scene the two tests below share: the base figure, standing well away from the origin and
+/// turned, wearing the groom the repository ships.
+const AWAY_AND_TURNED: &str = r#"(entities: [
+    (transform: (translation: (7.5, 1.62, -3.80), look_at: Some((7.5, 1.62, -3.25))), camera: Some((fov_degrees: 45.0))),
+    (transform: (rotation: (-35.0, 20.0, 0.0)), directional_light: Some((shadows: false))),
+    (name: Some("Hero"),
+     transform: (translation: (7.5, 0.0, -3.25), rotation: (0.0, 115.0, 0.0)),
+     character: Some((asset: "hero.character.ron"))),
+])"#;
+
+/// The failure this test is here for: an `.ackhair`'s points are in the *character's* space, so
+/// rooting a groom with the head joint's transform rather than its skinning matrix applies the
+/// joint's position and rotation a second time. That hung the repository's own bob about a metre
+/// and a half over the head it belongs to, off the top of the frame, and nothing above caught
+/// it: a groom grown about a joint's origin -- which is what every synthetic fixture here was --
+/// reads the same under either rule. The shipped groom on the base it was cut from does not.
+#[test]
+fn the_shipped_bob_sits_on_the_skinned_scalp_of_a_character_walking_away_from_the_origin() {
+    let dir = scratch_on_the_shipped_base("shipped-bob");
+    let bob = copy_shipped_groom(&dir, "bob.ackhair");
+    write_character(&dir, &format!("(groom: \"{bob}\", joint: \"head\")"));
+    let mut world = world_with(&dir, AWAY_AND_TURNED);
+    let hero = named(&world, "Hero");
+    let hair = grooms_of(&world, hero)[0];
+    world
+        .get_mut::<Animator>(hero)
+        .expect("an animator")
+        .play("Walk", 0.0, true);
+    // A second of it, so the head is off its bind pose in both position and rotation and the
+    // strands have had time to settle wherever the root took them.
+    for _ in 0..60 {
+        step(&mut world);
+    }
+
+    let scalp = skinned_head(&world, hero);
+    let sim = world.get::<HairSimulation>(hair).expect("a simulation");
+    assert!(
+        sim.guide_count() > 100,
+        "the shipped bob is a whole head of guides: {}",
+        sim.guide_count(),
+    );
+    let worst = off_the_scalp(sim, &scalp);
+    assert!(
+        worst < 0.03,
+        "a strand root is {worst} m from the nearest point of the skinned head",
+    );
+}
+
+/// The same groom on the same head, drawn: the renderer resolves the root the engine handed it
+/// against its own palette, so a frame with the groom in it has strands in it.
+///
+/// Skips (passes with a message) when no GPU adapter is available, unless `ACKEE_REQUIRE_GPU=1`
+/// is set.
+#[test]
+fn a_device_draws_the_shipped_bob_as_strands_on_the_head() {
+    let Some(renderer) = headless_renderer_at(768, 768) else {
+        return;
+    };
+    let dir = scratch_on_the_shipped_base("shipped-bob-device");
+    let bob = copy_shipped_groom(&dir, "bob.ackhair");
+    write_character(&dir, &format!("(groom: \"{bob}\", joint: \"head\")"));
+    let file = SceneFile::parse(AWAY_AND_TURNED, &dir.join("level.ron")).unwrap();
+    let mut world = World::new();
+    world.insert_resource(FixedTime::default());
+    world.insert_resource(renderer);
+    spawn_scene(&mut world, &file, &dir).unwrap();
+    let hero = named(&world, "Hero");
+    world
+        .get_mut::<Animator>(hero)
+        .expect("an animator")
+        .play("Walk", 0.0, true);
+    for _ in 0..60 {
+        step(&mut world);
+    }
+
+    ackee_scene::hierarchy::propagate_transforms(&mut world);
+    let mut renderer = world.remove_resource::<Renderer>().unwrap();
+    renderer.render_world(&world).unwrap();
+    world.insert_resource(renderer);
+    let stats = world.resource::<Renderer>().unwrap().hair_stats();
+    assert_eq!(stats.grooms, 1, "the frame drew the groom");
+    // A head that fills a 768-pixel frame is well past `lod_strands`, so these are fibres and
+    // not cards.
+    assert!(stats.strands > 0, "{stats:?}");
 }
 
 /// How far the furthest point of a groom is from where its root transform has it.
@@ -573,7 +759,11 @@ fn a_groom_a_scene_names_and_does_not_ship_stops_the_cook() {
 // ----- With a device ----------------------------------------------------------------------
 
 fn headless_renderer() -> Option<Renderer> {
-    match pollster::block_on(Renderer::headless(64, 64)) {
+    headless_renderer_at(64, 64)
+}
+
+fn headless_renderer_at(width: u32, height: u32) -> Option<Renderer> {
+    match pollster::block_on(Renderer::headless(width, height)) {
         Ok(renderer) => Some(renderer),
         Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
             eprintln!("skipping GPU test: no adapter available ({e})");

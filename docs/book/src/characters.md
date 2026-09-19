@@ -352,12 +352,24 @@ own instead, and reads the same but for the shape of the block:
 `joint` names a joint of the entity's own skeleton, or of the entity above it where this one has
 none; leave it out and the groom is rooted to the entity's transform.
 
+**Where the strands are, and what carries them.** A groom's points are in the *character's*
+space — the armature's own, the space the skin is in, as
+[the side-car reference](reference/character-sidecars.md) has it — and not in the joint's. So what
+puts a strand on a posed scalp is that joint's **skinning matrix**: its model-space transform times
+its inverse bind, which is exactly an entry of the palette the renderer already has for the skin.
+Rooting a groom with the joint's transform instead would apply the joint's position and rotation a
+second time and hang a bob a head's height above the head.
+
 **How it is hosted.** An entity holds one of each component, and a person has four grooms, so a
 character's hair lives on child entities of its own — one per groom, parented to the character and
-carrying nothing else. Each is rooted on the joint its entry names, and the engine writes that
-joint's model-space transform onto the groom every fixed tick. Hair on an entity that has its own
-skeleton needs none of that and is rooted straight to the joint, which the renderer resolves
-against the skinning palette it already has.
+carrying nothing else. Each entry names the entity whose palette to read and the joint to read out
+of it, so a groom on a child and a groom on an entity with its own skeleton are rooted by one rule
+and nothing about the root is rewritten per tick.
+
+**What tells one head from the next.** Both solvers wobble the strands on a small gust drawn from a
+seed, and the engine gives each groom one of its own: a hash of the wearer's scene id (or its name,
+where a scene never gave it an id) and the groom's path. A crowd wearing one bob therefore does not
+gust in unison, and the same scene run twice gusts identically.
 
 **What it collides with.** The character's ragdoll — its file, or the one the skeleton suggests
 when it names none — gives the head, the neck, the chest, the spine and both upper arms, and those

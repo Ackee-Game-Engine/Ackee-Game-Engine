@@ -10,12 +10,19 @@
 //! **One groom per entity.** An ECS holds one component of a type per entity and a person has
 //! four grooms -- scalp hair, brows, lashes, a beard -- so a character's grooms live on child
 //! entities of their own, one each, parented to the character and carrying nothing but the
-//! hair. The renderer resolves [`HairRoot::Joint`] against the *owning* entity's skinning
-//! palette, and a child entity has no palette, so those children are rooted with
-//! [`HairRoot::Transform`] which this module rewrites every tick from the joint's model-space
-//! transform. That costs one matrix per groom per tick and is exactly what the palette would
-//! have given. Hair a scene puts on an entity that has its own skeleton needs none of that and
-//! uses [`HairRoot::Joint`], which is the renderer's own path.
+//! hair. [`HairRoot::JointOf`] names the entity whose palette to read, so a groom on a child
+//! and a groom on the character itself are told the same thing and the renderer works both out
+//! from the palette it skinned that entity by this frame. Nothing is rewritten per tick.
+//!
+//! **Where a groom's points are.** In the *character's* space, as
+//! `docs/book/src/reference/character-sidecars.md` has them and as every `.ackhair` in the
+//! repository is authored: a bob is a cap of points at head height about the armature's origin,
+//! not a cap about the head joint's. What carries such a point to the posed scalp is therefore
+//! the joint's *skinning* matrix -- its global transform times its inverse bind, which is what
+//! [`Skeleton::palette`] computes -- and not its global transform, which would apply the
+//! joint's own position and rotation a second time and hang the bob a head's height above the
+//! head. The collision capsules are the other way round: they are authored about their bone's
+//! origin, so they are placed with the globals.
 //!
 //! **Which simulation.** [`HairModeDesc`] chooses, per scene. The renderer's compute
 //! simulation is free on a Full-tier GPU and is not something the engine can hash; the CPU one
@@ -46,7 +53,7 @@ use ackee_render::{
 };
 use ackee_scene::character::CharacterHair;
 use ackee_scene::format::{EntityDesc, HairDesc, HairMaterialDesc, HairModeDesc, HairPhysicsDesc};
-use ackee_scene::{Name, Transform};
+use ackee_scene::{Name, SceneId, Transform};
 
 use crate::characters::{Character, world_matrix};
 use crate::simulation::{BoneCapsule, RendererStepped, bone_capsules, model_scale};
@@ -115,7 +122,7 @@ pub struct HairSimulation {
     /// The joint the groom asked for, by name.
     joint: Option<String>,
     binding: Binding,
-    /// The resampled rest guides, `guide * HAIR_POINTS + k`, in the root joint's space. The
+    /// The resampled rest guides, `guide * HAIR_POINTS + k`, in the character's space. The
     /// renderer's own [`ackee_render::build_groom`] produced them, so the two simulations start
     /// from the same points whether or not there is a device.
     rest: Arc<[Vec3]>,
@@ -201,7 +208,7 @@ impl HairSimulation {
         self.positions.as_deref().unwrap_or(&[])
     }
 
-    /// The rest guides, in the root joint's space.
+    /// The rest guides, in the character's space.
     pub fn rest(&self) -> &[Vec3] {
         &self.rest
     }
@@ -351,7 +358,8 @@ struct GroomInstall {
 /// simulation alone, which is what keeps a replay and a parity run playing out on a server.
 fn install(world: &mut World, entity: Entity, owner: Entity, groom: GroomInstall) {
     let cpu = mode(world).on_cpu(world);
-    let settings = strand_settings(&groom.physics);
+    let seed = hair_seed(world, owner, &groom.groom);
+    let settings = strand_settings(&groom.physics, seed);
     let sim = (cpu && groom.simulate)
         .then(|| StrandSim::new(&groom.rest, &first_points(groom.rest.len())));
     if let Some(handle) = groom.handle {
@@ -368,10 +376,7 @@ fn install(world: &mut World, entity: Entity, owner: Entity, groom: GroomInstall
                 // never steps them; saying so as well keeps the stats honest.
                 simulate: groom.simulate && !cpu,
                 wind: Vec3::ZERO,
-                // Zero is the seed every groom has had: the renderer's gust and per-strand
-                // noise are exactly what they were. Telling one head of a crowd from the next
-                // is the renderer's to offer and the engine's to choose, and neither has yet.
-                seed: 0,
+                seed,
                 visible: true,
             },
         );
@@ -454,12 +459,46 @@ fn hair_physics(desc: HairPhysicsDesc) -> HairPhysics {
     }
 }
 
+/// What tells one head's hair from the next one's, the same on every run and every machine.
+///
+/// A crowd is one groom on thirty heads, and thirty heads whose hair gusts on the same beat
+/// read as thirty copies rather than thirty people. The seed offsets both solvers' gust and the
+/// noise the renderer's expansion gives each child strand, so it has to be something the scene
+/// fixes rather than something the run does: the wearer's [`SceneId`] -- which a scene file
+/// writes down and a save restores -- or its name where it has none, and the groom's own path,
+/// so a character's four grooms differ from each other as well as from the next character's.
+/// Never the entity index, which is whatever was spawned before it.
+fn hair_seed(world: &World, owner: Entity, groom: &str) -> u32 {
+    // FNV-1a, because what is wanted is a function of the bytes and nothing else: `DefaultHasher`
+    // is explicitly allowed to differ between releases, and a hash that moves is a crowd that
+    // gusts differently after an upgrade.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    match world.get::<SceneId>(owner) {
+        Some(id) => eat(&id.0.to_le_bytes()),
+        None => eat(world
+            .get::<Name>(owner)
+            .map_or("", |name| name.0.as_str())
+            .as_bytes()),
+    }
+    eat(b"/");
+    eat(groom.as_bytes());
+    // Folded rather than truncated, so the low bits the solvers actually take a modulus of
+    // carry the whole hash.
+    ((hash >> 32) ^ hash) as u32
+}
+
 /// The CPU simulation's settings, from the same numbers the compute one is given.
-fn strand_settings(physics: &HairPhysics) -> StrandSettings {
+fn strand_settings(physics: &HairPhysics, seed: u32) -> StrandSettings {
     StrandSettings {
         shape: physics.shape,
         wind: physics.wind,
-        seed: 0,
+        seed,
         step: ackee_anim::xpbd::StepSettings {
             gravity: physics.gravity,
             damping: physics.damping,
@@ -513,8 +552,9 @@ fn groom_asset(
 /// What one groom needs from the world before it can be stepped.
 struct HairInput {
     entity: Entity,
-    /// The root in the owner's model space: what the renderer is told, and half of what the
-    /// simulation is stepped with.
+    /// The joint's skinning matrix in the owner's model space: what carries a point of the
+    /// groom, which is in the character's space, to where the scalp has taken it. Half of what
+    /// the simulation is stepped with, and the identity for a groom bound to no joint.
     root_model: Mat4,
     /// The owner's place in the world.
     owner_world: Mat4,
@@ -522,10 +562,28 @@ struct HairInput {
     model_capsules: Vec<HairCapsule>,
     /// The same in world space, for the simulation.
     world_capsules: Vec<Capsule>,
-    /// The joint and its bind-space global, where the groom may use the renderer's own root:
-    /// the entity owns the skeleton, so the palette the renderer already has can be undone
-    /// back to the joint's model-space transform without anything being pushed in per frame.
-    renderer_root: Option<(u32, Mat4)>,
+    /// The entity whose skeleton the groom rides, which is the character itself for a groom on
+    /// a child of one.
+    owner: Entity,
+    /// The joint of the owner's palette the renderer is to root the groom against, where the
+    /// groom is bound to one. The renderer reads that entity's render-interpolated model matrix
+    /// and the palette it skinned it by this frame, so nothing about the root is pushed in per
+    /// tick and the hair moves with the same smoothness the skin does.
+    renderer_joint: Option<u32>,
+}
+
+/// One owner's pose, worked out once however many grooms ride it.
+#[derive(Clone)]
+struct OwnerPose {
+    /// Every joint's model-space transform, which is what places the collision capsules: they
+    /// are authored about their own bone's origin.
+    globals: Arc<Vec<Mat4>>,
+    /// The same joints' skinning matrices, `global * inverse_bind`, exactly as
+    /// [`Skeleton::palette`] has them: what roots a groom, whose points are in the character's
+    /// space rather than the joint's.
+    skinning: Arc<Vec<Mat4>>,
+    /// Where the owner is in the world.
+    world: Mat4,
 }
 
 /// Steps every groom by one fixed tick and keeps the renderer's copy current.
@@ -556,7 +614,7 @@ pub fn update_hair(world: &mut World) {
 
     // Read the world first and step afterwards: a groom needs its owner's pose, its owner's
     // place in the world and its own component at once, and a component borrow reaches one.
-    let mut poses: HashMap<Entity, (Arc<Vec<Mat4>>, Mat4)> = HashMap::new();
+    let mut poses: HashMap<Entity, OwnerPose> = HashMap::new();
     let mut inputs: Vec<HairInput> = Vec::with_capacity(entities.len());
     for &entity in &entities {
         let Some(hair) = world.get::<HairSimulation>(entity) else {
@@ -567,27 +625,21 @@ pub fn update_hair(world: &mut World) {
             continue;
         }
         let bones = hair.capsules.clone();
-        let (globals, owner_world) = match poses.get(&owner) {
+        let pose = match poses.get(&owner) {
             Some(found) => found.clone(),
             None => {
-                let globals = world
-                    .get::<Animator>(owner)
-                    .map_or_else(Vec::new, |a| a.skeleton().global_poses(&a.final_pose()));
-                let found = (Arc::new(globals), world_matrix(world, owner));
+                let found = owner_pose(world, owner);
                 poses.insert(owner, found.clone());
                 found
             }
         };
+        let (globals, owner_world) = (&pose.globals, pose.world);
         let root_model = match binding {
-            Binding::Joint(index) => globals.get(index).copied().unwrap_or(Mat4::IDENTITY),
+            Binding::Joint(index) => pose.skinning.get(index).copied().unwrap_or(Mat4::IDENTITY),
             _ => Mat4::IDENTITY,
         };
-        let renderer_root = match (binding, entity == owner) {
-            (Binding::Joint(index), true) => world
-                .get::<Animator>(owner)
-                .and_then(|a| a.skeleton().inverse_bind.get(index).map(Mat4::inverse))
-                .zip(u32::try_from(index).ok())
-                .map(|(bind_global, index)| (index, bind_global)),
+        let renderer_joint = match binding {
+            Binding::Joint(index) => u32::try_from(index).ok(),
             _ => None,
         };
         let scale = model_scale(owner_world);
@@ -617,7 +669,8 @@ pub fn update_hair(world: &mut World) {
             owner_world,
             model_capsules,
             world_capsules,
-            renderer_root,
+            owner,
+            renderer_joint,
         });
     }
 
@@ -638,11 +691,17 @@ pub fn update_hair(world: &mut World) {
         let Some(renderer) = world.get_mut::<HairRenderer>(input.entity) else {
             continue;
         };
-        renderer.root = match input.renderer_root {
-            Some((index, bind_global)) => HairRoot::Joint { index, bind_global },
-            // A child entity has no palette of its own, so the joint's model-space transform
-            // is written out here instead. It is the same matrix either way.
-            None => HairRoot::Transform(input.root_model),
+        // The identity for `bind_global` because a side-car groom's points are already in the
+        // character's bind space; the palette entry the renderer looks up is the whole of what
+        // takes them to the scalp. A groom bound to no joint sits in its wearer's model space
+        // and needs nothing at all.
+        renderer.root = match input.renderer_joint {
+            Some(index) => HairRoot::JointOf {
+                entity: input.owner,
+                index,
+                bind_global: Mat4::IDENTITY,
+            },
+            None => HairRoot::Transform(Mat4::IDENTITY),
         };
         renderer.capsules = input.model_capsules;
         renderer.capsules.truncate(MAX_HAIR_CAPSULES);
@@ -679,6 +738,39 @@ pub fn update_hair(world: &mut World) {
         None => {
             world.insert_resource(counters);
         }
+    }
+}
+
+/// The pose a groom's owner ended the tick in, both ways round.
+///
+/// The palette is built here from the globals rather than by calling [`Skeleton::palette`],
+/// which would walk the hierarchy a second time: the two are the same arithmetic and a
+/// character with four grooms is one walk either way.
+fn owner_pose(world: &World, owner: Entity) -> OwnerPose {
+    let (globals, skinning) = match world.get::<Animator>(owner) {
+        Some(animator) => {
+            let skeleton = animator.skeleton();
+            let globals = skeleton.global_poses(&animator.final_pose());
+            let skinning = globals
+                .iter()
+                .enumerate()
+                .map(|(joint, global)| {
+                    *global
+                        * skeleton
+                            .inverse_bind
+                            .get(joint)
+                            .copied()
+                            .unwrap_or(Mat4::IDENTITY)
+                })
+                .collect();
+            (globals, skinning)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    OwnerPose {
+        globals: Arc::new(globals),
+        skinning: Arc::new(skinning),
+        world: world_matrix(world, owner),
     }
 }
 
@@ -883,7 +975,31 @@ mod tests {
             hair_physics(HairPhysicsDesc::default()),
             HairPhysics::default()
         );
-        let settings = strand_settings(&HairPhysics::default());
+        let settings = strand_settings(&HairPhysics::default(), 0);
         assert_eq!(settings, StrandSettings::default());
+    }
+
+    /// The seed is a function of what the scene wrote down and nothing else, so a groom gusts
+    /// the same way on every run and on every machine, and two heads wearing one groom do not
+    /// gust together.
+    #[test]
+    fn a_grooms_seed_comes_from_the_wearer_and_the_groom_and_repeats() {
+        let mut world = World::new();
+        let (ada, bea) = (world.spawn(), world.spawn());
+        let _ = world.insert(ada, SceneId(7));
+        let _ = world.insert(bea, SceneId(8));
+        let bob = "hair/bob.ackhair";
+        assert_eq!(hair_seed(&world, ada, bob), hair_seed(&world, ada, bob));
+        assert_ne!(hair_seed(&world, ada, bob), hair_seed(&world, bea, bob));
+        assert_ne!(
+            hair_seed(&world, ada, bob),
+            hair_seed(&world, ada, "hair/brows.ackhair"),
+        );
+        // An entity a scene never gave an id to falls back to its name, which is the other
+        // thing a scene file writes down.
+        let named = world.spawn();
+        let _ = world.insert(named, Name("Stand".into()));
+        assert_eq!(hair_seed(&world, named, bob), hair_seed(&world, named, bob));
+        assert_ne!(hair_seed(&world, named, bob), hair_seed(&world, ada, bob));
     }
 }

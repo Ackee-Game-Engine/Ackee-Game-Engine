@@ -156,10 +156,19 @@ bit.
 **Hair is a child entity per groom.** An ECS holds one component of a type per entity and a person
 has four grooms, so a character's grooms live on children of their own, carrying nothing but the
 hair, with no name and no scene identity — so saves, reports and the editor's outliner do not see
-them. The renderer's `HairRoot::Joint` resolves against the *owning* entity's skinning palette and
-a child has no palette, so those children are rooted by transform and the engine rewrites that
-transform from the joint's model-space pose every tick. That is one matrix a groom a tick, and it
-is exactly what the palette would have given.
+them. `HairRoot::JointOf` names the entity whose palette to read, so a child and the character
+itself are told the same thing and the renderer resolves both against the palette it skinned that
+entity by this frame. Nothing about the root is rewritten per tick.
+
+**A groom is rooted with a skinning matrix, not with a joint's transform.** An `.ackhair`'s points
+are in the *character's* space — the armature's own, the space the skin is in — so what carries one
+to the posed scalp is `palette[joint] * bind_global`, where `bind_global` takes the groom's points
+into the character's bind space and is the identity for every side-car groom. Handing in the
+joint's transform instead applies its position and rotation a second time; that is what hung the
+portrait's bob about a metre and a half over Ada's head until Phase 20 fixed it, on the CPU path
+and the GPU path alike. The collision capsules are the other way round — authored about their own
+bone's origin, so they are placed with the globals — which is why the two are worked out side by
+side in `update_hair` rather than shared.
 
 **Cloth is on the entity itself**, because `ClothRenderer::part` names a primitive of the *drawing*
 entity's model and a child entity draws nothing. One garment an entity, therefore; see "Not done".
@@ -197,6 +206,14 @@ cape** costs **0.40 ms** of the 0.5 ms allowed (`examples/cloth.rs`); coarse sel
 doubles it, which is why it is off by default. Each example prints its own breakdown, so these are
 a command rather than a memory.
 
+**Every kind of light shades the layers, not only the sun.** `layered_local_light_contribution`
+and `layered_area_light_contribution` in `crates/ackee_render/src/shaders/common/lighting.wgsl`
+take a point, spot, rect or disc light through the same layered surface the directional path uses,
+so skin's second specular lobe and its fuzz, a clearcoat's coat and cloth's sheen are all there
+under a lamp. It had to be: a portrait is lit by a softbox and by nothing else, and a face shaded
+by a panel through the base slab alone would have been a face shaded as though the templates were
+not there.
+
 **A frame with no hair and no cloth adds no passes and allocates nothing.** That is what let three
 milestones land inside a phase without a golden image moving.
 
@@ -232,8 +249,6 @@ frame on one cape; the renderer says the same thing about the same number from i
   `crates/ackee_render/src/cloth_pass.rs`: `ClothRenderer::part` becomes a list of parts with their
   own params, capsules and positions, or a `parts: Vec<ClothPart>` component sits beside it and
   `cloth_for` returns the entry whose part matches the draw's slot.
-- **Local and area lights do not see skin's second specular lobe.** The broad skirt is applied for
-  the directional light and the environment; a face lit only by a lamp has one lobe.
 - **Self-collision is off by default, and coarse when it is on.** It is a spatial hash with a
   fixed radius clamped to half the mesh's shortest edge, and it roughly doubles the cost of the
   solve. A cape over a body does not need it; a skirt with a slit does, and pays for it.

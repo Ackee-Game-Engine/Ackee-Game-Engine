@@ -68,7 +68,7 @@ pub use arkit::{ArkitTable, ShapesSidecar};
 pub use bake::{BakeOptions, BakedCharacter, bake};
 pub use base::{BaseOptions, HumanBase, RegionWeights, SliderDesc};
 pub use figure::Detail;
-pub use outfit::{ClothRegion, ClothSidecar, Outfit};
+pub use outfit::{ClothRegion, ClothSidecar, Outfit, OutfitPiece};
 pub use pack::{HumanPack, PackIndex, PackOptions};
 pub use recipe::{CharacterRecipe, RecipeError};
 pub use skin::{SkinPreset, SkinSettings};

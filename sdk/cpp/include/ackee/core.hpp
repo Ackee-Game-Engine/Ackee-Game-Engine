@@ -1018,6 +1018,32 @@ protected:
         return api().character_set_variant(context().host, e.raw(), name.data(), name.size()) == ACKEE_OK;
     }
 
+    /// Sets the wind every groom and every garment feels, in metres a second, world space. It
+    /// takes effect on the next fixed tick.
+    ///
+    /// There is one wind and it is not per entity: a scene's `environment.wind` says what it
+    /// starts at, and this is how a fan, a storm or a passing lorry moves it. A game that wants
+    /// wind falling off with distance works the falloff out itself and sets what the character
+    /// in shot should feel. False for a vector that is not finite; the wind is then unchanged.
+    bool set_wind(Vec3 wind) {
+        if (!has_characters()) {
+            return false;
+        }
+        const AckeeVec3 raw{wind.x, wind.y, wind.z};
+        return api().wind_set(context().host, &raw) == ACKEE_OK;
+    }
+    /// The wind in force, which is still air where nothing has set any.
+    [[nodiscard]] Vec3 wind() const {
+        if (!has_characters()) {
+            return Vec3{};
+        }
+        AckeeVec3 out{};
+        if (api().wind_get(context().host, &out) != ACKEE_OK) {
+            return Vec3{};
+        }
+        return Vec3{out.x, out.y, out.z};
+    }
+
     /// Screen size in UI units (the height is always 720).
     [[nodiscard]] Vec2 ui_screen_size() const {
         AckeeVec2 out{};

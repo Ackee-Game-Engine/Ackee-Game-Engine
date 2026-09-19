@@ -1,4 +1,4 @@
-//! The engine behind the ABI 1.14 character calls.
+//! The engine behind the ABI 1.14 character calls, and the weather their hair and clothes feel.
 //!
 //! `ackee_script_host` answers those calls through its [`CharacterApi`] trait rather than by
 //! calling the engine, because the dependency runs the other way: the engine needs the host to
@@ -220,5 +220,18 @@ impl CharacterApi for EngineCharacters {
 
     fn set_variant(&self, world: &mut World, entity: Entity, name: &str) -> bool {
         crate::game::set_character_variant(world, entity, name)
+    }
+
+    fn set_wind(&self, world: &mut World, wind: [f32; 3]) -> bool {
+        let wind = Vec3::from(wind);
+        if !wind.is_finite() {
+            return false;
+        }
+        crate::simulation::set_wind(world, wind);
+        true
+    }
+
+    fn wind(&self, world: &World) -> [f32; 3] {
+        crate::simulation::wind(world).to_array()
     }
 }

@@ -407,8 +407,8 @@ The paint is what turns simulation on and the side-car only says how, so a paint
 names still simulates — on the defaults in
 [the side-car reference](reference/character-sidecars.md) — and a region naming an unpainted mesh
 does nothing but warn. The one field that is not what it looks like is `damping`, which counts
-velocity lost per step where the solvers count velocity kept per second; the engine converts with a
-fixed 60 Hz exponent.
+velocity lost per step where the solvers count velocity kept per second; the engine converts with
+the world’s own fixed rate as the exponent.
 
 Cloth that belongs to no person — a flag, a curtain, a banner — goes on an entity of its own and
 names a primitive rather than a mesh:
@@ -547,9 +547,13 @@ already sits on the grid, so what goes into a pack comes out of it bit for bit.
 
 ## What is not there yet
 
-- **Blendshapes on the Downlevel tier.** The morph tables are built by the compute skinning pass,
-  which a WebGL2-class device does not have, and there is no morph code in the vertex path: a
-  morphing mesh draws **neutral** there. Its body still skins and its clips still play.
+- **Every blendshape at once on the Downlevel tier.** A WebGL2-class device has no compute pass
+  to build the morph tables with, so it applies the shapes in the vertex shader instead — and
+  the **eight largest** by absolute weight reach a draw, not all of them. A face at rest drives
+  two or three and a talking one rarely more than six, so eight is usually every shape that is
+  doing anything, and a face driven harder loses its smallest contributions rather than its
+  expression. See [Blendshapes on the Downlevel
+  tier](rendering.md#blendshapes-on-the-downlevel-tier).
 - **Meshlets and the voxel clipmap for posed characters.** A posed copy never takes the GPU-driven
   meshlet path (see [GPU-driven rendering](gpu-driven.md)), and the voxelizer reads a mesh's
   vertices without its joints, so a skinned character lights a room from its bind pose in

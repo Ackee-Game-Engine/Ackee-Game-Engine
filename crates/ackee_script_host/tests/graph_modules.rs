@@ -695,6 +695,14 @@ impl CharacterApi for RecordingCharacters {
     fn set_variant(&self, _: &mut World, _: Entity, name: &str) -> bool {
         self.record(format!("variant {name}"))
     }
+
+    fn set_wind(&self, _: &mut World, wind: [f32; 3]) -> bool {
+        self.record(format!("wind {wind:?}"))
+    }
+
+    fn wind(&self, _: &World) -> [f32; 3] {
+        [-0.5, 0.0, 2.2]
+    }
 }
 
 const ACTOR_GRAPH: &str = r#"(
@@ -705,6 +713,7 @@ const ACTOR_GRAPH: &str = r#"(
         (name: "state", type: "string"),
         (name: "grip", type: "vec3"),
         (name: "jaw", type: "f32"),
+        (name: "breeze", type: "vec3"),
     ],
     event_graphs: [
         (
@@ -723,6 +732,9 @@ const ACTOR_GRAPH: &str = r#"(
                 (id: 11, key: "self.set.jaw"),
                 (id: 12, key: "native.morph_weight", pins: {"target": "jawOpen"}),
                 (id: 13, key: "native.set_character_variant", pins: {"variant": "Winter"}),
+                (id: 14, key: "native.set_wind", pins: {"wind": [1.0, 0.0, -2.0]}),
+                (id: 15, key: "self.set.breeze"),
+                (id: 16, key: "native.wind"),
             ],
             links: [
                 (from: (1, "then"), to: (2, "exec")),
@@ -737,6 +749,9 @@ const ACTOR_GRAPH: &str = r#"(
                 (from: (10, "then"), to: (11, "exec")),
                 (from: (12, "Result"), to: (11, "Value")),
                 (from: (11, "then"), to: (13, "exec")),
+                (from: (13, "then"), to: (14, "exec")),
+                (from: (14, "then"), to: (15, "exec")),
+                (from: (16, "Result"), to: (15, "Value")),
             ],
         ),
     ],
@@ -773,12 +788,18 @@ fn graphs_drive_characters_through_the_character_nodes() {
         PropertyValue::F32(0.5)
     );
     assert_eq!(
+        property(&host, &world, entity, ACTOR, "breeze"),
+        PropertyValue::Vec3([-0.5, 0.0, 2.2]),
+        "the wind node read what the API holds"
+    );
+    assert_eq!(
         recorder.taken(),
         [
             "set speed = Float(3.0)",
             "look Head [0, 1.5, -5] 1",
             "morph jawOpen 0.25",
             "variant Winter",
+            "wind [1.0, 0.0, -2.0]",
         ],
         "every node reached the API, in the order the graph runs them",
     );
@@ -816,6 +837,8 @@ fn graphs_drive_characters_through_the_character_nodes() {
         "play_face_performance",
         "stop_face",
         "set_character_variant",
+        "set_wind",
+        "wind",
     ] {
         assert!(
             host.native_functions().iter().any(|f| f.name == name),

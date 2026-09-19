@@ -438,20 +438,24 @@ impl CreatorSession {
         }
         let body_mesh = model.primitives[body_index].mesh.clone();
         for outfit in &worn {
+            // One primitive per piece, exactly as the bake writes them, so the preview is the
+            // character rather than a sketch of it.
             let material = model.materials.len();
             model.materials.push(outfit.material.clone());
-            model.primitives.push(ackee_engine::asset::Primitive {
-                mesh: outfit.fit(&body_mesh, &before, &after),
-                material: Some(material),
-                transform: [
-                    [1.0, 0.0, 0.0, 0.0],
-                    [0.0, 1.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0, 0.0],
-                    [0.0, 0.0, 0.0, 1.0],
-                ],
-                name: Some(outfit.name.clone()),
-                variant_materials: Vec::new(),
-            });
+            for piece in &outfit.pieces {
+                model.primitives.push(ackee_engine::asset::Primitive {
+                    mesh: piece.fit(&body_mesh, &before, &after),
+                    material: Some(material),
+                    transform: [
+                        [1.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0],
+                        [0.0, 0.0, 0.0, 1.0],
+                    ],
+                    name: Some(piece.name.clone()),
+                    variant_materials: Vec::new(),
+                });
+            }
         }
         Ok(model)
     }

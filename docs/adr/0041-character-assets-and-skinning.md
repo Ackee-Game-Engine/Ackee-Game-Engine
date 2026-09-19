@@ -222,11 +222,13 @@ memory.
 whole asset path and the renderer's vertex layout has no colour member; `docs/ARCHITECTURE.md` and
 the roadmap both claim otherwise and are ahead of the code.
 
-**Blendshapes are the Full tier's.** The morph tables are built only where the skinning pass
-exists, and there is no morph code in the vertex path: **a morphing mesh draws neutral on
-Downlevel today.** The design is the roadmap's — up to eight shapes accumulated in the vertex
-shader — and it is not built. A character's body, its skinning and its clips are unaffected; its
-face does not move.
+**Blendshapes were the Full tier's, and are not any more.** The morph tables are built where the
+skinning pass exists; where it does not, the shapes are applied in the vertex shader instead. That
+was written here as unbuilt and was built in the same phase, by
+[ADR 0043](0043-skin-eyes-hair-and-cloth.md): a morphing mesh on Downlevel applies its **eight
+largest-weighted** shapes from a per-mesh delta texture, so a face moves there. What a Downlevel
+device still does not get is *every* shape at once, which for an ARKit face at rest or talking is
+usually no shapes at all.
 
 **Posed copies are outside three other systems.** `ackee_asset::meshlets` refuses a skinned mesh
 and a posed copy never takes the GPU-driven path, because the meshlets in the arena describe the

@@ -122,12 +122,15 @@ impl Physics {
         let shape = query_shape(shape)?;
         let direction = direction.try_normalize()?;
         let on_layers = on_layers(mask);
-        let mut filter = QueryFilter::default()
-            .exclude_sensors()
-            .predicate(&on_layers);
-        if let Some(body) = exclude.and_then(|e| self.body_handle(e)) {
-            filter = filter.exclude_rigid_body(body);
-        }
+        // `exclude` means the whole entity, ragdoll bones and all (see `Physics::bodies_of`).
+        let excluded = self.excluded_bodies(exclude);
+        let wanted = |handle: ColliderHandle, collider: &rapier3d::geometry::Collider| {
+            on_layers(handle, collider)
+                && collider
+                    .parent()
+                    .is_none_or(|body| !excluded.contains(&body))
+        };
+        let filter = QueryFilter::default().exclude_sensors().predicate(&wanted);
         let options = ShapeCastOptions {
             max_time_of_impact: max_distance,
             target_distance: 0.0,

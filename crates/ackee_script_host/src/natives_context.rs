@@ -867,6 +867,40 @@ fn character_natives() -> Vec<Native> {
                 }
             },
         ),
+        // The weather. Neither of these takes an entity: there is one wind for the world, so a
+        // `Target` pin would offer a choice that does not exist.
+        context(
+            "set_wind",
+            impure,
+            &[("wind", TypeDesc::Vec3)],
+            None,
+            |host, _me, args| {
+                let [x, y, z, _] = vec(&args[0]);
+                // SAFETY: the pointer is to a local that outlives the call.
+                let status = unsafe { (HOST_API.wind_set)(host, &AckeeVec3 { x, y, z }) };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err("the wind has to be a finite vector".into())
+                }
+            },
+        ),
+        context(
+            "wind",
+            pure,
+            &[],
+            Some(TypeDesc::Vec3),
+            |host, _me, _args| {
+                let mut out = AckeeVec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                };
+                // SAFETY: the output is writable.
+                unsafe { (HOST_API.wind_get)(host, &mut out) };
+                Ok(Some(PropertyValue::Vec3([out.x, out.y, out.z])))
+            },
+        ),
     ]);
     natives
 }

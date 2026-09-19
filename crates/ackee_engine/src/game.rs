@@ -104,8 +104,16 @@ impl Plugin for GamePlugin {
             world.insert_resource(registry);
         });
         let scene_path = self.assets.scene.clone();
+        // Against `GameAssets::root` rather than against the scene's own directory, which is
+        // what the field says it is for and what reloading the scene already does. The two are
+        // the same directory for every game -- the scene lives in the assets -- and different
+        // for a test that writes a scene of its own beside a set of assets it must not touch.
+        let asset_root = self.assets.root.clone();
         app.add_startup_system(move |world| {
-            if let Err(error) = load_scene_file(world, &scene_path) {
+            let loaded = SceneFile::load(&scene_path)
+                .map_err(|e| e.to_string())
+                .and_then(|scene| spawn_scene(world, &scene, &asset_root));
+            if let Err(error) = loaded {
                 ackee_core::log::error!(%error, "failed to load the startup scene");
             }
         });
@@ -2146,8 +2154,8 @@ fn load_character(world: &mut World, desc: &CharacterDesc, asset_root: &Path) ->
 ///
 /// Which outfit a character has on is simulation, not drawing, so a `--simulate` run answers
 /// this call exactly as a windowed one does and both end with the same [`Character`]. The
-/// model is read through [`RenderAssetCache`], which exists without a renderer, so the name is
-/// checked against the model's real variants either way. Nothing gives a world a renderer
+/// model is read through the engine's own asset cache, which exists without a renderer, so the
+/// name is checked against the model's real variants either way. Nothing gives a world a renderer
 /// after it has started -- a headless run never has one and a windowed one has it before the
 /// first scene loads -- so there is no "later shown" case to apply the materials at.
 pub fn set_character_variant(world: &mut World, entity: Entity, name: &str) -> bool {

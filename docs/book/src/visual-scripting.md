@@ -192,6 +192,7 @@ functions; an `entity` pin left empty means the graph's own entity.
 | `set_morph_weight`, `morph_weight` | A blendshape by target name; a negative weight releases it |
 | `set_face_weight`, `play_face_performance`, `stop_face` | An ARKit shape held over what is playing; a `*.facecap.ron`; back to blinking |
 | `set_character_variant` | Wears one of the model's material variants |
+| `set_wind`, `wind` | The wind every groom and every garment feels, in metres a second, world space. Neither has a `Target` pin: wind is weather, so there is one of it for the world |
 
 Settings change a node's shape:
 

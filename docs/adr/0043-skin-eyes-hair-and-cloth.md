@@ -237,11 +237,12 @@ frame on one cape; the renderer says the same thing about the same number from i
 - **Self-collision is off by default, and coarse when it is on.** It is a spatial hash with a
   fixed radius clamped to half the mesh's shortest edge, and it roughly doubles the cost of the
   solve. A cape over a body does not need it; a skirt with a slit does, and pays for it.
-- **The side-car's `damping` is authored against 60 Hz.** A `*.cloth.ron` says how much velocity a
-  vertex loses per *step* and both solvers want how much it keeps per *second*, so the engine
-  converts with a fixed 60 Hz exponent. A game running its fixed step at another rate gets cloth as
-  damped as it was authored rather than cloth that changes character with the tick rate, which is
-  the trade any authored-per-step number makes.
+- **The side-car's `damping` is authored per step, not per second.** A `*.cloth.ron` says how much
+  velocity a vertex loses per *step* and both solvers want how much it keeps per *second*, so the
+  engine converts with the world's own fixed rate as the exponent (sixty where a world has no
+  fixed step to ask). A game running at another rate loses the share it was authored to lose on
+  each of the ticks it gets, rather than cloth that changes character with the tick rate — which
+  is the trade any authored-per-step number makes.
 
 ## Alternatives considered
 

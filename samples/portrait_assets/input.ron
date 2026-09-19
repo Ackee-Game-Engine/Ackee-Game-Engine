@@ -6,6 +6,7 @@
         "Wardrobe": [Key(KeyW)],
         "Stroll": [Key(KeyS)],
         "Knock": [Key(KeyK)],
+        "Fan": [Key(KeyF)],
     },
     axes: {},
 )

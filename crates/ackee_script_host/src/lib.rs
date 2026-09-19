@@ -194,8 +194,13 @@ pub enum CharacterParameter {
     Text(String),
 }
 
-/// The character systems (animation graphs, rigs, sockets, blendshapes, faces and variants), as
-/// the ABI 1.14 calls need them.
+/// The character systems (animation graphs, rigs, sockets, blendshapes, faces and variants) and
+/// the weather their hair and clothes feel, as the ABI 1.14 calls need them.
+///
+/// The wind is here rather than behind a bridge of its own because it is here for the same
+/// reason everything else is — it lives in `ackee_engine` and this crate cannot reach it — and
+/// because what it blows on is a character's hair and a character's skirt. A second trait with
+/// two methods on it would be a second name for one mechanism.
 ///
 /// **Why a trait.** Those systems live in `ackee_engine`, which depends on this crate to run
 /// scripts at all, so this crate cannot call them directly and a shared crate would have to
@@ -291,6 +296,11 @@ pub trait CharacterApi: Send + Sync + std::fmt::Debug {
     fn stop_face(&self, world: &mut World, entity: Entity) -> bool;
     /// Wears one of the model's material variants.
     fn set_variant(&self, world: &mut World, entity: Entity, name: &str) -> bool;
+    /// Sets the wind every groom and every garment feels, in metres a second, world space.
+    /// False for a vector that is not finite; the wind is then unchanged.
+    fn set_wind(&self, world: &mut World, wind: [f32; 3]) -> bool;
+    /// The wind in force, which is still air where nothing has set any.
+    fn wind(&self, world: &World) -> [f32; 3];
 }
 
 /// Whether `desc` is flagged as any kind of RPC.

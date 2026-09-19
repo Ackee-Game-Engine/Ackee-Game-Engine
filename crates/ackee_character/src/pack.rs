@@ -80,9 +80,10 @@ pub struct OutfitEntry {
     pub name: String,
     pub label: String,
     pub file: String,
-    /// How the cloth behaves, where any of it simulates.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cloth: Option<ClothRegion>,
+    /// How each simulated piece behaves, by the name of the piece's own mesh. Empty where none
+    /// of the outfit simulates, which is the usual case.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cloth: Vec<ClothRegion>,
 }
 
 /// `pack.ron`: what is in the pack and what the editor should show.
@@ -234,7 +235,7 @@ impl HumanPack {
                     name: outfit.name.clone(),
                     label: outfit.label.clone(),
                     file: format!("outfits/{}.glb", outfit.name),
-                    cloth: outfit.cloth.clone(),
+                    cloth: outfit.cloth_regions(),
                 })
                 .collect(),
         };
@@ -264,6 +265,12 @@ impl HumanPack {
             .filter(|entry| entry.always)
             .filter_map(|entry| self.grooms.get(&entry.name))
             .collect()
+    }
+
+    /// Whether a groom of this name is hair that moves, from the style the library gives it.
+    /// Grooms the pack has never heard of swing, which is what most hair does.
+    pub fn groom_swings(&self, name: &str) -> bool {
+        hair::style(name).is_none_or(hair::swings)
     }
 
     /// The joint a groom rides on, from the index.
@@ -377,18 +384,37 @@ impl HumanPack {
                     message: e.to_string(),
                 }
             })?;
-            let primitive = model.primitives.first().ok_or_else(|| PackError::Parse {
-                path: path.clone(),
-                message: "an outfit is one mesh, and this file has none".into(),
-            })?;
+            if model.primitives.is_empty() {
+                return Err(PackError::Parse {
+                    path: path.clone(),
+                    message: "an outfit is at least one mesh, and this file has none".into(),
+                });
+            }
+            // One piece per primitive, named the way the glTF names it; a region of the index
+            // belongs to the piece whose mesh it names.
+            let pieces = model
+                .primitives
+                .iter()
+                .enumerate()
+                .map(|(index, primitive)| {
+                    let name = primitive.name.clone().unwrap_or_else(|| match index {
+                        0 => entry.name.clone(),
+                        _ => format!("{}_{index}", entry.name),
+                    });
+                    outfit::OutfitPiece {
+                        cloth: entry.cloth.iter().find(|r| r.mesh == name).cloned(),
+                        name,
+                        mesh: primitive.mesh.clone(),
+                        binding: Default::default(),
+                    }
+                })
+                .collect();
             let mut outfit = Outfit {
                 name: entry.name.clone(),
                 label: entry.label.clone(),
-                mesh: primitive.mesh.clone(),
+                pieces,
                 material: model.materials.first().cloned().unwrap_or_default(),
                 hides: Vec::new(),
-                cloth: entry.cloth.clone(),
-                binding: Default::default(),
             };
             outfit::rebind(&base, &mut outfit);
             outfits.insert(entry.name.clone(), outfit);
@@ -403,21 +429,25 @@ impl HumanPack {
     }
 }
 
-/// An outfit as a model of its own, which is how it lives in the pack.
+/// An outfit as a model of its own, one primitive per piece, which is how it lives in the pack.
 fn outfit_model(outfit: &Outfit) -> ackee_asset::ModelData {
     ackee_asset::ModelData {
-        primitives: vec![ackee_asset::Primitive {
-            mesh: outfit.mesh.clone(),
-            material: Some(0),
-            transform: [
-                [1.0, 0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ],
-            name: Some(outfit.name.clone()),
-            variant_materials: Vec::new(),
-        }],
+        primitives: outfit
+            .pieces
+            .iter()
+            .map(|piece| ackee_asset::Primitive {
+                mesh: piece.mesh.clone(),
+                material: Some(0),
+                transform: [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+                name: Some(piece.name.clone()),
+                variant_materials: Vec::new(),
+            })
+            .collect(),
         materials: vec![outfit.material.clone()],
         copyright: Some(crate::base::COPYRIGHT.into()),
         ..Default::default()
@@ -518,9 +548,19 @@ mod tests {
         assert_eq!(read.grooms["bob"], pack.grooms["bob"]);
         assert_eq!(read.outfit_names(), pack.outfit_names());
         assert_eq!(read.base.sliders, pack.base.sliders);
-        // The binding is rebuilt from the two meshes and comes back the same.
-        assert_eq!(read.outfits["dress"].binding, pack.outfits["dress"].binding);
-        assert_eq!(read.outfits["dress"].hides, pack.outfits["dress"].hides);
+        // Every piece comes back under its own name, with the region that names it, and the
+        // binding is rebuilt from the two meshes and comes back the same.
+        let (read_dress, dress) = (&read.outfits["dress"], &pack.outfits["dress"]);
+        let piece_names = |outfit: &Outfit| -> Vec<String> {
+            outfit.pieces.iter().map(|p| p.name.clone()).collect()
+        };
+        assert_eq!(piece_names(read_dress), ["dress", outfit::SKIRT]);
+        assert_eq!(piece_names(read_dress), piece_names(dress));
+        assert_eq!(read_dress.cloth_regions(), dress.cloth_regions());
+        assert_eq!(read_dress.hides, dress.hides);
+        for (read_piece, piece) in read_dress.pieces.iter().zip(&dress.pieces) {
+            assert_eq!(read_piece.binding, piece.binding);
+        }
         // Writing it again writes the same bytes.
         assert_eq!(
             pack.files(),

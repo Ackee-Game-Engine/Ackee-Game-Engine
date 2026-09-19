@@ -41,8 +41,8 @@
 //! window's resolution, 1.12 raw mouse motion, mouse capture, looking inside a save slot and
 //! quitting, and 1.13 player settings and reloading the startup scene. 1.14 adds characters:
 //! animation-graph parameters and states, the clip events a graph fired, rigs (inverse kinematics,
-//! look-at and foot placement), socket transforms, blendshape weights, facial performances and
-//! character variants.
+//! look-at and foot placement), socket transforms, blendshape weights, facial performances,
+//! character variants, and the wind their hair and clothes feel.
 
 #![allow(non_camel_case_types)]
 
@@ -1608,6 +1608,23 @@ pub struct AckeeApi {
         out_clip_len: *mut usize,
         out_name_len: *mut usize,
     ) -> AckeeStatus,
+    /// Sets the wind every groom and every garment in the world feels, in metres a second, world
+    /// space. It takes effect on the next fixed tick.
+    ///
+    /// Wind is **weather, not a per-entity force**: there is one of it, a scene's
+    /// `environment.wind` only says what it starts at, and a fan, a storm or a passing lorry is
+    /// gameplay moving that one number. So this takes no entity, and a game that wants wind that
+    /// falls off with distance works the falloff out itself and sets what the character in shot
+    /// should feel.
+    ///
+    /// It is simulation: hair and cloth are stepped on the fixed tick whether or not anything is
+    /// drawing, so a `--simulate` run feels the same wind a windowed one does and hashes the same
+    /// strands. Fails for a null pointer and for a vector that is not finite, which would reach
+    /// every particle of every simulation in one tick; the wind is then unchanged.
+    pub wind_set: unsafe extern "C" fn(host: *mut c_void, wind: *const AckeeVec3) -> AckeeStatus,
+    /// The wind in force, which is still air where nothing has set any. Fails only for a null
+    /// `out`.
+    pub wind_get: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeVec3) -> AckeeStatus,
 }
 
 /// Result of [`AckeeApi::move_character`].

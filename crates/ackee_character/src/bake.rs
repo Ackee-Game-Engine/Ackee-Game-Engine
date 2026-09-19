@@ -163,21 +163,25 @@ pub fn bake(
     let body_mesh = model.primitives[body_index].mesh.clone();
     let mut cloth = ClothSidecar::default();
     for outfit in &worn {
-        let fitted = outfit.fit(&body_mesh, &before, &after);
+        // One primitive per piece, all of them wearing the outfit's one material: what a piece
+        // is for is that a simulated part is counted on its own (see `ackee_character::outfit`),
+        // not that a dress is two fabrics.
         let material = model.materials.len();
         model.materials.push(outfit.material.clone());
-        model.primitives.push(Primitive {
-            mesh: fitted,
-            material: Some(material),
-            transform: IDENTITY,
-            name: Some(outfit.name.clone()),
-            variant_materials: Vec::new(),
-        });
-        if let Some(region) = &outfit.cloth {
-            cloth.regions.push(ClothRegion {
-                mesh: outfit.name.clone(),
-                ..region.clone()
+        for piece in &outfit.pieces {
+            model.primitives.push(Primitive {
+                mesh: piece.fit(&body_mesh, &before, &after),
+                material: Some(material),
+                transform: IDENTITY,
+                name: Some(piece.name.clone()),
+                variant_materials: Vec::new(),
             });
+            if let Some(region) = &piece.cloth {
+                cloth.regions.push(ClothRegion {
+                    mesh: piece.name.clone(),
+                    ..region.clone()
+                });
+            }
         }
     }
     cloth.regions.sort_by(|a, b| a.mesh.cmp(&b.mesh));
@@ -299,7 +303,7 @@ pub fn bake(
     // The grooms, re-rooted onto the scalp where it now is.
     let head_before = &morphed.before[head_index];
     let head_after = &morphed.model.primitives[head_index].mesh.positions;
-    let mut grooms: Vec<(String, String)> = Vec::new();
+    let mut grooms: Vec<(String, String, bool)> = Vec::new();
     let mut chosen: Vec<&ackhair::Groom> = pack.always_worn();
     if let Some(choice) = &recipe.hair
         && let Some(groom) = pack.grooms.get(&choice.groom)
@@ -326,7 +330,11 @@ pub fn bake(
             ackhair::SUFFIX
         );
         files.insert(file.clone(), ackhair::encode(&groom));
-        grooms.push((file, pack.groom_joint(&groom.name).to_owned()));
+        grooms.push((
+            file,
+            pack.groom_joint(&groom.name).to_owned(),
+            pack.groom_swings(&groom.name),
+        ));
     }
 
     // The skin, eyes and teeth as materials the engine can shade as what they are. The maps go
@@ -359,13 +367,16 @@ pub fn bake(
         retarget: Some(format!("{stem}.retarget.ron")),
         hair: grooms
             .iter()
-            .map(|(file, joint)| CharacterHair {
+            .map(|(file, joint, swings)| CharacterHair {
                 groom: file.clone(),
                 joint: joint.clone(),
-                // The colour, the shading and the physics are the engine's and the artist's
-                // to set; a baked character names its grooms and leaves the rest at what the
-                // renderer and `ackee_anim` agree on. `simulate` is left unsaid on purpose, so
-                // the brows and the lashes are judged by what they are.
+                // Whether a groom swings is the one thing a bake knows and the engine would
+                // otherwise have to guess from the file's name: brows and lashes hold their
+                // groomed shape, everything else moves. Written down here, a renamed file is
+                // still lashes. `material` is reserved and nothing reads it, so nothing writes
+                // it; the colour, the shading and the physics are the artist's to set and are
+                // left at what the renderer and `ackee_anim` agree on.
+                simulate: Some(*swings),
                 ..Default::default()
             })
             .collect(),
@@ -805,6 +816,18 @@ mod tests {
         assert_eq!(asset.model, "Ada.glb");
         assert_eq!(asset.lods.len(), 1);
         assert_eq!(asset.hair.len(), 3);
+        // A bake says whether each groom swings rather than leaving the engine to guess it from
+        // the file's name, and writes nothing into `material`, which is reserved and unread.
+        for groom in &asset.hair {
+            assert_eq!(groom.material, None, "`{}` names a material", groom.groom);
+            let swings = !(groom.groom.contains("brows") || groom.groom.contains("lashes"));
+            assert_eq!(
+                groom.simulate,
+                Some(swings),
+                "`{}` says whether it swings",
+                groom.groom
+            );
+        }
         assert_eq!(asset.cloth, ["Ada.cloth.ron"]);
         assert!(asset.ragdoll.is_some() && asset.rig.is_some() && asset.retarget.is_some());
         // The recipe is named so the creator can reopen the character; the cook leaves it out
@@ -835,8 +858,8 @@ mod tests {
         let pack = pack();
         let baked = bake(&pack.base, &recipe(), &pack, &BakeOptions::small()).unwrap();
         let model = ackee_asset::load_gltf_slice(Path::new("Ada.glb"), &baked.glb).unwrap();
-        // Five primitives of the base plus the dress.
-        assert_eq!(model.primitives.len(), 6);
+        // Five primitives of the base plus the dress's two pieces.
+        assert_eq!(model.primitives.len(), 7);
         assert_eq!(model.morph_names.len(), 52);
         assert!(
             model
@@ -870,19 +893,37 @@ mod tests {
             model.copyright.as_deref(),
             Some("Generated by Ackee Engine's character creator; CC0")
         );
-        // The dress came through with its cloth paint in glTF's `_CLOTH` attribute, which is
-        // where the side-car reference says a painted mesh carries it -- and its second UV
-        // set is free for what a second UV set is for.
-        let dress = model
-            .primitives
-            .iter()
-            .find(|p| p.name.as_deref() == Some("dress"))
-            .unwrap();
-        assert_eq!(dress.mesh.cloth.len(), dress.mesh.positions.len());
-        assert!(dress.mesh.cloth.iter().any(|&weight| weight > 0.5));
-        assert!(dress.mesh.cloth.contains(&0.0), "the bodice is pinned");
-        assert!(dress.mesh.uvs1.is_empty());
-        assert!(dress.mesh.is_skinned());
+        // The dress came through as two primitives: a bodice that only follows the skin, and
+        // the skirt with its cloth paint in glTF's `_CLOTH` attribute, which is where the
+        // side-car reference says a painted mesh carries it -- and its second UV set is free
+        // for what a second UV set is for.
+        let primitive = |name: &str| {
+            model
+                .primitives
+                .iter()
+                .find(|p| p.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("the bake writes `{name}`"))
+        };
+        let bodice = primitive("dress");
+        assert!(bodice.mesh.cloth.is_empty(), "the bodice is skinned");
+        assert!(bodice.mesh.is_skinned());
+        let skirt = primitive(crate::outfit::SKIRT);
+        assert_eq!(skirt.mesh.cloth.len(), skirt.mesh.positions.len());
+        assert!(skirt.mesh.cloth.iter().any(|&weight| weight > 0.5));
+        assert!(skirt.mesh.cloth.contains(&0.0), "the waist is pinned");
+        assert!(skirt.mesh.uvs1.is_empty());
+        assert!(skirt.mesh.is_skinned());
+        // And the side-car names the skirt, which is the mesh that simulates.
+        let sidecar: ClothSidecar =
+            ron::from_str(std::str::from_utf8(&baked.files["Ada.cloth.ron"]).unwrap()).unwrap();
+        assert_eq!(
+            sidecar
+                .regions
+                .iter()
+                .map(|r| r.mesh.as_str())
+                .collect::<Vec<_>>(),
+            [crate::outfit::SKIRT]
+        );
 
         // The level of detail is smaller and still carries the shapes and the skeleton.
         let lod =

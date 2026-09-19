@@ -368,6 +368,10 @@ fn install(world: &mut World, entity: Entity, owner: Entity, groom: GroomInstall
                 // never steps them; saying so as well keeps the stats honest.
                 simulate: groom.simulate && !cpu,
                 wind: Vec3::ZERO,
+                // Zero is the seed every groom has had: the renderer's gust and per-strand
+                // noise are exactly what they were. Telling one head of a crowd from the next
+                // is the renderer's to offer and the engine's to choose, and neither has yet.
+                seed: 0,
                 visible: true,
             },
         );

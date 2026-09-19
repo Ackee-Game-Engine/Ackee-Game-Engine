@@ -149,6 +149,8 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     character_set_variant: api_characters::character_set_variant,
     animation_event_count: api_characters::animation_event_count,
     animation_event: api_characters::animation_event,
+    wind_set: api_characters::wind_set,
+    wind_get: api_characters::wind_get,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.

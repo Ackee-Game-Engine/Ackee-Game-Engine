@@ -76,8 +76,9 @@ A `.ackhair` is a binary groom; a `.cloth.ron` is a list of the meshes that simu
 `mesh` is the **glTF mesh name** — in Blender terms the mesh *data* name, not the object name.
 The [reference](reference/character-sidecars.md) has the full table and the units; the one field
 that is not what it looks like is `damping`, which counts velocity **lost per step** where the
-solvers count velocity **kept per second**. The engine converts with a fixed 60 Hz exponent, so
-`damping: 0.02` becomes `0.98^60 ≈ 0.298` kept a second.
+solvers count velocity **kept per second**. The engine converts with the world's own fixed rate as
+the exponent, so at the usual 60 Hz `damping: 0.02` becomes `0.98^60 ≈ 0.298` kept a second, and a
+game running its fixed step faster or slower loses the same fraction each of its own ticks.
 
 ## On a character
 
@@ -216,12 +217,33 @@ environment: (wind: Some((3.0, 0.0, -1.5))),
 ```
 
 in metres a second, in world space. That initialises the engine's `Wind` resource when the scene
-loads and is not read again, so gameplay drives the weather by setting the resource:
+loads and is not read again, so everything after that moves the weather itself. From gameplay, in
+either language (ABI 1.14):
+
+```rust
+// Rust, in a component
+ctx.set_wind(Vec3::new(12.0, 0.0, 0.0));
+let blowing = ctx.wind();
+```
+
+```cpp
+// C++, in a component
+set_wind({12.0f, 0.0f, 0.0f});
+const ackee::Vec3 blowing = wind();
+```
+
+and from engine code, which is the same resource:
 
 ```rust
 // Rust, in a system
 ackee_engine::simulation::set_wind(world, Vec3::new(12.0, 0.0, 0.0));
 ```
+
+Neither call takes an entity, because there is one wind: a fan pointed at a character is gameplay
+setting the wind while the fan is on and easing it back to nothing when it is off, and wind that
+should fall off with distance is a falloff gameplay works out before it calls. It takes effect on
+the next fixed tick, and a vector that is not finite is refused rather than handed to every
+particle in the world.
 
 A scene that says nothing about wind leaves whatever is already blowing, which is how a storm
 survives a load into the next level.

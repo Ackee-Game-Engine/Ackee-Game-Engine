@@ -191,11 +191,21 @@ They answer nothing off the terrain, over holes, or where a tile hasn't streamed
 | `ctx.set_face_weight(e, "jawOpen", 0.8)` | `set_face_weight(e, "jawOpen", 0.8)` | One of the fifty-two ARKit shapes, over whatever is playing |
 | `ctx.play_face_performance(e, path, looping)` / `ctx.stop_face(e)` | `play_face_performance(...)` / `stop_face(e)` | A `*.facecap.ron` on the face; stopping falls back to blinking |
 | `ctx.set_character_variant(e, "Winter")` | `set_character_variant(e, "Winter")` | Wears one of the model's material variants |
+| `ctx.set_wind(Vec3::new(-0.5, 0.0, 2.2))` / `ctx.wind()` | `set_wind({-0.5f, 0.0f, 2.2f})` / `wind()` | The wind every groom and every garment feels, in metres a second, world space |
+
+The wind takes no entity because there is only one of it: it is weather, not a force on a body.
+A scene's `environment.wind` says what it starts at, and a fan, a storm or a passing lorry is
+gameplay moving that one number; a game that wants wind falling off with distance works the
+falloff out itself and sets what the character in shot should feel. It takes effect on the next
+fixed tick, and a vector that is not finite is refused rather than passed to every particle in
+the world. See [Hair and cloth](hair-and-cloth.md#wind).
 
 Everything here is simulation, so a `--simulate` run does what a windowed one does.
 `set_character_variant` included: which outfit a character has on is recorded on the character
 either way, and the name is checked against the model's own variants either way; a run that is
-drawing rebuilds the entity's materials as well.
+drawing rebuilds the entity's materials as well. So is the wind: hair and cloth are stepped on
+the fixed tick whether or not anything is drawing, so a headless run feels the same wind and
+hashes the same strands.
 
 A blendshape held by name goes on the face's manual layer where the target is one of the ARKit
 shapes and the entity has a face, so it holds over a clip and over a performance; any other

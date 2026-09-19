@@ -785,3 +785,56 @@ fn with_a_device_the_garment_is_drawn_and_the_simulations_are_stepped_once_a_tic
     assert_eq!(stats.cloths, 1, "the frame drew the garment as cloth");
     assert_eq!(stats.compute, compute, "{stats:?}");
 }
+
+/// Every garment the creator's pack ships has to fit inside what a CPU-stepped one carries, or
+/// it is drawn skinned wherever there is no compute pass -- headless, on a WebGL2-class device,
+/// and in a deterministic build, which is every run that hashes its cloth.
+///
+/// It lives here rather than in `ackee_character` because it is the one place that can see both
+/// sides: the creator must not depend on the renderer, so it counts particles for itself, and
+/// this holds its arithmetic to `ackee_render::build_cloth`'s.
+#[test]
+fn every_garment_the_pack_ships_fits_inside_the_cpu_cloth_budget() {
+    use ackee_character::pack::{HumanPack, PackOptions};
+    use ackee_engine::render::{MAX_DOWNLEVEL_CLOTH_VERTICES, build_cloth};
+
+    /// What a simulated piece is aimed at: comfortably inside the budget, so that a denser
+    /// pack or a finer skirt does not quietly stop simulating.
+    const HEADROOM: u32 = 1_600;
+
+    // The pack as it is shipped, not a coarse one: the numbers under test are the numbers in
+    // `content/humans`.
+    let pack = HumanPack::generate(&PackOptions::default());
+    let mut simulated = Vec::new();
+    for outfit in pack.outfits.values() {
+        for piece in &outfit.pieces {
+            let topology = build_cloth(&piece.mesh);
+            match (&piece.cloth, topology) {
+                (Some(_), Some(topology)) => {
+                    let particles = topology.particle_count();
+                    assert_eq!(
+                        piece.particle_count(),
+                        particles as usize,
+                        "the creator counts `{}` the way the renderer welds it",
+                        piece.name
+                    );
+                    assert!(
+                        particles <= HEADROOM,
+                        "`{}` of `{}` is {particles} particles; the CPU path carries \
+                         {MAX_DOWNLEVEL_CLOTH_VERTICES} and a piece is aimed at {HEADROOM}",
+                        piece.name,
+                        outfit.name,
+                    );
+                    simulated.push(piece.name.clone());
+                }
+                (Some(_), None) => panic!("`{}` is painted but welds to nothing", piece.name),
+                (None, Some(_)) => panic!(
+                    "`{}` carries cloth paint but no region asks for it",
+                    piece.name
+                ),
+                (None, None) => {}
+            }
+        }
+    }
+    assert_eq!(simulated, ["skirt"], "the dress is the one that hangs");
+}

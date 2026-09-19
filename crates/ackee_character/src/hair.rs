@@ -305,6 +305,17 @@ pub fn joint_of(_style: Style) -> &'static str {
     "head"
 }
 
+/// Whether a groom of this style is hair that moves.
+///
+/// Brows and lashes are grooms like any other and are the two that must not swing: a hundred
+/// strands a centimetre long, pinned to the skin, read as an insect if they do. The engine
+/// works this out from the groom's file name where the character file says nothing; a bake
+/// knows which style it is writing, so it writes the answer down instead of leaving it to a
+/// name that a renamed file would change the meaning of.
+pub fn swings(style: Style) -> bool {
+    !matches!(style, Style::Brows | Style::Lashes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

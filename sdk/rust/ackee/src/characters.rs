@@ -1,4 +1,5 @@
-//! ABI 1.14: animation graphs, rigs, sockets, blendshapes, faces and character variants.
+//! ABI 1.14: animation graphs, rigs, sockets, blendshapes, faces, character variants and
+//! the wind their hair and clothes feel.
 //!
 //! Everything here moves the simulation rather than the renderer, so a `--simulate` run does
 //! exactly what a windowed one does, and every one of these functions has the same name and the
@@ -663,5 +664,38 @@ impl Context<'_> {
             )
         };
         status == ACKEE_OK
+    }
+}
+
+/// The weather, which is one thing for the whole world (ABI 1.14).
+impl Context<'_> {
+    /// Sets the wind every groom and every garment feels, in metres a second, world space. It
+    /// takes effect on the next fixed tick.
+    ///
+    /// There is one wind and it is not per entity: a scene's `environment.wind` says what it
+    /// starts at, and this is how a fan, a storm or a passing lorry moves it. A game that wants
+    /// wind falling off with distance works the falloff out itself and sets what the character
+    /// in shot should feel. False for a vector that is not finite; the wind is then unchanged.
+    pub fn set_wind(&mut self, wind: Vec3) -> bool {
+        if !self.has_characters() {
+            return false;
+        }
+        let wind = raw_vec3(wind);
+        // SAFETY: the pointer is to a local that outlives the call.
+        unsafe { (self.api().wind_set)(self.raw.host, &wind) == ACKEE_OK }
+    }
+
+    /// The wind in force, which is still air where nothing has set any.
+    pub fn wind(&self) -> Vec3 {
+        if !self.has_characters() {
+            return Vec3::ZERO;
+        }
+        let mut out = AckeeVec3::default();
+        // SAFETY: the output is writable.
+        let status = unsafe { (self.api().wind_get)(self.raw.host, &mut out) };
+        match status == ACKEE_OK {
+            true => Vec3::new(out.x, out.y, out.z),
+            false => Vec3::ZERO,
+        }
     }
 }

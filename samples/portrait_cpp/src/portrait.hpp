@@ -40,6 +40,12 @@ inline constexpr float down_seconds = 1.6f;
 inline constexpr float get_up_seconds = 1.0f;
 inline constexpr float get_up_clip_seconds = 1.5f;
 
+/// The fan: which way it blows in degrees about Y from +Z, how hard in metres a second, and how
+/// long the wind takes to rise or fall when it is switched.
+inline constexpr float fan_facing = -12.8f;
+inline constexpr float fan_speed = 2.25f;
+inline constexpr float fan_ease_seconds = 1.2f;
+
 /// The character's name in the scene, which is how the components find each other's entities.
 inline constexpr const char* ada = "Ada";
 inline constexpr const char* camera_name = "Camera";

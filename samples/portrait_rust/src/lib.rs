@@ -10,7 +10,9 @@
 //!
 //! Nothing here rotates a vector by a quaternion: the Rust SDK and the C++ SDK do not agree on
 //! that arithmetic to the bit, so every direction in this file comes out of a sine and a
-//! cosine, and the one place a rotation is built is `looking_at`, which both SDKs share.
+//! cosine, and the one place a rotation is built is `looking_at`, which both SDKs share. That
+//! matters most for the fan, whose direction is the world's wind and so reaches the cloth and
+//! hair solvers, whose particle hashes are in the report.
 
 use ackee::prelude::*;
 
@@ -47,6 +49,12 @@ const OUTFITS: [&str; 2] = ["Ivory", "Indigo"];
 const DOWN_SECONDS: f32 = 1.6;
 const GET_UP_SECONDS: f32 = 1.0;
 const GET_UP_CLIP_SECONDS: f32 = 1.5;
+
+/// The fan: which way it blows in degrees about Y from +Z, how hard in metres a second, and how
+/// long the wind takes to rise or fall when it is switched.
+const FAN_FACING: f32 = -12.8;
+const FAN_SPEED: f32 = 2.25;
+const FAN_EASE_SECONDS: f32 = 1.2;
 
 /// The character's name in the scene, which is how the components find each other's entities.
 const ADA: &str = "Ada";
@@ -451,36 +459,74 @@ impl Behaviour for Stroll {
     }
 }
 
-/// The fan in the corner, turning.
+/// The fan in the corner: turning, and blowing.
 ///
-/// It is the one thing in the sample that is only for the look of it. The wind that moves her
-/// hair and her skirt is the scene's `environment.wind`, set when the scene loads; there is no
-/// call in either SDK for gameplay to change the wind, so a fan cannot be pointed somewhere
-/// else and this component only turns the blades.
+/// The wind that moves her hair and her skirt is this component's. While the fan is running it
+/// sets the world's wind along the way it faces at `speed`; F switches it off, and the wind
+/// eases back to still air over `ease_seconds` rather than stopping dead, because hair that
+/// halts in one frame reads as a bug rather than as a fan being switched off.
+///
+/// The direction comes out of a sine and a cosine rather than a quaternion turning a vector,
+/// for the reason the module's own docs give: the two SDKs do not agree on that arithmetic to
+/// the bit, and this number goes into the cloth solver, so one bit of difference would be a
+/// different hash in the report.
 #[derive(Component, Debug)]
 pub struct FanSpin {
     #[property]
     turns_per_second: f32,
+    /// Which way it blows, in degrees about Y from +Z. The fan stands in the corner facing
+    /// along Z, and this is the few degrees off it that put the draught across her.
+    #[property]
+    facing_degrees: f32,
+    /// How hard it blows, in metres a second.
+    #[property]
+    speed: f32,
+    /// Seconds the wind takes to rise or fall when the fan is switched.
+    #[property]
+    ease_seconds: f32,
+    #[property]
+    running: bool,
+    /// How much of `speed` is blowing now, 0 to 1.
+    #[property]
+    at: f32,
 }
 
 impl Default for FanSpin {
     fn default() -> Self {
         Self {
             turns_per_second: 1.35,
+            facing_degrees: FAN_FACING,
+            speed: FAN_SPEED,
+            ease_seconds: FAN_EASE_SECONDS,
+            running: true,
+            at: 1.0,
         }
     }
 }
 
 impl Behaviour for FanSpin {
-    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        if ctx.action_pressed("Fan") {
+            self.running = !self.running;
+            ctx.set_status(if self.running { "Fan on" } else { "Fan off" });
+        }
+        let wanted = f32::from(u8::from(self.running));
+        let step = dt / self.ease_seconds.max(0.01);
+        self.at = (self.at + (wanted - self.at).clamp(-step, step)).clamp(0.0, 1.0);
+
+        // The blades turn about Z, which is the way the fan faces.
         let turns = ctx.elapsed() as f32 * self.turns_per_second;
         let fan = Transform {
-            // The blades face her, so they turn about Z.
             rotation: Quat::from_rotation_z(turns * std::f32::consts::TAU),
             ..ctx.transform()
         };
         ctx.set_transform(&fan);
+
+        let angle = self.facing_degrees.to_radians();
+        let blowing = self.speed * eased(self.at);
+        ctx.set_wind(Vec3::new(angle.sin() * blowing, 0.0, angle.cos() * blowing));
         ctx.set_global("fan", f64::from(turns.fract()));
+        ctx.set_global("wind", f64::from(blowing));
     }
 }
 

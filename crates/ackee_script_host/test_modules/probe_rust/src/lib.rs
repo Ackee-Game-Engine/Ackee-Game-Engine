@@ -928,6 +928,16 @@ pub struct Actor {
     /// Which clip the last footstep came from.
     #[property]
     footstep_clip: AString,
+    /// The wind `blow` read back, and whether one that is not finite was refused. The weather
+    /// belongs to the world rather than to this character, which is why it takes no entity.
+    #[property]
+    wind_x: f32,
+    #[property]
+    wind_y: f32,
+    #[property]
+    wind_z: f32,
+    #[property]
+    wind_refused: bool,
 }
 
 #[ackee::functions]
@@ -1026,6 +1036,16 @@ impl Actor {
     fn hold(&mut self, ctx: &mut Context<'_>, other: Entity) -> bool {
         let me = ctx.entity();
         ctx.ik_target_socket(me, "right_arm", other, "Grip", 1.0)
+    }
+
+    /// Sets the wind the world's hair and cloth feel, refuses one that is not a vector, and
+    /// reads back what stuck.
+    #[function]
+    fn blow(&mut self, ctx: &mut Context<'_>) {
+        ctx.set_wind(Vec3::new(-0.5, 0.0, 2.2));
+        self.wind_refused = !ctx.set_wind(Vec3::new(f32::INFINITY, 0.0, 0.0));
+        let wind = ctx.wind();
+        (self.wind_x, self.wind_y, self.wind_z) = (wind.x, wind.y, wind.z);
     }
 
     /// Plays a facial performance, so a test can see one start.

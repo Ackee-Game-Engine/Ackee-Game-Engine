@@ -369,6 +369,29 @@ pub fn check_character(host: &mut ScriptHost, world: &mut World, type_name: &str
         "{type_name}: the mate is still standing, so it has no footstep"
     );
 
+    // The weather. It is the world's, not the character's, so the engine's own resource is
+    // what the module moved and what it read back.
+    call(host, world, "blow", &[]);
+    let blowing = Vec3::new(
+        float(host, world, "wind_x"),
+        float(host, world, "wind_y"),
+        float(host, world, "wind_z"),
+    );
+    assert_eq!(
+        blowing,
+        Vec3::new(-0.5, 0.0, 2.2),
+        "{type_name}: set_wind blew and wind read it back"
+    );
+    assert_eq!(
+        ackee_engine::simulation::wind(world),
+        blowing,
+        "{type_name}: and the engine's own wind is the one that moved"
+    );
+    assert!(
+        flag(host, world, "wind_refused"),
+        "{type_name}: a wind that is not finite was refused"
+    );
+
     // A hand on the other character's socket, and a performance.
     assert_eq!(
         call(

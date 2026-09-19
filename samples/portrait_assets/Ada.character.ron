@@ -20,14 +20,17 @@
         (
             groom: "Ada.bob.ackhair",
             joint: "head",
+            simulate: Some(true),
         ),
         (
             groom: "Ada.brows.ackhair",
             joint: "head",
+            simulate: Some(false),
         ),
         (
             groom: "Ada.lashes.ackhair",
             joint: "head",
+            simulate: Some(false),
         ),
     ],
     cloth: [

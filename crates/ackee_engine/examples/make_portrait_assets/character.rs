@@ -42,8 +42,10 @@ const VARIANT_DRESS: [([f32; 4], f32); 2] = [
     ([0.075, 0.095, 0.230, 1.0], 0.54),
 ];
 
-/// The primitive the variants dress, which is the outfit's name in the recipe.
-const DRESS: &str = "dress";
+/// The primitives the variants dress: the outfit's name in the recipe and the piece that
+/// simulates. The creator gives a garment's simulated region a primitive of its own, so the
+/// wardrobe has to recolour both or Ada changes her bodice and keeps her skirt.
+const DRESS: [&str; 2] = ["dress", ackee_character::outfit::SKIRT];
 
 /// Where the feet land in the base's one-second walk cycle. The legs are at their extremes at
 /// the start and the middle of it, so the two contacts are just past each.
@@ -95,16 +97,18 @@ pub fn build(started: &Instant) -> BTreeMap<String, Vec<u8>> {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let dress = model
-        .primitives
-        .iter()
-        .find(|primitive| primitive.name.as_deref() == Some(DRESS))
-        .expect("the bake wears the dress");
-    println!(
-        "the dress is {} vertices and {} triangles",
-        dress.mesh.positions.len(),
-        dress.mesh.indices.len() / 3
-    );
+    for name in DRESS {
+        let piece = model
+            .primitives
+            .iter()
+            .find(|primitive| primitive.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("the bake wears `{name}`"));
+        println!(
+            "the {name} is {} vertices and {} triangles",
+            piece.mesh.positions.len(),
+            piece.mesh.indices.len() / 3
+        );
+    }
     baked.glb = export_glb(&model);
 
     let mut files = baked.all();
@@ -116,18 +120,6 @@ pub fn build(started: &Instant) -> BTreeMap<String, Vec<u8>> {
     let text = files.get(&character).expect("the bake names the character");
     let patched = patch_character(std::str::from_utf8(text).expect("RON is text"));
     files.insert(character, patched.into_bytes());
-    let ragdoll = format!("{STEM}.ragdoll.ron");
-    let text = files
-        .get(&ragdoll)
-        .expect("the bake names the ragdoll")
-        .clone();
-    let patched = patch_ragdoll(std::str::from_utf8(&text).expect("RON is text"));
-    // The bake's own ragdoll is kept beside the one the scene uses, whole. It is nine
-    // kilobytes, `crates/ackee_engine/tests/portrait.rs` holds the engine to it, and the day
-    // the foot ray stops hitting a character's own bones the scene changes one line to name
-    // it and this copy goes away again. See `RAGDOLL_LEAVES_OUT`.
-    files.insert(format!("{STEM}.full.ragdoll.ron"), text);
-    files.insert(ragdoll, patched.into_bytes());
     files
 }
 
@@ -166,7 +158,7 @@ fn recipe() -> CharacterRecipe {
         }),
         // The dress is the one outfit in the pack with cloth paint on it, which is why it is
         // the one the portrait wears: the skirt is what the fan is for.
-        outfits: vec![DRESS.into()],
+        outfits: vec![DRESS[0].into()],
         ..Default::default()
     }
 }
@@ -177,12 +169,17 @@ fn recipe() -> CharacterRecipe {
 /// the material it has, so the skin, the eyes, the teeth and the hair are untouched and only
 /// the dress changes.
 fn add_variants(model: &mut ModelData) {
-    let dress = model
-        .primitives
+    let pieces: Vec<usize> = DRESS
         .iter()
-        .position(|primitive| primitive.name.as_deref() == Some(DRESS))
-        .expect("the bake wears the dress");
-    let base = model.primitives[dress]
+        .map(|&name| {
+            model
+                .primitives
+                .iter()
+                .position(|primitive| primitive.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("the bake wears `{name}`"))
+        })
+        .collect();
+    let base = model.primitives[pieces[0]]
         .material
         .map(|index| model.materials[index].clone())
         .unwrap_or_default();
@@ -198,7 +195,11 @@ fn add_variants(model: &mut ModelData) {
         mapping.push((variant, model.materials.len()));
         model.materials.push(material);
     }
-    model.primitives[dress].variant_materials = mapping;
+    // The bodice and the skirt are one garment wearing one material, so a variant has to name
+    // both: naming only the bodice would change half a dress.
+    for piece in pieces {
+        model.primitives[piece].variant_materials = mapping.clone();
+    }
 }
 
 /// The three things the character file needs that a bake does not know about: the graph she
@@ -218,32 +219,5 @@ fn patch_character(text: &str) -> String {
             })
             .collect(),
     );
-    asset.to_ron()
-}
-
-/// Bones the sample's ragdoll leaves out, and why.
-///
-/// **This is a workaround for an engine bug, not a design.** Foot placement casts one ray per
-/// foot straight down from `max_step` above the animated ankle, and
-/// `ackee_physics::Physics::raycast_layers` excludes only the ray's own entity's rigid body —
-/// not the ragdoll bone bodies it keeps for that same entity. A character carrying a ragdoll
-/// therefore starts every foot ray inside its own shin capsule, which answers a hit at the
-/// ray's origin, and the sole is planted `max_step + ankle_height` (0.43 m with the defaults)
-/// above the ground it is standing on.
-///
-/// Ada needs both: a ragdoll for the knockdown and her feet on the lawn. Until the ray
-/// excludes the character's own bones, the shins and feet are left out of her ragdoll, which
-/// puts nothing in the rays' way and costs her stiff lower legs for the second and a half she
-/// is down. Put them back the moment the ray is fixed.
-const RAGDOLL_LEAVES_OUT: [&str; 4] = ["leftLowerLeg", "leftFoot", "rightLowerLeg", "rightFoot"];
-
-fn patch_ragdoll(text: &str) -> String {
-    let mut asset = ackee_ragdoll::RagdollAsset::parse(text, Path::new("Ada.ragdoll.ron"))
-        .expect("the bake's own file");
-    asset
-        .bones
-        .retain(|bone| !RAGDOLL_LEAVES_OUT.contains(&bone.bone.as_str()));
-    // The mass shares are normalised when the ragdoll is built, so dropping four bones spreads
-    // their share over the rest rather than making her lighter.
     asset.to_ron()
 }

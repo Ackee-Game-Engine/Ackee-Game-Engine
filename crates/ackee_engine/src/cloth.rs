@@ -13,14 +13,14 @@
 //! by putting each groom on a child entity, and cloth cannot: a child has no mesh of its own and
 //! the renderer resolves `part` against the *drawing* entity's model. So a character with
 //! several painted meshes simulates the first of them, draws the rest skinned, and says so once.
-//! What the renderer would need is written out at [`attach_cloth`].
+//! What the renderer would need is written out where this module attaches a garment.
 //!
 //! **What is pinned to what.** A cloth vertex's `_CLOTH` paint is how far it is allowed to leave
 //! the skin: zero holds it exactly where skinning puts it and one lets it swing on a leash of
 //! `max_distance`. Both simulations therefore need this tick's *skinned* positions of the
 //! garment's particles. The renderer's compute pass reads them out of the posed copy the
 //! skinning pass has just written, which costs it nothing; the engine has no such copy, so
-//! [`ClothSimulation::skin`] does linear-blend skinning on the CPU for the particles alone --
+//! this module does linear-blend skinning on the CPU for the particles alone --
 //! the eight influences of the render vertex each particle was welded from, against the
 //! animator's final pose. That is a few thousand multiplications for a cape, against the tens of
 //! thousands a whole mesh would be, and it is only done where the engine is the one stepping.
@@ -61,15 +61,32 @@ use ackee_scene::format::{ClothDesc, ClothParamsDesc, EntityDesc, MeshDesc, Simu
 use crate::characters::{Character, world_matrix};
 use crate::simulation::{BoneCapsule, RendererStepped, bone_capsules, model_scale};
 
-/// The rate a side-car's `damping` is authored against, in hertz.
+/// The rate a side-car's `damping` is converted against where a world has no fixed step to ask,
+/// in hertz. Sixty is the engine's own default and the rate a groom's `shape` is written against.
+const DEFAULT_HZ: f32 = 60.0;
+
+/// The rate the world runs its fixed step at, in hertz.
 ///
 /// The side-car says how much velocity a vertex loses *per step* and both solvers want how much
-/// it keeps *per second*, so the two are a power apart and the power is a tick rate. Sixty is
-/// the engine's own fixed rate and the rate a groom's `shape` is written against, so it is the
-/// rate a number an artist typed into Blender means. A game running its fixed step at another
-/// rate gets cloth as damped as it was authored, rather than cloth that changes character with
-/// the tick rate, which is the trade an authored-per-step number always makes.
-const AUTHORED_HZ: f32 = 60.0;
+/// it keeps *per second*, so the two are a power apart and the power is a tick rate. It is the
+/// **world's** rate rather than a constant sixty: a game stepping at 30 Hz and converting at 60
+/// would ask its solver to keep a fraction it only reaches in twice as many ticks as it takes, and
+/// its cloth would settle at half the speed the number says. Converted against the world's own
+/// rate, a garment loses the share it was authored to lose on each of the ticks it actually gets.
+///
+/// The reciprocal is taken in double precision from the step's own `Duration`, because the
+/// engine's usual step is a sixtieth of a second and the single-precision round trip through it
+/// comes back as 59.999996 rather than sixty. The exponent decides a hash every parity run
+/// compares, so it has to be the number the artist typed and not a number near it.
+fn fixed_hz(world: &World) -> f32 {
+    let step = world
+        .resource::<FixedTime>()
+        .map_or(0.0, |fixed| fixed.step().as_secs_f64());
+    match step > 0.0 {
+        true => (1.0 / step) as f32,
+        false => DEFAULT_HZ,
+    }
+}
 
 /// What the cloth did this tick, for tests and for the profiler.
 ///
@@ -526,15 +543,8 @@ fn attach_character_cloth(
              meshes follow the skin",
         );
     }
-    install(
-        world,
-        entity,
-        first,
-        region_params(&region),
-        true,
-        true,
-        1.0,
-    );
+    let params = region_params(&region, fixed_hz(world));
+    install(world, entity, first, params, true, true, 1.0);
 }
 
 /// The garment a scene put on an entity.
@@ -737,15 +747,15 @@ fn cloth_params(desc: ClothParamsDesc) -> ClothParams {
 /// -- and the rest are the solver's, which nobody has ever wanted to type. So the defaults come
 /// from the renderer and the region overrides what it knows about. `damping` is the one that
 /// needs converting: the side-car counts velocity lost per step and both solvers count velocity
-/// kept per second (see [`AUTHORED_HZ`]).
-fn region_params(region: &ClothRegion) -> ClothParams {
+/// kept per second, so `hz` is the rate the world ticks at (see [`fixed_hz`]).
+fn region_params(region: &ClothRegion, hz: f32) -> ClothParams {
     ClothParams {
         stiffness: region.stiffness,
         bending: region.bending,
         max_distance: region.max_distance,
         wind: region.wind,
         self_collision: region.self_collision,
-        damping: (1.0 - region.damping.clamp(0.0, 1.0)).powf(AUTHORED_HZ),
+        damping: (1.0 - region.damping.clamp(0.0, 1.0)).powf(hz),
         ..ClothParams::default()
     }
 }
@@ -1002,7 +1012,7 @@ mod tests {
     /// no side-car at all, which is what the side-car reference promises.
     #[test]
     fn a_side_car_of_defaults_is_the_garment_a_painted_mesh_gets_anyway() {
-        let region = region_params(&ClothRegion::new("Cape"));
+        let region = region_params(&ClothRegion::new("Cape"), DEFAULT_HZ);
         let defaults = ClothParams::default();
         assert_eq!(region.stiffness, defaults.stiffness);
         assert_eq!(region.bending, defaults.bending);
@@ -1013,23 +1023,44 @@ mod tests {
     }
 
     /// The side-car counts velocity lost per tick and the solvers count velocity kept per
-    /// second, which is a power of sixty apart. Losing none keeps all of it; losing all of it
-    /// keeps none.
+    /// second, which is a power of the tick rate apart. Losing none keeps all of it; losing all
+    /// of it keeps none.
     #[test]
     fn the_side_cars_damping_per_tick_becomes_the_solvers_damping_per_second() {
-        let keep = |lost| {
-            region_params(&ClothRegion {
-                damping: lost,
-                ..ClothRegion::new("c")
-            })
+        let keep = |lost, hz| {
+            region_params(
+                &ClothRegion {
+                    damping: lost,
+                    ..ClothRegion::new("c")
+                },
+                hz,
+            )
             .damping
         };
-        assert_eq!(keep(0.0), 1.0);
-        assert_eq!(keep(1.0), 0.0);
-        assert!((keep(0.02) - 0.98f32.powf(60.0)).abs() < 1e-6);
+        assert_eq!(keep(0.0, 60.0), 1.0);
+        assert_eq!(keep(1.0, 60.0), 0.0);
+        assert!((keep(0.02, 60.0) - 0.98f32.powf(60.0)).abs() < 1e-6);
         // And a nonsense number is clamped rather than turned into a NaN every particle feels.
-        assert_eq!(keep(-1.0), 1.0);
-        assert_eq!(keep(4.0), 0.0);
+        assert_eq!(keep(-1.0, 60.0), 1.0);
+        assert_eq!(keep(4.0, 60.0), 0.0);
+        // The exponent is the world's own rate: half the ticks a second is the same fraction
+        // lost on each of them, which is more of the velocity left at the end of the second.
+        assert!((keep(0.02, 30.0) - 0.98f32.powf(30.0)).abs() < 1e-6);
+        assert!(keep(0.02, 30.0) > keep(0.02, 60.0));
+    }
+
+    /// A world with no fixed step at all -- a test that never inserted one -- still converts,
+    /// against the engine's own default rate rather than against nothing.
+    #[test]
+    fn a_world_with_no_fixed_step_converts_against_the_engines_own_rate() {
+        let mut world = World::new();
+        assert_eq!(fixed_hz(&world), DEFAULT_HZ);
+        world.insert_resource(FixedTime::default());
+        assert_eq!(
+            fixed_hz(&world),
+            60.0,
+            "exactly sixty, not a float near it: the exponent decides a hash"
+        );
     }
 
     /// The bones cloth collides with, and the ones it does not: a hem is painted pinned and a

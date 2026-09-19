@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <stdexcept>
@@ -528,6 +529,12 @@ public:
     ACKEE_PROPERTY(std::int32_t, footsteps_by_name) = 0;
     // Which clip the last footstep came from.
     ACKEE_PROPERTY(ackee::String, footstep_clip);
+    // The wind `blow` read back, and whether one that is not finite was refused. The weather
+    // belongs to the world rather than to this character, which is why it takes no entity.
+    ACKEE_PROPERTY(float, wind_x) = 0.0f;
+    ACKEE_PROPERTY(float, wind_y) = 0.0f;
+    ACKEE_PROPERTY(float, wind_z) = 0.0f;
+    ACKEE_PROPERTY(bool, wind_refused) = false;
 
     void perform() {
         const ackee::Entity me = entity();
@@ -603,8 +610,19 @@ public:
 
     bool speak(std::string_view path) { return play_face_performance(entity(), path, false); }
 
+    // Sets the wind the world's hair and cloth feel, refuses one that is not a vector, and
+    // reads back what stuck.
+    void blow() {
+        set_wind({-0.5f, 0.0f, 2.2f});
+        wind_refused = !set_wind({std::numeric_limits<float>::infinity(), 0.0f, 0.0f});
+        const ackee::Vec3 blowing = wind();
+        wind_x = blowing.x;
+        wind_y = blowing.y;
+        wind_z = blowing.z;
+    }
+
     ACKEE_FUNCTIONS(ACKEE_FUNCTION(perform), ACKEE_FUNCTION(observe), ACKEE_FUNCTION(watch),
                     ACKEE_FUNCTION(release), ACKEE_FUNCTION(hold, ackee::params("other")),
-                    ACKEE_FUNCTION(speak, ackee::params("path")))
+                    ACKEE_FUNCTION(speak, ackee::params("path")), ACKEE_FUNCTION(blow))
 };
 ACKEE_REGISTER(CppActor);

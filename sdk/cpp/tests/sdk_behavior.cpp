@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <source_location>
@@ -746,6 +747,9 @@ struct FakeCharacter {
     std::string variant;
     // What the last evaluation of the graph fired, as (clip, name) in the order they fired.
     std::vector<std::pair<std::string, std::string>> events{{"Walk", "Footstep"}, {"Walk", "Shout"}};
+    // The weather, which belongs to the world rather than to the character: still air to begin
+    // with, as an engine nothing has set the wind on reports.
+    AckeeVec3 wind{};
     // The text a `Text` parameter points at, kept alive as the engine keeps its own.
     std::string text;
 };
@@ -946,6 +950,20 @@ AckeeStatus fake_animation_event(void*, AckeeEntity e, std::uint32_t index, char
     }
     return ACKEE_OK;
 }
+AckeeStatus fake_wind_set(void*, const AckeeVec3* wind) {
+    if (wind == nullptr || !std::isfinite(wind->x) || !std::isfinite(wind->y) || !std::isfinite(wind->z)) {
+        return ACKEE_ERROR;
+    }
+    g_character.wind = *wind;
+    return ACKEE_OK;
+}
+AckeeStatus fake_wind_get(void*, AckeeVec3* out) {
+    if (out == nullptr) {
+        return ACKEE_ERROR;
+    }
+    *out = g_character.wind;
+    return ACKEE_OK;
+}
 
 // A component of its own, unregistered: every engine call on `ackee::Component` is
 // protected, because only a component's own code has a context to make one with. A derived
@@ -997,8 +1015,10 @@ struct CharacterProbe : ackee::Component {
     using ackee::Component::set_face_weight;
     using ackee::Component::set_foot_placement;
     using ackee::Component::set_morph_weight;
+    using ackee::Component::set_wind;
     using ackee::Component::socket_transform;
     using ackee::Component::stop_face;
+    using ackee::Component::wind;
 };
 
 const AckeeApi g_api{
@@ -1135,6 +1155,8 @@ const AckeeApi g_api{
     fake_character_set_variant,
     fake_animation_event_count,
     fake_animation_event,
+    fake_wind_set,
+    fake_wind_get,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -1391,6 +1413,15 @@ int main() {
               "animation_event_fired asks for one by name");
         check(probe.animation_events(nobody).empty() && !probe.animation_event_fired(nobody, "Footstep"),
               "an entity with no animation graph fired nothing");
+
+        // The weather: one wind for the world, so it takes no entity at all.
+        check(probe.wind() == ackee::Vec3{}, "the wind starts as still air");
+        check(probe.set_wind(ackee::Vec3{-0.5f, 0.0f, 2.2f}) && probe.wind() == ackee::Vec3{-0.5f, 0.0f, 2.2f},
+              "set_wind blows and wind reads it back");
+        check(!probe.set_wind(ackee::Vec3{std::numeric_limits<float>::infinity(), 0.0f, 0.0f}),
+              "a wind that is not finite is refused");
+        check(probe.wind() == ackee::Vec3{-0.5f, 0.0f, 2.2f}, "and leaves the wind as it was");
+        check(probe.set_wind(ackee::Vec3{}), "and still air is a wind like any other");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

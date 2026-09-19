@@ -1,4 +1,5 @@
-//! ABI 1.14 engine functions: animation graphs, rigs, sockets, blendshapes, faces and variants.
+//! ABI 1.14 engine functions: animation graphs, rigs, sockets, blendshapes, faces, variants and
+//! the wind a character's hair and clothes feel.
 //!
 //! Every one of these goes through the [`CharacterApi`] the engine installs on the host, because
 //! the systems behind them live in `ackee_engine`, which depends on this crate to run scripts at
@@ -512,4 +513,27 @@ pub(crate) unsafe extern "C" fn character_set_variant(
     status(host, |api, world| {
         api.set_variant(world, from_abi_entity(entity), name)
     })
+}
+
+// ----- The weather ----------------------------------------------------------------------
+
+pub(crate) unsafe extern "C" fn wind_set(host: *mut c_void, wind: *const AckeeVec3) -> AckeeStatus {
+    if wind.is_null() {
+        return ACKEE_ERROR;
+    }
+    // SAFETY: the module guarantees a non-null input is readable.
+    let wind = unsafe { *wind };
+    status(host, |api, world| {
+        api.set_wind(world, [wind.x, wind.y, wind.z])
+    })
+}
+
+pub(crate) unsafe extern "C" fn wind_get(host: *mut c_void, out: *mut AckeeVec3) -> AckeeStatus {
+    if out.is_null() {
+        return ACKEE_ERROR;
+    }
+    let wind = with_characters(host, [0.0; 3], |api, world| api.wind(world));
+    // SAFETY: the module guarantees a non-null output is writable.
+    unsafe { out.write(abi_vec3(Vec3::from(wind))) };
+    ACKEE_OK
 }

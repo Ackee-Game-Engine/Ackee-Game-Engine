@@ -1101,6 +1101,23 @@ typedef struct {
                                    size_t name_capacity,
                                    size_t *out_clip_len,
                                    size_t *out_name_len);
+    // Sets the wind every groom and every garment in the world feels, in metres a second, world
+    // space. It takes effect on the next fixed tick.
+    //
+    // Wind is **weather, not a per-entity force**: there is one of it, a scene's
+    // `environment.wind` only says what it starts at, and a fan, a storm or a passing lorry is
+    // gameplay moving that one number. So this takes no entity, and a game that wants wind that
+    // falls off with distance works the falloff out itself and sets what the character in shot
+    // should feel.
+    //
+    // It is simulation: hair and cloth are stepped on the fixed tick whether or not anything is
+    // drawing, so a `--simulate` run feels the same wind a windowed one does and hashes the same
+    // strands. Fails for a null pointer and for a vector that is not finite, which would reach
+    // every particle of every simulation in one tick; the wind is then unchanged.
+    AckeeStatus (*wind_set)(void *host, const AckeeVec3 *wind);
+    // The wind in force, which is still air where nothing has set any. Fails only for a null
+    // `out`.
+    AckeeStatus (*wind_get)(void *host, AckeeVec3 *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

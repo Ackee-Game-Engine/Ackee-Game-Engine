@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use ackee_engine::characters::{Character, MorphNames, socket_transform};
+use ackee_engine::cloth::ClothSimulation;
 use ackee_engine::game::{GameAssets, GamePlugin, GameReport, InputReplay};
 use ackee_engine::physics::CollisionLayers;
 use ackee_engine::platform::InputRecording;
@@ -55,6 +56,10 @@ struct Observed {
     /// How far the lower of the two soles was off the ground, one entry per frame of the
     /// stroll, in metres.
     soles: Vec<f32>,
+    /// The nearest any particle of the skirt came to the axis of either shin over the stroll,
+    /// in metres. The solver keeps the cloth off a capsule around that axis, so this is how far
+    /// the hem stayed out of her legs.
+    hem_clear_of_legs: f32,
     /// How far the stroll carried her along Z before the knockdown, in metres.
     walked: f32,
     /// Her hips above the ground under her, before the knockdown, at their lowest while she is
@@ -87,6 +92,23 @@ fn hashed(name: &str) -> f64 {
     f64::from(hash)
 }
 
+/// Where along the knee-to-ankle segment the ragdoll's shin capsule begins and ends, as
+/// fractions of it. `Ada.ragdoll.ron` puts a 67 mm capsule of 287 mm centred 211 mm below the
+/// knee on a 420 mm shin, so the capsule covers the middle of the leg and stops short of both
+/// joints, where the thigh's capsule and the foot take over.
+const SHIN_CAPSULE: (f32, f32) = (0.16, 0.84);
+
+/// How far a point is from the segment `a`-`b`.
+fn distance_to_segment(point: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let along = b - a;
+    let length_squared = along.length_squared();
+    if length_squared <= 1e-9 {
+        return point.distance(a);
+    }
+    let t = (point - a).dot(along) / length_squared;
+    point.distance(a + along * t.clamp(0.0, 1.0))
+}
+
 /// Degrees between two directions.
 fn between(a: Vec3, b: Vec3) -> f32 {
     let (a, b) = (a.normalize_or_zero(), b.normalize_or_zero());
@@ -117,6 +139,7 @@ fn run() -> Observed {
     let mut out = Observed {
         head_off_body_worst: 0.0,
         hips_down: f32::INFINITY,
+        hem_clear_of_legs: f32::INFINITY,
         ..Default::default()
     };
     let mut start_z = 0.0f32;
@@ -186,6 +209,33 @@ fn run() -> Observed {
             {
                 // The ankle joint rides 85 mm above the sole in the base's rest pose.
                 out.soles.push(planted.y - ground.height - 0.085);
+            }
+
+            // The skirt against her shins. The solver's capsules are the ragdoll's, so the
+            // axis to measure against is the segment from each knee to the ankle below it.
+            let shins: Vec<(Vec3, Vec3)> =
+                [("leftLowerLeg", "leftFoot"), ("rightLowerLeg", "rightFoot")]
+                    .iter()
+                    .filter_map(|(knee, ankle)| {
+                        let (knee, _) = socket_transform(world, ada, knee)?;
+                        let (ankle, _) = socket_transform(world, ada, ankle)?;
+                        Some((knee, ankle))
+                    })
+                    .collect();
+            if let Some(cloth) = world.get::<ClothSimulation>(ada)
+                && !shins.is_empty()
+            {
+                for &particle in cloth.positions() {
+                    for &(knee, ankle) in &shins {
+                        let along = ankle - knee;
+                        let d = distance_to_segment(
+                            particle,
+                            knee + along * SHIN_CAPSULE.0,
+                            knee + along * SHIN_CAPSULE.1,
+                        );
+                        out.hem_clear_of_legs = out.hem_clear_of_legs.min(d);
+                    }
+                }
             }
         }
 
@@ -371,16 +421,47 @@ fn the_report_carries_her_pose_and_her_hair() {
         "the strands are simulated on the fixed step and hashed: {:?}",
         observed.report.hair.keys().collect::<Vec<_>>()
     );
-    // Her dress is not in the report, and the scene asks for `cloth: Cpu`. A bake at the
-    // creator's own detail paints a dress of some thousands of particles, and the CPU cloth
-    // path carries `ackee_render::cloth::MAX_DOWNLEVEL_CLOTH_VERTICES` (2,000) of them; past
-    // that the engine says so once in the log and draws the garment skinned. So no character
-    // the creator bakes has cloth a report can carry, which is what this asserts until the
-    // budget or the dress changes -- and why the skirt in the sample hangs rather than blows.
+    // Her skirt is in it too, and the scene asks for `cloth: Cpu`. The creator gives a
+    // garment's simulated region a primitive of its own, so what is measured against
+    // `ackee_render::MAX_DOWNLEVEL_CLOTH_VERTICES` is the skirt rather than the whole dress
+    // with the bodice's vertices added to it; the skirt fits several times over and simulates.
+    // The bodice is a primitive of its own with no paint on it and is not in the report.
     assert!(
-        observed.report.cloth.is_empty(),
-        "a baked dress is over the CPU cloth budget and follows the skin; if this fails the          budget or the dress has changed and the sample should be hashing it: {:?}",
+        observed.report.cloth.contains_key("Ada/skirt"),
+        "the skirt is simulated on the fixed step and hashed: {:?}",
         observed.report.cloth.keys().collect::<Vec<_>>()
+    );
+}
+
+/// The skirt is simulation, so two runs of the scene hash it the same, and what it does while
+/// she walks is stay out of her legs.
+#[test]
+fn the_skirt_is_hashed_the_same_twice_and_keeps_out_of_her_legs() {
+    let module = support::rust_module("portrait_rust");
+    let hashes: Vec<std::collections::BTreeMap<String, u64>> = ["skirt_first", "skirt_second"]
+        .iter()
+        .map(|which| {
+            let dir = support::scratch("portrait", which);
+            support::simulate(&module, &assets(), replay(), 600, &dir).cloth
+        })
+        .collect();
+    assert!(
+        hashes[0].contains_key("Ada/skirt"),
+        "the skirt reaches the report: {:?}",
+        hashes[0].keys().collect::<Vec<_>>()
+    );
+    assert_eq!(hashes[0], hashes[1], "and hashes the same on both runs");
+
+    // And through the stroll it never sinks into a leg. The solver keeps every particle off the
+    // ragdoll's capsules, and the shin's is 67 mm in radius, so the nearest the hem comes to
+    // the middle of a shin is a hem resting on that surface -- a shade under 67 mm, because
+    // `SHIN_CAPSULE` measures against a straight line the real capsule is slightly off. A hem
+    // through the leg reads two centimetres or less, which is what this would catch.
+    let observed = observed();
+    assert!(
+        observed.hem_clear_of_legs > 0.045,
+        "the hem stays out of the leg capsules while she strolls: {} m from the middle of a          shin at its nearest",
+        observed.hem_clear_of_legs
     );
 }
 
@@ -405,28 +486,21 @@ fn two_runs_write_the_same_report() {
     );
 }
 
-/// **A known engine bug, kept here as the smallest thing that shows it.**
+/// Foot placement casts one ray per foot straight down from `max_step` above the animated ankle
+/// (`crates/ackee_engine/src/rigs.rs`, `ground_under_feet`), excluding the character. What that
+/// exclusion covers is the whole character — its own rigid body and every bone body of its
+/// ragdoll — so a ray that starts inside her own shin capsule reaches the ground under her
+/// rather than answering at its origin. Before it did, the sole was planted `max_step +
+/// ankle_height` (0.435 m with the rig's defaults) above the lawn she was standing on.
 ///
-/// Foot placement casts one ray per foot straight down from `max_step` above the animated
-/// ankle (`crates/ackee_engine/src/rigs.rs`, `ground_under_feet`), and
-/// `ackee_physics::Physics::raycast_layers` excludes only the ray's own entity's rigid body —
-/// not the ragdoll bone bodies it keeps for that same entity in `Physics::bones`. So a
-/// character that carries a ragdoll starts every foot ray inside its own shin capsule, which
-/// answers a hit at the ray's origin, and the sole is planted `max_step + ankle_height`
-/// (0.435 m with the rig's defaults) above the ground it is standing on.
-///
-/// `samples/portrait_assets` works around it by leaving the shins and feet out of the ragdoll
-/// the scene names (see `RAGDOLL_LEAVES_OUT` in the generator) and shipping the bake's whole
-/// one beside it as `Ada.full.ragdoll.ron`. This test stands Ada on the flat with that whole
-/// ragdoll on her and measures the sole. Un-ignore it when the ray excludes a character's own
-/// bones; the sample then drops the workaround and names the whole ragdoll instead.
+/// This stands Ada on the flat, wearing the whole ragdoll the bake writes and doing nothing
+/// else, and measures the sole.
 #[test]
-#[ignore = "engine bug: a foot ray stops inside the character's own ragdoll"]
 fn a_foot_ray_should_not_stop_in_the_characters_own_ragdoll() {
     let assets = assets();
     let dir = support::scratch("portrait", "own_ragdoll");
-    // The sample's own character and lawn, with the bake's whole ragdoll on her and nothing
-    // else happening: no components, no replay, no walking.
+    // The sample's own character and lawn, with her own ragdoll on her and nothing else
+    // happening: no components, no replay, no walking.
     let scene = dir.join("standing.ron");
     std::fs::write(
         &scene,
@@ -437,7 +511,7 @@ fn a_foot_ray_should_not_stop_in_the_characters_own_ragdoll() {
         (name: Some("Ada"),
          transform: (translation: (0.0, 0.0, 0.85)),
          character: Some((asset: "Ada.character.ron", foot_placement: true)),
-         ragdoll: Some((mode: Kinematic, asset: Some("Ada.full.ragdoll.ron")))),
+         ragdoll: Some((mode: Kinematic))),
     ],
 )
 "#,

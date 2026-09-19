@@ -58,13 +58,25 @@ fn main() {
     }
     for outfit in pack.outfits.values() {
         println!(
-            "outfit {}: {} vertices, {} triangles, covers {} of the body, cloth: {}",
+            "outfit {}: covers {} of the body, {} piece(s)",
             outfit.name,
-            outfit.mesh.positions.len(),
-            outfit.mesh.indices.len() / 3,
             outfit.hides.len(),
-            outfit.has_cloth()
+            outfit.pieces.len()
         );
+        for piece in &outfit.pieces {
+            // The particle count is what decides whether a piece simulates on the CPU path, so
+            // it is printed for the pieces that carry paint and nothing else.
+            let cloth = match piece.cloth.is_some() {
+                true => format!("{} particles", piece.particle_count()),
+                false => "skinned".to_owned(),
+            };
+            println!(
+                "  {}: {} vertices, {} triangles, {cloth}",
+                piece.name,
+                piece.mesh.positions.len(),
+                piece.mesh.indices.len() / 3,
+            );
+        }
     }
 
     let written = pack.write(&root).expect("write the pack");

@@ -13,6 +13,12 @@
 //! leaves the body and hangs — is built as its own stack of rings, and is the part that carries
 //! cloth weights.
 //!
+//! **One primitive per piece.** An outfit is a list of [`OutfitPiece`]s rather than one mesh,
+//! and what simulates is always a piece of its own. Both cloth solvers count their budget in
+//! particles per mesh, so a skirt sewn to the bodice above it is measured with the bodice's
+//! vertices added to its own; a skirt that would simulate anywhere then follows the skin
+//! everywhere. Split, the bodice is skinned because it never moved and the skirt blows.
+//!
 //! **Poke-through.** A body vertex with cloth within three centimetres of it is listed in
 //! [`Outfit::hides`], and the bake drops the body triangles whose three corners are all
 //! hidden. The list is measured rather than remembered, and eroded twice from its own edge, so
@@ -32,31 +38,29 @@ use crate::surface::{Build, Chart, ring, smoothstep, superellipse};
 /// the engine can read one without linking the creator that wrote it.
 pub use ackee_scene::character::{CLOTH_SUFFIX, ClothRegion, ClothSidecar};
 
-/// One outfit: a mesh around the base body, what it is made of, and what it hides.
+/// One piece of an outfit: a mesh around the base body, which becomes a primitive of its own.
+///
+/// Most garments are one piece. What is split off is what simulates, because both cloth solvers
+/// count their budget in particles **per mesh**: a bodice is most of a dress's vertices and none
+/// of its motion, so a skirt sewn to one would be measured against the budget with the bodice's
+/// vertices added to its own and drawn skinned for it. Split, each half is judged as what it is.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Outfit {
+pub struct OutfitPiece {
+    /// The name its glTF primitive takes, which is also the name a cloth region calls it by.
     pub name: String,
-    pub label: String,
     /// The cloth in the base's rest pose. [`MeshData::cloth`] carries the paint: 0 pins a
     /// vertex to the skin, 1 lets the solver have it. It rides in glTF's `_CLOTH` attribute,
-    /// which is what the side-car reference says a painted mesh carries.
+    /// which is what the side-car reference says a painted mesh carries, and a piece that does
+    /// not simulate carries none.
     pub mesh: MeshData,
-    pub material: MaterialData,
-    /// Vertices of the base body this outfit covers, sorted.
-    pub hides: Vec<u32>,
-    /// How the cloth behaves, if any of it is simulated.
+    /// How the cloth behaves, where the piece simulates.
     pub cloth: Option<ClothRegion>,
-    /// Which vertices of the base body each cloth vertex follows.
+    /// Which vertices of the base body each of this piece's vertices follows.
     pub binding: ProxyBinding,
 }
 
-impl Outfit {
-    /// Whether any of the outfit simulates.
-    pub fn has_cloth(&self) -> bool {
-        self.cloth.is_some()
-    }
-
-    /// The outfit fitted to a morphed body: moved by its proxies and skinned from them.
+impl OutfitPiece {
+    /// The piece fitted to a morphed body: moved by its proxies and skinned from them.
     pub fn fit(&self, body: &MeshData, before: &[[f32; 3]], after: &[[f32; 3]]) -> MeshData {
         let mut mesh = self.mesh.clone();
         let deltas = proxy::displacement(&self.binding, before, after);
@@ -69,6 +73,53 @@ impl Outfit {
         crate::surface::smooth_normals(&mut mesh);
         crate::surface::finish(&mut mesh);
         mesh
+    }
+
+    /// How many particles the piece would weld to, counted the way [`ackee_render::build_cloth`]
+    /// counts them: one per distinct rest position, by the bits of its three floats.
+    ///
+    /// The creator cannot ask the renderer -- the dependency would run the wrong way -- so it
+    /// counts for itself, and `crates/ackee_engine/tests/cloth.rs` holds the two to the same
+    /// answer for every outfit the pack ships.
+    pub fn particle_count(&self) -> usize {
+        let mut seen: BTreeSet<[u32; 3]> = BTreeSet::new();
+        for position in &self.mesh.positions {
+            seen.insert(position.map(|v| if v == 0.0 { 0.0f32 } else { v }.to_bits()));
+        }
+        seen.len()
+    }
+}
+
+/// One outfit: the pieces it is cut from, what it is made of, and what it hides.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outfit {
+    pub name: String,
+    pub label: String,
+    /// The pieces, in the order they are written. Never empty; the first is the outfit's own
+    /// name and is the one a material variant dresses first.
+    pub pieces: Vec<OutfitPiece>,
+    pub material: MaterialData,
+    /// Vertices of the base body this outfit covers, sorted.
+    pub hides: Vec<u32>,
+}
+
+impl Outfit {
+    /// Whether any of the outfit simulates.
+    pub fn has_cloth(&self) -> bool {
+        self.pieces.iter().any(|piece| piece.cloth.is_some())
+    }
+
+    /// Every region the outfit's pieces simulate under, in the order the pieces are written.
+    pub fn cloth_regions(&self) -> Vec<ClothRegion> {
+        self.pieces
+            .iter()
+            .filter_map(|piece| piece.cloth.clone())
+            .collect()
+    }
+
+    /// One piece by name.
+    pub fn piece(&self, name: &str) -> Option<&OutfitPiece> {
+        self.pieces.iter().find(|piece| piece.name == name)
     }
 }
 
@@ -136,7 +187,15 @@ fn casual(base: &HumanBase) -> Outfit {
     outfit
 }
 
-/// A sleeveless dress: a bodice shell and a skirt that leaves the body at the hip and hangs.
+/// The piece of the dress that hangs, which is the piece that simulates.
+pub const SKIRT: &str = "skirt";
+
+/// A sleeveless dress: a bodice shell pinned to the skin, and a skirt that leaves the body at
+/// the hip and hangs.
+///
+/// The two are separate pieces because only the skirt moves. Sewn into one mesh the garment is
+/// some thousands of particles, nearly all of them the bodice's, and is over what a CPU-stepped
+/// garment carries; on its own the skirt is a few hundred and simulates everywhere.
 fn dress(base: &HumanBase, options: OutfitOptions) -> Outfit {
     let keep = |p: Vec3| p.y >= 0.955 && p.y <= 1.400 && p.x.abs() < 0.160;
     let thickness = |_: Vec3| 0.0075;
@@ -148,26 +207,25 @@ fn dress(base: &HumanBase, options: OutfitOptions) -> Outfit {
         &keep,
         &thickness,
     );
-    let shell_vertices = outfit.mesh.positions.len();
-    append(&mut outfit.mesh, skirt(options));
-    // The bodice is pinned to the skin; the skirt is free, more so the further down it falls.
-    outfit.mesh.cloth = outfit
-        .mesh
+    let mut mesh = skirt(options);
+    // Pinned where it meets the bodice and freer the further down it falls.
+    mesh.cloth = mesh
         .positions
         .iter()
-        .enumerate()
-        .map(|(vertex, p)| match vertex < shell_vertices {
-            true => 0.0,
-            false => smoothstep(0.980, 0.640, p[1]),
-        })
+        .map(|p| smoothstep(0.980, 0.640, p[1]))
         .collect();
-    outfit.cloth = Some(ClothRegion {
-        stiffness: 0.85,
-        bending: 0.12,
-        damping: 0.03,
-        max_distance: 0.22,
-        wind: 1.0,
-        ..ClothRegion::new("dress")
+    outfit.pieces.push(OutfitPiece {
+        name: SKIRT.into(),
+        mesh,
+        cloth: Some(ClothRegion {
+            stiffness: 0.85,
+            bending: 0.12,
+            damping: 0.03,
+            max_distance: 0.22,
+            wind: 1.0,
+            ..ClothRegion::new(SKIRT)
+        }),
+        binding: ProxyBinding::default(),
     });
     bind(base, &mut outfit);
     outfit
@@ -228,10 +286,13 @@ fn from_shell(
         name: name.into(),
         label: label.into(),
         hides: Vec::new(),
-        mesh,
+        pieces: vec![OutfitPiece {
+            name: name.into(),
+            mesh,
+            cloth: None,
+            binding: ProxyBinding::default(),
+        }],
         material,
-        cloth: None,
-        binding: ProxyBinding::default(),
     }
 }
 
@@ -245,14 +306,13 @@ const COVERED: f32 = 0.030;
 /// [`COVERED`] of it, which is true of anything an offset shell was built from and false of the
 /// legs inside a skirt's hem. Eroding twice keeps the body alive right up to a hem, so
 /// dropping these triangles never opens a hole where the cloth ends.
-fn covered(body: &MeshData, cloth: &MeshData) -> Vec<u32> {
+fn covered(body: &MeshData, cloth: &[[f32; 3]]) -> Vec<u32> {
     let mut hidden: Vec<bool> = body
         .positions
         .iter()
         .map(|p| {
             let point = Vec3::from(*p);
             cloth
-                .positions
                 .iter()
                 .any(|q| point.distance_squared(Vec3::from(*q)) <= COVERED * COVERED)
         })
@@ -304,26 +364,28 @@ fn skirt(options: OutfitOptions) -> MeshData {
     build.into_mesh()
 }
 
-fn append(into: &mut MeshData, mesh: MeshData) {
-    let base = into.positions.len() as u32;
-    into.positions.extend(mesh.positions);
-    into.normals.extend(mesh.normals);
-    into.uvs.extend(mesh.uvs);
-    into.indices.extend(mesh.indices.iter().map(|i| i + base));
-}
-
-/// Ties an outfit to the base body it was authored around, and works out what it covers.
+/// Ties every piece of an outfit to the base body it was authored around, and works out what
+/// the whole of it covers.
 fn bind(base: &HumanBase, outfit: &mut Outfit) {
     let body = &base.model.primitives[base.body_primitive()].mesh;
-    let points: Vec<Vec3> = outfit
-        .mesh
-        .positions
+    for piece in &mut outfit.pieces {
+        let points: Vec<Vec3> = piece
+            .mesh
+            .positions
+            .iter()
+            .map(|p| Vec3::from(*p))
+            .collect();
+        piece.binding = proxy::bind(&points, &body.positions);
+        crate::surface::finish(&mut piece.mesh);
+    }
+    // What is hidden is what the garment hides between all of its pieces: a bodice and a skirt
+    // cover the trunk together, and neither covers it alone.
+    let cloth: Vec<[f32; 3]> = outfit
+        .pieces
         .iter()
-        .map(|p| Vec3::from(*p))
+        .flat_map(|piece| piece.mesh.positions.iter().copied())
         .collect();
-    outfit.binding = proxy::bind(&points, &body.positions);
-    outfit.hides = covered(body, &outfit.mesh);
-    crate::surface::finish(&mut outfit.mesh);
+    outfit.hides = covered(body, &cloth);
 }
 
 /// Ties an outfit read back from a file to a base. It is the same nearest-surface search that
@@ -388,21 +450,21 @@ mod tests {
         let outfits = library(&base, OutfitOptions::coarse());
         assert_eq!(names(&outfits), ["casual", "dress", "jacket"]);
         for outfit in &outfits {
-            assert!(
-                !outfit.mesh.positions.is_empty(),
-                "{} is empty",
-                outfit.name
-            );
-            assert_eq!(outfit.binding.len(), outfit.mesh.positions.len());
-            // Only what simulates is painted: a mesh with no `_CLOTH` attribute does not
-            // simulate, whatever the side-car says, so an unpainted shirt costs no bytes.
-            assert_eq!(
-                outfit.mesh.cloth.len(),
-                match outfit.has_cloth() {
-                    true => outfit.mesh.positions.len(),
-                    false => 0,
-                }
-            );
+            assert!(!outfit.pieces.is_empty(), "{} has no pieces", outfit.name);
+            assert_eq!(outfit.pieces[0].name, outfit.name);
+            for piece in &outfit.pieces {
+                assert!(!piece.mesh.positions.is_empty(), "{} is empty", piece.name);
+                assert_eq!(piece.binding.len(), piece.mesh.positions.len());
+                // Only what simulates is painted: a mesh with no `_CLOTH` attribute does not
+                // simulate, whatever the side-car says, so an unpainted shirt costs no bytes.
+                assert_eq!(
+                    piece.mesh.cloth.len(),
+                    match piece.cloth.is_some() {
+                        true => piece.mesh.positions.len(),
+                        false => 0,
+                    }
+                );
+            }
             assert!(!outfit.hides.is_empty(), "{} hides nothing", outfit.name);
             assert!(outfit.hides.windows(2).all(|pair| pair[0] < pair[1]));
         }
@@ -413,9 +475,19 @@ mod tests {
             .collect();
         assert_eq!(cloth, ["dress"]);
         let dress = &outfits[1];
-        let weights = cloth_weights(&dress.mesh);
+        // The bodice is a piece that only follows the skin; the skirt is the one that hangs.
+        let names: Vec<&str> = dress.pieces.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["dress", SKIRT]);
+        assert!(
+            dress.pieces[0].mesh.cloth.is_empty(),
+            "the bodice is skinned"
+        );
+        let skirt = dress.piece(SKIRT).expect("the dress hangs");
+        let weights = cloth_weights(&skirt.mesh);
         assert!(weights.iter().any(|&w| w > 0.9), "the hem is free");
-        assert!(weights.contains(&0.0), "the bodice is pinned");
+        assert!(weights.contains(&0.0), "the waist is pinned");
+        assert_eq!(dress.cloth_regions().len(), 1);
+        assert_eq!(dress.cloth_regions()[0].mesh, SKIRT);
     }
 
     #[test]
@@ -423,12 +495,13 @@ mod tests {
         let base = base();
         let outfits = library(&base, OutfitOptions::coarse());
         let casual = &outfits[0];
+        let shell = &casual.pieces[0];
         let body_index = base.body_primitive();
         let values = BTreeMap::from([("weight".to_owned(), 1.0f32)]);
         let morphed = morph::apply(&base, &values);
         let (before, after) = morphed.body(body_index);
-        let fitted = casual.fit(&morphed.model.primitives[body_index].mesh, before, after);
-        assert_eq!(fitted.positions.len(), casual.mesh.positions.len());
+        let fitted = shell.fit(&morphed.model.primitives[body_index].mesh, before, after);
+        assert_eq!(fitted.positions.len(), shell.mesh.positions.len());
         assert!(fitted.is_skinned());
         for vertex in 0..fitted.positions.len() {
             let sum: f32 = fitted.weights[vertex].iter().sum::<f32>()
@@ -467,9 +540,9 @@ mod tests {
     fn fitting_repeats_and_binding_is_rebuilt_the_same_way() {
         let base = base();
         let mut outfits = library(&base, OutfitOptions::coarse());
-        let first = outfits[2].binding.clone();
+        let first = outfits[2].pieces[0].binding.clone();
         rebind(&base, &mut outfits[2]);
-        assert_eq!(outfits[2].binding, first);
+        assert_eq!(outfits[2].pieces[0].binding, first);
         let cloth = ClothSidecar {
             regions: vec![ClothRegion::new("Dress")],
         };

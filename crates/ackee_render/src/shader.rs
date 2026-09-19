@@ -212,6 +212,7 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("hair.wgsl", include_str!("shaders/hair.wgsl")),
     ("hair_expand.wgsl", include_str!("shaders/hair_expand.wgsl")),
     ("hair_sim.wgsl", include_str!("shaders/hair_sim.wgsl")),
+    ("cloth_sim.wgsl", include_str!("shaders/cloth_sim.wgsl")),
     (
         "hair_resolve.wgsl",
         include_str!("shaders/hair_resolve.wgsl"),

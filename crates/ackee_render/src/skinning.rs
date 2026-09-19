@@ -811,6 +811,12 @@ impl SkinningPass {
         self.counts.dispatches = self.dispatches.len() as u32;
     }
 
+    /// Where this frame's positions are, which is what cloth overwrites its own vertices in:
+    /// a cape that flutters has to say so here or its motion vectors are the body's alone.
+    pub fn current_positions(&self) -> &wgpu::Buffer {
+        &self.positions[self.parity]
+    }
+
     /// Where last frame's positions are, for a draw that has them and for one that does not:
     /// a copy first met this frame reads its own, which is no motion rather than wrong motion.
     pub fn previous_positions(&self, warm: bool) -> &wgpu::Buffer {

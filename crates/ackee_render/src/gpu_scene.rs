@@ -268,6 +268,8 @@ pub struct RenderStats {
     pub ray_terrain_tiles: u32,
     /// What the hair passes came to: grooms, strands, points, and which paths ran.
     pub hair: crate::hair::HairStats,
+    /// What the cloth pass came to: garments, particles, sweeps, and which path ran.
+    pub cloth: crate::cloth::ClothStats,
 }
 
 /// Where per-object data lives on the GPU.

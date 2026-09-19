@@ -85,6 +85,10 @@ pub struct GpuMesh {
     joint_spheres: Vec<Option<crate::skinning::JointSphere>>,
     /// The furthest any one blendshape moves a vertex, which those bounds grow by.
     morph_displacement: f32,
+    /// The cloth this mesh is, where its vertices carry paint: the welded particles, the
+    /// constraints and the colours both simulations work through. `None` for everything else,
+    /// which is almost every mesh.
+    cloth: Option<crate::cloth_pass::ClothMesh>,
 }
 
 impl GpuMesh {
@@ -132,6 +136,11 @@ impl GpuMesh {
     /// Local-space bounds.
     pub fn bounds(&self) -> Aabb {
         self.bounds
+    }
+
+    /// The cloth this mesh is, where anything painted it.
+    pub(crate) fn cloth(&self) -> Option<&crate::cloth_pass::ClothMesh> {
+        self.cloth.as_ref()
     }
 }
 
@@ -1181,6 +1190,8 @@ pub(crate) struct FrameContent<'w> {
     /// character's skinning matrices, and multiplying one by the joint's bind-space global
     /// gives that joint's model-space transform without the engine pushing anything in.
     hair: Vec<(Entity, Mat4, &'w HairRenderer, Option<&'w [Mat4]>)>,
+    /// Cloth, and where the entity wearing it is.
+    cloth: Vec<(Entity, Mat4, &'w crate::cloth::ClothRenderer)>,
 }
 
 enum Target {
@@ -1439,6 +1450,12 @@ pub struct Renderer {
     material_table_dirty: bool,
     /// Hair: the passes that expand, simulate, shadow and draw grooms.
     hair: crate::hair_pass::HairGpu,
+    /// The frame's cloth solve, and the engine-stepped path beside it.
+    cloth: crate::cloth_pass::ClothGpu,
+    cloth_cpu: crate::cloth_pass::ClothCpu,
+    cloth_scratch: crate::cloth_pass::ClothCpuScratch,
+    /// What [`Renderer::step_cloth`] has been told to advance by, if anything.
+    cloth_step: Option<f32>,
     /// Every groom uploaded, with its rest guides, child offsets and generated cards.
     grooms: Pool<GpuGroom>,
     hair_settings: HairSettings,
@@ -1937,6 +1954,14 @@ impl Renderer {
             cache,
             !caps.float_render_targets,
         );
+        // Cloth solves into the arena's posed copies, so like the skinning pass it exists
+        // wherever the arena does and follows the device rather than the tier.
+        let cloth = crate::cloth_pass::ClothGpu::new(
+            &device,
+            shaders.cloth.as_deref().unwrap_or(""),
+            geometry.is_some() && shaders.cloth.is_some(),
+            cache,
+        );
         let morph_weights = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee morph weights"),
             size: (crate::skinning::MORPH_WEIGHT_SLOTS * 4) as u64,
@@ -2224,6 +2249,10 @@ impl Renderer {
             grooms: Pool::new(),
             hair_settings: HairSettings::default(),
             hair_step: None,
+            cloth,
+            cloth_cpu: Default::default(),
+            cloth_scratch: Default::default(),
+            cloth_step: None,
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
             width: 1,
@@ -3818,6 +3847,17 @@ impl Renderer {
             false => Vec::new(),
         };
         let morph_displacement = morphs.as_ref().map_or(0.0, |table| table.displacement);
+        // Cloth, where the mesh's vertices carry paint. The topology is built whatever the
+        // tier -- the engine asks for it to build its own simulation from, and the Downlevel
+        // path has nothing else to weld by -- and only the buffers are the Full tier's.
+        let cloth = crate::cloth::build_cloth(mesh).map(|topology| {
+            crate::cloth_pass::upload_cloth(
+                &self.device,
+                std::sync::Arc::new(topology),
+                bytemuck::cast_slice(&vertices).to_vec(),
+                self.cloth.simulates() && self.geometry.is_some(),
+            )
+        });
         self.meshes.insert(GpuMesh {
             vertex_buffer,
             index_buffer,
@@ -3832,6 +3872,7 @@ impl Renderer {
             morphs,
             joint_spheres,
             morph_displacement,
+            cloth,
         })
     }
 
@@ -4038,6 +4079,192 @@ impl Renderer {
                 })
             })
             .collect()
+    }
+
+    /// Writes the garments an engine steps itself into copies of their meshes, and says which
+    /// draw binds which copy.
+    ///
+    /// The Downlevel tier has no compute pass and no arena to pose into, so a cloth it draws
+    /// cannot be a posed copy: it is an ordinary mesh with a vertex buffer of this entity's own,
+    /// rewritten each frame from the particles the engine handed in. The same path runs on the
+    /// Full tier wherever positions are supplied, because a deterministic replay has to draw the
+    /// same frame on both tiers and the only way to promise that is to draw it the same way.
+    fn prepare_supplied_cloth(
+        &mut self,
+        cloth: &[(Entity, Mat4, &crate::cloth::ClothRenderer)],
+        entries: &[SceneEntry],
+    ) -> std::collections::HashMap<(Entity, u32), Handle<GpuMesh>> {
+        let mut copies = std::collections::HashMap::new();
+        let mut registry = std::mem::take(&mut self.cloth_cpu);
+        let mut scratch = std::mem::take(&mut self.cloth_scratch);
+        registry.begin(self.frame_number);
+        if !cloth.is_empty() {
+            // What the frame actually asks for, gathered before anything reaches into the mesh
+            // pool to change it.
+            let wanted: Vec<(Entity, u32, Handle<GpuMesh>, Mat4)> = entries
+                .iter()
+                .filter_map(|(entity, model, mesh, _, _, _, slot)| {
+                    let entity = (*entity)?;
+                    let renderer = cloth_for(cloth, entity, *slot)?;
+                    let positions = renderer.positions.as_ref()?;
+                    let painted = self.meshes.get(*mesh)?.cloth()?;
+                    if renderer.blend <= 0.0 || positions.is_empty() {
+                        return None;
+                    }
+                    if painted.particle_count() > crate::cloth::MAX_DOWNLEVEL_CLOTH_VERTICES {
+                        if registry.warn_once(*mesh) {
+                            tracing::warn!(
+                                particles = painted.particle_count(),
+                                limit = crate::cloth::MAX_DOWNLEVEL_CLOTH_VERTICES,
+                                "the cloth mesh has more particles than a CPU-stepped garment \
+                                 carries; it is drawn skinned instead",
+                            );
+                        }
+                        return None;
+                    }
+                    Some((entity, *slot, *mesh, *model))
+                })
+                .collect();
+            // The copies themselves, which is the one step that needs the pool to change.
+            for &(entity, slot, mesh, _) in &wanted {
+                if registry.copy_of(entity, slot, mesh).is_some() {
+                    continue;
+                }
+                let Some(clone) = self.clone_mesh_for_cloth(mesh) else {
+                    continue;
+                };
+                let handle = self.meshes.insert(clone);
+                registry.insert(entity, slot, mesh, handle);
+            }
+            for (entity, slot, mesh, model) in wanted {
+                let (Some(copy), Some(painted), Some(renderer)) = (
+                    registry.copy_of(entity, slot, mesh),
+                    self.meshes.get(mesh).and_then(|mesh| mesh.cloth()),
+                    cloth_for(cloth, entity, slot),
+                ) else {
+                    continue;
+                };
+                let positions = renderer.positions.as_ref().expect("filtered above");
+                let bounds = crate::cloth_pass::write_cloth_vertices(
+                    painted,
+                    positions,
+                    model,
+                    &mut scratch,
+                );
+                let Some(target) = self.meshes.get(copy) else {
+                    continue;
+                };
+                self.queue.write_buffer(
+                    target.vertex_buffer(),
+                    0,
+                    bytemuck::cast_slice(scratch.vertices()),
+                );
+                let particles = painted.particle_count();
+                // The cloth moved: the box it is culled by is the one it moved into rather than
+                // the one it was authored in.
+                if let Some(target) = self.meshes.get_mut(copy) {
+                    target.bounds = bounds;
+                }
+                registry.touch(entity, slot, particles);
+                copies.insert((entity, slot), copy);
+            }
+        }
+        for dropped in registry.retire() {
+            self.meshes.remove(dropped);
+        }
+        self.cloth_cpu = registry;
+        self.cloth_scratch = scratch;
+        copies
+    }
+
+    /// One entity's own copy of a painted mesh: the same triangles, a vertex buffer of its own,
+    /// and none of the things a posed copy has.
+    ///
+    /// It carries no skin (the deformation is already in the vertices), no arena range, no
+    /// meshlets and no blendshapes: every one of those describes the mesh it was cloned from
+    /// rather than this one, which is a buffer something rewrites every frame.
+    fn clone_mesh_for_cloth(&self, source: Handle<GpuMesh>) -> Option<GpuMesh> {
+        let mesh = self.meshes.get(source)?;
+        let bytes = mesh.cloth()?.vertices.len() as u64 * 4;
+        let vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee cloth vertices"),
+            size: bytes,
+            usage: mesh_usage(
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                self.mesh_storage,
+            ),
+            mapped_at_creation: false,
+        });
+        Some(GpuMesh {
+            vertex_buffer,
+            index_buffer: mesh.index_buffer().clone(),
+            index_count: mesh.index_count(),
+            skin_buffer: None,
+            bounds: mesh.bounds(),
+            arena: None,
+            meshlets: None,
+            morphs: None,
+            joint_spheres: Vec::new(),
+            morph_displacement: 0.0,
+            cloth: None,
+        })
+    }
+
+    /// Advances the cloth simulation by a fixed step on the next frame.
+    ///
+    /// The same contract as [`Renderer::step_hair`], and for the same reason: the renderer reads
+    /// the world's `Time` for the frame's step, which is a frame's step rather than a tick's. A
+    /// game that steps its physics at a fixed rate calls this once a tick with that rate, and
+    /// the next frame's solve advances by the sum of what it was told. Never calling it leaves
+    /// cloth on the frame's own step.
+    pub fn step_cloth(&mut self, delta: f32) {
+        if delta.is_finite() && delta > 0.0 {
+            *self.cloth_step.get_or_insert(0.0) += delta;
+        }
+    }
+
+    /// Advances both of the renderer's simulations, which is what a fixed tick wants: hair and
+    /// cloth are stepped by the same clock in every game that has both.
+    pub fn step_simulations(&mut self, delta: f32) {
+        self.step_hair(delta);
+        self.step_cloth(delta);
+    }
+
+    /// The particles a painted mesh was welded into: what an engine builds its own
+    /// `ackee_anim::xpbd::ClothSim` from, and the order
+    /// [`ClothRenderer::positions`](crate::ClothRenderer::positions) is read in.
+    ///
+    /// `rest`, `paint` and `triangles` are the simulation's; `weld` maps each render vertex to
+    /// its particle, for anything that wants to go the other way. `None` for a mesh nothing
+    /// painted.
+    pub fn cloth_particles(
+        &self,
+        mesh: Handle<GpuMesh>,
+    ) -> Option<std::sync::Arc<crate::ClothTopology>> {
+        self.meshes
+            .get(mesh)
+            .and_then(|mesh| mesh.cloth())
+            .map(|cloth| std::sync::Arc::clone(&cloth.topology))
+    }
+
+    /// What one frame's cloth came to, which is also in [`RenderStats::cloth`].
+    pub fn cloth_stats(&self) -> crate::cloth::ClothStats {
+        let gpu = self.cloth.stats();
+        let cpu = self.cloth_cpu.stats();
+        crate::cloth::ClothStats {
+            cloths: gpu.cloths + cpu.cloths,
+            supplied: cpu.supplied,
+            ..gpu
+        }
+    }
+
+    /// One garment's particles, read back out of the solver's own buffer, for the tests that
+    /// compare the compute path with `ackee_anim`'s.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_cloth_particles(&self, entity: Entity, slot: u32) -> Option<Vec<Vec3>> {
+        self.cloth
+            .read_particles(&self.device, &self.queue, entity, slot)
     }
 
     /// Uploads an sRGB color texture with a single level, for sprites and UI images. Material
@@ -5256,6 +5483,16 @@ impl Renderer {
                     )
                 })
                 .collect(),
+            cloth: world
+                .query_ref::<(
+                    Entity,
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::cloth::ClothRenderer,
+                )>()
+                .map(|(e, t, g, i, cloth)| (e, render_transform(t, g, i, alpha).matrix(), cloth))
+                .collect(),
             sprites: world
                 .query_ref::<(
                     &Transform,
@@ -6289,6 +6526,16 @@ impl Renderer {
         // below, which it cannot do while an iterator still holds the pools they sit beside.
         let mut unskinned_slots: std::collections::HashMap<Entity, u32> =
             std::collections::HashMap::new();
+        // The garments the renderer's own solve steps, with the copy each one was posed into.
+        #[allow(clippy::type_complexity)]
+        let mut cloth_requests: Vec<(
+            Entity,
+            u32,
+            &crate::cloth::ClothRenderer,
+            Handle<GpuMesh>,
+            Mat4,
+            crate::skinning::PosedRange,
+        )> = Vec::new();
         let entries: Vec<SceneEntry> = visible
             .iter()
             .map(|(entity, model, r, fade)| {
@@ -6336,7 +6583,18 @@ impl Renderer {
                     .filter(|&(_, _, mesh, material, ..)| skin_drawable(mesh, material)),
             )
             .collect();
+        // The garments an engine steps itself: their vertices are written into copies of their
+        // meshes here, before anything reads the mesh pool, and the draws below bind the copy.
+        let cloth_copies = self.prepare_supplied_cloth(&content.cloth, &entries);
         for (entity, model, mesh, material, skin, fade, slot) in entries {
+            // A garment drawn from an engine's own particles is an ordinary unskinned mesh by
+            // the time it gets here: the deformation is already in the vertices, so the copy
+            // replaces the mesh and the palette has nothing left to do.
+            let supplied = entity.and_then(|e| cloth_copies.get(&(e, slot)).copied());
+            let (mesh, skin) = match supplied {
+                Some(copy) => (copy, None),
+                None => (mesh, skin),
+            };
             let model = &model;
             let desc = &self.materials.get(material).expect("filtered above").desc;
             let gpu_mesh = self.meshes.get(mesh).expect("filtered above");
@@ -6373,8 +6631,18 @@ impl Renderer {
             // Only where the palette is a storage block: the pass reads it as one, and a
             // tier forced down to Downlevel under a running renderer makes it a uniform block
             // of a different width. There the vertex shader skins, as it always did.
+            // A garment the renderer simulates needs a copy whatever else is true of it: the
+            // solve reads the skinned pose out of the copy and writes the cloth back into it,
+            // and an unskinned cape (a flag) has no other reason to have one.
+            let simulated_cloth = entity
+                .filter(|_| self.cloth.simulates() && supplied.is_none())
+                .and_then(|e| cloth_for(&content.cloth, e, slot))
+                .filter(|cloth| cloth.simulate && cloth.blend > 0.0)
+                .filter(|_| gpu_mesh.cloth().is_some());
             let wants_copy = self.skin_storage
-                && ((skin.is_some() && (self.gpu_skinning || ray_traced)) || morphing);
+                && ((skin.is_some() && (self.gpu_skinning || ray_traced))
+                    || morphing
+                    || simulated_cloth.is_some());
             let source = gpu_mesh.arena();
             let posed_key = entity.map(|e| (e, slot));
             let posed = match (wants_copy, source, posed_key) {
@@ -6394,8 +6662,20 @@ impl Renderer {
                 _ => None,
             };
             // Drawn from the copy rather than skinned again in the vertex shader. A morphing
-            // mesh always is: the copy is the only place its shapes were applied.
-            let from_copy = posed.is_some() && (self.gpu_skinning || morphing);
+            // mesh always is: the copy is the only place its shapes were applied, and so is a
+            // simulated garment.
+            let from_copy =
+                posed.is_some() && (self.gpu_skinning || morphing || simulated_cloth.is_some());
+            if let (Some(cloth), Some(entity), Some(range)) = (simulated_cloth, entity, posed) {
+                cloth_requests.push((entity, slot, cloth, mesh, *model, range));
+                // A garment is posed whether or not anything can see it this frame. The solve
+                // reads the skinned pose out of the copy, so a copy nobody filled would be a
+                // cape simulated against whatever was in the arena -- and a cape that walked
+                // off screen for a frame would come back somewhere else entirely.
+                if let Some(pass) = self.skinning.as_mut() {
+                    pass.request((entity, slot));
+                }
+            }
             let draw = Draw {
                 entity,
                 mesh,
@@ -6561,6 +6841,46 @@ impl Renderer {
             }
             _ => Default::default(),
         };
+        // Cloth, after the copies exist and before anything draws them. The solve reads the
+        // skinned pose out of the copy and writes the simulated one back into it, so the frame
+        // below sees cloth exactly as it sees skinning and no pass of it learns what cloth is.
+        if let (Some(skinning), Some(arena)) = (self.skinning.as_ref(), self.geometry.as_ref()) {
+            let inputs = crate::cloth_pass::ClothFrameInputs {
+                frame: self.frame_number,
+                delta: self.cloth_step.take().unwrap_or(self.frame_delta),
+            };
+            let entries: Vec<crate::cloth_pass::ClothEntry<'_>> = cloth_requests
+                .iter()
+                .map(
+                    |(entity, slot, cloth, mesh, model, posed)| crate::cloth_pass::ClothEntry {
+                        entity: *entity,
+                        slot: *slot,
+                        cloth,
+                        mesh: *mesh,
+                        model: *model,
+                        capsules: cloth
+                            .capsules
+                            .iter()
+                            .map(|capsule| crate::cloth::ClothCapsule {
+                                a: model.transform_point3(capsule.a),
+                                b: model.transform_point3(capsule.b),
+                                radius: capsule.radius * model_scale(model),
+                            })
+                            .collect(),
+                        posed: *posed,
+                    },
+                )
+                .collect();
+            self.cloth.prepare(
+                &self.device,
+                &self.queue,
+                &inputs,
+                &entries,
+                &self.meshes,
+                arena.vertex_buffer(),
+                skinning.current_positions(),
+            );
+        }
         // What the GPU can cull for itself goes first, so the rest of the frame is a run the
         // vertex path batches as it always did and the object buffer holds both in one list.
         //
@@ -7048,6 +7368,7 @@ impl Renderer {
         );
         self.stats = RenderStats {
             hair: self.hair.stats(),
+            cloth: self.cloth_stats(),
             terrain_nodes,
             terrain_shadow_nodes,
             foliage_candidates: foliage_frame.candidates,
@@ -7431,6 +7752,7 @@ impl Renderer {
             ref ray_scene,
             ref ray_reflections,
             ref hair,
+            ref cloth,
             grooms: ref hair_grooms,
             ..
         } = *self;
@@ -7451,6 +7773,19 @@ impl Renderer {
                 });
                 posed
             });
+        // Cloth, immediately after: it reads the skinned pose out of the copies the pass wrote
+        // and writes the simulated one back into them, so everything below reads the copies as
+        // it always did and none of it has to know that a cape moved further than a skin.
+        let posed_geometry = match posed_geometry.filter(|_| !cloth.is_empty()) {
+            Some(posed) => {
+                let simulated = graph.declare("cloth");
+                graph.add_pass("cloth", &[posed], &[simulated], move |ctx| {
+                    cloth.record(ctx.encoder);
+                });
+                Some(simulated)
+            }
+            None => posed_geometry,
+        };
         // The GPU-driven cull, before anything that draws: it writes the arguments the forward
         // pass's meshlet draws are issued with.
         let meshlets = meshlets.as_ref().filter(|_| !meshlet_frame.is_empty());
@@ -9393,6 +9728,8 @@ struct BuiltShaders {
     /// The frame's skinning pass. Plain WGSL with no tier in it: it is only ever built where
     /// there is an arena to pose into.
     skin: String,
+    /// The frame's cloth solve. Built only where there is a compute pass to run it.
+    cloth: Option<String>,
     /// Hair: the ribbon draw on both tiers, and the two compute passes the Full tier adds.
     hair: String,
     hair_resolve: String,
@@ -9506,6 +9843,10 @@ impl BuiltShaders {
             voxel_inject: sources.build("voxel_inject.wgsl", defines)?,
             voxel_debug: sources.build("voxel_debug.wgsl", defines)?,
             skin: sources.build("skin.wgsl", defines)?,
+            cloth: caps
+                .compute_shaders
+                .then(|| sources.build("cloth_sim.wgsl", defines))
+                .transpose()?,
             hair: sources.build("hair.wgsl", defines)?,
             hair_resolve: sources.build("hair_resolve.wgsl", defines)?,
             hair_expand: caps
@@ -9664,6 +10005,22 @@ impl BuiltShaders {
 }
 
 /// A mesh buffer's usages: also a storage buffer where the voxelizer can read it.
+/// The cloth on `entity` that answers for draw `slot`, if any.
+///
+/// [`ClothRenderer::part`](crate::ClothRenderer::part) names a primitive of the model: `None` is
+/// the entity's own mesh and `Some(i)` is [`MeshParts`] entry `i`, which is part `i + 1` of the
+/// draw list because the model's own mesh comes first. The level of detail is the other half of
+/// the slot and says nothing about which garment this is: one cape is one cape at every level.
+fn cloth_for<'w>(
+    cloth: &[(Entity, Mat4, &'w crate::cloth::ClothRenderer)],
+    entity: Entity,
+    slot: u32,
+) -> Option<&'w crate::cloth::ClothRenderer> {
+    let wanted = cloth.iter().find(|(e, ..)| *e == entity)?.2;
+    let part = wanted.part.map_or(0, |part| part as u32 + 1);
+    (slot & 0xffff == part).then_some(wanted)
+}
+
 fn mesh_usage(usage: wgpu::BufferUsages, storage: bool) -> wgpu::BufferUsages {
     if storage {
         usage | wgpu::BufferUsages::STORAGE

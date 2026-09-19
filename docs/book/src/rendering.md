@@ -1122,6 +1122,72 @@ A hundred thousand strands over a head at 1080p, with self-shadow and the simula
 cost about 3 ms on an RTX 4070; `cargo run --release -p ackee_render --example hair` prints the
 breakdown. A scene with no grooms in it adds no passes at all.
 
+## Cloth
+
+A cape is not a new kind of geometry. It is an ordinary mesh whose vertices carry a **cloth
+paint** weight -- glTF's `_CLOTH` channel, written by the Blender add-on -- where zero pins a
+vertex to wherever skinning puts it and one lets the simulation have it. An entity wears one
+through a `ClothRenderer` beside its `MeshRenderer` or `SkinnedMeshRenderer`: `part` says which
+primitive of the model is the garment (`None` is the entity's own mesh, `Some(i)` is `MeshParts`
+entry `i`), `params` says what it is made of, `capsules` are the ragdoll's in model space, and
+`wind` is in metres a second in world space.
+
+**What upload builds.** A painted mesh is welded by position into **particles**: a UV seam is
+two render vertices at one place, and simulating them separately opens the seam on the first
+step, so the particles are the distinct positions and every render vertex is scattered back from
+one of them. Over the welded triangles come distance constraints on the edges and bending
+constraints between the opposite corners of the two triangles sharing an edge -- built in exactly
+the order `ackee_anim::xpbd::ClothSim` builds them, because that simulation is what the compute
+one is checked against. Then the constraints are **graph-coloured**: no two constraints of one
+colour share a particle. `Renderer::cloth_particles(mesh)` hands the whole of it out, and
+`ackee_render::build_cloth(&MeshData)` builds it without a device at all.
+
+**The solve, on the Full tier**, is one compute dispatch a garment, immediately after the
+skinning pass and before anything that draws. It reads the skinned pose out of the posed copy the
+skinning pass just wrote, integrates the painted particles under gravity, damping and wind, sweeps
+the constraints colour by colour, holds each particle within `paint × max_distance` of its skinned
+position, pushes it out of the capsules with friction, rebuilds area-weighted normals from the
+result and writes the lot back into the same posed copy. From there nothing else in the renderer
+has to know what cloth is: the forward pass draws the copy, the shadow cascades draw it again,
+the ray scene is refitted over it, and the motion vectors come out of the kept positions the
+dispatch also overwrote.
+
+One dispatch, and one *workgroup* -- which is the whole design. Extended position-based dynamics
+(Macklin, Müller and Chentanez, 2016) converges because each correction is seen by the next, and
+a thread per constraint would have two threads writing one particle and losing one of the two
+corrections. A colour is a conflict-free parallel sweep and a barrier between colours puts the
+ordering back, and a workgroup is the only scope a barrier has. A cape of two thousand vertices
+colours into about a dozen sweeps and costs well under the 0.5 ms the portrait budgets it;
+`cargo run --release -p ackee_render --example cloth` prints the breakdown.
+
+| Parameter | Default | What it does |
+| --- | --- | --- |
+| `stiffness`, `bending` | 0.9, 0.2 | Compliance, not force: 1 is rigid and each step down is ten times softer. |
+| `max_distance` | 0.15 m | How far a fully painted vertex may stray from its skinned position. Infinity is a free-standing flag. |
+| `damping`, `gravity` | 0.6, -9.81 m/s² | What a particle keeps of its speed per second, and what pulls on it. |
+| `substeps`, `iterations` | 2, 4 | The fixed step is divided into substeps; each sweeps the colours this many times. |
+| `collision_margin`, `friction` | 4 mm, 0.5 | The gap kept from a capsule, and how much sliding is lost where it touches. |
+| `wind`, `seed` | 1.0, 0 | How hard the wind pushes, and what its gust is drawn from. |
+| `self_collision`, `self_collision_distance` | off, 1 cm | Coarse self-collision through a spatial hash. Off by default: it is the expensive half of the solve. |
+| `teleport_distance` | 0.5 m | Further than this in one step and the cloth is put back where skinning has it, at rest. |
+
+`blend` fades the simulation out for a level of detail or a cut-scene: 0 draws exactly the
+skinned mesh, byte for byte, and costs nothing. `reset: true` for one frame does by hand what a
+teleport does by itself. `Renderer::step_cloth(delta)` advances the solve by a fixed step rather
+than by however long a frame took, and `Renderer::step_simulations(delta)` does that for hair and
+cloth together.
+
+**The deterministic path.** Where a game needs a simulation it can hash into its report -- and on
+the Downlevel tier, which has neither a compute pass nor an arena to pose into -- the engine steps
+`ackee_anim::xpbd::ClothSim` on the CPU and hands the world-space particle positions in through
+`ClothRenderer::positions`, one per welded particle in `cloth_particles` order. The renderer takes
+them as given, rebuilds the normals around them and writes them into a vertex buffer of that
+entity's own, which the draw binds instead of the mesh's. Supplied positions beat the renderer's
+own solve on both tiers, so a replay draws the same frame everywhere. A CPU-stepped garment is
+capped at 2,000 particles; past that the renderer says so once and draws the mesh skinned.
+
+A scene with no painted mesh in it adds no pass at all.
+
 ## Ambient occlusion and anti-aliasing
 
 Both are off by default and set in the scene's `environment`:

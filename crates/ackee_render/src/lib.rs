@@ -15,6 +15,8 @@ pub mod animation;
 pub mod atmosphere;
 mod camera_effects;
 mod caps;
+pub mod cloth;
+mod cloth_pass;
 pub mod clustered;
 mod components;
 pub mod ddgi;
@@ -61,6 +63,10 @@ pub mod voxel;
 
 pub use camera_effects::{DepthOfField, MotionBlur, circle_of_confusion};
 pub use caps::{RenderCaps, Tier};
+pub use cloth::{
+    ClothCapsule, ClothConstraint, ClothParams, ClothRenderer, ClothStats, ClothTopology,
+    MAX_CLOTH_CAPSULES, MAX_DOWNLEVEL_CLOTH_VERTICES, build_cloth,
+};
 pub use components::{
     Camera, Camera2d, Decal, DirectionalLight, DiscLight, FogVolume, LodLevel,
     MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MAX_JOINTS_DOWNLEVEL, MaterialParameter, MeshLods,

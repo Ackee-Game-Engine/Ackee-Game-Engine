@@ -35,6 +35,9 @@
 //! networking: roles, authority and ownership, networked spawns, RPC calls, and the
 //! `on_rep_notify`, `on_client_connected` and `on_client_disconnected` callbacks. 1.8 adds
 //! terrain queries: the height, normal and dominant layer of the ground under a point.
+//! 1.9 adds the component extension table's `flags`, whose first flag lets a type's callbacks
+//! run on several threads, and 1.10 the physical camera's focus distance and exposure
+//! compensation and the global material parameters.
 
 #![allow(non_camel_case_types)]
 

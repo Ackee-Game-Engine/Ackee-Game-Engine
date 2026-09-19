@@ -7,7 +7,7 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
  Game code (C++ DLL  |  Rust crate or dylib)
         │  C++ SDK (headers / `import ackee;`)   │  Rust SDK (+ proc macros)
         └──────────────── Stable C ABI (ackee_api.h, versioned) ───────────┘
- Engine runtime (Rust): scene · ecs · render · physics · audio · assets · input
+ Engine runtime (Rust): scene · ecs · render · physics · audio · assets · input · net
  Platform: winit (window/input) · wgpu (GPU) · OS threads and filesystem
 ```
 
@@ -30,8 +30,9 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 | `ackee_reflect` | Type descriptors (fields, offsets, types and metadata), values, engine-allocated strings and arrays, function and event descriptions shared by both languages, `Reflect` for engine types, and the binary value encoding |
 | `ackee_reflect_derive` | `#[derive(Reflect)]` for engine types |
 | `ackee_platform` | Window, input devices, input action maps |
-| `ackee_render` | wgpu renderer: GPU scene, PBR material templates, clustered lights, cascaded and local shadows, image-based lighting and light probes, screen-space ambient occlusion and TAA, skinned meshes, sprites, particles, post-processing, in-game UI |
-| `ackee_asset` | glTF (meshes, materials, skins, animation clips) and image import, cooked models, textures, environments and light probe volumes |
+| `ackee_render` | wgpu renderer on a frame graph, in a Full and a Downlevel tier: GPU scene, PBR material templates with the glTF material extensions, clustered lights and rect and disc area lights with IES profiles, cascaded and local shadows (PCSS and contact shadows), image-based lighting, light probes, dynamic GI (voxel clipmap and probes), screen-space and hardware ray-traced reflections, GPU-driven meshlets and virtual geometry, the atmosphere and volumetric fog, decals, mesh LODs, subsurface scattering, screen-space ambient occlusion and TAA, skinned meshes, sprites, particles, the physical camera and exposure, depth of field, motion blur, bloom, tonemapping and grading, in-game UI |
+| `ackee_asset` | glTF (meshes, materials and their extensions, skins, animation clips) and image import, meshlets, cooked models, textures, environments, light probe volumes, IES profiles and `.cube` lookup tables |
+| `ackee_geometry` | Virtual geometry: the cluster DAG built from a mesh's meshlets (grouping, quadric simplification, re-splitting, monotonic error) and the `*.ackgeo` file of pages that holds one |
 | `ackee_bake` | Light baking: a deterministic CPU path tracer (BVH) that fills light probe volumes on the engine's pool |
 | `ackee_vfs` | Virtual file system: mounted sources (`.ackpak` packs, directories) over the disk, blocking and asynchronous reads, a small I/O worker pool |
 | `ackee_scene` | Transforms, scene/prefab serialization, stable scene ids, the reflected engine component registry, UI draw commands, seeded random numbers |
@@ -43,12 +44,12 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 | `ackee_audio` | kira integration |
 | `ackee_script_api` | The `extern "C"` API; cbindgen generates `ackee_api.h` from it |
 | `ackee_script_host` | Module loading (C++ and Rust libraries, linked modules, graph module directories), validation, hot reload, state migration |
-| `ackee_engine` | App, plugins, main loop, the game plugin, asset cooking |
+| `ackee_engine` | App, plugins, the parallel schedule and main loop, the game plugin, render volumes, offline capture, asset cooking |
 | `ackee_project` | `ackee.toml` project files and `game.toml` launcher files, shared by the CLI, player and editor |
 | `ackee_editor_core` | Editor logic without UI: scene documents, undo/redo, world sync, picking, play-in-editor |
 | `ackee_editor` | The egui editor application (`ackee_editor`, started by `ackee edit`) |
 | `ackee_mcp` | The Model Context Protocol server (`ackee mcp`): JSON-RPC 2.0 over stdio, the description table each engine area registers its tools and resources through, and the reader/dispatcher pair that runs them |
-| `ackee_cli` | `ackee new / build / run / edit / bake / cook / package / parity / mcp` |
+| `ackee_cli` | `ackee new / build / run / edit / render / bake / cook / package / parity / mcp` |
 | `sdk/rust/ackee`, `ackee_macros` | Rust SDK |
 | `sdk/cpp` | C++ SDK |
 | `runtime/ackee_player` | Standalone player; also the executable of packaged games; `--listen` / `--connect` for networked play |
@@ -281,7 +282,7 @@ Phase 13 lights scenes as they change, on the Full tier. So far:
 - **The samples:** `samples/gi_{rust,cpp,assets}` is a Cornell box — red and green walls bleeding over a white room, a door gameplay opens onto daylight, a sun that swings, a polished floor with screen-space reflections and a reflection probe. Its gameplay is only `Door`, `SunCycle` and `GiHud`; the light is the engine's. `samples/showroom_{rust,cpp,assets}` is the reflections one: two mirror panels facing each other, a chrome sphere, a walking robot and puddles that fill and drain, with `Orbit`, `Patrol`, `Puddles` and `ShowroomHud` only moving things. Both are in `samples/parity.toml` (420 and 300 frames, with replays, packaged too).
 - **In the editor:** the view menu picks up the `Voxels`, `Probes`, `Reflections` and `ReflectionRays` debug views from `DebugView::ALL`; the environment panel has Dynamic GI and Reflections (with the mode, the rays per pixel, the distance and the roughness cut); the status bar names the adapter, the tier and `RT` where the GPU traces; and **Bake from Dynamic GI** (`Editor::bake_from_dynamic_gi`) fills the scene's light probe volumes from the live probes — `ProbeSnapshot::bake_volume` gathers the live ones around each baked probe trilinearly and projects their octahedral maps onto L1 spherical harmonics — so WebGL2-class GPUs see the same light through the file `ackee bake` would have written.
 
-### 20. The MCP server ([ADR 0034](adr/0032-mcp-server.md))
+### 20. The MCP server ([ADR 0032](adr/0032-mcp-server.md))
 Phase 14 lets an assistant work on a project the way a person does. `ackee_mcp` speaks
 JSON-RPC 2.0 over newline-delimited stdio (`ackee mcp`) or a localhost socket
 (`ackee edit --mcp`, bridged by `ackee mcp --attach`), with a reader thread and one

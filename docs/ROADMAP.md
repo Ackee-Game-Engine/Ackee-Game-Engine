@@ -928,7 +928,7 @@ Static geometry is culled per object on the CPU and drawn as instanced batches; 
 
 **Risks:** naga's mesh-shader output outside Vulkan (realized: Vulkan only for now); wgpu's experimental API on upgrade; llvmpipe can't run mesh shaders (the Downlevel CI job is unaffected); two culling paths to keep identical; vertex-fetch shaders costing more than fixed-function vertex input on some GPUs (realized: the far shadow cascade).
 
-## Phase 18: Virtual geometry. Milestone: "Virtual Geometry"
+## Phase 18: Virtual geometry. Milestone: "Virtual Geometry" ← *done* (the compute rasterizer ships off; see the deviations below)
 Phase 17 still draws every triangle of a mesh. This phase lets a scene hold source meshes of millions of triangles: at cook time meshlets are grouped, simplified and re-split into a cluster DAG whose error grows monotonically toward the root; at run time the GPU picks the cut of the DAG whose screen error stays under a pixel, streams the cluster pages it needs, rasterizes large clusters with Phase 17's pipeline and small ones with a compute rasterizer into a visibility buffer, and shades each pixel once.
 
 **Builds on:** meshlets, the arena and occlusion (Phase 17), terrain's tile streaming through the VFS workers (Phase 12), the thread pool (Phase 15) for cooking, the ray scene (Phase 16), and the versioned binary asset pattern (`ACKMODEL`, `ACKTTILE`).
@@ -956,7 +956,7 @@ Phase 17 still draws every triangle of a mesh. This phase lets a scene hold sour
 
 **Risks:** the largest phase of the roadmap; simplifier quality on thin features and UV seams; texture level selection without hardware derivatives in the resolve pass; 64-bit atomics availability; page thrash; cook time for large meshes (cache by hash); memory.
 
-## Phase 19: Photorealistic rendering. Milestone: "True to Life"
+## Phase 19: Photorealistic rendering. Milestone: "True to Life" ← *done* (the villa's 6 ms is met on the mean and missed at the 99th percentile)
 Today's renderer shades metallic-roughness PBR under a baked HDR sky with one ACES fit and a manual exposure. There is no fog, area light, soft shadow, physical camera or material beyond glTF's core, and every scene-wide setting is one `environment` section applied at load. This phase brings the renderer to what Unreal and Unity HDRP offer for photoreal scenes: volumes and profiles for settings, a physical camera with adaptation, depth of field and motion blur, display-referred output with grading, the glTF material extensions and subsurface scattering, area lights with soft and contact shadows, a physically based atmosphere, and volumetric fog and light.
 
 **Reference points:** Unreal's Post Process Volumes, Sky Atmosphere, Exponential Height Fog, Sky Light capture, Substrate materials, Material Parameter Collections and the Movie Render Queue; Unity HDRP's Volume framework, Physically Based Sky, Lit and StackLit shaders, Diffusion Profiles, Decal Projectors and Physical Camera.

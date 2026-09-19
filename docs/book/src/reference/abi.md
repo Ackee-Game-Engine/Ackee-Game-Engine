@@ -34,7 +34,8 @@ because the module owns those arrays. Their 1.2 layout is frozen. Since 1.3 the 
 description ends with a pointer to extension tables that record their own sizes, and new module
 data (such as `on_fixed_tick`) goes there. There are three: `AckeeModuleExt` (per module: the
 component extensions, enums and structs), `AckeeComponentExt` (per component: `on_fixed_tick`,
-the field extensions, functions, events and the 1.7 network callbacks) and `AckeeFieldExt` (per
+the field extensions, functions, events, the 1.7 network callbacks and the 1.9 flags) and
+`AckeeFieldExt` (per
 property: flags, element and type names, ranges and other metadata). The SDKs fill them in for
 you.
 
@@ -54,6 +55,8 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.6 | Ragdolls: mode, state, impulses on bones, strength, bone transforms and numbers, getting up, and rays that name the bone hit |
 | 1.7 | Networking: role, authority, ownership and handing entities over, networked prefab spawns, RPC calls; `on_rep_notify`, `on_client_connected` and `on_client_disconnected` callbacks |
 | 1.8 | Terrain: the height, normal and dominant splat layer (with its name) of the ground under a point |
+| 1.9 | Threads: a flags field in the component extension table, whose first flag lets a type's `on_tick` and `on_fixed_tick` run on several threads at once ([Threads](../threads.md)) |
+| 1.10 | Rendering: a physical camera's focus distance and exposure compensation, and the global material parameters, set and read |
 
 Every module also records the language standard (`__cplusplus`, or the Rust edition) and the
 compiler it was built with; the engine refuses C++ modules older than C++20, and Rust modules

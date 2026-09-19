@@ -17,12 +17,17 @@ and each major decision has an
  ackee_net           networking: transports, sessions, replication, RPCs
  ackee_ragdoll       ragdolls: bone bodies between skeletal animation and physics
  ackee_scene         transforms, scene and prefab formats, UI commands
- ackee_render        wgpu renderer: PBR, clustered lights, shadows, IBL and light probes,
-                     SSAO and TAA, terrain and foliage, sprites, particles, skinning, post, UI
+ ackee_render        wgpu renderer on a frame graph, in two tiers: PBR and the glTF material
+                     extensions, clustered and area lights, soft and contact shadows, IBL,
+                     light probes and dynamic GI, screen-space and ray-traced reflections,
+                     meshlets and virtual geometry, the atmosphere and volumetric fog, SSAO
+                     and TAA, terrain and foliage, sprites, particles, skinning, the physical
+                     camera, depth of field, motion blur, grading, UI
  ackee_physics       rapier3d        ackee_audio     kira
  ackee_terrain       heightmapped terrain tiles, splat layers and ground queries
- ackee_asset         glTF, images, animation clips, cooked models, textures, skies and
-                     light probe volumes
+ ackee_asset         glTF, images, animation clips, meshlets, cooked models, textures, skies,
+                     light probe volumes, IES profiles and lookup tables
+ ackee_geometry      virtual geometry: the cluster DAG and its `.ackgeo` pages
  ackee_vfs           content packs mounted over the disk
  ackee_ecs           archetype ECS with runtime-registered components
  ackee_reflect       property descriptions shared by both languages (+ ackee_reflect_derive)
@@ -32,8 +37,9 @@ and each major decision has an
 
 The tools sit on top: `ackee_cli` (`ackee`), `runtime/ackee_player`, `runtime/ackee_server`
 (the dedicated server), `ackee_project` (`ackee.toml` and `game.toml`, shared by all of them),
-`ackee_editor_core` (the editor's logic, without UI), `ackee_editor` (the egui application) and
-`ackee_bake` (the light baker both of them use).
+`ackee_editor_core` (the editor's logic, without UI), `ackee_editor` (the egui application),
+`ackee_bake` (the light baker both of them use) and `ackee_mcp` (the
+[MCP server](../assistants.md) behind `ackee mcp` and `ackee edit --mcp`).
 
 ## A frame
 
@@ -51,13 +57,20 @@ A frame runs the stages of the app's schedule, then renders:
    skeletal poses, sprite frames and particle simulation.
 4. **Post-update:** world transforms of parented entities are recomputed; then replicated
    entities are smoothed and snapshots are sent.
-5. **Render:** light culling, shadow cascades and spot and point shadows, an optional depth and
-   motion pre-pass with ambient occlusion, then the forward pass (meshes, skinned meshes,
-   terrain and foliage, sky, sprites, particles) into an HDR target, then TAA, bloom,
-   tonemapping and FXAA, then the UI.
+5. **Render:** the world is extracted into a frame packet and drawn from it. The render volumes
+   around the camera are blended into the frame's settings; then GPU culling of meshlets and
+   virtual-geometry clusters, light culling, shadow cascades and spot and point shadows, the
+   voxel clipmap and probes of dynamic GI, the fog volume and the atmosphere's tables, a depth
+   and motion pre-pass with reflections, ambient occlusion and contact shadows traced from it
+   when something needs them, then the forward pass (meshes, skinned meshes, terrain and
+   foliage, decals, sky, sprites, particles) into an HDR target, then TAA, subsurface
+   scattering, motion blur and depth of field, then bloom, exposure, tonemapping, grading and
+   FXAA, then the UI. Passes whose feature is off are not in the frame at all.
 
 Engine code and games can add their own systems to any stage, and order them around the engine's
-by label.
+by label. Systems that declare what they touch run beside each other on the engine's worker
+pool, and component types that opt in have their entities ticked in parallel; the result is the
+same as on one thread ([Threads](../threads.md)).
 
 Each of these steps is timed by the [profiler](../profiling.md).
 
@@ -66,4 +79,7 @@ Each of these steps is timed by the [profiler](../profiling.md).
 Given the same module, scene and input recording, a game produces the same result every time:
 the physics step is fixed, gameplay randomness comes from the scene's seed, and particles are
 seeded per entity. The sample tests rely on this to compare C++ and Rust implementations of the
-same game (and packaged against loose builds), down to identical rendered pixels.
+same game (and packaged against loose builds, and one thread against many), down to identical
+rendered pixels. The comparison is between the two languages, so it catches them disagreeing and
+not both being wrong in the same way; the renderer's own tests are what check a picture against
+what it should be.

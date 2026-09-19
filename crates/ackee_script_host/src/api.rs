@@ -118,6 +118,21 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     world_id: host_world_id,
 };
 
+/// What one worker's chunk queued: despawns, events, parallel refusals and panics.
+pub(crate) type Queues = (Vec<Entity>, Vec<ScriptEvent>, Vec<String>, Vec<String>);
+
+/// The message a panic carried, for the report. `catch_unwind` hands back the payload
+/// `panic!` boxed: a `&str` for a literal, a `String` for a formatted one.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&'static str>() {
+        (*message).to_owned()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "panicked with a message of an unknown type".to_owned()
+    }
+}
+
 /// State behind the opaque `host` pointer during script callbacks.
 pub(crate) struct HostState {
     /// Valid only while a callback runs (set by [`HostState::call_object`]).
@@ -146,6 +161,14 @@ pub(crate) struct HostState {
     /// Type names whose callback reached for something the parallel subset does not allow.
     /// The host logs each one once, after the chunks are merged.
     pub(crate) refused: Vec<String>,
+    /// Engine calls that panicked, as `<type>: <message>`.
+    ///
+    /// A panic here cannot be allowed to unwind: the frame above is the module's, reached
+    /// through `extern "C"`, so unwinding aborts the process. Catching it is right, but
+    /// returning the call's default without a word is not -- the script carries on with an
+    /// identity transform or a `false` and the engine bug never surfaces. The host logs
+    /// each one once, after the chunks are merged.
+    pub(crate) panics: Vec<String>,
     /// The type whose callback is running, for that message.
     pub(crate) current_type: Option<String>,
 }
@@ -181,6 +204,7 @@ impl HostState {
             engine_text: buffers.engine_text,
             parallel: false,
             refused: Vec::new(),
+            panics: Vec::new(),
             current_type: None,
         }
     }
@@ -212,6 +236,16 @@ impl HostState {
         state.parallel = true;
         state.current_type = Some(type_name.to_owned());
         state
+    }
+
+    /// Records that an engine call panicked, so the pass can report it instead of the
+    /// script silently receiving a default value.
+    pub(crate) fn record_panic(&mut self, payload: &(dyn std::any::Any + Send)) {
+        let who = self.current_type.as_deref().unwrap_or("a script");
+        let entry = format!("{who}: {message}", message = panic_message(payload));
+        if !self.panics.contains(&entry) {
+            self.panics.push(entry);
+        }
     }
 
     /// Records that a callback reached outside the parallel subset.
@@ -267,11 +301,12 @@ impl HostState {
     }
 
     /// What this worker queued, for the caller to merge.
-    pub(crate) fn into_queues(mut self) -> (Vec<Entity>, Vec<ScriptEvent>, Vec<String>) {
+    pub(crate) fn into_queues(mut self) -> Queues {
         (
             std::mem::take(&mut self.despawns),
             std::mem::take(&mut self.events),
             std::mem::take(&mut self.refused),
+            std::mem::take(&mut self.panics),
         )
     }
 
@@ -281,6 +316,7 @@ impl HostState {
         despawns: Vec<Entity>,
         events: Vec<ScriptEvent>,
         refused: Vec<String>,
+        panics: Vec<String>,
     ) {
         for entity in despawns {
             if !self.despawns.contains(&entity) {
@@ -293,6 +329,11 @@ impl HostState {
                 self.refused.push(name);
             }
         }
+        for entry in panics {
+            if !self.panics.contains(&entry) {
+                self.panics.push(entry);
+            }
+        }
     }
 
     /// The entity whose callback is running.
@@ -302,6 +343,10 @@ impl HostState {
 
     pub(crate) fn take_refusals(&mut self) -> Vec<String> {
         std::mem::take(&mut self.refused)
+    }
+
+    pub(crate) fn take_panics(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.panics)
     }
 
     pub(crate) fn take_despawns(&mut self) -> Vec<Entity> {
@@ -359,7 +404,7 @@ fn with_host_inner<T>(
     if host.is_null() {
         return default;
     }
-    catch_unwind(AssertUnwindSafe(|| {
+    let caught = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: modules only receive `host` pointers from `HostState::call`, which keeps
         // the state and its world pointer valid for the duration of the callback.
         let state = unsafe { &mut *host.cast::<HostState>() };
@@ -374,10 +419,16 @@ fn with_host_inner<T>(
         // own entity or read shared state, so the workers' worlds do not overlap.
         let world = unsafe { &mut *state.world };
         Some(f(state, world))
-    }))
-    .ok()
-    .flatten()
-    .unwrap_or(default)
+    }));
+    match caught {
+        Ok(value) => value.unwrap_or(default),
+        Err(payload) => {
+            // SAFETY: as above -- the pointer stays valid for the callback, and recording
+            // the panic only appends to a vector the panicking call was not touching.
+            unsafe { &mut *host.cast::<HostState>() }.record_panic(&*payload);
+            default
+        }
+    }
 }
 
 /// ABI 1.10: which world this callback belongs to. Reads the id from the `ScriptHost` running
@@ -386,7 +437,7 @@ unsafe extern "C" fn host_world_id(host: *mut c_void) -> u64 {
     if host.is_null() {
         return 0;
     }
-    catch_unwind(AssertUnwindSafe(|| {
+    let caught = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: modules only receive `host` pointers from `HostState::call_object`, which
         // keeps the state valid for the callback; `script_host` outlives it (it owns the
         // modules being called).
@@ -396,8 +447,15 @@ unsafe extern "C" fn host_world_id(host: *mut c_void) -> u64 {
         }
         // SAFETY: as above.
         unsafe { &*state.script_host }.world_id()
-    }))
-    .unwrap_or(0)
+    }));
+    match caught {
+        Ok(id) => id,
+        Err(payload) => {
+            // SAFETY: as above.
+            unsafe { &mut *host.cast::<HostState>() }.record_panic(&*payload);
+            0
+        }
+    }
 }
 
 unsafe extern "C" fn host_log(
@@ -624,6 +682,41 @@ mod tests {
         assert_eq!(key_code(ACKEE_KEY_ALT_RIGHT), Some(KeyCode::AltRight));
         assert_eq!(key_code(ACKEE_KEY_UNKNOWN), None);
         assert_eq!(key_code(999), None);
+    }
+
+    /// A panic inside an engine call must not escape -- the frame above it is the module's,
+    /// reached through `extern "C"`, and unwinding into it aborts the process. It must not
+    /// be silent either: the call returns its default, so without a report the script goes
+    /// on using a value the engine never agreed to.
+    #[test]
+    fn a_panicking_engine_call_returns_its_default_and_is_reported() {
+        let script_host = ScriptHost::new();
+        let mut world = World::new();
+        let mut state = HostState::new(&script_host);
+        state.world = &mut world;
+        state.current_type = Some("probe.Boom".to_owned());
+        let host = (&raw mut state).cast::<c_void>();
+
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let answer = with_host_inner(host, 7u32, true, |_, _| panic!("the engine broke"));
+        std::panic::set_hook(previous);
+
+        assert_eq!(answer, 7, "the call returns the default it was given");
+        assert_eq!(
+            state.panics,
+            vec!["probe.Boom: the engine broke".to_owned()]
+        );
+
+        // The same call panicking every frame is one report, not one a frame.
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let _ = with_host_inner(host, 7u32, true, |_, _| panic!("the engine broke"));
+        std::panic::set_hook(previous);
+        assert_eq!(state.panics.len(), 1, "the same message is recorded once");
+
+        assert_eq!(state.take_panics().len(), 1);
+        assert!(state.panics.is_empty(), "taking them clears them");
     }
 
     #[test]

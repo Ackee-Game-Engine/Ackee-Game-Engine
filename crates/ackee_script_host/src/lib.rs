@@ -142,6 +142,8 @@ pub struct ScriptHost {
     /// Parallel types already warned about reaching outside the subset, so the message is
     /// once per type rather than once per entity per frame.
     warned_parallel: std::collections::HashSet<String>,
+    /// Panic reports already logged, so a call that panics every frame says so once.
+    warned_panic: std::collections::HashSet<String>,
     /// How many registered types tick in parallel. Zero for most games, and then an update
     /// skips the parallel pass altogether instead of asking every type.
     parallel_types: usize,
@@ -289,6 +291,7 @@ impl ScriptHost {
             entity_buffer: Vec::new(),
             pass_buffers: api::PassBuffers::default(),
             warned_parallel: std::collections::HashSet::new(),
+            warned_panic: std::collections::HashSet::new(),
             parallel_types: 0,
         }
     }
@@ -1146,6 +1149,21 @@ impl ScriptHost {
                 );
             }
         }
+        // An engine call that panicked returned its default -- an identity transform, a
+        // `false` -- and the script carried on as if the call had simply failed. Say so, or
+        // the bug is invisible: once per message, since a panicking call panics every frame.
+        if !state.panics.is_empty() {
+            for entry in state.take_panics() {
+                if self.warned_panic.insert(entry.clone()) {
+                    ackee_core::log::error!(
+                        target: "script",
+                        "an engine call panicked and returned its default value, so what the \
+                         script read or wrote is not what the engine holds; this is a bug in \
+                         the engine, not in the script: {entry}"
+                    );
+                }
+            }
+        }
         for entity in despawns.drain(..) {
             self.despawn(world, entity);
         }
@@ -1605,8 +1623,8 @@ impl ScriptHost {
             worker.into_queues()
         });
 
-        for (despawns, events, refused) in chunks {
-            state.merge_from_chunk(despawns, events, refused);
+        for (despawns, events, refused, panics) in chunks {
+            state.merge_from_chunk(despawns, events, refused, panics);
         }
     }
 

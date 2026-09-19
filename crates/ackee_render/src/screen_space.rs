@@ -11,15 +11,17 @@
 //! - **Ambient occlusion** (`ao.wgsl`): half resolution, then a depth-aware blur. Full tier:
 //!   GTAO with 2 slices of 4 steps each side. Downlevel tier: a 6-sample SSAO. The forward pass
 //!   multiplies its ambient light by the result.
-//! - **Reflections** (`ssr.wgsl`): half resolution, before the forward pass. A pixel
-//!   reconstructs its position and normal from depth, marches the depth buffer along the
-//!   mirror direction, and reads the *previous* frame's colour where it hit, reprojected with
-//!   this frame's motion vectors. The forward shader blends the result into its own specular,
+//! - **Reflections** (`ssr.wgsl`): half resolution, before the forward pass. A pixel takes
+//!   its position from the depth pre-pass and its normal from the normal one, marches the
+//!   depth buffer along the mirror direction - across the screen, a stride of pixels at a
+//!   time, with the ray's depth carried perspective-correctly - and reads the *previous*
+//!   frame's colour where it hit, reprojected with this frame's motion vectors. The forward shader blends the result into its own specular,
 //!   which is the only way a forward renderer can reflect without counting the environment
 //!   twice.
 //! - **TAA** (`taa.wgsl`): the camera is jittered along an 8-point Halton (2, 3) sequence, and
-//!   each frame is blended into its reprojected, YCoCg-clipped history. Both tiers resolve the
-//!   same way.
+//!   each frame is blended into its reprojected, YCoCg-clipped history. Where reflections
+//!   were traced, a smooth surface's history is looked for where its reflection was as well as
+//!   where the surface was. Both tiers resolve the same way.
 
 use std::borrow::Cow;
 use std::collections::HashMap;

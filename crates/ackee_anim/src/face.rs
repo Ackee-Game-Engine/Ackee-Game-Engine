@@ -240,17 +240,21 @@ impl FacePerformance {
     /// from `time` or `seconds` (seconds), `timestamp_ms`, a `frame` column (at `rate`), or a
     /// Live Link `Timecode` (`HH:MM:SS:FF.fff`, at `rate`); without any, rows are `rate`
     /// apart. `rate` defaults to 60. Head and eye rotations are read from
-    /// `HeadYaw`/`HeadPitch`/`HeadRoll` and the `LeftEye*`/`RightEye*` triples, in radians,
-    /// which is what ARKit reports and Live Link Face writes. The result is resampled to
-    /// [`FACECAP_RATE`].
+    /// `HeadYaw`/`HeadPitch`/`HeadRoll` and the `LeftEye*`/`RightEye*` triples (spelled as
+    /// loosely as the shapes; an angle that is missing is zero). They are radians, which is
+    /// what ARKit reports -- unless any of them is larger than a full turn, in which case
+    /// the whole file is read as degrees, because capture apps disagree and a head cannot
+    /// turn six radians. A cell that is not a number is an error naming its row, not a face
+    /// snapping to rest. The result is resampled to [`FACECAP_RATE`].
     pub fn from_csv(text: &str, rate: Option<f32>) -> Result<Self, String> {
         let source_rate = rate.unwrap_or(60.0);
         let mut lines = text.lines().filter(|line| !line.trim().is_empty());
         let header: Vec<String> = lines
             .next()
             .ok_or("the CSV is empty")?
+            .trim_start_matches('\u{feff}')
             .split(',')
-            .map(|cell| cell.trim().trim_matches('"').to_ascii_lowercase())
+            .map(fold_header)
             .collect();
         let column = |name: &str| header.iter().position(|cell| cell == name);
         let shapes: Vec<(usize, usize)> = header
@@ -262,26 +266,53 @@ impl FacePerformance {
             return Err("no column is named after an ARKit blendshape".into());
         }
         let triple = |prefix: &str| {
-            Some([
-                column(&format!("{prefix}yaw"))?,
-                column(&format!("{prefix}pitch"))?,
-                column(&format!("{prefix}roll"))?,
-            ])
+            let angles = ["yaw", "pitch", "roll"].map(|angle| column(&format!("{prefix}{angle}")));
+            angles.iter().any(Option::is_some).then_some(angles)
         };
         let (head, left_eye, right_eye) = (triple("head"), triple("lefteye"), triple("righteye"));
+        let rotation_columns: Vec<usize> = [head, left_eye, right_eye]
+            .iter()
+            .flatten()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect();
 
         // Times in f64 until the start is taken off: a timecode is a time of day, and at ten
         // in the morning an f32 second is already four milliseconds coarse.
         let mut keys: Vec<(f64, FaceFrame)> = Vec::new();
-        for (row, line) in lines.enumerate() {
-            let cells: Vec<&str> = line.split(',').map(str::trim).collect();
+        let rows: Vec<Vec<&str>> = lines
+            .map(|line| {
+                line.split(',')
+                    .map(|cell| cell.trim().trim_matches('"'))
+                    .collect()
+            })
+            .collect();
+        // Every cell that will be read is a finite number, or the row is named.
+        for (row, cells) in rows.iter().enumerate() {
+            for &(at, _) in &shapes {
+                check_cell(cells, at, row)?;
+            }
+            for &at in &rotation_columns {
+                check_cell(cells, at, row)?;
+            }
+        }
+        let degrees = rows.iter().any(|cells| {
+            rotation_columns.iter().any(|&at| {
+                cells
+                    .get(at)
+                    .and_then(|cell| cell.parse::<f32>().ok())
+                    .is_some_and(|angle| angle.abs() > std::f32::consts::TAU)
+            })
+        });
+        for (row, cells) in rows.iter().enumerate() {
             let number = |at: usize| cells.get(at).and_then(|cell| cell.parse::<f32>().ok());
             let precise = |at: usize| cells.get(at).and_then(|cell| cell.parse::<f64>().ok());
             let rate = f64::from(source_rate);
             let time = if let Some(seconds) = column("time").or(column("seconds")).and_then(precise)
             {
                 seconds
-            } else if let Some(ms) = column("timestamp_ms").and_then(precise) {
+            } else if let Some(ms) = column("timestampms").and_then(precise) {
                 ms / 1000.0
             } else if let Some(frame) = column("frame").and_then(precise) {
                 frame / rate
@@ -295,9 +326,12 @@ impl FacePerformance {
             for &(at, shape) in &shapes {
                 frame.weights[shape] = number(at).unwrap_or(0.0).clamp(0.0, 1.0);
             }
-            let rotation = |columns: Option<[usize; 3]>| {
+            let rotation = |columns: Option<[Option<usize>; 3]>| {
                 columns.map_or(Quat::IDENTITY, |[yaw, pitch, roll]| {
-                    let angle = |at| number(at).unwrap_or(0.0);
+                    let angle = |at: Option<usize>| {
+                        let value = at.and_then(number).unwrap_or(0.0);
+                        if degrees { value.to_radians() } else { value }
+                    };
                     Quat::from_euler(EulerRot::YXZ, angle(yaw), angle(pitch), angle(roll))
                 })
             };
@@ -346,6 +380,31 @@ impl FacePerformance {
             })
             .collect();
         Self { rate, frames }
+    }
+}
+
+/// A header cell as the columns are looked up: lower case, without quotes, and without the
+/// `_ - . space` that tools put between words (`Head_Yaw`, `head yaw` and `HeadYaw` are one
+/// column, as `jaw_open` and `jawOpen` are one shape).
+fn fold_header(cell: &str) -> String {
+    cell.trim()
+        .trim_matches('"')
+        .chars()
+        .filter(|c| !matches!(c, '_' | '-' | '.' | ' '))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// An error unless the cell is a finite number. An empty cell is allowed and reads as zero:
+/// capture apps leave cells empty for frames where tracking dropped out.
+fn check_cell(cells: &[&str], at: usize, row: usize) -> Result<(), String> {
+    match cells.get(at) {
+        None => Err(format!("row {}: has fewer cells than the header", row + 2)),
+        Some(cell) if cell.is_empty() => Ok(()),
+        Some(cell) => match cell.parse::<f32>() {
+            Ok(value) if value.is_finite() => Ok(()),
+            _ => Err(format!("row {}: `{cell}` is not a number", row + 2)),
+        },
     }
 }
 
@@ -779,6 +838,25 @@ mod tests {
         assert!((a.frames[4].head.to_euler(EulerRot::YXZ).0 - 0.10).abs() < 1e-5);
         assert_eq!(b.frames[4].head, Quat::IDENTITY);
         assert!(FacePerformance::from_csv("time,speed\n0,1\n", None).is_err());
+
+        // A byte-order mark, loosely spelled angle columns with one missing, degrees, and
+        // an empty cell where tracking dropped out.
+        let loose =
+            "\u{feff}Time,Jaw_Open,Head_Yaw,HEAD PITCH\n0.0,0.5,20.0,-10.0\n0.1,,20.0,-10.0\n";
+        let c = FacePerformance::from_csv(loose, None).unwrap();
+        let (yaw, pitch, roll) = c.frames[0].head.to_euler(EulerRot::YXZ);
+        assert!(
+            (yaw - 20f32.to_radians()).abs() < 1e-5 && (pitch + 10f32.to_radians()).abs() < 1e-5
+        );
+        assert!(roll.abs() < 1e-6, "the missing angle is zero");
+        assert_eq!(c.frames.last().unwrap().weights[index("jawOpen")], 0.0);
+        let error = FacePerformance::from_csv("time,jawOpen\n0,0.1\n0.1,0;2\n", None).unwrap_err();
+        assert!(
+            error.contains("row 3") && error.contains("`0;2`"),
+            "{error}"
+        );
+        let error = FacePerformance::from_csv("time,jawOpen,HeadYaw\n0,0.1\n", None).unwrap_err();
+        assert!(error.contains("fewer cells"), "{error}");
     }
 
     #[test]

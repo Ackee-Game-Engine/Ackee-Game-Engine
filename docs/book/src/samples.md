@@ -541,3 +541,48 @@ modules: `orchestrate_showcase_rust` and `orchestrate_showcase_rust_orch`.
 Components: `Beacon` (Rust) and `Orchestrator` (OrchestrateLang).
 Assets: `samples/orchestrate_showcase_assets`. This sample isn't in `parity.toml`: it has no
 C++ twin, and its Python landline runs outside the engine's deterministic replays.
+
+## Polyglot vault run
+
+```bash
+target/debug/ackee run samples/polyglot_orch
+```
+
+Needs the [OrchestrateLang](orchestratelang.md) compiler, a C and C++ compiler (the `cc`
+crate finds them), and Python 3.10 or newer.
+
+Five vaults open in a pseudo-random order, each rising on an eased curve. Where the showcase
+above shows OrchestrateLang talking to *the engine's* other languages, this one shows
+OrchestrateLang talking to **its own** foreign modules: one program, four foreign languages,
+each doing the job it is actually good at.
+
+- **OrchestrateLang** (`scripts/main.orch`) is the director. It owns the clock and the rules
+  and does none of the arithmetic itself.
+- **C** (`scripts/chance/chance.c`) draws the next vault. A counter goes through SplitMix64's
+  finalising mix on `unsigned long long`, whose wrapping the C standard defines, so the same
+  counter chooses the same vault on every machine. It takes the *high* bits: sequential
+  counters leave short-range structure in the low ones, which opened the same vault three
+  times running.
+- **C++** (`scripts/score/score.cpp`) keeps the tally in a `std::map` that outlives the calls,
+  and reports which vault leads. A foreign module's state is per process, so a program wanting
+  one tally per world would key it on `engine.world_id()`.
+- **Rust** (`scripts/field/field.rs`) eases the vaults up and settles them down. It is the only
+  foreign language that can reach the engine's SDK, and the only one that gets f32:
+  OrchestrateLang's numbers are all f64, and a curve computed in f64 and narrowed lands a bit
+  off the one a Rust or C++ component computes.
+- **Python** (`scripts/quests.py`), a landline serverlet, decides what counts as a quest and
+  writes the status line. It runs out of process, so those rules can be rewritten and the game
+  restarted without rebuilding any of the three compiled languages beside it.
+
+One caveat if you write a C++ sidecar of your own: `ackee build` hands it to the `cc` crate
+with no `-std` flag, so it compiles under the compiler's default standard rather than the
+C++20 the engine's own [C++ SDK](cpp.md) requires. `score.cpp` uses an explicit iterator loop
+for that reason.
+
+Zig and Swift sidecars work the same way and build here, but the generated build script
+refuses to cross-compile them, so a game that packages for another platform should keep to
+Rust, C and C++.
+
+Components: `Orchestrator` (OrchestrateLang).
+Assets: `samples/polyglot_assets`. Not in `parity.toml`: it has no C++ or Rust twin to compare
+against, and its Python landline runs outside the deterministic replays.

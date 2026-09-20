@@ -1,0 +1,6 @@
+// Rust: the easing, and the only foreign module that can reach the engine. `ackee build`
+// gives the generated crate the `ackee` and `ackee_orchestrate` crates, so Rust here uses
+// the SDK's own types and f32 -- OrchestrateLang's numbers are all f64, and the engine's
+// transforms are f32, so a curve computed in f64 and narrowed would land a bit off the one
+// a Rust or C++ component computes.
+load_foreign "rust" "./field.rs"

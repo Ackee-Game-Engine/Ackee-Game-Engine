@@ -1,0 +1,4 @@
+// C: the draw. A vault is chosen by mixing a counter, and the mix has to give the same
+// answer on every machine for the sample's replay to hold -- which is what C is for here.
+// No runtime, no allocation, and the integer arithmetic is exactly specified.
+load_foreign "c" "./chance.c"

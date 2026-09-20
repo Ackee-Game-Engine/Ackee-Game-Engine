@@ -1,0 +1,6 @@
+// Input map for samples/polyglot_orch.
+(
+    actions: {
+        "Open": [Key(Space)],
+    },
+)

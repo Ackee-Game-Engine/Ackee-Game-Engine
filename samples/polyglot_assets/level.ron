@@ -1,0 +1,67 @@
+// Vault Run: five vaults a Director opens in a pseudo-random order. The Director's
+// OrchestrateLang program does none of the work itself -- it calls C for the draw, C++ for
+// the tally, Rust for the easing and Python for the quest rules. Used by
+// samples/polyglot_orch.
+(
+    globals: {
+        "clock": 0.0,
+        "draws": 0.0,
+        "open_vault": 0.0,
+        "since_draw": 0.0,
+        "quests": 0.0,
+    },
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-50.0, 35.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.9), intensity: 0.9, ambient: (0.12, 0.13, 0.16))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 3.0, 8.0), look_at: Some((0.0, 0.8, 0.0))),
+            camera: Some((fov_degrees: 55.0, clear_color: (0.06, 0.07, 0.1, 1.0))),
+        ),
+        (
+            name: Some("Floor"),
+            mesh: Some(Plane(uv_repeat: 1.0)),
+            material: Some((base_color: (0.28, 0.29, 0.33, 1.0), roughness: 0.9)),
+            transform: (scale: (20.0, 1.0, 20.0)),
+        ),
+        (
+            name: Some("Vault0"),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.75, 0.42, 0.28, 1.0), roughness: 0.5)),
+            transform: (translation: (-3.0, 0.5, 0.0), scale: (0.8, 1.0, 0.8)),
+        ),
+        (
+            name: Some("Vault1"),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.72, 0.62, 0.3, 1.0), roughness: 0.5)),
+            transform: (translation: (-1.5, 0.5, 0.0), scale: (0.8, 1.0, 0.8)),
+        ),
+        (
+            name: Some("Vault2"),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.35, 0.68, 0.45, 1.0), roughness: 0.5)),
+            transform: (translation: (0.0, 0.5, 0.0), scale: (0.8, 1.0, 0.8)),
+        ),
+        (
+            name: Some("Vault3"),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.32, 0.58, 0.8, 1.0), roughness: 0.5)),
+            transform: (translation: (1.5, 0.5, 0.0), scale: (0.8, 1.0, 0.8)),
+        ),
+        (
+            name: Some("Vault4"),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.6, 0.4, 0.75, 1.0), roughness: 0.5)),
+            transform: (translation: (3.0, 0.5, 0.0), scale: (0.8, 1.0, 0.8)),
+        ),
+        (
+            name: Some("Director"),
+            components: [
+                (type: "Orchestrator"),
+            ],
+        ),
+    ],
+)

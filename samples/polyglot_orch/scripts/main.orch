@@ -1,0 +1,78 @@
+// Vault Run: the same small game written across five languages, each doing the job it is
+// actually good at. The OrchestrateLang program below is the director -- it owns the rules
+// and the clock, and does none of the arithmetic itself.
+//
+//   C       the draw, because the same counter must choose the same vault everywhere
+//   C++     the tally, because a map from vault to count is what the STL is for
+//   Rust    the easing, because it is f32 and can reach the engine's SDK
+//   Python  the quest rules, because they change often and a landline needs no rebuild
+//
+// `samples/polyglot_assets/level.ron` has the five vaults and the Director this runs on.
+
+use module chance: "./chance"
+use module score: "./score"
+use module field: "./field"
+
+// Python, out of process, granted only the one engine call it needs.
+serverlet Quests via python(source: "quests.py") {
+    grant call engine.set_status
+    on opened(vault: int, times: int, leader: int, best: int) -> int
+}
+
+let quests = start Quests()
+
+// How long a vault stays open, and how far it rises.
+let span = 0.45
+let height = 0.9
+let hold = 0.9
+
+on_start {
+    print("vault run: C draws, C++ tallies, Rust eases, Python sets the quests")
+}
+
+on_tick(dt: float) {
+    let clock = engine.global("clock") + dt
+    let since = engine.global("since_draw") + dt
+    let draws = engine.global("draws")
+    let vault = engine.global("open_vault")
+
+    // A new draw when the last one has been held long enough, or when the player asks.
+    if since >= hold || engine.action_pressed("Open") {
+        // C: which vault opens next.
+        vault = to_float(chance.draw(to_int(draws), 5))
+        draws = draws + 1.0
+        since = 0.0
+
+        // C++: how often that vault has been opened, and who leads.
+        let times = score.record(to_int(vault))
+        let leader = score.leader()
+        let best = score.best()
+
+        // Python: the quest rules and the status line.
+        let completed = quests.opened(to_int(vault), times, leader, best)
+        engine.set_global("quests", to_float(completed))
+    }
+
+    // Rust: the open vault rises on an eased curve, the rest settle back down.
+    let raised = field.lift(since, span, height)
+    let index = 0
+    while index < 5 {
+        let name = "Vault" + to_string(index)
+        let entity = engine.find_entity(name)
+        let position = engine.position(entity)
+        let target = 0.5
+        if to_float(index) == vault {
+            target = 0.5 + raised
+        }
+        position.y = field.settle(position.y, target, dt, 4.0)
+        engine.set_position(entity, position)
+        index = index + 1
+    }
+
+    engine.set_global("clock", clock)
+    engine.set_global("since_draw", since)
+    engine.set_global("draws", draws)
+    engine.set_global("open_vault", vault)
+}
+
+orchestrator main() {}

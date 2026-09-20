@@ -1,0 +1,13 @@
+[project]
+name = "polyglot_orch"
+language = "orchestrate"
+
+[game]
+scene = "../polyglot_assets/level.ron"
+input = "../polyglot_assets/input.ron"
+
+[window]
+title = "Ackee Polyglot Vault Run (OrchestrateLang)"
+
+[orchestrate]
+entry = "scripts/main.orch"

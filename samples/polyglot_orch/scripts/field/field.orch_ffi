@@ -1,0 +1,2 @@
+lift(seconds: float, span: float, height: float) -> float
+settle(current: float, target: float, dt: float, rate: float) -> float

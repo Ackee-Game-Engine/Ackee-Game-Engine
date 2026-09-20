@@ -1,0 +1,5 @@
+// C++: the tally. Which vault has come up most is a map from vault to count, and keeping
+// one is what the standard library is for -- OrchestrateLang would need a structure of its
+// own, and C would need the map written by hand. The count lives in the module between
+// calls, so this also shows a foreign module holding state.
+load_foreign "cpp" "./score.cpp"

@@ -1,0 +1,1 @@
+draw(counter: int, vaults: int) -> int

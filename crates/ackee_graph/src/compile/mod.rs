@@ -16,6 +16,7 @@
 pub mod bytecode;
 mod codegen;
 mod expand;
+pub mod rust;
 mod typing;
 
 use std::collections::BTreeMap;
@@ -65,6 +66,47 @@ fn has_errors(diagnostics: &[Diagnostic]) -> bool {
 
 /// Compiles a component or function library. A macro library compiles to an empty graph:
 /// its macros are compiled where they are used.
+/// Compiles a graph to Rust source instead of to bytecode: the same front half -- validate,
+/// flatten, type -- and then [`rust`] rather than [`codegen`].
+///
+/// The VM path is untouched by this; a graph can be built either way, and `ackee parity`
+/// compares the results. The Rust backend covers fewer node kinds and says so with an error
+/// rather than guessing, so a graph it cannot express fails here and still runs on the VM.
+pub fn compile_rust(
+    component: &str,
+    asset: &GraphAsset,
+    registry: &NodeRegistry,
+) -> rust::RustOutput {
+    let mut diagnostics = asset.validate();
+    diagnostics.extend(asset.check_nodes(registry));
+    if has_errors(&diagnostics) {
+        return rust::RustOutput {
+            source: None,
+            diagnostics,
+        };
+    }
+    let mut typed: Vec<TypedBody> = Vec::new();
+    for (section, body) in asset.bodies() {
+        if matches!(section, Section::Macro(_)) {
+            continue;
+        }
+        let flat = expand::flatten(asset, &section, body, registry, &mut diagnostics);
+        typed.push(typing::type_body(flat, &mut diagnostics));
+    }
+    for body in &typed {
+        codegen::pure_cycles(body, &mut diagnostics);
+    }
+    if has_errors(&diagnostics) {
+        return rust::RustOutput {
+            source: None,
+            diagnostics,
+        };
+    }
+    let mut out = rust::emit(component, asset, &typed, registry);
+    out.diagnostics.splice(0..0, diagnostics);
+    out
+}
+
 pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
     let mut diagnostics = asset.validate();
     diagnostics.extend(asset.check_nodes(registry));

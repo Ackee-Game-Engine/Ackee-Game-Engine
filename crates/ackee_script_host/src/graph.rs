@@ -930,13 +930,21 @@ impl vm::Host for GraphHost<'_> {
             /// another graph (which calls natives of its own) simply gets a fresh vector.
             static ARGS: std::cell::Cell<Vec<PropertyValue>> = const { std::cell::Cell::new(Vec::new()) };
         }
-        // The index the registry gave the call when the graph was compiled, checked against
-        // the name; a program compiled against another table falls back to the lookup.
+        // The index the registry gave the call when the graph was compiled. It indexes the
+        // host's native table, which is built once per process in a stable order and handed
+        // to the registry the program was compiled against, so it is right by construction --
+        // as the argument types below are. Comparing the name as well cost a `memcmp` on
+        // every call, which a profile put at a twentieth of a graph tick; the name is checked
+        // in debug builds instead. An index past the end still falls back to the lookup,
+        // which costs nothing when the index is good.
         let native = crate::natives::natives()
             .get(native as usize)
-            .filter(|n| n.desc.name == name)
             .or_else(|| crate::natives::native_by_name(name))
             .ok_or_else(|| format!("no engine function `{name}`"))?;
+        debug_assert_eq!(
+            native.desc.name, name,
+            "the index compiled into the call names a different engine function"
+        );
         let mut converted = ARGS.take();
         converted.clear();
         converted.extend(args.iter().map(|value| PropertyValue::from(*value)));

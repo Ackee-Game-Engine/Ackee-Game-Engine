@@ -501,6 +501,8 @@ which floors burn and which pads throw. Health, shields and ammunition carry fro
 into the next; finishing a mission unlocks the one after it, and Missions on the main menu
 replays any that is unlocked. Each opens with a briefing.
 
+![The ten missions, in order](images/breachline_campaign.jpg)
+
 WASD and the mouse, Space to jump, Shift to sprint, C (or Left Alt) to dash, Mouse 1 (or Left
 Ctrl) to fire, Mouse 2 to aim, V to strike with the stock, R to reload, E for door consoles, F
 for the flashlight, 1 2 3 and Q for weapons, Esc to pause. All of them but Esc are the player's

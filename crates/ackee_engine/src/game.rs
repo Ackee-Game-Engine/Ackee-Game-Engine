@@ -943,9 +943,25 @@ pub fn process_requests(world: &mut World) {
             Err(error) => ackee_core::log::error!(%error, "save failed"),
         }
     }
+    // Another scene file in this one's place (ABI 1.15), which from then on is the scene a
+    // reload puts back. A reload asked for in the same frame is of the scene that is leaving,
+    // and there is nothing left of that to put back: the new file is what is read, once.
+    let mut assets = assets;
+    let replaced = requests.load_scene.is_some();
+    if let Some(path) = &requests.load_scene {
+        let path = assets.root.join(path);
+        if path.is_file() {
+            assets.scene = path;
+            if let Some(kept) = world.resource_mut::<GameAssets>() {
+                kept.scene = assets.scene.clone();
+            }
+        } else {
+            ackee_core::log::error!(path = %path.display(), "cannot load scene: no such file");
+        }
+    }
     // The startup scene, as its file has it. After a save asked for in the same frame, which
     // is of the scene as it was, and before a load, which replaces it again.
-    if requests.reload {
+    if requests.reload || replaced {
         match SceneFile::load(&assets.scene) {
             Ok(scene) => {
                 // Clearing a scene clears its globals with it. The ones the scene file names

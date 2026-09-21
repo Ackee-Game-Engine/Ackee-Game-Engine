@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.14**). A module records the version it was built
+The API version is `major.minor` (currently **1.15**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -61,6 +61,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.12 | First-person games: raw mouse motion and capturing the mouse, whether a save slot is filled and what its globals hold without loading it, and quitting |
 | 1.13 | Games with a front end: player settings, kept between runs apart from any save, and reloading the startup scene |
 | 1.14 | Characters: animation-graph parameters (as `AckeeValue`) and machine states, the clip events an entity's graph fired (polled by count and index, standing until that graph is evaluated again), rigs (inverse kinematics, targets on another entity's socket, look-at, foot placement), socket transforms in world space, blendshape weights by target name, ARKit face weights and performances, character variants, and the world's wind (`wind_set`, `wind_get`), which is one vector for every groom and every garment |
+| 1.15 | Games with more than one level: `scene_load` replaces the scene with another scene file at the end of the frame, carrying over the globals the new file does not name, and makes that file the one `scene_reload` puts back |
 
 Every module also records the language standard (`__cplusplus`, or the Rust edition) and the
 compiler it was built with; the engine refuses C++ modules older than C++20, and Rust modules

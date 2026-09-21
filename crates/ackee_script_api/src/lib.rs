@@ -42,7 +42,8 @@
 //! quitting, and 1.13 player settings and reloading the startup scene. 1.14 adds characters:
 //! animation-graph parameters and states, the clip events a graph fired, rigs (inverse kinematics,
 //! look-at and foot placement), socket transforms, blendshape weights, facial performances,
-//! character variants, and the wind their hair and clothes feel.
+//! character variants, and the wind their hair and clothes feel. 1.15 adds loading another scene
+//! file in the running one's place: a game with more than one level.
 
 #![allow(non_camel_case_types)]
 
@@ -51,7 +52,9 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 14;
+pub const ACKEE_API_VERSION_MINOR: u32 = 15;
+/// The first minor version with [`AckeeApi::scene_load`].
+pub const ACKEE_SCENE_LOAD_MINOR: u32 = 15;
 
 /// First minor version with the character calls (animation graphs, rigs, sockets, blendshapes,
 /// faces and variants). A module that may be loaded by an older host checks
@@ -1625,6 +1628,25 @@ pub struct AckeeApi {
     /// The wind in force, which is still air where nothing has set any. Fails only for a null
     /// `out`.
     pub wind_get: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeVec3) -> AckeeStatus,
+
+    // ----- ABI 1.15 -------------------------------------------------------------------------
+    /// Replaces the scene with another scene file, at the end of the frame (ABI 1.15): a game
+    /// with more than one level going from one to the next. `path` is UTF-8 (pointer and
+    /// length, not NUL-terminated) and relative to the asset directory, as every path in a
+    /// scene is.
+    ///
+    /// It is [`AckeeApi::scene_reload`] with a different file: every entity goes, the file's
+    /// come, the globals the file names take its values and the ones it does not name are
+    /// carried over - which is how the level that is leaving tells the one that is arriving
+    /// what the player is carrying. The file that was loaded becomes the scene `scene_reload`
+    /// puts back, so "restart" restarts the level being played and not the one the game
+    /// started on. A load of a save asked for in the same frame comes after it and wins.
+    ///
+    /// Fails, and asks for nothing, for a null or empty path and for one that is not UTF-8.
+    /// A file that is missing or does not parse is found out at the end of the frame, when it
+    /// is read: the error is logged and the scene is left as it was.
+    pub scene_load:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> AckeeStatus,
 }
 
 /// Result of [`AckeeApi::move_character`].

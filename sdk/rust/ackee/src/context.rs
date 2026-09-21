@@ -535,6 +535,28 @@ impl<'a> Context<'a> {
         unsafe { (self.api().scene_reload)(self.raw.host) };
     }
 
+    /// Replaces the scene with another scene file, at the end of the frame (ABI 1.15): a game
+    /// with more than one level going from one to the next. `path` is relative to the asset
+    /// directory, like every path in a scene.
+    ///
+    /// It is [`Context::reload_scene`] with a different file. Globals the new scene does not
+    /// name are carried over, which is how the level that is leaving tells the one that is
+    /// arriving what the player is carrying; and the file becomes the scene `reload_scene`
+    /// puts back, so "restart" restarts the level being played.
+    ///
+    /// False on a host older than ABI 1.15, which has no such call, and for an empty path. A
+    /// file that is missing or does not parse is only found out at the end of the frame: the
+    /// engine logs it and leaves the scene as it was.
+    pub fn load_scene(&mut self, path: &str) -> bool {
+        if self.api().abi_minor < ackee_script_api::ACKEE_SCENE_LOAD_MINOR {
+            return false;
+        }
+        // SAFETY: `path` is valid for its length.
+        unsafe {
+            (self.api().scene_load)(self.raw.host, path.as_ptr().cast(), path.len()) == ACKEE_OK
+        }
+    }
+
     /// Spawns a prefab; its components are added at the end of this frame's script update.
     pub fn spawn_prefab(&mut self, path: &str, transform: &Transform) -> Entity {
         let raw = transform.to_raw();

@@ -320,3 +320,27 @@ pub(crate) unsafe extern "C" fn scene_reload(host: *mut c_void) {
         }
     });
 }
+
+pub(crate) unsafe extern "C" fn scene_load(
+    host: *mut c_void,
+    path: *const c_char,
+    length: usize,
+) -> AckeeStatus {
+    if path.is_null() || length == 0 {
+        return ACKEE_ERROR;
+    }
+    // SAFETY: the module passes a pointer valid for `length` bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(path.cast::<u8>(), length) };
+    let Ok(path) = std::str::from_utf8(bytes) else {
+        return ACKEE_ERROR;
+    };
+    with_host(host, ACKEE_ERROR, |_, world| {
+        match world.resource_mut::<EngineRequests>() {
+            Some(requests) => {
+                requests.load_scene = Some(path.to_owned());
+                ACKEE_OK
+            }
+            None => ACKEE_ERROR,
+        }
+    })
+}

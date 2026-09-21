@@ -96,6 +96,19 @@ def main():
     write("lose", chord([392.0, 311.13, 261.63, 196.0], 1.8, 0.22), gain=0.7)
     n = Noise(11, 500)
     write("warden", render(1.6, lambda t, u: (math.sin(sweep(t, 55, 38, 1.6)) * (1.0 + 0.5 * math.sin(t * 40)) + n.next() * 0.8) * math.sin(math.pi * u)))
+    # Moving about, and the things a player does besides shooting.
+    n = Noise(12, 1100)
+    write("step", render(0.09, lambda t, u: (n.next() * 1.6 + math.sin(sweep(t, 140, 70, 0.09)) * 0.7) * math.exp(-u * 7) * min(1.0, u * 60)), gain=0.45)
+    n = Noise(13, 800)
+    write("land", render(0.22, lambda t, u: (n.next() * 1.8 + math.sin(sweep(t, 120, 45, 0.22))) * math.exp(-u * 6)), gain=0.6)
+    n = Noise(14, 3200)
+    write("dash", render(0.3, lambda t, u: (n.next() * 1.3 * math.sin(math.pi * u) ** 1.5 + math.sin(sweep(t, 300, 900, 0.3)) * 0.25 * (1 - u))), gain=0.55)
+    n = Noise(15, 2400)
+    write("melee", render(0.2, lambda t, u: n.next() * math.sin(math.pi * min(1.0, u * 1.6)) ** 2 + math.sin(sweep(t, 500, 160, 0.2)) * 0.3 * math.exp(-u * 4)), gain=0.6)
+    write("crit", render(0.16, lambda t, u: (math.sin(t * 2 * math.pi * 2640) + 0.6 * math.sin(t * 2 * math.pi * 3960)) * math.exp(-u * 6) * min(1.0, u * 80)), gain=0.5)
+    write("recharge", render(0.6, lambda t, u: math.sin(sweep(t, 260, 880, 0.6)) * math.sin(math.pi * u) * (0.7 + 0.3 * math.sin(t * 60))), gain=0.4)
+    write("scrap", render(0.14, lambda t, u: (math.sin(t * 2 * math.pi * 1320) + 0.4 * math.sin(t * 2 * math.pi * 1980)) * math.exp(-u * 5) * min(1.0, u * 50)), gain=0.45)
+    write("chain", render(0.2, lambda t, u: math.sin(t * 2 * math.pi * (880 if u < 0.5 else 1174.66)) * math.exp(-u * 3) * min(1.0, u * 50)), gain=0.4)
     print(f"wrote {len(list(OUT.glob('*.wav')))} sounds to {OUT}")
 
 

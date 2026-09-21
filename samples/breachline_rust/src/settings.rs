@@ -9,7 +9,8 @@ use ackee::prelude::*;
 /// Raised when what a stored number means changes; older ones are left unread.
 const SETTINGS_VERSION: f64 = 2.0;
 
-/// Things the player does, in the order the controls menu lists them.
+/// Things the player does, in the order the controls menu lists them. A binding is saved under
+/// its action's place here, so new actions go on the end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub enum Action {
@@ -27,9 +28,12 @@ pub enum Action {
     Weapon2,
     Weapon3,
     NextWeapon,
+    Aim,
+    Dash,
+    Melee,
 }
 
-pub const ACTION_COUNT: usize = 14;
+pub const ACTION_COUNT: usize = 17;
 
 pub const ACTION_NAMES: [&str; ACTION_COUNT] = [
     "Move forward",
@@ -46,6 +50,9 @@ pub const ACTION_NAMES: [&str; ACTION_COUNT] = [
     "Scattergun",
     "Rail lance",
     "Next weapon",
+    "Aim",
+    "Dash",
+    "Melee",
 ];
 
 /// Every key a binding can name, in an order that must never change: a binding is saved as
@@ -192,6 +199,9 @@ const fn default_bindings() -> [[Binding; 2]; ACTION_COUNT] {
         [Binding::key(Key::Digit2), Binding::NONE],
         [Binding::key(Key::Digit3), Binding::NONE],
         [Binding::key(Key::Q), Binding::mouse(2)],
+        [Binding::mouse(1), Binding::NONE],
+        [Binding::key(Key::C), Binding::key(Key::AltLeft)],
+        [Binding::key(Key::V), Binding::NONE],
     ]
 }
 
@@ -209,6 +219,8 @@ pub const REFLECTION_TRACED: usize = 2;
 /// A reflection ray for every four pixels, or for every one.
 pub const REFLECTION_DETAIL_NAMES: [&str; 2] = ["Half", "Full"];
 pub const BLOOM_LEVELS: [(f32, &str); 3] = [(0.0, "Off"), (0.15, "Subtle"), (0.3, "Full")];
+/// Degrees of field of view a player can ask for.
+pub const FOV_RANGE: (f32, f32) = (55.0, 100.0);
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -230,6 +242,10 @@ pub struct Settings {
     pub window_size: usize,
     pub difficulty: usize,
     pub volume: f32,
+    /// Degrees, top to bottom, when not aiming.
+    pub fov: f32,
+    /// Whether the view rocks with a walk and dips on a landing.
+    pub view_bob: bool,
     /// The exposure the level asks for, which `brightness` multiplies. Not saved.
     pub base_exposure: f32,
     /// Settings the GPU refused, so the menu can say so instead of pretending.
@@ -247,6 +263,7 @@ impl PartialEq for Settings {
                 (s.reflections, s.reflection_detail, s.ambient_occlusion),
                 (s.anti_aliasing, s.bloom, s.brightness, s.render_target),
                 (s.window_size, s.difficulty, s.volume),
+                (s.fov, s.view_bob),
             )
         };
         choices(self) == choices(other)
@@ -271,6 +288,8 @@ impl Default for Settings {
             window_size: 0,
             difficulty: 1,
             volume: 0.8,
+            fov: crate::tuning::DEFAULT_FOV,
+            view_bob: true,
             base_exposure: 1.0,
             refused: Vec::new(),
         }
@@ -308,6 +327,42 @@ impl Settings {
             }
         }
         self.bindings[action][column] = binding;
+    }
+
+    /// One key, one action, for bindings that were read rather than made: a default that a
+    /// player's older choice already uses gives way to it. Earlier actions win.
+    fn unbind_duplicates(&mut self) {
+        let mut seen: Vec<Binding> = Vec::new();
+        for cell in self.bindings.iter_mut().flatten() {
+            if *cell == Binding::NONE {
+                continue;
+            }
+            if seen.contains(cell) {
+                *cell = Binding::NONE;
+            } else {
+                seen.push(*cell);
+            }
+        }
+    }
+
+    /// An action these settings had never heard of, whose default keys the player had already
+    /// given to something else, would arrive bound to nothing, and nothing would say so. It
+    /// takes the first spare key instead. An action the player unbound themselves is left alone:
+    /// that was stored, and is not `unseen`.
+    fn rebind_unseen(&mut self, unseen: &[bool; ACTION_COUNT]) {
+        const SPARE: [Key; 6] = [Key::X, Key::Z, Key::G, Key::B, Key::T, Key::H];
+        for (action, unseen) in unseen.iter().enumerate() {
+            if !unseen || self.bindings[action] != [Binding::NONE; 2] {
+                continue;
+            }
+            let free = SPARE
+                .iter()
+                .map(|key| Binding::key(*key))
+                .find(|spare| !self.bindings.iter().flatten().any(|cell| cell == spare));
+            if let Some(spare) = free {
+                self.bindings[action][0] = spare;
+            }
+        }
     }
 
     pub fn reset_bindings(&mut self) {
@@ -351,14 +406,22 @@ impl Settings {
         let index = |ctx: &Context<'_>, name: &str, count: usize| {
             (number(ctx, name).max(0.0) as usize).min(count - 1)
         };
-        for action in 0..ACTION_COUNT {
+        // Settings stored before an action existed have nothing under its name, and the action
+        // keeps its default; so does anything else added since.
+        let mut unseen = [false; ACTION_COUNT];
+        for (action, unseen) in unseen.iter_mut().enumerate() {
             for column in 0..2 {
-                let binding = Binding(number(ctx, &format!("opt_bind_{action}_{column}")) as u32);
-                if binding.valid() {
+                let stored = ctx.setting(&format!("opt_bind_{action}_{column}"));
+                *unseen |= stored.is_none();
+                if let Some(binding) = stored.map(|code| Binding(code as u32))
+                    && binding.valid()
+                {
                     settings.bindings[action][column] = binding;
                 }
             }
         }
+        settings.unbind_duplicates();
+        settings.rebind_unseen(&unseen);
         settings.sensitivity = (number(ctx, "opt_sensitivity") as f32).clamp(0.2, 3.0);
         settings.invert_y = number(ctx, "opt_invert_y") > 0.5;
         settings.preset = index(ctx, "opt_preset", PRESET_NAMES.len());
@@ -374,6 +437,12 @@ impl Settings {
         settings.window_size = index(ctx, "opt_window_size", WINDOW_SIZES.len());
         settings.difficulty = index(ctx, "opt_difficulty", 3);
         settings.volume = (number(ctx, "opt_volume") as f32).clamp(0.0, 1.0);
+        if let Some(fov) = ctx.setting("opt_fov") {
+            settings.fov = (fov as f32).clamp(FOV_RANGE.0, FOV_RANGE.1);
+        }
+        if let Some(bob) = ctx.setting("opt_view_bob") {
+            settings.view_bob = bob > 0.5;
+        }
         settings
     }
 
@@ -402,6 +471,8 @@ impl Settings {
         ctx.set_setting("opt_window_size", self.window_size as f64);
         ctx.set_setting("opt_difficulty", self.difficulty as f64);
         ctx.set_setting("opt_volume", f64::from(self.volume));
+        ctx.set_setting("opt_fov", f64::from(self.fov));
+        ctx.set_setting("opt_view_bob", flag(self.view_bob));
     }
 
     /// Hands the graphics settings to the engine, and notes what it refused. They take hold in

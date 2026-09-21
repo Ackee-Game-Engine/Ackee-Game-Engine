@@ -57,6 +57,18 @@ GUNMETAL = "(base_color: (0.2, 0.21, 0.24, 1.0), roughness: 0.6, metallic: 0.5)"
 SCOUT, TURRET, CRAWLER, BULWARK = 0, 1, 2, 3
 POOL = {SCOUT: 8, TURRET: 5, CRAWLER: 6, BULWARK: 2}
 KIND_NAME = {SCOUT: "Scout", TURRET: "Turret", CRAWLER: "Crawler", BULWARK: "Bulwark"}
+# The part of each kind that glows: what swells before it fires, and where a shot counts double.
+# The child's name after the machine's own, and where it is in the machine (for a turret, in its
+# head, which sits HEAD_HEIGHT up and is the part that turns).
+EYE_PART = {SCOUT: "Eye", TURRET: "Eye", CRAWLER: "Charge", BULWARK: "Visor"}
+EYE_AT = {SCOUT: (0.0, 0.0, -0.4), TURRET: (0.0, 0.17, -0.34), CRAWLER: (0.0, 0.18, 0.05), BULWARK: (0.0, 1.17, -0.24)}
+HEAD_HEIGHT = 0.3
+# What a destroyed machine can leave behind: this many of each, health and ammunition.
+DROPS = 6
+# Bolts in the scene. Two of the Warden's rings are twenty-eight of them, and a bulwark's fan,
+# its aimed volleys and the scouts' fire can be in the air with them; a bolt there is none left
+# for is a shot that silently never happens.
+BOLTS = 56
 
 # (sector, kind, x, z). What is in each sector when the player first walks in.
 SPAWNS = [
@@ -376,7 +388,7 @@ def build_enemies(scene):
         n = f"Scout{i + 1:02}"
         scene.add(enemy_root(n, "Ball(radius: 0.55)", [
             mesh_child(f"{n}Hull", "Sphere", plate, (0, 0, 0), (1.0, 0.8, 1.0)),
-            mesh_child(f"{n}Eye", "Sphere", emissive(red, 6.0), (0, 0, -0.4), (0.34, 0.34, 0.34)),
+            mesh_child(f"{n}Eye", "Sphere", emissive(red, 6.0), EYE_AT[SCOUT], (0.34, 0.34, 0.34)),
             mesh_child(f"{n}Wing", "Cube", DARK, (0, 0, 0.05), (1.7, 0.05, 0.4)),
             mesh_child(f"{n}Fin", "Cube", DARK, (0, 0.3, 0.25), (0.05, 0.5, 0.4)),
             child([f'name: Some("{n}Light")', "transform: (translation: (0.0, 0.0, -0.7))",
@@ -386,14 +398,14 @@ def build_enemies(scene):
         n = f"Turret{i + 1:02}"
         head = child([
             f'name: Some("{n}Head")',
-            "transform: (translation: (0.0, 0.3, 0.0))",
+            f"transform: (translation: {vec((0.0, HEAD_HEIGHT, 0.0))})",
             children([
                 entity([f'name: Some("{n}Dome")', "mesh: Some(Sphere)", f"material: Some({plate})",
                         "transform: (scale: (0.85, 0.7, 0.85))"], indent=5),
                 entity([f'name: Some("{n}Barrel")', "mesh: Some(Cube)", f"material: Some({DARK})",
                         "transform: (translation: (0.0, 0.0, -0.62), scale: (0.16, 0.16, 0.8))"], indent=5),
                 entity([f'name: Some("{n}Eye")', "mesh: Some(Cube)", f"material: Some({emissive(orange, 6.0)})",
-                        "transform: (translation: (0.0, 0.17, -0.34), scale: (0.3, 0.07, 0.12))"], indent=5),
+                        f"transform: (translation: {vec(EYE_AT[TURRET])}, scale: (0.3, 0.07, 0.12))"], indent=5),
             ], indent=4),
         ])
         scene.add(enemy_root(n, "Capsule(half_height: 0.5, radius: 0.5)", [
@@ -405,7 +417,7 @@ def build_enemies(scene):
         n = f"Crawler{i + 1:02}"
         scene.add(enemy_root(n, "Ball(radius: 0.45)", [
             mesh_child(f"{n}Body", "Cube", plate, (0, -0.1, 0), (0.95, 0.4, 1.15)),
-            mesh_child(f"{n}Charge", "Sphere", emissive(yellow, 5.0), (0, 0.18, 0.05), (0.5, 0.5, 0.5)),
+            mesh_child(f"{n}Charge", "Sphere", emissive(yellow, 5.0), EYE_AT[CRAWLER], (0.5, 0.5, 0.5)),
             mesh_child(f"{n}LegsFront", "Cube", DARK, (0, -0.3, -0.35), (1.3, 0.12, 0.14)),
             mesh_child(f"{n}LegsBack", "Cube", DARK, (0, -0.3, 0.35), (1.3, 0.12, 0.14)),
             child([f'name: Some("{n}Light")', "transform: (translation: (0.0, 0.5, 0.0))",
@@ -416,7 +428,7 @@ def build_enemies(scene):
         scene.add(enemy_root(n, "Capsule(half_height: 0.7, radius: 0.7)", [
             mesh_child(f"{n}Torso", "Cube", plate, (0, 0.25, 0), (1.35, 1.3, 0.9)),
             mesh_child(f"{n}Head", "Sphere", DARK, (0, 1.15, 0), (0.55, 0.5, 0.55)),
-            mesh_child(f"{n}Visor", "Cube", emissive(red, 7.0), (0, 1.17, -0.24), (0.36, 0.08, 0.1)),
+            mesh_child(f"{n}Visor", "Cube", emissive(red, 7.0), EYE_AT[BULWARK], (0.36, 0.08, 0.1)),
             mesh_child(f"{n}ArmL", "Cube", DARK, (-0.95, 0.3, -0.15), (0.4, 0.45, 1.1)),
             mesh_child(f"{n}ArmR", "Cube", DARK, (0.95, 0.3, -0.15), (0.4, 0.45, 1.1)),
             mesh_child(f"{n}LegL", "Cube", DARK, (-0.4, -0.9, 0), (0.45, 1.0, 0.55)),
@@ -458,7 +470,7 @@ def build_enemies(scene):
 
 def build_pools(scene):
     orange = (1.0, 0.42, 0.08)
-    for i in range(40):
+    for i in range(BOLTS):
         n = f"Bolt{i + 1:02}"
         scene.add(entity([
             f'name: Some("{n}")',
@@ -511,6 +523,21 @@ def build_pickups(scene):
             f"transform: (translation: {vec((x, 0.9, z))})",
             children(parts),
         ]))
+    # What machines leave behind: smaller than a pickup, and parked until something dies.
+    for kind, prefix in ((0, "DropHealth"), (1, "DropAmmo")):
+        colour, shapes = looks[kind]
+        for i in range(DROPS):
+            n = f"{prefix}{i + 1:02}"
+            parts = [mesh_child(f"{n}Part{k + 1}", mesh, emissive(colour, 3.5), (0, 0, 0), [v * 0.55 for v in scale])
+                     for k, (mesh, scale) in enumerate(shapes)]
+            if i < 3:
+                parts.append(child([f'name: Some("{n}Light")', "transform: (translation: (0.0, 0.0, 0.0))",
+                                    f"point_light: Some((color: {vec(colour)}, intensity: 30.0, range: 2.5))"]))
+            scene.add(entity([
+                f'name: Some("{n}")',
+                f"transform: (translation: {vec((0.0, PARK_Y, 0.0))})",
+                children(parts),
+            ]))
     # Where the way out is, once the core is dead.
     scene.glow("ExitBeacon", (0.0, 2.2, DOOR_Z[4] - 3.0), (2.4, 0.2, 0.2), (0.2, 1.0, 0.4), 6.0)
     scene.box("PodDeck", (0.0, -0.5, DOOR_Z[4] - 3.5), (8.0, 1.0, 6.0), DECK)
@@ -571,6 +598,8 @@ def write_layout():
         f'z0: {fmt(s["z0"])}, z1: {fmt(s["z1"])}, height: {fmt(s["h"])} }}'))
     spawns = rows(SPAWNS, lambda s: f"Spawn {{ sector: {s[0]}, kind: {s[1]}, x: {fmt(s[2])}, z: {fmt(s[3])} }}")
     pickups = rows(PICKUPS, lambda p: f"PickupSpot {{ kind: {p[0]}, x: {fmt(p[1])}, z: {fmt(p[2])} }}")
+    eye_names = "[" + ", ".join(f'"{EYE_PART[k]}"' for k in (SCOUT, TURRET, CRAWLER, BULWARK)) + "]"
+    eyes = [list(EYE_AT[k]) for k in (SCOUT, TURRET, CRAWLER, BULWARK)]
     text = f"""//! Where things start. Generated by scripts/make_breachline_level.py with the scene, so the
 //! two cannot disagree - change that, not this.
 
@@ -607,11 +636,18 @@ pub const DOOR_Z: [f32; 5] = {DOOR_Z};
 /// How many of each kind the scene holds: scouts, turrets, crawlers, bulwarks.
 pub const POOL: [usize; 4] = {[POOL[k] for k in (SCOUT, TURRET, CRAWLER, BULWARK)]};
 pub const KIND_NAMES: [&str; 4] = ["Scout", "Turret", "Crawler", "Bulwark"];
-pub const BOLTS: usize = 40;
+pub const BOLTS: usize = {BOLTS};
 pub const TRACERS: usize = 8;
 pub const SPARKS: usize = 8;
 pub const BOOMS: usize = 5;
 pub const BOOM_LIGHTS: usize = 3;
+/// Health drops and ammunition drops in the scene: this many of each.
+pub const DROPS: usize = {DROPS};
+/// The glowing part of each kind: its name after the machine's, and where it is in the machine.
+/// A turret's is in its head, which sits `HEAD_HEIGHT` up and is the part that turns.
+pub const EYE_NAMES: [&str; 4] = {eye_names};
+pub const EYES: [[f32; 3]; 4] = {eyes};
+pub const HEAD_HEIGHT: f32 = {fmt(HEAD_HEIGHT)};
 
 pub const SECTORS: [Sector; {len(SECTORS)}] = [
 {sectors}];

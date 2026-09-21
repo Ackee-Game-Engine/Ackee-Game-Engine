@@ -94,7 +94,7 @@ impl Game {
 
         // Through the last door and into the pod: that is the game.
         if self.warden_phase == 3 && player.z < DOOR_Z[4] - 2.0 {
-            self.score += (self.health as u32) * 10;
+            self.finish_run(ctx);
             self.sound(ctx, "win", 0.9);
             self.open_menu(ctx, Screen::Won);
             return;
@@ -124,7 +124,18 @@ impl Game {
                 );
             }
             let near = (spot.x - player.x).hypot(spot.z - player.z) < PICKUP_RANGE;
-            if !near || !self.take(spot.kind) {
+            if !near {
+                continue;
+            }
+            if !self.take(spot.kind) {
+                // Left where it is, and the player told why: it will be wanted later.
+                if self.toast_timer <= 0.0 {
+                    self.say(if spot.kind == 0 {
+                        "Health full - it will keep"
+                    } else {
+                        "Ammunition full - it will keep"
+                    });
+                }
                 continue;
             }
             self.taken |= 1 << index;

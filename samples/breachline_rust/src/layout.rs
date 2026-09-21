@@ -34,11 +34,23 @@ pub const DOOR_Z: [f32; 5] = [-14.5, -49.5, -90.5, -123.5, -160.5];
 /// How many of each kind the scene holds: scouts, turrets, crawlers, bulwarks.
 pub const POOL: [usize; 4] = [8, 5, 6, 2];
 pub const KIND_NAMES: [&str; 4] = ["Scout", "Turret", "Crawler", "Bulwark"];
-pub const BOLTS: usize = 40;
+pub const BOLTS: usize = 56;
 pub const TRACERS: usize = 8;
 pub const SPARKS: usize = 8;
 pub const BOOMS: usize = 5;
 pub const BOOM_LIGHTS: usize = 3;
+/// Health drops and ammunition drops in the scene: this many of each.
+pub const DROPS: usize = 6;
+/// The glowing part of each kind: its name after the machine's, and where it is in the machine.
+/// A turret's is in its head, which sits `HEAD_HEIGHT` up and is the part that turns.
+pub const EYE_NAMES: [&str; 4] = ["Eye", "Eye", "Charge", "Visor"];
+pub const EYES: [[f32; 3]; 4] = [
+    [0.0, 0.0, -0.4],
+    [0.0, 0.17, -0.34],
+    [0.0, 0.18, 0.05],
+    [0.0, 1.17, -0.24],
+];
+pub const HEAD_HEIGHT: f32 = 0.3;
 
 pub const SECTORS: [Sector; 5] = [
     Sector {

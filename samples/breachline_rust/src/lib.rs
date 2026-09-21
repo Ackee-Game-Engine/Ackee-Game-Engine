@@ -14,9 +14,14 @@
 //! `save_peek` can read out of a slot without loading it, which is how the slot list shows
 //! what each save is, and how `Continue` finds the newest.
 //!
-//! Defaults: WASD, mouse to look (arrows too), Space jump, Shift sprint, Mouse 1 or Left Ctrl
-//! fire, R reload, E interact, F flashlight, 1 2 3 and Q for weapons, Esc to pause. All of
-//! them but Esc can be changed in the options menu.
+//! Defaults: WASD, mouse to look (arrows too), Space jump, Shift sprint, C or Left Alt dash,
+//! Mouse 1 or Left Ctrl fire, Mouse 2 aim, V melee, R reload, E interact, F flashlight, 1 2 3
+//! and Q for weapons, Esc to pause. All of them but Esc can be changed in the options menu.
+//!
+//! The shooting is built on a few loops borrowed from the shooters it admires. A machine's
+//! glowing eye is its weak point, and swells before it fires. Kills in quick succession are a
+//! chain, and each is worth more. What the player is short of is what machines tend to leave
+//! behind, and a strike with the stock always works, so a run never dead-ends on an empty gun.
 
 use std::collections::HashMap;
 
@@ -31,7 +36,7 @@ mod tuning;
 mod ui;
 mod world;
 
-use combat::{Bolt, Machine, Target};
+use combat::{Bolt, Drop, Machine, Target};
 use layout::*;
 use settings::{Action, Settings};
 use tuning::*;
@@ -75,6 +80,23 @@ pub(crate) struct Handles {
     pub pickups: Vec<Entity>,
     pub crates: Vec<Entity>,
     pub barrels: Vec<Entity>,
+}
+
+/// The records a finished run is held up against, for the difficulty it was played on.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Records {
+    pub score: u32,
+    /// Seconds; zero if the ship has never been cleared.
+    pub time: f32,
+}
+
+/// What winning added to the score, for the end screen to account for.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Tally {
+    pub health_bonus: u32,
+    pub time_bonus: u32,
+    pub best_score: bool,
+    pub best_time: bool,
 }
 
 #[derive(Component, Debug, Default)]
@@ -132,6 +154,10 @@ pub struct Game {
     pub(crate) warden_health: f32,
     pub(crate) warden_timer: f32,
     pub(crate) node_health: [f32; 4],
+    /// How many times the Warden has shut its shell again: each time it calls for more.
+    pub(crate) warden_cycles: u32,
+    pub(crate) crits: u32,
+    pub(crate) best_chain: u32,
 
     // ----- Moment to moment: not saved. -----
     pub(crate) vertical_velocity: f32,
@@ -155,11 +181,45 @@ pub struct Game {
     pub(crate) barrel_fuses: Vec<f32>,
     pub(crate) warden_attack: f32,
     pub(crate) warden_ring: f32,
+    /// The second ring of an angry Warden's pair, counting down; zero when none is due.
+    pub(crate) warden_echo: f32,
+    pub(crate) warden_warned: bool,
     pub(crate) warden_spin: f32,
+    pub(crate) drops: Vec<Drop>,
+    /// Seconds left in which a jump still counts after the deck ran out, and in which a press
+    /// of the jump key is remembered before it comes back.
+    pub(crate) coyote: f32,
+    pub(crate) jump_buffer: f32,
+    pub(crate) dash_timer: f32,
+    pub(crate) dash_cooldown: f32,
+    pub(crate) dash_direction: Vec3,
+    /// How far up the sights are, 0 to 1.
+    pub(crate) aim: f32,
+    pub(crate) melee_timer: f32,
+    /// Metres a second, measured: what a scout leads its shots by.
+    pub(crate) velocity: Vec3,
+    /// The walk cycle, the dip of a landing, the shake of a blast, the gun trailing the mouse.
+    pub(crate) stride: f32,
+    pub(crate) land_dip: f32,
+    pub(crate) shake: f32,
+    pub(crate) sway: Vec2,
+    /// The field of view the camera has been given, so it is only given another when it changes.
+    pub(crate) fov_now: f32,
+    pub(crate) chain: u32,
+    pub(crate) chain_timer: f32,
 
     // ----- What the HUD shows. -----
     pub(crate) hit_marker: f32,
     pub(crate) kill_marker: f32,
+    pub(crate) crit_marker: f32,
+    /// Whether the crosshair is on something hostile.
+    pub(crate) on_target: bool,
+    /// The thing last hurt, whose health the HUD shows for a moment.
+    pub(crate) focus: Option<Target>,
+    pub(crate) focus_timer: f32,
+    /// Points just won, rising beside the crosshair: the text and the seconds it has left.
+    pub(crate) popups: Vec<(String, f32)>,
+    pub(crate) tally: Tally,
     pub(crate) hurt: f32,
     pub(crate) shield_flash: f32,
     /// Where recent damage came from: bearing relative to the view, and seconds left.
@@ -239,9 +299,12 @@ impl Game {
                 let root = find(ctx, &name);
                 self.targets
                     .insert(root, Target::Machine(self.machines.len()));
+                let eye = find(ctx, &format!("{name}{}", EYE_NAMES[kind]));
                 self.machines.push(Machine {
                     root,
                     head: ctx.find_entity(&format!("{name}Head")).unwrap_or_default(),
+                    eye,
+                    eye_rest: ctx.local_transform_of(eye).unwrap_or_default(),
                     kind,
                     ..Machine::default()
                 });
@@ -263,6 +326,19 @@ impl Game {
             .map(|entity| Bolt {
                 entity,
                 ..Bolt::default()
+            })
+            .collect();
+        self.drops = ["DropHealth", "DropAmmo"]
+            .iter()
+            .enumerate()
+            .flat_map(|(kind, prefix)| {
+                many(ctx, prefix, DROPS)
+                    .into_iter()
+                    .map(move |entity| Drop {
+                        entity,
+                        kind,
+                        ..Drop::default()
+                    })
             })
             .collect();
         self.tracer_timers = vec![0.0; TRACERS];
@@ -340,6 +416,7 @@ impl Game {
         self.warden_phase = 0;
         self.warden_health = WARDEN_HEALTH;
         self.node_health = [0.0; 4];
+        self.warden_cycles = 0;
         self.place_doors(ctx);
         self.place_warden(ctx, 0.0);
 
@@ -352,6 +429,14 @@ impl Game {
         self.cooldown = 0.0;
         self.reload_timer = 0.0;
         self.switch_timer = 0.0;
+        self.melee_timer = 0.0;
+        self.dash_timer = 0.0;
+        self.dash_cooldown = 0.0;
+        self.aim = 0.0;
+        self.chain = 0;
+        self.chain_timer = 0.0;
+        self.popups.clear();
+        self.focus = None;
         self.hurt = 0.0;
         self.shield_flash = 0.0;
         self.damage_from.clear();
@@ -375,6 +460,8 @@ impl Game {
         self.kills = 0;
         self.shots = 0;
         self.hits = 0;
+        self.crits = 0;
+        self.best_chain = 0;
         self.time = 0.0;
         self.weapon = 0;
         self.owned = [true, false, false];
@@ -423,6 +510,7 @@ impl Game {
             .filter_map(|slot| ctx.save_peek(slot, "stamp"))
             .fold(0.0, f64::max);
         self.store(ctx, newest + 1.0);
+        self.rest_eyes(ctx);
         ctx.save_game(slot);
     }
 
@@ -455,7 +543,10 @@ impl Game {
             ("warden_phase", f64::from(self.warden_phase)),
             ("warden_health", f64::from(self.warden_health)),
             ("warden_timer", f64::from(self.warden_timer)),
+            ("warden_cycles", f64::from(self.warden_cycles)),
             ("sector_time", f64::from(self.sector_time)),
+            ("crits", f64::from(self.crits)),
+            ("best_chain", f64::from(self.best_chain)),
         ];
         for (name, value) in numbers {
             ctx.set_global(name, value);
@@ -498,6 +589,10 @@ impl Game {
         self.warden_health = g(ctx, "warden_health") as f32;
         self.warden_timer = g(ctx, "warden_timer") as f32;
         self.sector_time = g(ctx, "sector_time") as f32;
+        // Saves from before these were kept read as zero, which is what they would have been.
+        self.warden_cycles = g(ctx, "warden_cycles") as u32;
+        self.crits = g(ctx, "crits") as u32;
+        self.best_chain = g(ctx, "best_chain") as u32;
         for slot in 0..3 {
             self.mag[slot] = g(ctx, &format!("mag{slot}")) as i32;
             self.reserve[slot] = g(ctx, &format!("reserve{slot}")) as i32;
@@ -523,8 +618,49 @@ impl Game {
             self.door_progress[door] = if door < self.sector { 1.0 } else { 0.0 };
         }
         self.since_hit = SHIELD_DELAY;
+        // The Warden's clocks are not saved: a fight that is loaded into starts them again, so
+        // that its first ring is warned of like any other and not fired the moment the game is.
+        self.warden_attack = 2.5;
+        self.warden_ring = 6.0;
+        self.warden_echo = 0.0;
+        self.warden_warned = false;
         self.park_transients(ctx);
         self.place_doors(ctx);
+    }
+
+    // ----- Records -------------------------------------------------------------------------
+
+    /// The best score and the best time on a difficulty. They are player settings, like the
+    /// options: they outlive any one save.
+    pub(crate) fn read_records(ctx: &Context<'_>, difficulty: usize) -> Records {
+        let number = |name: &str| ctx.setting(&format!("{name}_{difficulty}")).unwrap_or(0.0);
+        Records {
+            score: number("best_score") as u32,
+            time: number("best_time") as f32,
+        }
+    }
+
+    /// A run has been won: adds what winning is worth, and keeps whatever it beat.
+    pub(crate) fn finish_run(&mut self, ctx: &mut Context<'_>) {
+        let difficulty = self.settings.difficulty;
+        let before = Self::read_records(ctx, difficulty);
+        let health_bonus = (self.health.max(0.0) as u32) * 10;
+        let time_bonus = ((PAR_SECONDS - self.time).max(0.0) * TIME_BONUS) as u32;
+        self.score += health_bonus + time_bonus;
+        // Dev mode aims for the player: what it scores is not a record.
+        let counts = !self.dev;
+        self.tally = Tally {
+            health_bonus,
+            time_bonus,
+            best_score: counts && self.score > before.score,
+            best_time: counts && (before.time <= 0.0 || self.time < before.time),
+        };
+        if self.tally.best_score {
+            ctx.set_setting(&format!("best_score_{difficulty}"), f64::from(self.score));
+        }
+        if self.tally.best_time {
+            ctx.set_setting(&format!("best_time_{difficulty}"), f64::from(self.time));
+        }
     }
 }
 
@@ -598,12 +734,14 @@ impl Game {
         self.sector_time += dt;
         self.look_and_move(ctx, dt);
         self.run_weapon(ctx, dt);
+        self.run_melee(ctx, dt);
         self.run_world(ctx, dt);
+        self.run_drops(ctx, dt);
         self.run_machines(ctx, dt);
         self.run_warden(ctx, dt);
         self.run_bolts(ctx, dt);
         self.run_effects(ctx, dt);
-        self.run_shield(dt);
+        self.run_shield(ctx, dt);
         self.place_view(ctx, dt);
         self.draw_hud(ctx, dt);
 
@@ -614,25 +752,50 @@ impl Game {
         }
     }
 
-    fn run_shield(&mut self, dt: f32) {
+    fn run_shield(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        let before = self.since_hit;
         self.since_hit += dt;
         if self.since_hit >= SHIELD_DELAY {
+            // The moment it starts to come back is worth hearing: it is safe to push again.
+            if before < SHIELD_DELAY && self.shield < MAX_SHIELD {
+                self.sound(ctx, "recharge", 0.5);
+            }
             self.shield = (self.shield + SHIELD_RATE * dt).min(MAX_SHIELD);
         }
     }
 
     fn look_and_move(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        let weapon = &WEAPONS[self.weapon];
+        // The sights come up while Aim is held, unless the hands are busy with something else.
+        let aiming = self.settings.down(ctx, Action::Aim)
+            && self.reload_timer <= 0.0
+            && self.switch_timer <= 0.0
+            && self.melee_timer <= 0.0
+            && self.dash_timer <= 0.0;
+        self.aim = if aiming {
+            (self.aim + AIM_RATE * dt).min(1.0)
+        } else {
+            (self.aim - AIM_RATE * dt).max(0.0)
+        };
+
         let mouse = ctx.mouse_delta();
-        let turn = LOOK_RADIANS * self.settings.sensitivity;
+        // Zoomed in, the same sweep of the mouse would cross more of the picture: the turn
+        // narrows with the view, so that it crosses as much of it as ever.
+        let zoom = 1.0 - self.aim * (1.0 - weapon.zoom);
+        let turn = LOOK_RADIANS * self.settings.sensitivity * zoom;
         let keys = |ctx: &Context<'_>, negative: Key, positive: Key| {
             f32::from(u8::from(ctx.key_down(positive)))
                 - f32::from(u8::from(ctx.key_down(negative)))
         };
-        self.yaw -= mouse.x * turn + keys(ctx, Key::Left, Key::Right) * KEY_LOOK_SPEED * dt;
+        let key_turn = KEY_LOOK_SPEED * zoom * dt;
+        self.yaw -= mouse.x * turn + keys(ctx, Key::Left, Key::Right) * key_turn;
         self.yaw = wrap(self.yaw);
         let up = if self.settings.invert_y { 1.0 } else { -1.0 };
-        self.pitch += mouse.y * turn * up + keys(ctx, Key::Down, Key::Up) * KEY_LOOK_SPEED * dt;
+        self.pitch += mouse.y * turn * up + keys(ctx, Key::Down, Key::Up) * key_turn;
         self.pitch = self.pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        // The gun trails a turn of the head, and catches up.
+        let trail = (Vec2::new(-mouse.x, -mouse.y * up) * 0.0009).clamp_length_max(0.035);
+        self.sway += (trail - self.sway) * (dt * 10.0).min(1.0);
 
         let held = |action: Action| f32::from(u8::from(self.settings.down(ctx, action)));
         let ahead = held(Action::Forward) - held(Action::Back);
@@ -643,24 +806,66 @@ impl Game {
         if direction.length() > 1.0 {
             direction = direction.normalize();
         }
-        self.sprinting =
-            self.settings.down(ctx, Action::Sprint) && ahead > 0.0 && self.reload_timer <= 0.0;
+        self.sprinting = self.settings.down(ctx, Action::Sprint)
+            && ahead > 0.0
+            && self.reload_timer <= 0.0
+            && !aiming;
         let speed = if self.sprinting {
             SPRINT_SPEED
         } else {
-            WALK_SPEED
+            WALK_SPEED * (1.0 - self.aim * (1.0 - AIM_WALK))
         };
 
-        self.vertical_velocity -= GRAVITY * dt;
-        if self.grounded && self.settings.pressed(ctx, Action::Jump) {
-            self.vertical_velocity = JUMP_SPEED;
+        // A dash goes the way the player is going, or the way they face if they are going nowhere.
+        self.dash_cooldown = (self.dash_cooldown - dt).max(0.0);
+        if self.settings.pressed(ctx, Action::Dash) && self.dash_cooldown <= 0.0 {
+            self.dash_direction = if direction.length() > 0.1 {
+                direction.normalize()
+            } else {
+                forward
+            };
+            self.dash_timer = DASH_SECONDS;
+            self.dash_cooldown = DASH_COOLDOWN;
+            self.sound(ctx, "dash", 0.55);
         }
-        let desired = direction * (speed * dt) + Vec3::new(0.0, self.vertical_velocity * dt, 0.0);
+        let mut planar = direction * speed;
+        self.vertical_velocity -= GRAVITY * dt;
+        if self.dash_timer > 0.0 {
+            self.dash_timer -= dt;
+            planar = self.dash_direction * DASH_SPEED;
+            // Level while it lasts: a dash off a jump carries, and one along the deck stays on it.
+            self.vertical_velocity = self.vertical_velocity.max(0.0);
+        }
+
+        // A jump asked for a moment early, or a moment after the deck ran out, is still a jump.
+        self.jump_buffer = (self.jump_buffer - dt).max(0.0);
+        self.coyote = if self.grounded {
+            COYOTE_TIME
+        } else {
+            (self.coyote - dt).max(0.0)
+        };
+        if self.settings.pressed(ctx, Action::Jump) {
+            self.jump_buffer = JUMP_BUFFER;
+        }
+        if self.jump_buffer > 0.0 && self.coyote > 0.0 {
+            self.vertical_velocity = JUMP_SPEED;
+            self.jump_buffer = 0.0;
+            self.coyote = 0.0;
+        }
+
+        let before = ctx.transform().translation;
+        let (falling, was_grounded) = (self.vertical_velocity, self.grounded);
+        let desired = planar * dt + Vec3::new(0.0, self.vertical_velocity * dt, 0.0);
         if let Some(movement) = ctx.move_character(desired, dt) {
             self.grounded = movement.grounded;
             if self.grounded && self.vertical_velocity < 0.0 {
                 self.vertical_velocity = -1.0;
             }
+        }
+        if self.grounded && !was_grounded && falling < -4.0 {
+            let weight = ((-falling - 4.0) / 8.0).clamp(0.0, 1.0);
+            self.land_dip = 0.06 + weight * 0.16;
+            self.sound(ctx, "land", 0.3 + weight * 0.4);
         }
         ctx.transform_mut().rotation = Quat::from_rotation_y(self.yaw);
         // Nothing should get a player out of the ship, but a fall must not be forever.
@@ -669,8 +874,24 @@ impl Game {
             ctx.set_transform(&flat(0.0, 1.0, sector.z0 - 2.0));
             self.vertical_velocity = 0.0;
         }
+        if dt > 0.0 {
+            self.velocity = (ctx.transform().translation - before) / dt;
+        }
 
-        let weapon = &WEAPONS[self.weapon];
+        // The walk cycle: half a turn of it is a footfall.
+        let pace = Vec3::new(self.velocity.x, 0.0, self.velocity.z).length();
+        if self.grounded && pace > 0.5 && self.dash_timer <= 0.0 {
+            let footfalls = |stride: f32| (stride / std::f32::consts::PI).floor();
+            let next = self.stride + pace * dt * 2.2;
+            if footfalls(next) != footfalls(self.stride) {
+                let volume = if self.sprinting { 0.32 } else { 0.2 };
+                self.sound(ctx, "step", volume);
+            }
+            self.stride = next % std::f32::consts::TAU;
+        }
+        self.land_dip *= (1.0 - dt * 9.0).max(0.0);
+        self.shake *= (1.0 - dt * 6.0).max(0.0);
+
         let mut rest = weapon.spread_rest;
         if !self.grounded {
             rest += 2.0;
@@ -679,6 +900,8 @@ impl Game {
         } else if direction.length() > 0.1 {
             rest += 0.4;
         }
+        // Sights steady the gun, and most of all the ones that were loose to begin with.
+        rest *= 1.0 - self.aim * (1.0 - AIM_SPREAD);
         self.spread = (self.spread - SPREAD_RECOVERY * dt).max(rest);
         self.kick = (self.kick - KICK_RECOVERY * dt).max(0.0);
 
@@ -688,11 +911,30 @@ impl Game {
         }
     }
 
+    /// Gives the camera a field of view, if it is not the one it has.
+    fn set_fov(&mut self, ctx: &mut Context<'_>, degrees: f32) {
+        if (degrees - self.fov_now).abs() > 0.01 {
+            self.fov_now = degrees;
+            ctx.set_field(
+                self.handles.camera,
+                "Camera",
+                "fov_degrees",
+                Value::F32(degrees),
+            );
+        }
+    }
+
+    /// Whether the lance's scope is at the eye: the gun is out of the picture and the HUD draws
+    /// the scope instead.
+    pub(crate) fn scoped(&self) -> bool {
+        WEAPONS[self.weapon].zoom < 0.5 && self.aim > 0.7
+    }
+
     /// Puts the camera, the gun in hand, the muzzle flash and the flashlight where they go.
     /// Behind a menu with no game running, the camera pans across the docking ring instead.
     fn place_view(&mut self, ctx: &mut Context<'_>, dt: f32) {
-        let handles = &self.handles;
         if !self.running {
+            let handles = &self.handles;
             let pan = (self.clock * 0.12).sin() * 0.7;
             ctx.transform_mut().rotation = Quat::from_rotation_y(pan);
             ctx.set_local_transform_of(handles.camera, &flat(0.0, EYE_HEIGHT, 0.0));
@@ -701,35 +943,80 @@ impl Game {
             }
             ctx.set_local_transform_of(handles.flashlight, &flat(-0.22, -0.05, -0.3));
             ctx.set_local_transform_of(handles.muzzle, &flat(0.0, -100.0, 0.0));
+            self.set_fov(ctx, self.settings.fov);
             return;
         }
-        let view = Transform {
-            rotation: Quat::from_rotation_x(self.pitch + self.kick.to_radians()),
-            ..flat(0.0, EYE_HEIGHT, 0.0)
+
+        // The view widens with speed and narrows down the sights, and eases between the two.
+        let zoom = 1.0 - self.aim * (1.0 - WEAPONS[self.weapon].zoom);
+        let mut wanted = self.settings.fov * zoom;
+        if self.dash_timer > 0.0 {
+            wanted += DASH_FOV;
+        } else if self.sprinting {
+            wanted += SPRINT_FOV;
+        }
+        let fov = if self.fov_now <= 0.0 {
+            wanted
+        } else {
+            self.fov_now + (wanted - self.fov_now) * (dt * 12.0).min(1.0)
         };
+        self.set_fov(ctx, fov);
+
+        // The head rocks with the walk and dips on a landing, unless the player would rather not.
+        let pace = Vec3::new(self.velocity.x, 0.0, self.velocity.z).length();
+        let rock = if self.settings.view_bob && self.grounded {
+            (pace / WALK_SPEED).min(1.5) * (1.0 - self.aim * 0.7)
+        } else {
+            0.0
+        };
+        let dip = if self.settings.view_bob {
+            self.land_dip
+        } else {
+            0.0
+        };
+        let bob = Vec2::new(self.stride.cos(), (self.stride * 2.0).sin()) * rock;
+        // A blast shakes the picture, not the aim: shots go where the crosshair is.
+        let tremor = Quat::from_rotation_x((self.clock * 53.0).sin() * self.shake * 0.02)
+            * Quat::from_rotation_z((self.clock * 41.0).sin() * self.shake * 0.025);
+        let view = Transform {
+            rotation: Quat::from_rotation_x(self.pitch + self.kick.to_radians()) * tremor,
+            ..flat(bob.x * 0.012, EYE_HEIGHT + bob.y * 0.02 - dip, 0.0)
+        };
+        let handles = &self.handles;
         ctx.set_local_transform_of(handles.camera, &view);
 
         self.flash_timer = (self.flash_timer - dt).max(0.0);
-        // The gun drops out of view to switch and reload, sways with a sprint, jumps with a shot.
+        // The gun drops out of view to switch and reload, comes to the eye to aim, rocks with
+        // the walk, trails a turn of the head, jumps with a shot and swings with a strike.
         let lowered = if self.switch_timer > 0.0 || self.reload_timer > 0.0 {
             0.22
         } else {
             0.0
         };
-        let sway = if self.sprinting {
-            (self.clock * 11.0).sin() * 0.012
+        let sights = self.aim * self.aim * (3.0 - 2.0 * self.aim);
+        let loose = 1.0 - sights * 0.75;
+        let swing = if self.melee_timer > 0.0 {
+            ((1.0 - self.melee_timer / MELEE_SECONDS) * std::f32::consts::PI).sin()
         } else {
             0.0
         };
+        let hip = Vec3::new(0.2, -0.19, -0.62);
+        let eye = Vec3::new(0.0, -0.105, -0.5);
+        let at = hip.lerp(eye, sights)
+            + Vec3::new(
+                (bob.x * 0.007 + self.sway.x) * loose - swing * 0.14,
+                (bob.y * 0.006 + self.sway.y) * loose - lowered - dip * 0.5,
+                self.kick * 0.012 - swing * 0.3,
+            );
+        let hidden = self.scoped();
         for (index, gun) in handles.guns.iter().enumerate() {
-            let held = if index == self.weapon {
+            let held = if index == self.weapon && !hidden {
                 Transform {
-                    rotation: Quat::from_rotation_x(self.kick.to_radians() * 0.6 - lowered * 1.6),
-                    ..flat(
-                        0.2 + sway,
-                        -0.19 - lowered + sway.abs(),
-                        -0.62 + self.kick * 0.012,
-                    )
+                    rotation: Quat::from_rotation_y(swing * 0.9)
+                        * Quat::from_rotation_x(
+                            self.kick.to_radians() * 0.6 - lowered * 1.6 - swing * 0.35,
+                        ),
+                    ..flat(at.x, at.y, at.z)
                 }
             } else {
                 flat(0.0, -100.0, 0.0)
@@ -737,11 +1024,11 @@ impl Game {
             ctx.set_local_transform_of(*gun, &held);
         }
         let flash_y = if self.flash_timer > 0.0 {
-            -0.12
+            at.y + 0.07
         } else {
             -100.0
         };
-        ctx.set_local_transform_of(handles.muzzle, &flat(0.17, flash_y, -1.0));
+        ctx.set_local_transform_of(handles.muzzle, &flat(at.x - 0.03, flash_y, -1.0));
         let light_y = if self.flashlight_on { -0.05 } else { -100.0 };
         ctx.set_local_transform_of(handles.flashlight, &flat(-0.22, light_y, -0.3));
     }

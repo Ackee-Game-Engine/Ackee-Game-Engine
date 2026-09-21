@@ -1,0 +1,23 @@
+// Scripted input (frames at 60 Hz): New Game, then the things a player does besides walking
+// and shooting. The sights come up (Mouse 2) and a burst goes down them; a dash forward
+// (W and Left Alt); a strike with the stock (V); a jump asked for a moment before landing from
+// the one before, which the jump buffer keeps; and a walk to the far end for the footsteps.
+//
+// Worth a screenshot at 190 (down the sights), 306 (mid-dash, the view wide), 368 (mid-strike).
+(
+    events: [
+        (frame: 20, key: Enter, down: true), (frame: 22, key: Enter, down: false),
+        (frame: 170, key: ControlLeft, down: true), (frame: 215, key: ControlLeft, down: false),
+        (frame: 290, key: KeyW, down: true),
+        (frame: 300, key: AltLeft, down: true), (frame: 302, key: AltLeft, down: false),
+        (frame: 340, key: KeyW, down: false),
+        (frame: 360, key: KeyV, down: true), (frame: 362, key: KeyV, down: false),
+        (frame: 420, key: Space, down: true), (frame: 422, key: Space, down: false),
+        (frame: 462, key: Space, down: true), (frame: 464, key: Space, down: false),
+        (frame: 520, key: KeyW, down: true), (frame: 640, key: KeyW, down: false),
+    ],
+    mouse: [
+        (frame: 150, input: Button(button: Right, down: true)),
+        (frame: 240, input: Button(button: Right, down: false)),
+    ],
+)

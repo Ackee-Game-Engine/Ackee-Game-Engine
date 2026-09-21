@@ -6,8 +6,9 @@ use ackee::prelude::*;
 use crate::hud::clock_text;
 use crate::layout::SECTORS;
 use crate::settings::{
-    AA_NAMES, ACTION_COUNT, ACTION_NAMES, BLOOM_LEVELS, Binding, PRESET_CUSTOM, PRESET_NAMES,
-    REFLECTION_DETAIL_NAMES, REFLECTION_NAMES, RENDER_TARGETS, Settings, WINDOW_SIZES,
+    AA_NAMES, ACTION_COUNT, ACTION_NAMES, BLOOM_LEVELS, Binding, FOV_RANGE, PRESET_CUSTOM,
+    PRESET_NAMES, REFLECTION_DETAIL_NAMES, REFLECTION_NAMES, RENDER_TARGETS, Settings,
+    WINDOW_SIZES,
 };
 use crate::tuning::DIFFICULTY_NAMES;
 use crate::ui::{ACCENT, DIM, GOOD, ROW, TEXT, Ui, WARN};
@@ -165,6 +166,18 @@ impl Game {
             |text| format!("Continue:  {text}"),
         );
         ctx.ui_text(Vec2::new(centre, 258.0), 15.0, &note, DIM, Align::Center);
+        // Something to beat, once there is something.
+        let difficulty = self.settings.difficulty;
+        let records = Self::read_records(ctx, difficulty);
+        if records.score > 0 {
+            let record = format!(
+                "Best on {}:  {:06}  in  {}",
+                DIFFICULTY_NAMES[difficulty],
+                records.score,
+                clock_text(records.time)
+            );
+            ctx.ui_text(Vec2::new(centre, 232.0), 15.0, &record, GOOD, Align::Center);
+        }
         ctx.ui_text(
             Vec2::new(centre, h - 34.0),
             14.0,
@@ -322,28 +335,51 @@ impl Game {
         } else {
             0.0
         };
-        let stats = [
-            ("Score", format!("{:06}", self.score)),
+        // Each line, and whether it is a record: only a run that was won can set one.
+        let tally = self.tally;
+        let mut stats = vec![
+            (
+                "Score",
+                format!("{:06}", self.score),
+                won && tally.best_score,
+            ),
             (
                 "Sector reached",
                 format!("{} of {}", self.sector + 1, SECTORS.len()),
+                false,
             ),
-            ("Time", clock_text(self.time)),
-            ("Machines destroyed", format!("{}", self.kills)),
-            ("Accuracy", format!("{accuracy:.0}%")),
-            (
-                "Difficulty",
-                DIFFICULTY_NAMES[self.settings.difficulty].to_string(),
-            ),
+            ("Time", clock_text(self.time), won && tally.best_time),
+            ("Machines destroyed", format!("{}", self.kills), false),
+            ("Accuracy", format!("{accuracy:.0}%"), false),
+            ("Eye shots", format!("{}", self.crits), false),
+            ("Longest chain", format!("{}", self.best_chain), false),
         ];
-        for (index, (name, value)) in stats.iter().enumerate() {
-            let y = 206.0 + index as f32 * 28.0;
-            ctx.ui_text(Vec2::new(centre - 200.0, y), 17.0, name, DIM, Align::Left);
+        if won {
+            stats.push(("Health bonus", format!("+{}", tally.health_bonus), false));
+            stats.push(("Time bonus", format!("+{}", tally.time_bonus), false));
+        }
+        stats.push((
+            "Difficulty",
+            DIFFICULTY_NAMES[self.settings.difficulty].to_string(),
+            false,
+        ));
+        for (index, (name, value, best)) in stats.iter().enumerate() {
+            let y = 196.0 + index as f32 * 24.0;
+            ctx.ui_text(Vec2::new(centre - 200.0, y), 16.0, name, DIM, Align::Left);
+            if *best {
+                ctx.ui_text(
+                    Vec2::new(centre + 20.0, y + 1.0),
+                    13.0,
+                    "NEW BEST",
+                    GOOD,
+                    Align::Right,
+                );
+            }
             ctx.ui_text(
                 Vec2::new(centre + 200.0, y),
-                17.0,
+                16.0,
                 value,
-                TEXT,
+                if *best { GOOD } else { TEXT },
                 Align::Right,
             );
         }
@@ -355,7 +391,7 @@ impl Game {
                 ("MAIN MENU", true),
                 ("CLOSE TO DESKTOP", true),
             ];
-            match column(&mut self.ui, ctx, centre, 400.0, &items) {
+            match column(&mut self.ui, ctx, centre, 450.0, &items) {
                 Some(0) => self.new_game(ctx),
                 Some(1) => self.return_to_main_menu(ctx),
                 Some(2) => ctx.quit(),
@@ -368,7 +404,7 @@ impl Game {
                 ("MAIN MENU", true),
                 ("CLOSE TO DESKTOP", true),
             ];
-            match column(&mut self.ui, ctx, centre, 390.0, &items) {
+            match column(&mut self.ui, ctx, centre, 398.0, &items) {
                 Some(0) => {
                     if let Some(slot) = latest {
                         ctx.load_game(slot);
@@ -436,11 +472,7 @@ impl Game {
         if reset {
             let defaults = Settings::default();
             match self.options_tab {
-                0 => {
-                    self.pending.reset_bindings();
-                    self.pending.sensitivity = defaults.sensitivity;
-                    self.pending.invert_y = defaults.invert_y;
-                }
+                0 => self.pending.reset_bindings(),
                 1 => {
                     self.pending.apply_preset(defaults.preset);
                     self.pending.brightness = defaults.brightness;
@@ -450,6 +482,10 @@ impl Game {
                 _ => {
                     self.pending.difficulty = defaults.difficulty;
                     self.pending.volume = defaults.volume;
+                    self.pending.sensitivity = defaults.sensitivity;
+                    self.pending.invert_y = defaults.invert_y;
+                    self.pending.fov = defaults.fov;
+                    self.pending.view_bob = defaults.view_bob;
                 }
             }
         }
@@ -510,7 +546,7 @@ impl Game {
             self.ui.clicked = true;
         }
 
-        let row_height = 27.0;
+        let row_height = 25.0;
         for (action, action_name) in ACTION_NAMES.iter().enumerate() {
             let y = top + 20.0 + action as f32 * (row_height + 2.0);
             ctx.ui_rect(
@@ -518,7 +554,7 @@ impl Game {
                 Color::rgba(0.1, 0.13, 0.16, 0.5),
             );
             ctx.ui_text(
-                Vec2::new(left + 12.0, y + 5.0),
+                Vec2::new(left + 12.0, y + 4.0),
                 16.0,
                 action_name,
                 TEXT,
@@ -567,22 +603,6 @@ impl Game {
             colour,
             Align::Center,
         );
-
-        let sensitivity = self.pending.sensitivity;
-        let text = format!("{sensitivity:.2}");
-        let rect = Rect::new(left, y + 20.0, width, 30.0);
-        let position = (sensitivity - 0.2) / 2.8;
-        if let Some(value) = self
-            .ui
-            .slider(ctx, rect, "Mouse sensitivity", position, &text)
-        {
-            self.pending.sensitivity = 0.2 + value * 2.8;
-        }
-        let rect = Rect::new(left, y + 54.0, width, 30.0);
-        let inverted = on_off(self.pending.invert_y);
-        if self.ui.cycle(ctx, rect, "Invert mouse Y", inverted, true) != 0 {
-            self.pending.invert_y = !self.pending.invert_y;
-        }
     }
 
     fn graphics_tab(&mut self, ctx: &mut Context<'_>, left: f32, width: f32) {
@@ -766,8 +786,46 @@ impl Game {
         if let Some(value) = self.ui.slider(ctx, rect, "Volume", volume, &text) {
             self.pending.volume = value;
         }
+
+        let sensitivity = self.pending.sensitivity;
+        let text = format!("{sensitivity:.2}");
+        let rect = Rect::new(left, 250.0, width, ROW - 2.0);
+        let position = (sensitivity - 0.2) / 2.8;
+        if let Some(value) = self
+            .ui
+            .slider(ctx, rect, "Mouse sensitivity", position, &text)
+        {
+            self.pending.sensitivity = 0.2 + value * 2.8;
+        }
+        let rect = Rect::new(left, 290.0, width, ROW - 2.0);
+        let inverted = on_off(self.pending.invert_y);
+        if self.ui.cycle(ctx, rect, "Invert mouse Y", inverted, true) != 0 {
+            self.pending.invert_y = !self.pending.invert_y;
+        }
+
+        let (narrow, wide) = FOV_RANGE;
+        let fov = self.pending.fov;
+        let text = format!("{fov:.0}");
+        let rect = Rect::new(left, 330.0, width, ROW - 2.0);
+        let position = (fov - narrow) / (wide - narrow);
+        if let Some(value) = self.ui.slider(ctx, rect, "Field of view", position, &text) {
+            // Whole degrees: a slider that stops on 78.37 is one nobody can set back to 78.
+            self.pending.fov = (narrow + value * (wide - narrow)).round();
+        }
+        let rect = Rect::new(left, 370.0, width, ROW - 2.0);
+        let bob = on_off(self.pending.view_bob);
+        if self.ui.cycle(ctx, rect, "View bob", bob, true) != 0 {
+            self.pending.view_bob = !self.pending.view_bob;
+        }
         ctx.ui_text(
-            Vec2::new(left + 14.0, 262.0),
+            Vec2::new(left + 14.0, 410.0),
+            13.0,
+            "Degrees from top to bottom. View bob rocks the head with a walk and dips it on a landing.",
+            DIM,
+            Align::Left,
+        );
+        ctx.ui_text(
+            Vec2::new(left + 14.0, 440.0),
             13.0,
             "Options are kept between games, apart from any save.",
             DIM,

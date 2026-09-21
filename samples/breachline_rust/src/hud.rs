@@ -1,10 +1,12 @@
 //! What is on screen while playing: crosshair, health and shield, ammunition, the compass
-//! with hostiles on it, the objective, damage from where it came, and the Warden's bar.
+//! with hostiles on it, the objective, damage from where it came, the health of whatever was
+//! last shot, the chain of kills and what each was worth, and the Warden's bar.
 //!
 //! UI units are 720 tall whatever the window is, and as wide as the window's shape makes them.
 
 use ackee::prelude::*;
 
+use crate::combat::Target;
 use crate::layout::*;
 use crate::settings::Action;
 use crate::tuning::*;
@@ -14,6 +16,7 @@ use crate::{Game, wrap};
 const SHADE: Color = Color::rgba(0.0, 0.0, 0.0, 0.45);
 const RED: Color = Color::rgb(1.0, 0.22, 0.15);
 const SHIELD: Color = Color::rgb(0.3, 0.75, 1.0);
+const CRIT: Color = Color::rgb(1.0, 0.8, 0.15);
 
 fn fade(colour: Color, alpha: f32) -> Color {
     Color::rgba(
@@ -45,8 +48,14 @@ impl Game {
         let centre = Vec2::new(w / 2.0, h / 2.0);
 
         self.draw_damage(ctx, w, h, centre);
-        self.draw_crosshair(ctx, centre);
+        if self.scoped() {
+            self.draw_scope(ctx, w, h, centre);
+        } else {
+            self.draw_crosshair(ctx, centre);
+        }
+        self.draw_markers(ctx, centre);
         self.draw_compass(ctx, w);
+        self.draw_focus(ctx, w);
         self.draw_vitals(ctx, h);
         self.draw_weapon(ctx, w, h);
 
@@ -85,6 +94,22 @@ impl Game {
             DIM,
             Align::Right,
         );
+        if self.chain > 1 {
+            // The chain, and how long is left to add to it.
+            ctx.ui_rect(Rect::new(w - 200.0, 84.0, 180.0, 30.0), SHADE);
+            ctx.ui_text(
+                Vec2::new(w - 32.0, 88.0),
+                15.0,
+                &format!("CHAIN {}   x{:.2}", self.chain, self.chain_multiplier()),
+                CRIT,
+                Align::Right,
+            );
+            let left = (self.chain_timer / CHAIN_SECONDS).clamp(0.0, 1.0);
+            ctx.ui_rect(
+                Rect::new(w - 198.0, 110.0, 176.0 * left, 2.0),
+                fade(CRIT, 0.8),
+            );
+        }
 
         if self.door_in_reach(ctx) {
             let key = self.settings.key_name(Action::Interact);
@@ -186,6 +211,8 @@ impl Game {
         let gap = 5.0 + self.spread * 3.2;
         let colour = if self.reload_timer > 0.0 || self.switch_timer > 0.0 {
             DIM
+        } else if self.on_target {
+            RED
         } else {
             TEXT
         };
@@ -207,13 +234,77 @@ impl Game {
             colour,
         );
         ctx.ui_rect(Rect::new(centre.x - 1.0, centre.y - 1.0, 2.0, 2.0), colour);
+    }
 
-        let marker = self.hit_marker.max(self.kill_marker);
+    /// The lance's scope: the ship blacked out but for a window, and hairs across it.
+    fn draw_scope(&self, ctx: &mut Context<'_>, w: f32, h: f32, centre: Vec2) {
+        let half = h * 0.36;
+        let dark = Color::rgba(0.0, 0.0, 0.0, 0.92);
+        ctx.ui_rect(Rect::new(0.0, 0.0, w, centre.y - half), dark);
+        ctx.ui_rect(
+            Rect::new(0.0, centre.y + half, w, h - centre.y - half),
+            dark,
+        );
+        ctx.ui_rect(
+            Rect::new(0.0, centre.y - half, centre.x - half, half * 2.0),
+            dark,
+        );
+        ctx.ui_rect(
+            Rect::new(
+                centre.x + half,
+                centre.y - half,
+                w - centre.x - half,
+                half * 2.0,
+            ),
+            dark,
+        );
+        let hair = if self.on_target {
+            RED
+        } else {
+            fade(ACCENT, 0.8)
+        };
+        let gap = 10.0;
+        ctx.ui_rect(
+            Rect::new(centre.x - half, centre.y - 0.5, half - gap, 1.0),
+            hair,
+        );
+        ctx.ui_rect(
+            Rect::new(centre.x + gap, centre.y - 0.5, half - gap, 1.0),
+            hair,
+        );
+        ctx.ui_rect(
+            Rect::new(centre.x - 0.5, centre.y - half, 1.0, half - gap),
+            hair,
+        );
+        ctx.ui_rect(
+            Rect::new(centre.x - 0.5, centre.y + gap, 1.0, half - gap),
+            hair,
+        );
+        ctx.ui_rect(Rect::new(centre.x - 1.0, centre.y - 1.0, 2.0, 2.0), hair);
+        for corner in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let (x, y) = (centre.x + corner.0 * half, centre.y + corner.1 * half);
+            ctx.ui_rect(Rect::new(x - 12.0, y - 1.0, 24.0, 2.0), ACCENT);
+            ctx.ui_rect(Rect::new(x - 1.0, y - 12.0, 2.0, 24.0), ACCENT);
+        }
+    }
+
+    /// What a shot did, round the crosshair: a hit, a hit to the eye, a kill; what a kill was
+    /// worth, rising; and how the reload is getting on.
+    fn draw_markers(&self, ctx: &mut Context<'_>, centre: Vec2) {
+        let marker = self.hit_marker.max(self.kill_marker).max(self.crit_marker);
         if marker > 0.0 {
-            let colour = if self.kill_marker > 0.0 { RED } else { TEXT };
+            let colour = if self.kill_marker > 0.0 {
+                RED
+            } else if self.crit_marker > 0.0 {
+                CRIT
+            } else {
+                TEXT
+            };
+            // A hit to the eye is marked further out, so it reads apart even without colour.
+            let out = if self.crit_marker > 0.0 { 4.0 } else { 0.0 };
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
                 for step in 0..3 {
-                    let reach = 9.0 + step as f32 * 3.0;
+                    let reach = 9.0 + out + step as f32 * 3.0;
                     ctx.ui_rect(
                         Rect::new(
                             centre.x + dx * reach - 1.5,
@@ -225,6 +316,20 @@ impl Game {
                     );
                 }
             }
+        }
+        for (index, (text, left)) in self.popups.iter().rev().enumerate() {
+            let rise = (1.4 - left) * 26.0;
+            let crit = text.contains("EYE");
+            ctx.ui_text(
+                Vec2::new(
+                    centre.x + 46.0,
+                    centre.y - 34.0 - rise - index as f32 * 18.0,
+                ),
+                15.0,
+                text,
+                fade(if crit { CRIT } else { TEXT }, *left / 0.5),
+                Align::Left,
+            );
         }
         if self.reload_timer > 0.0 {
             let total = WEAPONS[self.weapon].reload;
@@ -280,15 +385,78 @@ impl Game {
         };
         for machine in self.machines.iter().filter(|m| m.alive && m.awake) {
             if let Some(at) = ctx.transform_of(machine.root) {
-                mark(ctx, at.translation, RED, 9.0);
+                // A crawler is the one that has to be dealt with before it arrives.
+                let colour = if machine.kind == CRAWLER { CRIT } else { RED };
+                mark(ctx, at.translation, colour, 9.0);
             }
         }
         mark(ctx, self.objective_point(), GOOD, 14.0);
     }
 
+    /// The health of whatever was last hurt, under the compass, for a moment after.
+    fn draw_focus(&self, ctx: &mut Context<'_>, w: f32) {
+        if self.focus_timer <= 0.0 {
+            return;
+        }
+        let (name, fraction) = match self.focus {
+            Some(Target::Machine(index)) => {
+                let machine = &self.machines[index];
+                let health = if machine.alive { machine.health } else { 0.0 };
+                (
+                    KIND_NAMES[machine.kind].to_uppercase(),
+                    health / MACHINES[machine.kind].health,
+                )
+            }
+            Some(Target::Node(index)) => (
+                format!("NODE {}", index + 1),
+                self.node_health[index] / NODE_HEALTH,
+            ),
+            _ => return,
+        };
+        let alpha = (self.focus_timer / 0.4).min(1.0);
+        let width = 220.0;
+        let x = w / 2.0 - width / 2.0;
+        ctx.ui_text(
+            Vec2::new(w / 2.0, 66.0),
+            13.0,
+            &name,
+            fade(TEXT, alpha),
+            Align::Center,
+        );
+        ctx.ui_rect(Rect::new(x, 84.0, width, 8.0), fade(SHADE, alpha));
+        ctx.ui_rect(
+            Rect::new(x + 1.0, 85.0, (width - 2.0) * fraction.clamp(0.0, 1.0), 6.0),
+            fade(RED, alpha),
+        );
+    }
+
     fn draw_vitals(&self, ctx: &mut Context<'_>, h: f32) {
         let x = 24.0;
-        ctx.ui_rect(Rect::new(x - 4.0, h - 92.0, 300.0, 72.0), SHADE);
+        ctx.ui_rect(Rect::new(x - 4.0, h - 114.0, 300.0, 94.0), SHADE);
+        // The dash: full is ready.
+        let ready = self.dash_cooldown <= 0.0;
+        ctx.ui_text(
+            Vec2::new(x + 6.0, h - 109.0),
+            13.0,
+            "DASH",
+            DIM,
+            Align::Left,
+        );
+        bar(
+            ctx,
+            Rect::new(x + 70.0, h - 107.0, 150.0, 10.0),
+            1.0 - self.dash_cooldown / DASH_COOLDOWN,
+            if ready { ACCENT } else { fade(ACCENT, 0.4) },
+        );
+        if ready {
+            ctx.ui_text(
+                Vec2::new(x + 288.0, h - 110.0),
+                13.0,
+                self.settings.key_name(Action::Dash),
+                ACCENT,
+                Align::Right,
+            );
+        }
         let low = self.health < 30.0;
         let pulse = if low {
             0.6 + 0.4 * (self.clock * 8.0).sin()
@@ -428,7 +596,9 @@ impl Game {
                 0.6 + 0.4 * (self.clock * 5.0).sin(),
             );
         }
-        for (bearing, left) in &self.damage_from {
+        for (heading, left) in &self.damage_from {
+            // Kept as a bearing in the ship; the yaw turns it into one in the view.
+            let bearing = wrap(heading + self.yaw);
             let at = centre + Vec2::new(bearing.sin(), -bearing.cos()) * 130.0;
             // Wide across the top and bottom, tall at the sides: it reads as an arc.
             let sideways = bearing.sin().abs() > 0.7;

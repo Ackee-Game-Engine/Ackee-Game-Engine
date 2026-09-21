@@ -2727,6 +2727,102 @@
             material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
         ),
         (
+            name: Some("Bolt41"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt42"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt43"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt44"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt45"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt46"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt47"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt48"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt49"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt50"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt51"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt52"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt53"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt54"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt55"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
+            name: Some("Bolt56"),
+            transform: (translation: (0.0, -50.0, 0.0), scale: (0.24, 0.24, 0.24)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (1.0, 0.42, 0.08, 1.0), roughness: 0.6, emissive: (9.0, 3.78, 0.72))),
+        ),
+        (
             name: Some("Tracer01"),
             transform: (translation: (0.0, -50.0, 0.0), scale: (0.02, 0.02, 1.0)),
             mesh: Some(Cube),
@@ -3311,6 +3407,252 @@
                     name: Some("Pickup20Light"),
                     transform: (translation: (0.0, 0.0, 0.0)),
                     point_light: Some((color: (0.2, 0.55, 1.0), intensity: 60.0, range: 3.5)),
+                ),
+            ],
+        ),
+        (
+            name: Some("DropHealth01"),
+            transform: (translation: (0.0, -50.0, 0.0)),
+            children: [
+                (
+                    name: Some("DropHealth01Part1"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.525, 3.5, 1.05))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.275, 0.088, 0.088)),
+                ),
+                (
+                    name: Some("DropHealth01Part2"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.525, 3.5, 1.05))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.088, 0.275, 0.088)),
+                ),
+                (
+                    name: Some("DropHealth01Light"),
+                    transform: (translation: (0.0, 0.0, 0.0)),
+                    point_light: Some((color: (0.15, 1.0, 0.3), intensity: 30.0, range: 2.5)),
+                ),
+            ],
+        ),
+        (
+            name: Some("DropHealth02"),
+            transform: (translation: (0.0, -50.0, 0.0)),
+            children: [
+                (
+                    name: Some("DropHealth02Part1"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.525, 3.5, 1.05))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.275, 0.088, 0.088)),
+                ),
+                (
+                    name: Some("DropHealth02Part2"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.525, 3.5, 1.05))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.088, 0.275, 0.088)),
+                ),
+                (
+                    name: Some("DropHealth02Light"),
+                    transform: (translation: (0.0, 0.0, 0.0)),
+                    point_light: Some((color: (0.15, 1.0, 0.3), intensity: 30.0, range: 2.5)),
+                ),
+            ],
+        ),
+        (
+            name: Some("DropHealth03"),
+            transform: (translation: (0.0, -50.0, 0.0)),
+            children: [
+                (
+                    name: Some("DropHealth03Part1"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.525, 3.5, 1.05))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.275, 0.088, 0.088)),
+                ),
+                (
+                    name: Some("DropHealth03Part2"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.525, 3.5, 1.05))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.088, 0.275, 0.088)),
+                ),
+                (
+                    name: Some("DropHealth03Light"),
+                    transform: (translation: (0.0, 0.0, 0.0)),
+                    point_light: Some((color: (0.15, 1.0, 0.3), intensity: 30.0, range: 2.5)),
+                ),
+            ],
+        ),
+        (
+            name: Some("DropHealth04"),
+            transform: (translation: (0.0, -50.0, 0.0)),
+            children: [
+                (
+                    name: Some("DropHealth04Part1"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.525, 3.5, 1.05))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.275, 0.088, 0.088)),
+                ),
+                (
+                    name: Some("DropHealth04Part2"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.525, 3.5, 1.05))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.088, 0.275, 0.088)),
+                ),
+            ],
+        ),
+        (
+            name: Some("DropHealth05"),
+            transform: (translation: (0.0, -50.0, 0.0)),
+            children: [
+                (
+                    name: Some("DropHealth05Part1"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.525, 3.5, 1.05))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.275, 0.088, 0.088)),
+                ),
+                (
+                    name: Some("DropHealth05Part2"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.525, 3.5, 1.05))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.088, 0.275, 0.088)),
+                ),
+            ],
+        ),
+        (
+            name: Some("DropHealth06"),
+            transform: (translation: (0.0, -50.0, 0.0)),
+            children: [
+                (
+                    name: Some("DropHealth06Part1"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.525, 3.5, 1.05))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.275, 0.088, 0.088)),
+                ),
+                (
+                    name: Some("DropHealth06Part2"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.15, 1.0, 0.3, 1.0), roughness: 0.6, emissive: (0.525, 3.5, 1.05))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.088, 0.275, 0.088)),
+                ),
+            ],
+        ),
+        (
+            name: Some("DropAmmo01"),
+            transform: (translation: (0.0, -50.0, 0.0)),
+            children: [
+                (
+                    name: Some("DropAmmo01Part1"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.7, 1.925, 3.5))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.231, 0.154, 0.154)),
+                ),
+                (
+                    name: Some("DropAmmo01Part2"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.7, 1.925, 3.5))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.253, 0.033, 0.176)),
+                ),
+                (
+                    name: Some("DropAmmo01Light"),
+                    transform: (translation: (0.0, 0.0, 0.0)),
+                    point_light: Some((color: (0.2, 0.55, 1.0), intensity: 30.0, range: 2.5)),
+                ),
+            ],
+        ),
+        (
+            name: Some("DropAmmo02"),
+            transform: (translation: (0.0, -50.0, 0.0)),
+            children: [
+                (
+                    name: Some("DropAmmo02Part1"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.7, 1.925, 3.5))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.231, 0.154, 0.154)),
+                ),
+                (
+                    name: Some("DropAmmo02Part2"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.7, 1.925, 3.5))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.253, 0.033, 0.176)),
+                ),
+                (
+                    name: Some("DropAmmo02Light"),
+                    transform: (translation: (0.0, 0.0, 0.0)),
+                    point_light: Some((color: (0.2, 0.55, 1.0), intensity: 30.0, range: 2.5)),
+                ),
+            ],
+        ),
+        (
+            name: Some("DropAmmo03"),
+            transform: (translation: (0.0, -50.0, 0.0)),
+            children: [
+                (
+                    name: Some("DropAmmo03Part1"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.7, 1.925, 3.5))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.231, 0.154, 0.154)),
+                ),
+                (
+                    name: Some("DropAmmo03Part2"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.7, 1.925, 3.5))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.253, 0.033, 0.176)),
+                ),
+                (
+                    name: Some("DropAmmo03Light"),
+                    transform: (translation: (0.0, 0.0, 0.0)),
+                    point_light: Some((color: (0.2, 0.55, 1.0), intensity: 30.0, range: 2.5)),
+                ),
+            ],
+        ),
+        (
+            name: Some("DropAmmo04"),
+            transform: (translation: (0.0, -50.0, 0.0)),
+            children: [
+                (
+                    name: Some("DropAmmo04Part1"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.7, 1.925, 3.5))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.231, 0.154, 0.154)),
+                ),
+                (
+                    name: Some("DropAmmo04Part2"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.7, 1.925, 3.5))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.253, 0.033, 0.176)),
+                ),
+            ],
+        ),
+        (
+            name: Some("DropAmmo05"),
+            transform: (translation: (0.0, -50.0, 0.0)),
+            children: [
+                (
+                    name: Some("DropAmmo05Part1"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.7, 1.925, 3.5))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.231, 0.154, 0.154)),
+                ),
+                (
+                    name: Some("DropAmmo05Part2"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.7, 1.925, 3.5))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.253, 0.033, 0.176)),
+                ),
+            ],
+        ),
+        (
+            name: Some("DropAmmo06"),
+            transform: (translation: (0.0, -50.0, 0.0)),
+            children: [
+                (
+                    name: Some("DropAmmo06Part1"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.7, 1.925, 3.5))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.231, 0.154, 0.154)),
+                ),
+                (
+                    name: Some("DropAmmo06Part2"),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.55, 1.0, 1.0), roughness: 0.6, emissive: (0.7, 1.925, 3.5))),
+                    transform: (translation: (0.0, 0.0, 0.0), scale: (0.253, 0.033, 0.176)),
                 ),
             ],
         ),

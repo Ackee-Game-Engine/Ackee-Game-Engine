@@ -481,11 +481,41 @@ docking ring and fight the ship's machines sector by sector - cargo bay, spine, 
 the reactor, where the Warden that runs them lives. Clearing a sector unlocks the console by its
 door; opening the door checkpoints the game.
 
-WASD and the mouse, Space to jump, Shift to sprint, Mouse 1 (or Left Ctrl) to fire, R to
-reload, E for door consoles, F for the flashlight, 1 2 3 and Q for weapons, Esc to pause. All of
-them but Esc are the player's to change.
+WASD and the mouse, Space to jump, Shift to sprint, C (or Left Alt) to dash, Mouse 1 (or Left
+Ctrl) to fire, Mouse 2 to aim, V to strike with the stock, R to reload, E for door consoles, F
+for the flashlight, 1 2 3 and Q for weapons, Esc to pause. All of them but Esc are the player's
+to change.
 
-What it is for is everything round the shooting:
+The shooting is a handful of loops borrowed from the shooters it admires:
+
+- **Every machine has an eye, and the eye is the weak point.** A shot that lands on it counts
+  double, marks the crosshair in its own colour and scores half as much again. The eye is also
+  the warning: it swells for a moment before the machine fires, and a machine that has just
+  caught sight of the player always gives that moment. A heavy hit staggers a machine and puts
+  its next shot off, which is what the scattergun and the lance are for.
+- **Aim, dash, strike.** Mouse 2 brings the sights up: a narrower view through the camera's
+  reflected `fov_degrees`, a steadier gun, a slower walk, and a turn that narrows with the
+  view; the lance's is a scope. The dash is a short burst the way the player is moving, on a
+  cooldown the HUD shows, because everything the machines fire is a bolt that can be
+  sidestepped. The strike needs no ammunition and shoves crates and barrels about.
+- **A run cannot dead-end on an empty gun.** Machines leave health and ammunition behind,
+  likelier the shorter the player is of each, and one struck down by hand always leaves what is
+  needed most; a dry gun draws the next one that has something in it.
+- **Kills in quick succession are a chain**, each worth more than the last, and the end screen
+  accounts for the score: eye shots, the longest chain, and on a win what the health and the
+  time left were worth. The best score and time on each difficulty are player settings, and
+  the main menu shows the one to beat.
+- **Difficulty is more than damage**: on Veteran the machines fire faster, their bolts fly
+  faster and scouts lead a moving target. The Warden calls more help each time its shell
+  closes, warns of its ring a second ahead, and past half health sends a second ring through
+  the gaps in the first.
+- **Feel**: a jump asked for a moment early or a moment after the deck ran out is still a jump;
+  the head rocks with the walk and dips on a landing (an option), the gun trails a turn of the
+  head, blasts shake the picture but not the aim, the marks that say where damage came from
+  turn with the player, and footsteps, landings and the shield starting to come back can all
+  be heard.
+
+And then there is everything round the shooting:
 
 - **It starts at a main menu**: Continue, New Game, Load Game, Options, Quit to Desktop, with
   the ship turning slowly behind it. `Continue` loads whichever slot was saved last, which it
@@ -497,7 +527,10 @@ What it is for is everything round the shooting:
   over `ui_rect` and `ui_text` - buttons, cyclers, sliders you can drag - in which moving the
   mouse over a widget and arrowing to it are the same thing, so the two never disagree.
 - **Key bindings**: two per action, keys or mouse buttons. Click a cell and press something; a
-  key already in use moves to the new action. The HUD's prompts name whatever is bound.
+  key already in use moves to the new action. The HUD's prompts name whatever is bound. A
+  binding is stored under its action's number, so actions added since a player last saved
+  their options keep their defaults - or, where the player already uses those keys for
+  something, take the first spare one rather than arrive bound to nothing.
 - **Nothing changes until Apply.** The options screens edit a copy; Apply puts it in force in
   the frame it is pressed - from the pause menu the ship behind the menu changes as you watch -
   and Back without Apply throws the copy away.
@@ -515,10 +548,11 @@ What it is for is everything round the shooting:
   reload and tells the component that wakes up in the fresh scene which of the two it was.
 - **Its replays use the mouse.** `replays/mouse.ron` clicks through Options, the graphics tab,
   the render resolution and Apply, then New Game, turns and fires with the mouse, pauses, and
-  clicks Close to Desktop - which ends the run.
+  clicks Close to Desktop - which ends the run. `replays/moves.ron` holds Mouse 2 to aim, then
+  dashes, strikes and jumps.
 
 The whole game is one component, `Game`, on the player. Everything that moves - 21 machines,
-40 bolts, tracers, explosions - is in the scene from the start and parked below the deck, so
+56 bolts, a dozen drops, tracers, explosions - is in the scene from the start and parked below the deck, so
 nothing is spawned while playing and a save is just where things are plus a few dozen globals.
 `scripts/make_breachline_level.py` writes the scene and the code's layout tables from one
 description, so they cannot disagree; `scripts/make_breachline_sounds.py` synthesizes every

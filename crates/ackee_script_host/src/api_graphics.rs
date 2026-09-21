@@ -93,19 +93,11 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
     let traces = renderer.caps().ray_query;
     let on = value != 0.0;
     match name {
-        "dynamic_gi" => {
-            if !full_tier {
-                return false;
-            }
-            // The clipmap is what probes trace where the GPU has no ray queries; it also backs
-            // the reflection probes, so it follows the probes rather than being its own switch.
-            // Nothing else sets it, so it is written straight to the renderer.
-            let voxels = ackee_render::VoxelSettings {
-                enabled: on,
-                ..renderer.voxel_settings()
-            };
-            renderer.set_voxel_settings(voxels);
-        }
+        // The voxel clipmap is not switched on here. The renderer builds it whenever the probes
+        // are on and something traces it -- the probes themselves on a GPU without ray queries,
+        // the reflection probes on any -- and asking for it by name as well made a GPU whose
+        // probes trace the scene itself voxelize every frame for nobody.
+        "dynamic_gi" if !full_tier => return false,
         "reflections" | "reflection_resolution" if !full_tier => return false,
         "ray_traced_reflections" if !full_tier || (on && !traces) => return false,
         "anti_aliasing" if !(0.0..3.0).contains(&value) => return false,

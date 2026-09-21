@@ -344,7 +344,7 @@ pub fn build(assets: &Path) -> Built {
         (12.0, -28.0, TURRET, 0),
         (-3.0, -22.0, CRAWLER, 0),
         (3.0, -26.0, CRAWLER, 0),
-        (0.0, -8.0, AEGIS, 1),
+        (3.5, -6.0, AEGIS, 1),
         (-12.0, -30.0, CRAWLER, 1),
         (12.0, -8.0, CRAWLER, 1),
     ] {

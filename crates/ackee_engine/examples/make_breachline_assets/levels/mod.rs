@@ -1036,6 +1036,7 @@ pub fn write_all(assets: &Path, layout: &Path) -> std::collections::BTreeSet<Str
     ];
     let mut written = std::collections::BTreeSet::new();
     let mut levels = Vec::new();
+    let mut buried: Vec<String> = Vec::new();
     for (index, build) in builders.iter().enumerate() {
         let Built {
             mut scene,
@@ -1043,6 +1044,23 @@ pub fn write_all(assets: &Path, layout: &Path) -> std::collections::BTreeSet<Str
             air,
         } = build(assets);
         level.check();
+        // A machine stood inside a barricade cannot move, cannot be seen and cannot be shot,
+        // and a sector that has to be cleared of it cannot be. The first level shipped with
+        // one for as long as nobody had played that far.
+        for spawn in &level.spawns {
+            let body = [spawn.at[0], spawn.at[1] + 0.5, spawn.at[2]];
+            if scene.solid_at(body, 0.3) {
+                buried.push(format!(
+                    "{}: a machine of kind {} at {:?}",
+                    level.name, spawn.kind, spawn.at
+                ));
+            }
+        }
+        for item in &level.items {
+            if scene.solid_at(*item, 0.2) {
+                buried.push(format!("{}: something to collect at {item:?}", level.name));
+            }
+        }
         // What every level has, after what is its own.
         scene::player(
             &mut scene,
@@ -1076,6 +1094,15 @@ pub fn write_all(assets: &Path, layout: &Path) -> std::collections::BTreeSet<Str
         written.extend(scene.written);
         levels.push(level);
     }
+    assert!(
+        buried.is_empty(),
+        "stood inside something solid:
+{}",
+        buried.join(
+            "
+"
+        )
+    );
     write_layout(layout, &levels);
     written
 }

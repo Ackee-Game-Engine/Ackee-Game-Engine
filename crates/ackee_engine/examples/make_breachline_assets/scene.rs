@@ -203,6 +203,9 @@ pub struct Scene {
     batches: Vec<((String, String), Mesh)>,
     /// Models this run has written, so that the ones it has not can be cleared out.
     pub written: BTreeSet<String>,
+    /// Every fixed box that can be walked into, as its centre and size: what a level is
+    /// checked against, so that nothing is stood inside one.
+    solids: Vec<(V3, V3)>,
 }
 
 impl Scene {
@@ -213,7 +216,18 @@ impl Scene {
             lines: Vec::new(),
             batches: Vec::new(),
             written: BTreeSet::new(),
+            solids: Vec::new(),
         }
+    }
+
+    /// Whether a point is inside something solid, or within `margin` of its sides.
+    pub fn solid_at(&self, point: V3, margin: f32) -> bool {
+        self.solids.iter().any(|(centre, size)| {
+            (0..3).all(|axis| {
+                let reach = size[axis] / 2.0 + if axis == 1 { 0.0 } else { margin };
+                (point[axis] - centre[axis]).abs() < reach
+            })
+        })
     }
 
     pub fn add(&mut self, text: String) {
@@ -242,6 +256,7 @@ impl Scene {
 
     /// Something to walk into, and nothing to see: the collider of a thing a batch draws.
     pub fn block(&mut self, label: &str, centre: V3, size: V3) {
+        self.solids.push((centre, size));
         let mut parts = vec![name(label), at(centre)];
         parts.extend(Self::collider(size, None));
         self.add(entity(&parts, 2));
@@ -266,6 +281,7 @@ impl Scene {
             at(centre),
         ];
         if collide {
+            self.solids.push((centre, size));
             parts.extend(Self::collider(size, None));
         }
         self.add(entity(&parts, 2));

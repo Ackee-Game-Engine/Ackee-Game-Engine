@@ -298,7 +298,7 @@ pub static LEVELS: [Level; 10] = [
             Spawn {
                 sector: 1,
                 kind: 2,
-                at: [4.0, 0.0, -38.0],
+                at: [2.0, 0.0, -39.5],
                 wave: 0,
             },
             Spawn {
@@ -322,7 +322,7 @@ pub static LEVELS: [Level; 10] = [
             Spawn {
                 sector: 2,
                 kind: 2,
-                at: [-2.5, 0.0, -86.0],
+                at: [1.5, 0.0, -84.5],
                 wave: 0,
             },
             Spawn {
@@ -1201,7 +1201,7 @@ pub static LEVELS: [Level; 10] = [
             Spawn {
                 sector: 1,
                 kind: 7,
-                at: [38.0, 0.0, -30.0],
+                at: [33.0, 0.0, -31.0],
                 wave: 0,
             },
             Spawn {
@@ -1498,7 +1498,7 @@ pub static LEVELS: [Level; 10] = [
             Spawn {
                 sector: 0,
                 kind: 8,
-                at: [0.0, 0.0, -8.0],
+                at: [3.5, 0.0, -6.0],
                 wave: 1,
             },
             Spawn {

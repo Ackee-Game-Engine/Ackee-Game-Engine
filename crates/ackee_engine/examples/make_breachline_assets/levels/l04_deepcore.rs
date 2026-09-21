@@ -136,7 +136,7 @@ pub fn build(assets: &Path) -> Built {
     }
     // The gallery is quiet until a pump is started; then what lives in it comes.
     for (x, z, wave) in [
-        (38.0, -30.0, 0),
+        (33.0, -31.0, 0),
         (20.0, -34.0, 0),
         (40.0, -8.0, 1),
         (14.0, -36.0, 1),

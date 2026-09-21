@@ -558,9 +558,27 @@ nothing is spawned while playing and a save is just where things are plus a few 
 description, so they cannot disagree; `scripts/make_breachline_sounds.py` synthesizes every
 sound.
 
+The ship is drawn and modelled by a script as well, `scripts/make_breachline_art.py`, with
+Pillow and nothing downloaded. The big surfaces - deck plates, riveted hull panels, a ceiling of
+grilles, corrugated container sides - are tiling texture sets (colour, normal, and occlusion,
+roughness and metal packed into one), and the level's boxes are models made to measure with
+their UVs in metres, which is what a scaled unit cube cannot have. Everything smaller comes off
+one trim sheet laid out in strips - painted plate, dark metal, hazard stripes, louvres, worn
+edges, a light strip, a console's screen - so that a blast shutter in its striped frame, a
+console, the ribs and beams of the ship's frames, skirting, pipe runs, lamp fixtures, barricades,
+columns, crates and fuel drums all share a material; their edges are chamfered, because that is
+where light catches and a sharp cube is what nothing real is. A lit rail at waist height runs
+down each sector in its colour, and a backlit plate by each door says what is through it.
+
+What stands still and shares a material is merged by the level script into one mesh a sector.
+Drawn one entity a rib, the dressing took the frame from 25 ms to 38 at one spot in the cargo
+bay; merged, 28. Decals are kept to the floor - chevrons at the doors, a few stains - since the
+engine draws sixteen, from 256-pixel squares, and lettering wants better than that.
+
 It is a work in progress. It is in Rust only so far, so it is not yet in
 `samples/parity.toml`; the sectors past the cargo bay and the Warden fight have been built but
-not played through; and the level is primitives with materials on them, with no art pass.
+not played through; and the machines, the guns and the pickups are still primitives with
+materials on them: the art pass so far is the ship's.
 
 Components: `Game`.
 Assets: `samples/breachline_assets`.

@@ -12,12 +12,19 @@ Two files come out, from one description, so that they cannot disagree:
     samples/breachline_assets/level.ron      the scene
     samples/breachline_rust/src/layout.rs    where things start, for a new game
 
+and, beside the scene, the models that are made to measure for it: every deck, wall and beam is
+a box of its own size with UVs in metres, which `make_breachline_art.py` writes as this asks
+for them. That script makes the textures and the rest of the models; run it first.
+
 The freighter is five sectors in a line along -Z, with a door between each pair. Everything
 that moves is in the scene already, named and parked below the deck: the game places enemies,
 bolts, tracers and effects by name and never spawns anything.
 """
 
+import random
 from pathlib import Path
+
+import make_breachline_art as art
 
 ROOT = Path(__file__).resolve().parent.parent
 SCENE = ROOT / "samples" / "breachline_assets" / "level.ron"
@@ -40,16 +47,7 @@ SECTORS = [
 DOOR_Z = [-14.5, -49.5, -90.5, -123.5, -160.5]
 CORE = (0.0, 4.5, -142.0)
 
-HULL = "(base_color: (0.34, 0.36, 0.4, 1.0), roughness: 0.6, metallic: 0.2)"
-# Polished, and nearly a mirror on purpose. A reflection ray off a rougher deck is scattered,
-# and scattered rays hunting for small bright lights are what speckle and flicker; off this
-# one they all go the same way, so the reflection is sharp and still.
-DECK = "(base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.07, metallic: 0.35)"
-CEILING = "(base_color: (0.2, 0.21, 0.23, 1.0), roughness: 0.75, metallic: 0.15)"
-# Everything that is not the deck is rougher than the scene's `max_roughness`, so it takes its
-# reflections from the ambient term and none of them is traced: a traced reflection on a
-# surface this rough is mostly noise, and on the gun it is noise a hand's width from the eye.
-DOOR = "(base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.6, metallic: 0.3, emissive: (0.06, 0.04, 0.0))"
+# What the machines and the guns are made of. The ship itself is textured: see `textured`.
 DARK = "(base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.55, metallic: 0.85)"
 GUNMETAL = "(base_color: (0.2, 0.21, 0.24, 1.0), roughness: 0.6, metallic: 0.5)"
 
@@ -98,7 +96,7 @@ CONTAINERS = [
     (-11.0, -32.0, False, 2), (-2.0, -33.0, True, 0), (5.0, -35.0, True, 1), (11.0, -38.0, True, 2),
     (-8.0, -41.0, True, 1), (0.0, -44.0, False, 2), (7.0, -45.0, False, 0),
 ]
-CONTAINER_COLOURS = [(0.45, 0.16, 0.08), (0.08, 0.3, 0.32), (0.3, 0.31, 0.33)]
+CONTAINER_COLOURS = [(0.6, 0.2, 0.1), (0.1, 0.42, 0.45), (0.42, 0.43, 0.46)]
 
 CRATES = [
     (-6.0, -19.0), (-5.2, -19.3), (-5.6, -19.1), (2.0, -28.0), (2.7, -28.4), (9.0, -33.0),
@@ -119,32 +117,115 @@ def vec(values):
     return "(" + ", ".join(fmt(v) for v in values) + ")"
 
 
+def textured(name, base=(1.0, 1.0, 1.0), roughness=1.0, metallic=1.0, extra=""):
+    """A material from one of `make_breachline_art.py`'s texture sets. The maps carry the
+    roughness and the metal, and these two numbers only scale them."""
+    maps = (
+        f'texture: Some("textures/{name}_color.png"), normal_map: Some("textures/{name}_normal.png"), '
+        f'metallic_roughness_map: Some("textures/{name}_orm.png"), occlusion_map: Some("textures/{name}_orm.png")'
+    )
+    return f"(base_color: {vec(list(base) + [1.0])}, roughness: {fmt(roughness)}, metallic: {fmt(metallic)}, {maps}{extra})"
+
+
+def kit(base=(1.0, 1.0, 1.0), glow=(0.5, 0.9, 1.0), strength=2.0, roughness=1.0):
+    """The kit sheet, with what glows on it - light strips, screens - in a colour of its own."""
+    emissive = [c * strength for c in glow]
+    extra = f', emissive: {vec(emissive)}, emissive_map: Some("textures/kit_emissive.png")'
+    return textured("kit", base, roughness, 1.0, extra)
+
+
+HULL = textured("hull")
+
+
+def rail(tint):
+    """The kit sheet lit in a sector's colour: the guide rail along its walls, and whatever else
+    of it should say which part of the ship this is."""
+    return kit(glow=tint, strength=1.3)
+
+
+# Still polished, since the deck is where the ship's reflections are, but no longer a mirror from
+# wall to wall: the texture's seams, scuffs and tread roughen it in patches, and those are what
+# make it a floor. 0.4 keeps the clean plate near a roughness of 0.13.
+DECK = textured("deck", roughness=0.4)
+CEILING = textured("ceiling")
+KIT = kit()
+KIT_AMBER = kit(glow=(1.0, 0.6, 0.15), strength=1.5)
+CRATE = kit(base=(0.95, 0.82, 0.55))
+BARREL = kit(base=(0.8, 0.13, 0.08), glow=(1.0, 0.5, 0.05), strength=3.0)
+
+
+LAMP, FRAME, CONSOLE, DOOR_LEAF = art.lamp_mesh(), art.door_frame_mesh(), art.console_mesh(), art.door_mesh()
+BARRIER, PLANTER, PILLAR = art.barrier_mesh(), art.planter_mesh(), art.pillar_mesh()
+COVERS = {True: art.cover_mesh(True), False: art.cover_mesh(False)}
+CONTAINER_SKIN, CONTAINER_FRAME = art.container_meshes()
+
+
 class Scene:
     def __init__(self):
         self.lines = []
+        # What stands still and shares a material is merged, a sector at a time: `(group,
+        # material)` to the mesh it has become so far. A rib, a beam and a skirting drawn one at
+        # a time cost far more than their triangles do - three hundred of them were a third of
+        # the frame - and nothing in the game ever asks for one of them by name.
+        self.batches = {}
 
     def add(self, text):
         self.lines.append(text)
 
+    def batch(self, group, material):
+        return self.batches.setdefault((group, material), art.Mesh())
+
+    def flush(self):
+        """Writes each batch as a model and puts it in the scene, where it was built: at the origin."""
+        counts = {}
+        for (group, material), mesh in self.batches.items():
+            counts[group] = counts.get(group, 0) + 1
+            name = f"{group}Dressing{counts[group]}"
+            path = mesh.write(f"built_{name}")
+            self.add(entity([f'name: Some("{name}")', f'mesh: Some(Gltf("{path}"))', f"material: Some({material})"]))
+        self.batches.clear()
+
+    def block(self, name, centre, size):
+        """Something to walk into, and nothing to see: the collider of a thing a batch draws."""
+        self.add(entity([f'name: Some("{name}")', f"transform: (translation: {vec(centre)})"] + self.collider(size)))
+
+    def collider(self, size, layer=None):
+        half = [s / 2 for s in size]
+        layer_text = f', layer: "{layer}"' if layer else ""
+        return [
+            "rigid_body: Some((kind: Fixed))",
+            f"collider: Some((shape: Cuboid(half_extents: {vec(half)}){layer_text}))",
+        ]
+
     def box(self, name, centre, size, material, layer=None, collide=True):
-        """A cube mesh, and a fixed collider the same size."""
+        """A box with a tiling texture on it, its UVs in metres, and a fixed collider the same
+        size. The ship's structure: decks, walls, ceilings, bulkheads."""
         parts = [
             f'name: Some("{name}")',
-            "mesh: Some(Cube)",
+            f'mesh: Some(Gltf("{art.box_model(size)}"))',
             f"material: Some({material})",
-            f"transform: (translation: {vec(centre)}, scale: {vec(size)})",
+            f"transform: (translation: {vec(centre)})",
         ]
         if collide:
-            half = [s / 2 for s in size]
-            layer_text = f', layer: "{layer}"' if layer else ""
-            parts.append("rigid_body: Some((kind: Fixed))")
-            parts.append(f"collider: Some((shape: Cuboid(half_extents: {vec(half)}){layer_text}))")
+            parts += self.collider(size, layer)
         self.add(entity(parts))
 
-    def glow(self, name, centre, size, colour, strength):
+    def trim(self, group, name, centre, size, strip, material=None, collide=False, bevel=0.03):
+        """A chamfered box off the kit sheet: a beam, a rib, a skirting, a housing. Dressing, so
+        nothing collides with it unless asked, and merged into its sector's batch."""
+        self.batch(group, material or KIT).box(centre, size, strip, bevel)
+        if collide:
+            self.block(name, centre, size)
+
+    def piece(self, group, mesh, at, material=None, quarter_turn=False):
+        """One of the kit's meshes, merged into its sector's batch where it stands."""
+        self.batch(group, material or KIT).merge(mesh, at, quarter_turn)
+
+    def glow(self, group, centre, size, colour, strength):
+        """A box that is nothing but light: a panel, a strip, a planter's bed."""
         emissive = [c * strength for c in colour]
         material = f"(base_color: {vec(list(colour) + [1.0])}, roughness: 0.6, emissive: {vec(emissive)})"
-        self.box(name, centre, size, material, collide=False)
+        self.batch(group, material).box(centre, size)
 
     def light(self, name, at, colour, intensity, reach, shadows=False):
         shadow = ", shadows: true" if shadows else ""
@@ -152,6 +233,30 @@ class Scene:
             f'name: Some("{name}")',
             f"transform: (translation: {vec(at)})",
             f"point_light: Some((color: {vec(colour)}, intensity: {fmt(intensity)}, range: {fmt(reach)}{shadow}))",
+        ]))
+
+    def decal(self, name, at, size, image, rotation, colour=(1.0, 1.0, 1.0, 1.0), roughness=0.6, color_blend=1.0):
+        """A decal projects along its own -Z: `rotation` (-90, 0, 0) looks down at a deck."""
+        self.add(entity([
+            f'name: Some("{name}")',
+            f"transform: (translation: {vec(at)}, rotation: {vec(rotation)}, scale: {vec(size)})",
+            f'decal: Some((image: Some("decals/{image}.png"), base_color: {vec(colour)}, roughness: {fmt(roughness)}, '
+            f"color_blend: {fmt(color_blend)}, surface_blend: 1.0, edge_fade: 0.04))",
+        ]))
+
+    def sign(self, name, number, at, tint, faces_forward=False):
+        """A sector's name on a lit plate. They face back down the ship (+Z) unless told not to."""
+        glow = [c * 1.6 for c in tint]
+        material = (
+            f'(base_color: (1.0, 1.0, 1.0, 1.0), roughness: 0.45, metallic: 0.0, texture: Some("textures/sign_{number}.png"), '
+            f'emissive: {vec(glow)}, emissive_map: Some("textures/sign_{number}.png"))'
+        )
+        turn = ", rotation: (0.0, 180.0, 0.0)" if faces_forward else ""
+        self.add(entity([
+            f'name: Some("{name}")',
+            f'mesh: Some(Gltf("{art.plate_model((2.4, 0.6, 0.05))}"))',
+            f"material: Some({material})",
+            f"transform: (translation: {vec(at)}{turn})",
         ]))
 
 
@@ -193,30 +298,71 @@ def build_shell(scene):
         cx = (s["x0"] + s["x1"]) / 2
         cz = (s["z0"] + s["z1"]) / 2
         h = s["h"]
+        walls, lit = HULL, rail(s["tint"])
+        group = f"Sector{n}"
         scene.box(f"Deck{n}", (cx, -0.5, cz), (width + 2.0, 1.0, depth), DECK)
         scene.box(f"Ceiling{n}", (cx, h + 0.5, cz), (width + 2.0, 1.0, depth), CEILING)
-        scene.box(f"WallWest{n}", (s["x0"] - 0.5, h / 2, cz), (1.0, h, depth + 1.0), HULL)
-        scene.box(f"WallEast{n}", (s["x1"] + 0.5, h / 2, cz), (1.0, h, depth + 1.0), HULL)
-        # Strips of light along both walls, under the ceiling, in the sector's colour.
-        for side, x in (("W", s["x0"] + 0.06), ("E", s["x1"] - 0.06)):
-            # Wide and not very bright. A strip a few pixels across and several times brighter
-            # than white is what temporal anti-aliasing shimmers on and what a reflection ray
-            # rarely finds, so these are panels, and the bloom does the glowing.
-            scene.glow(f"Strip{n}{side}", (x, h - 0.75, cz), (0.1, 0.45, depth - 3.0), s["tint"], 1.6)
+        scene.box(f"WallWest{n}", (s["x0"] - 0.5, h / 2, cz), (1.0, h, depth + 1.0), walls)
+        scene.box(f"WallEast{n}", (s["x1"] + 0.5, h / 2, cz), (1.0, h, depth + 1.0), walls)
+        inner = depth - 1.0
+        for side, x, inward in (("W", s["x0"], 1.0), ("E", s["x1"], -1.0)):
+            # Strips of light along both walls, under the ceiling, in the sector's colour. Wide
+            # and not very bright: a strip a few pixels across and several times brighter than
+            # white is what temporal anti-aliasing shimmers on and what a reflection ray rarely
+            # finds, so these are panels, and the bloom does the glowing. Each sits in a housing.
+            scene.glow(group, (x + inward * 0.1, h - 0.75, cz), (0.1, 0.45, depth - 3.0), s["tint"], 1.6)
+            scene.trim(group, f"StripHousing{n}{side}", (x + inward * 0.04, h - 0.75, cz), (0.14, 0.7, depth - 2.6), "dark")
+            # Where the wall meets the deck, and a cable run where it meets the ceiling.
+            scene.trim(group, f"Skirting{n}{side}", (x + inward * 0.06, 0.14, cz), (0.12, 0.28, inner), "dark", bevel=0.04)
+            scene.trim(group, f"Coving{n}{side}", (x + inward * 0.2, h - 0.12, cz), (0.4, 0.24, inner), "vent", bevel=0.05)
+            # A lit rail at waist height in the sector's colour: the line a crew follows to
+            # know what part of the ship they are in.
+            scene.trim(group, f"Rail{n}{side}", (x + inward * 0.05, 1.1, cz), (0.1, 0.16, inner), "dark", bevel=0.03)
+            scene.trim(group, f"RailLight{n}{side}", (x + inward * 0.105, 1.1, cz), (0.02, 0.05, inner), "light", lit, bevel=0.0)
+            # A tall wall is a lot of the same plate: a ledge at the height of the doors' heads
+            # gives it a second storey to be.
+            if h > 5.5:
+                scene.trim(group, f"Ledge{n}{side}", (x + inward * 0.17, DOOR_HEIGHT + 0.5, cz), (0.34, 0.3, inner), "dark", bevel=0.06)
+                scene.trim(group, f"LedgeStripe{n}{side}", (x + inward * 0.35, DOOR_HEIGHT + 0.5, cz), (0.03, 0.18, inner), "hazard", bevel=0.0)
+        # Pipes down the west side, under the lights.
+        for k, (y, radius) in enumerate(((h - 1.35, 0.09), (h - 1.62, 0.06))):
+            scene.piece(group, art.pipe_mesh(radius, inner - 1.0, "z"), (s["x0"] + 0.16 + k * 0.05, y, cz))
+        # The ship's frames: a rib up each wall and a beam across between them, every few metres,
+        # which is what gives a long room its rhythm and a wall its depth.
+        frames = max(2, round(inner / 5.0))
+        for k in range(frames + 1):
+            z = s["z0"] - 0.5 - k * (inner - 1.0) / frames
+            scene.trim(group, f"Beam{n}_{k + 1}", (cx, h - 0.2, z), (width, 0.4, 0.5), "dark", bevel=0.05)
+            for side, x, inward in (("W", s["x0"], 1.0), ("E", s["x1"], -1.0)):
+                scene.trim(group, f"Rib{n}{side}_{k + 1}", (x + inward * 0.14, (h - 0.4) / 2, z), (0.28, h - 0.4, 0.5), "panel", bevel=0.06)
+                scene.trim(group, f"RibFoot{n}{side}_{k + 1}", (x + inward * 0.19, 0.3, z), (0.38, 0.6, 0.66), "dark", bevel=0.05)
         # No reflection probe: the engine's probes are 32-pixel cube maps whose coarse mips are
         # filtered a face at a time, and in a room lit this starkly a rough wall shows the faces'
         # seams. Without one, a rough surface reflects the sky's ambient term and nothing else.
-        # Lamps down the middle. The first one in each sector casts shadows.
+        # Lamps down the middle, each in a fixture. The first one in each sector casts shadows.
         count = max(2, int(depth // 10))
+        # A lamp twice as far from the deck lights it a quarter as well, so the lamps of a tall
+        # room are brighter by the square of how tall it is.
+        reach = (h / 5.0) ** 2
         for k in range(count):
             z = s["z0"] - (k + 0.5) * (depth - 1.0) / count
-            scene.light(f"Lamp{n}_{k + 1}", (cx, h - 0.9, z), s["tint"], 1500.0 + 160.0 * h, 12.0 + h * 1.5, shadows=(k == 0))
-            scene.glow(f"LampBody{n}_{k + 1}", (cx, h - 0.2, z), (2.4, 0.12, 1.0), s["tint"], 2.2)
+            scene.light(f"Lamp{n}_{k + 1}", (cx, h - 0.9, z), s["tint"], 2300.0 * reach, 12.0 + h * 1.5, shadows=(k == 0))
+            scene.glow(group, (cx, h - 0.2, z), (2.4, 0.12, 1.0), s["tint"], 2.2)
+            scene.piece(group, LAMP, (cx, h - 0.16, z))
+            # A wide room wants more than a row down the middle: the corners of the cargo bay
+            # were somewhere nothing could be seen, which is a different thing from moody.
+            if width > 20.0:
+                for side, x in (("W", cx - width / 4), ("E", cx + width / 4)):
+                    scene.light(f"Lamp{n}_{k + 1}{side}", (x, h - 0.9, z), s["tint"], 1500.0 * reach, 10.0 + h * 1.5)
+                    scene.glow(group, (x, h - 0.2, z), (2.4, 0.12, 1.0), s["tint"], 1.6)
+                    scene.piece(group, LAMP, (x, h - 0.16, z))
 
-    # The wall behind the start, and the dividers between sectors, each with a doorway.
+    # The wall behind the start, with the airlock the boarding party came in by, shut behind it.
     first = SECTORS[0]
     scene.box("WallAft", (0.0, first["h"] / 2, first["z0"] + 0.5), (first["x1"] - first["x0"] + 2.0, first["h"], 1.0), HULL)
-    scene.glow("AftHatch", (0.0, 1.7, first["z0"] - 0.02), (3.2, 3.2, 0.06), (0.9, 0.5, 0.1), 0.8)
+    scene.piece("Sector1", DOOR_LEAF, (0.0, DOOR_HEIGHT / 2, first["z0"] + 0.12), KIT_AMBER)
+    scene.piece("Sector1", FRAME, (0.0, 0.0, first["z0"] + 0.5), KIT_AMBER)
+    # The dividers between sectors, each with a doorway.
     for index, z in enumerate(DOOR_Z):
         n = index + 1
         near = SECTORS[index]
@@ -224,70 +370,110 @@ def build_shell(scene):
         x0 = min(near["x0"], far["x0"]) - 1.0
         x1 = max(near["x1"], far["x1"]) + 1.0
         top = max(near["h"], far["h"]) + 1.0
-        scene.box(f"Divider{n}West", ((x0 - DOOR_HALF_WIDTH) / 2, top / 2, z), (-DOOR_HALF_WIDTH - x0, top, 1.0), HULL)
-        scene.box(f"Divider{n}East", ((x1 + DOOR_HALF_WIDTH) / 2, top / 2, z), (x1 - DOOR_HALF_WIDTH, top, 1.0), HULL)
-        scene.box(f"Divider{n}Lintel", (0.0, (top + DOOR_HEIGHT) / 2, z), (DOOR_HALF_WIDTH * 2, top - DOOR_HEIGHT, 1.0), HULL)
+        bulkhead = HULL
+        group = f"Sector{n}"
+        scene.box(f"Divider{n}West", ((x0 - DOOR_HALF_WIDTH) / 2, top / 2, z), (-DOOR_HALF_WIDTH - x0, top, 1.0), bulkhead)
+        scene.box(f"Divider{n}East", ((x1 + DOOR_HALF_WIDTH) / 2, top / 2, z), (x1 - DOOR_HALF_WIDTH, top, 1.0), bulkhead)
+        scene.box(f"Divider{n}Lintel", (0.0, (top + DOOR_HEIGHT) / 2, z), (DOOR_HALF_WIDTH * 2, top - DOOR_HEIGHT, 1.0), bulkhead)
         # The door itself slides up into the lintel. Kinematic, so the game can move it.
         scene.add(entity([
             f'name: Some("Door{n}")',
-            "mesh: Some(Cube)",
-            f"material: Some({DOOR})",
-            f"transform: (translation: {vec((0.0, DOOR_HEIGHT / 2, z))}, scale: {vec((DOOR_HALF_WIDTH * 2, DOOR_HEIGHT, 0.5))})",
+            'mesh: Some(Gltf("models/door.gltf"))',
+            f"material: Some({KIT_AMBER})",
+            f"transform: (translation: {vec((0.0, DOOR_HEIGHT / 2, z))})",
             "rigid_body: Some((kind: Kinematic))",
             f"collider: Some((shape: Cuboid(half_extents: {vec((DOOR_HALF_WIDTH, DOOR_HEIGHT / 2, 0.25))})))",
         ]))
+        scene.piece(group, FRAME, (0.0, 0.0, z), KIT_AMBER)
+        # What is through it, on a plate beside it, lit in that sector's colour; and chevrons on
+        # the deck in front, where the shutter comes down.
+        scene.sign(f"Sign{n}", n + 1, (-3.7, 2.35, z + 0.53), far["tint"] if far is not near else (0.2, 1.0, 0.4))
+        scene.decal(f"Chevrons{n}", (0.0, 0.0, z + 1.25), (3.4, 0.9, 0.5), "chevrons", (-90.0, 0.0, 0.0), roughness=0.55)
         # A console beside it on the side the player arrives from, and a light that the game
         # turns from red to green by swapping which of the two is parked.
-        scene.box(f"Console{n}", (2.6, 0.6, z + 0.9), (0.5, 1.2, 0.4), DARK)
-        scene.glow(f"Console{n}Screen", (2.6, 1.25, z + 0.9), (0.42, 0.1, 0.32), (0.3, 0.8, 1.0), 3.0)
+        scene.piece(group, CONSOLE, (2.75, 0.0, z + 0.95))
+        scene.block(f"Console{n}", (2.75, 0.6, z + 0.95), (0.56, 1.2, 0.46))
         scene.light(f"DoorLocked{n}", (0.0, DOOR_HEIGHT + 0.3, z + 0.9), (1.0, 0.15, 0.1), 160.0, 6.0)
         scene.light(f"DoorOpen{n}", (0.0, PARK_Y, z + 0.9), (0.2, 1.0, 0.35), 160.0, 6.0)
+    # Where the ring was boarded: the first sector's own name, facing the airlock.
+    scene.sign("Sign0", 1, (3.7, 2.35, DOOR_Z[0] + 0.53), SECTORS[0]["tint"])
+
+
+def container(scene, name, at, along_z, rgb):
+    """A shipping container: a collider, and in the cargo bay's batches its corrugated skin, in
+    its own colour, and its frame."""
+    skin = textured("container", base=rgb, roughness=1.0, metallic=1.0)
+    size = (2.4, 2.6, 6.0) if along_z else (6.0, 2.6, 2.4)
+    scene.block(name, at, size)
+    scene.piece("Sector2", CONTAINER_SKIN, at, skin, quarter_turn=not along_z)
+    scene.piece("Sector2", CONTAINER_FRAME, at, quarter_turn=not along_z)
 
 
 def build_dressing(scene):
-    for i, (x, z, along_z, colour) in enumerate(CONTAINERS):
-        size = (2.4, 2.6, 6.0) if along_z else (6.0, 2.6, 2.4)
-        rgb = CONTAINER_COLOURS[colour]
-        material = f"(base_color: {vec(list(rgb) + [1.0])}, roughness: 0.6, metallic: 0.4)"
-        scene.box(f"Container{i + 1:02}", (x, 1.3, z), size, material)
+    stains = random.Random(7)
+    for i, (x, z, along_z, colour_index) in enumerate(CONTAINERS):
+        container(scene, f"Container{i + 1:02}", (x, 1.3, z), along_z, CONTAINER_COLOURS[colour_index])
     # Two are stacked, for height.
-    scene.box("ContainerTop1", (-9.0, 3.9, -22.0), (2.4, 2.6, 6.0), f"(base_color: {vec(list(CONTAINER_COLOURS[2]) + [1.0])}, roughness: 0.6, metallic: 0.4)")
-    scene.box("ContainerTop2", (11.0, 3.9, -38.0), (2.4, 2.6, 6.0), f"(base_color: {vec(list(CONTAINER_COLOURS[0]) + [1.0])}, roughness: 0.6, metallic: 0.4)")
+    container(scene, "ContainerTop1", (-9.0, 3.9, -22.0), True, CONTAINER_COLOURS[2])
+    container(scene, "ContainerTop2", (11.0, 3.9, -38.0), True, CONTAINER_COLOURS[0])
 
-    # The Spine: barriers that alternate sides, and conduits overhead.
+    # The Spine: barricades that alternate sides, and conduits overhead.
+    group = "Sector3"
     for i, (x, z) in enumerate([(-2.6, -58.0), (2.6, -64.0), (-2.6, -72.0), (2.6, -80.0), (-2.6, -86.0)]):
-        scene.box(f"Barrier{i + 1}", (x, 0.7, z), (4.4, 1.4, 0.7), HULL)
-    scene.box("ConduitWest", (-3.6, 4.05, -70.0), (0.5, 0.5, 38.0), DARK, collide=False)
-    scene.box("ConduitEast", (3.6, 4.05, -70.0), (0.5, 0.5, 38.0), DARK, collide=False)
+        scene.piece(group, BARRIER, (x, 0.7, z))
+        scene.block(f"Barrier{i + 1}", (x, 0.7, z), (4.4, 1.4, 0.7))
+    for side, x in (("West", -3.6), ("East", 3.6)):
+        scene.trim(group, f"Conduit{side}", (x, 4.05, -70.0), (0.5, 0.5, 38.0), "vent", bevel=0.06)
 
-    # Crew deck: two rows of pillars, planters glowing green, a low dais in the middle.
-    k = 0
+    # Crew deck: two rows of columns, planters glowing green, a low dais in the middle.
+    group, k = "Sector4", 0
+    columns = kit(glow=SECTORS[3]["tint"], strength=0.45)
     for x in (-8.0, 8.0):
         for z in (-98.0, -107.0, -116.0):
             k += 1
-            scene.box(f"Pillar{k}", (x, 3.0, z), (1.5, 6.0, 1.5), HULL)
+            scene.piece(group, PILLAR, (x, 3.0, z), columns)
+            scene.block(f"Pillar{k}", (x, 3.0, z), (1.5, 6.0, 1.5))
     for i, (x, z) in enumerate([(-12.5, -102.0), (12.5, -102.0), (-12.5, -112.0), (12.5, -112.0), (0.0, -95.5)]):
-        scene.box(f"Planter{i + 1}", (x, 0.45, z), (3.0, 0.9, 1.4), DARK)
-        scene.glow(f"Planter{i + 1}Bed", (x, 0.93, z), (2.7, 0.06, 1.1), (0.2, 1.0, 0.35), 1.6)
-    scene.box("Dais", (0.0, 0.15, -107.0), (7.0, 0.3, 7.0), HULL)
+        scene.piece(group, PLANTER, (x, 0.45, z))
+        scene.block(f"Planter{i + 1}", (x, 0.45, z), (3.0, 0.9, 1.4))
+        scene.glow(group, (x, 0.93, z), (2.7, 0.06, 1.1), (0.2, 1.0, 0.35), 1.6)
+    scene.trim(group, "Dais", (0.0, 0.15, -107.0), (7.0, 0.3, 7.0), "panel", collide=True, bevel=0.06)
+    scene.trim(group, "DaisEdge", (0.0, 0.05, -107.0), (7.3, 0.1, 7.3), "hazard", bevel=0.03)
 
     # Reactor: a plinth under the core, a ring of low cover, four pylons.
-    scene.box("CorePlinth", (CORE[0], 0.5, CORE[2]), (4.0, 1.0, 4.0), DARK)
-    scene.glow("CorePlinthRing", (CORE[0], 1.03, CORE[2]), (3.4, 0.06, 3.4), (0.35, 0.85, 1.0), 4.0)
+    group = "Sector5"
+    scene.trim(group, "CorePlinth", (CORE[0], 0.5, CORE[2]), (4.0, 1.0, 4.0), "dark", collide=True, bevel=0.12)
+    scene.trim(group, "CorePlinthFoot", (CORE[0], 0.1, CORE[2]), (4.6, 0.2, 4.6), "hazard", bevel=0.05)
+    scene.glow(group, (CORE[0], 1.03, CORE[2]), (3.4, 0.06, 3.4), (0.35, 0.85, 1.0), 4.0)
     ring = [(9.0, 0.0), (-9.0, 0.0), (0.0, 9.0), (0.0, -9.0), (6.4, 6.4), (-6.4, 6.4), (6.4, -6.4), (-6.4, -6.4)]
     for i, (dx, dz) in enumerate(ring):
         wide = abs(dx) < abs(dz) or (dx != 0.0 and dz != 0.0 and i % 2 == 0)
         size = (3.2, 1.3, 0.8) if wide else (0.8, 1.3, 3.2)
-        scene.box(f"ReactorCover{i + 1}", (CORE[0] + dx, 0.65, CORE[2] + dz), size, HULL)
+        at = (CORE[0] + dx, 0.65, CORE[2] + dz)
+        scene.piece(group, COVERS[wide], at)
+        scene.block(f"ReactorCover{i + 1}", at, size)
     for i, (dx, dz) in enumerate([(13.0, 13.0), (-13.0, 13.0), (13.0, -13.0), (-13.0, -13.0)]):
-        scene.box(f"Pylon{i + 1}", (CORE[0] + dx, 5.0, CORE[2] + dz), (1.6, 10.0, 1.6), DARK)
-        scene.glow(f"Pylon{i + 1}Glow", (CORE[0] + dx, 5.0, CORE[2] + dz), (1.7, 9.0, 0.2), (0.35, 0.85, 1.0), 2.5)
+        at = (CORE[0] + dx, 5.0, CORE[2] + dz)
+        scene.trim(group, f"Pylon{i + 1}", at, (1.6, 10.0, 1.6), "dark", collide=True, bevel=0.15)
+        scene.trim(group, f"Pylon{i + 1}Foot", (at[0], 0.4, at[2]), (2.1, 0.8, 2.1), "hazard", bevel=0.08)
+        scene.glow(group, at, (1.7, 9.0, 0.2), (0.35, 0.85, 1.0), 2.5)
+
+    # Stains on the decks: a ship that has been worked in. The engine draws sixteen decals at
+    # most and every one of them is looked at for every pixel, so there are a few, not a lot;
+    # the doors' chevrons are five more.
+    for i in range(6):
+        s = SECTORS[1 + i % 4]
+        x = stains.uniform(s["x0"] + 1.5, s["x1"] - 1.5)
+        z = stains.uniform(s["z1"] + 3.0, s["z0"] - 3.0)
+        size = stains.uniform(1.6, 3.4)
+        scene.decal(f"Stain{i + 1:02}", (x, 0.0, z), (size, size * stains.uniform(0.6, 1.0), 0.5), "stain",
+                    (-90.0, stains.uniform(0.0, 360.0), 0.0), colour=(0.25, 0.22, 0.2, 0.85), roughness=0.25, color_blend=0.6)
 
     for i, (x, z) in enumerate(CRATES):
         scene.add(entity([
             f'name: Some("Crate{i + 1:02}")',
-            "mesh: Some(Cube)",
-            "material: Some((base_color: (0.42, 0.36, 0.22, 1.0), roughness: 0.7, metallic: 0.1))",
+            'mesh: Some(Gltf("models/crate.gltf"))',
+            f"material: Some({CRATE})",
             f"transform: (translation: {vec((x, 0.4, z))}, scale: (0.8, 0.8, 0.8))",
             "rigid_body: Some((mass: Some(14.0)))",
             'collider: Some((shape: Cuboid(half_extents: (0.4, 0.4, 0.4)), layer: "debris"))',
@@ -295,13 +481,11 @@ def build_dressing(scene):
     for i, (x, z) in enumerate(BARRELS):
         scene.add(entity([
             f'name: Some("Barrel{i + 1:02}")',
+            'mesh: Some(Gltf("models/barrel.gltf"))',
+            f"material: Some({BARREL})",
             f"transform: (translation: {vec((x, 0.6, z))})",
             "rigid_body: Some((mass: Some(30.0)))",
             'collider: Some((shape: Cylinder(half_height: 0.6, radius: 0.38), layer: "debris"))',
-            children([
-                mesh_child(f"Barrel{i + 1:02}Body", "Capsule(radius: 0.38, half_height: 0.26)", "(base_color: (0.5, 0.07, 0.05, 1.0), roughness: 0.45, metallic: 0.6)", (0, 0, 0), (1, 1, 1)),
-                mesh_child(f"Barrel{i + 1:02}Band", "Cube", emissive((1.0, 0.55, 0.05), 2.5), (0, 0.1, 0), (0.79, 0.12, 0.79)),
-            ]),
         ]))
 
 
@@ -539,11 +723,12 @@ def build_pickups(scene):
                 children(parts),
             ]))
     # Where the way out is, once the core is dead.
-    scene.glow("ExitBeacon", (0.0, 2.2, DOOR_Z[4] - 3.0), (2.4, 0.2, 0.2), (0.2, 1.0, 0.4), 6.0)
+    scene.glow("Pod", (0.0, 2.2, DOOR_Z[4] - 3.0), (2.4, 0.2, 0.2), (0.2, 1.0, 0.4), 6.0)
+    pod = HULL
     scene.box("PodDeck", (0.0, -0.5, DOOR_Z[4] - 3.5), (8.0, 1.0, 6.0), DECK)
-    scene.box("PodBack", (0.0, 2.5, DOOR_Z[4] - 6.5), (8.0, 6.0, 1.0), HULL)
-    scene.box("PodWest", (-4.0, 2.5, DOOR_Z[4] - 3.5), (1.0, 6.0, 6.0), HULL)
-    scene.box("PodEast", (4.0, 2.5, DOOR_Z[4] - 3.5), (1.0, 6.0, 6.0), HULL)
+    scene.box("PodBack", (0.0, 2.5, DOOR_Z[4] - 6.5), (8.0, 6.0, 1.0), pod)
+    scene.box("PodWest", (-4.0, 2.5, DOOR_Z[4] - 3.5), (1.0, 6.0, 6.0), pod)
+    scene.box("PodEast", (4.0, 2.5, DOOR_Z[4] - 3.5), (1.0, 6.0, 6.0), pod)
     scene.box("PodRoof", (0.0, 5.0, DOOR_Z[4] - 3.5), (8.0, 1.0, 6.0), CEILING)
     scene.light("PodLamp", (0.0, 3.8, DOOR_Z[4] - 3.5), (0.3, 1.0, 0.5), 500.0, 9.0)
 
@@ -556,6 +741,7 @@ def write_scene(path=SCENE, dev=False):
     build_enemies(scene)
     build_pools(scene)
     build_pickups(scene)
+    scene.flush()
     body = "".join(scene.lines)
     # `None` parts are optional fields left out.
     body = "\n".join(line for line in body.split("\n") if line.strip() != "None,")
@@ -580,7 +766,7 @@ def write_scene(path=SCENE, dev=False):
             // No sun reaches the inside of a ship: this is only the ambient term.
             name: Some("Fill"),
             transform: (rotation: (-60.0, 20.0, 0.0)),
-            directional_light: Some((color: (0.6, 0.7, 1.0), intensity: 0.0, ambient: (0.045, 0.05, 0.065))),
+            directional_light: Some((color: (0.6, 0.7, 1.0), intensity: 0.0, ambient: (0.06, 0.066, 0.085))),
         ),
 {body}    ],
 )
@@ -678,6 +864,11 @@ if __name__ == "__main__":
     import sys
 
     check()
+    # The made-to-measure models are this script's to write, so last run's are its to clear
+    # out: a size nothing asks for any more should not be left lying in the sample.
+    for prefix in ("slab_", "plate_", "built_"):
+        for stale in art.MODELS.glob(f"{prefix}*.gltf"):
+            stale.unlink()
     write_scene()
     write_layout()
     if "--dev" in sys.argv:

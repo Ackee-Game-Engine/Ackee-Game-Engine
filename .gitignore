@@ -27,3 +27,6 @@ samples/*/build-static/
 # The editor's per-user project file (graph breakpoints).
 .ackee/
 samples/breachline_assets/level_dev.ron
+
+# Python bytecode, from the asset scripts importing one another
+__pycache__/

@@ -1310,6 +1310,29 @@ impl Physics {
         self.world.bodies.get_mut(handle)
     }
 
+    /// Every rigid body that belongs to an entity: the one its own collider sits on and, while it
+    /// is ragdolling, one per bone of the ragdoll.
+    ///
+    /// This is what a query's `exclude` means. Excluding the entity's own body alone is not enough
+    /// for anything that carries a ragdoll, because the bone capsules stand where the animation
+    /// puts them whether the ragdoll is limp or kinematic: a ray cast from inside the character --
+    /// foot placement casts one down from above each ankle -- would start inside its own shin and
+    /// answer a hit at its own origin.
+    pub(crate) fn bodies_of(&self, entity: Entity) -> Vec<RigidBodyHandle> {
+        let mut bodies: Vec<RigidBodyHandle> = self.body_handle(entity).into_iter().collect();
+        if let Some(bones) = self.bones.get(&entity) {
+            bodies.extend(bones.iter().map(|bone| bone.body));
+        }
+        bodies
+    }
+
+    /// The bodies a query's `exclude` stands for; empty when it excludes nothing.
+    pub(crate) fn excluded_bodies(&self, exclude: Option<Entity>) -> Vec<RigidBodyHandle> {
+        exclude
+            .map(|entity| self.bodies_of(entity))
+            .unwrap_or_default()
+    }
+
     /// The entity whose body an entity's collider belongs to: itself, or for an attached
     /// collider, the ancestor it is attached to. `None` if it isn't simulated.
     pub fn body_entity(&self, entity: Entity) -> Option<Entity> {
@@ -1377,10 +1400,19 @@ impl Physics {
             .colliders
             .get(collider_handle)?
             .collision_groups();
+        // A character that also carries a ragdoll must not walk into its own bones, the same way
+        // no other query hits the entity it excludes (see `Physics::bodies_of`).
+        let excluded = self.excluded_bodies(Some(entity));
+        let not_its_own = |_: ColliderHandle, collider: &rapier3d::geometry::Collider| {
+            collider
+                .parent()
+                .is_none_or(|body| !excluded.contains(&body))
+        };
         let filter = QueryFilter::default()
             .exclude_rigid_body(body_handle)
             .exclude_sensors()
-            .groups(groups);
+            .groups(groups)
+            .predicate(&not_its_own);
         let mut collisions = Vec::new();
         let movement = {
             let queries = self.world.query_pipeline_with_filter(filter);
@@ -1457,7 +1489,7 @@ impl Physics {
         let direction = direction.try_normalize()?;
         let ray = Ray::new(origin, direction);
         let on_layers = on_layers(mask);
-        let exclude_body = exclude.and_then(|e| self.body_handle(e));
+        let excluded = self.excluded_bodies(exclude);
         let rewound: Vec<(RigidBodyHandle, Pose)> = self
             .rewound
             .iter()
@@ -1465,18 +1497,15 @@ impl Physics {
                 let body = self.body_handle(*entity)?;
                 Some((body, Pose::from_parts(*translation, *rotation)))
             })
-            .filter(|(body, _)| Some(*body) != exclude_body)
+            .filter(|(body, _)| !excluded.contains(body))
             .collect();
         let live = |handle: ColliderHandle, collider: &rapier3d::geometry::Collider| {
             on_layers(handle, collider)
-                && collider
-                    .parent()
-                    .is_none_or(|body| rewound.iter().all(|(b, _)| *b != body))
+                && collider.parent().is_none_or(|body| {
+                    !excluded.contains(&body) && rewound.iter().all(|(b, _)| *b != body)
+                })
         };
-        let mut filter = QueryFilter::default().exclude_sensors().predicate(&live);
-        if let Some(body) = exclude_body {
-            filter = filter.exclude_rigid_body(body);
-        }
+        let filter = QueryFilter::default().exclude_sensors().predicate(&live);
         let mut best = self
             .world
             .cast_ray_and_get_normal(&ray, max_distance, true, filter)

@@ -14,7 +14,9 @@
 //! So this counts the entries directly. No GPU, no device, no tier detection -- just the lists
 //! the renderer is about to declare, added up.
 
-use ackee_render::testing::{FRAME_GROUP, MATERIAL_GROUP, sampled_textures};
+use ackee_render::testing::{
+    FRAME_GROUP, MATERIAL_GROUP, MORPH_GROUP, sampled_textures, vertex_sampled_textures,
+};
 
 /// What a WebGPU downlevel device guarantees, and what WebGL2 actually gives.
 const DOWNLEVEL_LIMIT: u32 = 16;
@@ -49,6 +51,45 @@ fn the_downlevel_budget_is_where_phase_19_left_it() {
          the light probes, the two cluster tables, ambient occlusion and the sky-view table; \
          the material group holds base colour, normal, metallic-roughness, occlusion, \
          emissive, clearcoat and sheen",
+    );
+}
+
+/// The vertex stage has a budget of its own, and the blendshape path is the first thing to
+/// spend any of it.
+///
+/// Sixteen again, promised per stage rather than shared between them, so the delta texture
+/// costs the fragment stage nothing -- which matters, because the fragment stage has none to
+/// give. It is worth counting all the same: `textureLoad` in a vertex shader is a thing a
+/// WebGL2-class device may have only four of (`MAX_VERTEX_TEXTURE_IMAGE_UNITS` is guaranteed to
+/// be at least sixteen in GLSL ES 3.0, but a vertex texture fetch was optional in the version
+/// before it and the habit of assuming zero dies hard).
+#[test]
+fn the_vertex_stage_spends_one_texture_on_blendshapes_and_the_fragment_stage_none() {
+    assert_eq!(
+        vertex_sampled_textures(MORPH_GROUP),
+        1,
+        "a morphing draw reads exactly one texture in its vertex shader: the mesh's deltas",
+    );
+    assert_eq!(
+        sampled_textures(MORPH_GROUP),
+        0,
+        "the delta texture must not be declared to the fragment stage, which has no room left",
+    );
+    assert_eq!(
+        (
+            vertex_sampled_textures(FRAME_GROUP),
+            vertex_sampled_textures(MATERIAL_GROUP)
+        ),
+        (0, 0),
+        "the frame and material groups are the fragment stage's alone",
+    );
+    let vertex = vertex_sampled_textures(FRAME_GROUP)
+        + vertex_sampled_textures(MATERIAL_GROUP)
+        + vertex_sampled_textures(MORPH_GROUP);
+    assert!(
+        vertex <= DOWNLEVEL_LIMIT,
+        "the Downlevel vertex stage declares {vertex} sampled textures and is promised \
+         {DOWNLEVEL_LIMIT}",
     );
 }
 

@@ -9,11 +9,13 @@ pub mod assets;
 pub mod bake;
 pub mod build;
 pub mod camera;
+pub mod character_creator;
 mod editor;
 pub mod gizmos;
 pub mod graph_debug;
 pub mod graph_editor;
 pub mod history;
+pub mod model_inspector;
 pub mod picking;
 pub mod pie;
 pub mod prefab;
@@ -22,6 +24,7 @@ mod sandbox;
 pub mod terrain;
 
 pub use camera::EditorCamera;
+pub use character_creator::{CreatorSession, CreatorState};
 pub use editor::{
     ComponentView, DropTarget, Editor, EditorOptions, EntityKind, HierarchyRow, PlayState, Preset,
     PropertyRow, transform_desc,

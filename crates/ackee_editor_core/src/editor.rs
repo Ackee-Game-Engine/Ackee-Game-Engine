@@ -406,6 +406,8 @@ pub struct Editor {
     pub(crate) terrains: HashMap<PathBuf, crate::terrain::TerrainDocument>,
     /// The terrain brush stroke in progress.
     pub(crate) terrain_stroke: Option<crate::terrain::TerrainStroke>,
+    /// The model the inspector is previewing, on an entity of its own or on a scene one.
+    pub(crate) preview: Option<crate::model_inspector::ModelPreview>,
 }
 
 impl std::fmt::Debug for Editor {
@@ -503,6 +505,7 @@ impl Editor {
             graph_pause: None,
             terrains: HashMap::new(),
             terrain_stroke: None,
+            preview: None,
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -1311,6 +1314,9 @@ impl Editor {
         if let Edit::Graph { .. } = edit {
             return Err("graph edits belong to a graph document".into());
         }
+        if let Edit::Recipe { .. } = edit {
+            return Err("recipe edits belong to a character creator session".into());
+        }
         if let Edit::TerrainPatch {
             terrain,
             tile,
@@ -1389,8 +1395,11 @@ impl Editor {
                 }
             }
             Edit::Batch(_) => unreachable!("batches are applied edit by edit"),
-            Edit::File { .. } | Edit::Graph { .. } | Edit::TerrainPatch { .. } => {
-                unreachable!("file, graph and terrain edits don't reach the world here")
+            Edit::File { .. }
+            | Edit::Graph { .. }
+            | Edit::Recipe { .. }
+            | Edit::TerrainPatch { .. } => {
+                unreachable!("file, graph, recipe and terrain edits don't reach the world here")
             }
         }
     }
@@ -2706,6 +2715,35 @@ impl Editor {
             files.extend(paths.into_iter().map(|p| (module.clone(), p)));
         }
         files.sort_by(|a, b| a.1.cmp(&b.1));
+        files
+    }
+
+    /// The project's animation graphs, sorted by path.
+    ///
+    /// Unlike [`Editor::graph_files`], these come out of the **asset** directory rather than
+    /// the graph modules: an animation graph is one of a character's assets, not a component
+    /// type, so it is not in a module, has no `module.File` type name, and ships inside the
+    /// content pack.
+    pub fn animation_graph_files(&self) -> Vec<PathBuf> {
+        fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect(&path, out);
+                } else if path
+                    .to_string_lossy()
+                    .ends_with(ackee_engine::graph::ANIMATION_GRAPH_EXTENSION)
+                {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        collect(&self.asset_root, &mut files);
+        files.sort();
         files
     }
 

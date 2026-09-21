@@ -225,8 +225,15 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     var albedo = material_albedo(uv, in.uv1);
     let normal_xy = material_map(normal_texture, MAP_NORMAL, uv, in.uv1).xy * 2.0 - 1.0;
     let metallic_roughness = material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, uv, in.uv1);
-    let occlusion_map = material_map(occlusion_texture, MAP_OCCLUSION, uv, in.uv1).r;
-    let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, uv, in.uv1).rgb;
+    let occlusion_sample = material_map(occlusion_texture, MAP_OCCLUSION, uv, in.uv1);
+    let occlusion_map = occlusion_sample.r;
+    // Skin's cavity rides in the green of the same map: the pores and the small creases,
+    // which darken the highlight where ambient occlusion darkens the ambient.
+    let occlusion_map_g = occlusion_sample.g;
+    // The whole sample, not just the rgb: on a face this slot is the region mask or the iris,
+    // and both want the fourth channel.
+    let emissive_sample = material_map(emissive_texture, MAP_EMISSIVE, uv, in.uv1);
+    let emissive_map = emissive_sample.rgb;
     // The layers, sampled here for the same reason: implicit-derivative sampling cannot sit
     // in a branch, and a material with no layers reads white maps and ignores them.
     let coat = material_clearcoat(uv, in.uv1);
@@ -258,6 +265,137 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         tangent = normalize(t - n * dot(n, t));
         bitangent = cross(n, tangent) * in.world_tangent.w;
     }
+    // A face. Skin, an eye and a tooth are not surfaces light bounces off, and this is where
+    // each of them stops being shaded as one. Everything below is skipped entirely for a
+    // material that is none of them, which is every material written before this existed.
+    let kind = surface_kind();
+    // How much of the specular a crease can see, and how much of the environment. Both start
+    // at one, which is what a surface with nothing to occlude it gets.
+    var cavity = 1.0;
+    var ambient_occlusion = 1.0;
+    // How much of this fragment scatters. One everywhere but under an eye's cornea, which is a
+    // clear dome over a chamber of fluid and carries no light sideways at all; the pre-pass
+    // withholds the diffusion profile over exactly the same footprint, so the blur and the
+    // shading agree about where the white of the eye stops.
+    var scatter = 1.0;
+    let view_depth_here = dot(in.world_position - frame.camera_position.xyz, frame.camera_forward.xyz);
+    if kind == SURFACE_SKIN {
+        metallic = 0.0;
+        roughness = max(skin_region_roughness(roughness, emissive_sample), 0.04);
+        // The pores, and then the creases the expression is making, both on the tangent-space
+        // normal before it leaves tangent space.
+        let t = base_tangent;
+        let b = base_bitangent;
+        var local = vec3<f32>(0.0, 0.0, 1.0);
+        if material.maps.x != 0u {
+            let z = sqrt(max(1.0 - dot(normal_xy, normal_xy), 0.0));
+            local = normalize(vec3<f32>(normal_xy * material.params.z, z));
+        }
+        local = skin_micro_normal(local, uv, view_depth_here);
+        local = skin_wrinkle_normal(local, uv);
+        n = normalize(t * local.x + b * local.y + geometry_normal * local.z);
+        tangent = normalize(t - n * dot(n, t));
+        bitangent = cross(n, tangent) * in.world_tangent.w;
+        // Cavity is the small stuff -- a pore, the line beside the nose -- and it darkens the
+        // highlight rather than the ambient, which is the difference between it and occlusion.
+        cavity = mix(1.0, occlusion_map_g, material.skin_detail.x);
+        ambient_occlusion = mix(
+            1.0,
+            skin_specular_occlusion(max(dot(n, to_eye), 1e-4), occlusion_map, roughness),
+            material.skin_detail.y,
+        );
+    } else if kind == SURFACE_EYE {
+        // The cornea refracts the view onto the iris behind it, the pupil dilates, the limbus
+        // darkens the iris where the tissue is thickest, and the sclera has veins in it.
+        let centre = material.eye_pupil.xy;
+        let radius = max(material.eye_iris.z, 1e-4);
+        let iris_uv = eye_iris_uv(in.uv, view_tangent);
+        let offset = iris_uv - centre;
+        let distance_from_centre = length(offset);
+        let r = distance_from_centre / radius;
+        let warped = eye_pupil_warp(r);
+        let sample_uv = centre + offset * (warped * radius / max(distance_from_centre, 1e-5));
+        let iris = textureSampleGrad(
+            emissive_texture,
+            material_sampler,
+            sample_uv,
+            material_uv_ddx,
+            material_uv_ddy,
+        );
+        // How much of this texel is cornea rather than sclera, with the limbus as the band
+        // between them, and where it sits on the surface. Both are asked of the mesh's own uv
+        // and not of the refracted one: the limbus is a ring on the eyeball, and the iris
+        // slides under it rather than carrying it along. `eye_iris_coverage` is the same
+        // function the pre-pass keeps the subsurface blur off the cornea with.
+        let limbus = max(material.eye_iris.w, 1e-5);
+        let on_surface = length(in.uv - centre);
+        let iris_mask = eye_iris_coverage(in.uv);
+        // The limbus itself: a soft dark ring where the cornea meets the sclera and the
+        // tissue is at its thickest, which reads as a dark rim however light the eye is.
+        let limbus_dark = 1.0 - 0.85 * smoothstep(radius - limbus * 2.0, radius, on_surface);
+        // The pupil is a hole into a dark chamber, wherever the dilation has put it.
+        let pupil = clamp(material.eye_pupil.z, 1e-3, 0.95);
+        let pupil_open = smoothstep(pupil * 0.9, pupil * 1.1, r);
+        // The caustic: light entering the cornea is focused onto the far side of the iris from
+        // where it came in, which is the bright crescent every eye has and no flat iris texture
+        // does. Following the cheap form Jimenez and von der Pahlen give in "Next Generation
+        // Character Rendering" (GDC 2013): the refracted light direction across the iris, and
+        // nothing inside the pupil, which is a hole and cannot be lit.
+        let light_tangent = normalize(vec2<f32>(
+            dot(-frame.light_direction.xyz, base_tangent),
+            dot(-frame.light_direction.xyz, base_bitangent),
+        ) + vec2<f32>(1e-6, 0.0));
+        let towards = offset / max(distance_from_centre, 1e-5);
+        let caustic = material.eye_pupil.w
+            * clamp(dot(towards, -light_tangent), 0.0, 1.0)
+            * pupil_open
+            * iris_mask;
+        var iris_colour = iris.rgb * limbus_dark * pupil_open;
+        iris_colour += iris_colour * caustic;
+        // The sclera: the base colour, with the veins the clearcoat slot carries.
+        let vein = textureSampleGrad(
+            clearcoat_texture,
+            material_sampler,
+            uv,
+            material_uv_ddx,
+            material_uv_ddy,
+        ).r;
+        let veined = albedo.rgb * mix(
+            vec3<f32>(1.0),
+            vec3<f32>(0.72, 0.22, 0.2),
+            clamp(vein * material.character.z, 0.0, 1.0),
+        );
+        albedo = vec4<f32>(mix(veined, iris_colour, iris_mask), albedo.a);
+        metallic = 0.0;
+        // The cornea is wet glass over the iris, whatever roughness the white of the eye was
+        // given: the one small hard highlight it holds is most of what makes an eye look alive,
+        // and a sclera's roughness spreads that highlight across the whole iris.
+        roughness = mix(roughness, min(roughness, CORNEA_ROUGHNESS), iris_mask);
+        // And it scatters nothing: the pre-pass keeps the blur off this footprint, and this
+        // keeps the terminator wrap and the translucency off it too, so both tiers agree.
+        scatter = 1.0 - iris_mask;
+    } else if kind == SURFACE_TEETH {
+        // A tooth scatters, and a molar behind a closed lip scatters light that is not there.
+        // Without this the back of the mouth glows, which is the one thing that gives a
+        // digital head away at any distance.
+        let back = smoothstep(material.character_extra.x, material.character_extra.y, in.uv.y);
+        albedo = vec4<f32>(albedo.rgb * (1.0 - material.character.w * back), albedo.a);
+        metallic = 0.0;
+    } else if kind == SURFACE_EYE_OCCLUSION {
+        // A shell over the eye that only darkens. It writes no colour at all and an alpha that
+        // is how much of the eye behind it to take away, so ordinary alpha blending leaves
+        // `dst * (1 - a)`: a multiply, from a pass that has no multiply blend in it. The lid's
+        // contact shadow is a soft thing that a shadow map at this scale never resolves, and
+        // this is what stands in for it.
+        return vec4<f32>(0.0, 0.0, 0.0, clamp(material.character.w * (1.0 - occlusion_map) * albedo.a, 0.0, 1.0));
+    } else if kind == SURFACE_TEARLINE {
+        // The wet strip where the lid meets the eye: a specular highlight and nothing else, so
+        // it has no albedo to contribute and is as smooth as water is.
+        albedo = vec4<f32>(vec3<f32>(0.0), albedo.a);
+        metallic = 0.0;
+        roughness = 0.03;
+    }
+
 #ifdef TIER_FULL
     // The decals whose box holds this fragment, painted onto it before anything is lit: a
     // decal is a change to the surface, not a layer of paint over the light on it.
@@ -289,7 +427,9 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // The reflectance of the base slab: the index of refraction and KHR_materials_specular
     // where the material said so, tinted by a thin film where it has one. The defaults are
     // the 0.04 this line used to hard-code.
-    var f0 = material_f0(albedo.rgb, metallic);
+    // The cavity darkens the reflection rather than the light: a pore is a hole the highlight
+    // does not reach into, and dimming F0 is how that is said.
+    var f0 = material_f0(albedo.rgb, metallic) * cavity;
     let film = material_iridescence(layer_map);
     if film.x > 0.0 {
         let n_dot_v_film = max(dot(n, v), 1e-4);
@@ -317,6 +457,22 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     surface.clearcoat_normal = geometry_normal;
     surface.sheen_color = sheen.rgb;
     surface.sheen_roughness = sheen.a;
+    surface.lobe_ratio = material.skin_lobes.x;
+    surface.fuzz_bias = select(0.0, material.skin_detail.w, kind == SURFACE_SKIN);
+#ifdef TIER_FULL
+    surface.lobe_mix = select(0.0, material.skin_lobes.y, kind == SURFACE_SKIN);
+#else
+    // One lobe on a tier that counts its instructions, at the roughness the two would have
+    // averaged to. The highlight is in the right place and the skirt around it is not there.
+    surface.lobe_mix = 0.0;
+    if kind == SURFACE_SKIN {
+        surface.roughness = mix(
+            surface.roughness,
+            surface.roughness * material.skin_lobes.x,
+            material.skin_lobes.y,
+        );
+    }
+#endif
 
     let layered = material_layers() != 0u;
     var direct: vec3<f32>;
@@ -337,7 +493,13 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         let range = cluster_range(cluster_of(in.clip_position, in.world_position));
         for (var i = 0u; i < range.y; i++) {
             let light = local_light(cluster_light(range.x + i));
-            direct += local_light_contribution(light, in.world_position, n, v, albedo.rgb, metallic, shading_roughness, f0);
+            // The same branch the directional lights took: a lamp or a panel has to see the
+            // layers too, or a portrait lit by a softbox is shaded as though it had none.
+            if layered {
+                direct += layered_local_light_contribution(surface, light, in.world_position, v);
+            } else {
+                direct += local_light_contribution(light, in.world_position, n, v, albedo.rgb, metallic, shading_roughness, f0);
+            }
         }
     }
 
@@ -354,16 +516,20 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
             + ambient_specular(in.clip_position, in.world_position, n, v, roughness, f0);
     }
     // The dynamic probes, where they reach, over whichever of those answered.
-    ambient = dynamic_ambient(ambient, in.clip_position, in.world_position, n, v, albedo.rgb, metallic, shading_roughness, f0) * occlusion;
+    // Skin's specular occlusion applies here rather than to the reflection alone, because a
+    // forward pass has one ambient term and not two: what a crease cannot see, it cannot see.
+    ambient = dynamic_ambient(ambient, in.clip_position, in.world_position, n, v, albedo.rgb, metallic, shading_roughness, f0)
+        * occlusion
+        * ambient_occlusion;
 
     // A surface light goes into rather than off: what came through the thin parts, and --
     // where there is no screen-space blur to do it across a neighbourhood -- the terminator
     // softened and reddened in place.
-    if material_scatters() {
+    if material_scatters() && scatter > 0.0 {
         let thickness = material_thickness(layer_map) * material_thickness_scale();
-        direct += translucency(n, v, l, frame.light_color.rgb, thickness);
+        var scattered = translucency(n, v, l, frame.light_color.rgb, thickness);
         for (var i = 0u; i < frame.light_counts.x; i++) {
-            direct += translucency(
+            scattered += translucency(
                 n,
                 v,
                 normalize(-frame.extra_directions[i].xyz),
@@ -372,9 +538,10 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
             );
         }
 #ifndef TIER_FULL
-        direct += wrap_diffuse(dot(n, l), frame.light_color.rgb, albedo.rgb)
+        scattered += wrap_diffuse(dot(n, l), frame.light_color.rgb, albedo.rgb)
             * main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
 #endif
+        direct += scattered * scatter;
     }
 
     var color = direct * PI + ambient + material_emissive_factor() * emissive_map;
@@ -407,6 +574,27 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // have both -- mist in the valley under a hazy sky.
     let fog = fog_at(in.clip_position, in.world_position, view_depth);
     color = color * fog.a + fog.rgb;
+    if kind == SURFACE_TEARLINE {
+        // Specular only: the strip is as opaque as it is bright, so where there is no highlight
+        // there is no strip. A wet edge is a highlight and nothing else, and a tearline that
+        // showed itself where the light is not would be a grey line along the lid.
+        alpha = clamp(luminance(color) * albedo.a, 0.0, 1.0);
+    }
+#ifdef TIER_FULL
+    // The scatter split: what this pixel is worth before the blur moves it about.
+    //
+    // The blur runs across the lit frame, so without this it carries the albedo with it and a
+    // painted edge -- a lip against a cheek -- is dragged millimetres sideways along with the
+    // light. Dividing by the root of the albedo here and multiplying by it again once the blur
+    // is done leaves a pixel that scattered nowhere exactly as it was and tints one that moved
+    // half by where the light went in and half by where it came out, so what crosses the edge
+    // is the root of the contrast rather than all of it. `material_subsurface_code_at` is the
+    // same test the pre-pass marks the pixel with, so the two undo each other exactly; on the
+    // Downlevel tier there is no blur to undo and this does not happen at all.
+    if material_subsurface_code_at(in.uv) > 0.0 {
+        color /= material_scatter_albedo(uv, in.uv1);
+    }
+#endif
     return vec4<f32>(color, alpha);
 }
 

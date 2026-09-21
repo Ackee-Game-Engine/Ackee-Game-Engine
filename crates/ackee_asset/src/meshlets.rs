@@ -101,7 +101,19 @@ impl MeshletData {
 /// the vertex path, where their pose is applied, so meshlets for them would be tables nothing
 /// reads.
 pub fn build(mesh: &MeshData) -> Option<MeshletData> {
-    if mesh.indices.len() < 3 || mesh.is_skinned() {
+    if mesh.is_skinned() {
+        return None;
+    }
+    build_from_bind_pose(mesh)
+}
+
+/// Meshlets cut from the mesh as it stands, skinned or not. A renderer that poses skinned
+/// meshes into copies of their own draws those copies like any other mesh, and the clusters
+/// of a posed copy are the clusters of its bind pose: the topology is the same. What is not
+/// the same is where they are, so whoever draws them must not trust these bounds and cones
+/// for a posed copy -- cull the draw as a whole, by bounds taken from the pose.
+pub fn build_from_bind_pose(mesh: &MeshData) -> Option<MeshletData> {
+    if mesh.indices.len() < 3 {
         return None;
     }
     let triangles: Vec<[u32; 3]> = mesh

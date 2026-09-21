@@ -29,6 +29,10 @@ pub enum Value {
     Enum(i32),
     Array(Arc<Vec<Value>>),
     Struct(Arc<Vec<(String, Value)>>),
+    /// A handle into the host's per-tick pose arena; 0 is the rest pose. An animation graph
+    /// builds an expression tree of these, so the VM never touches joint data and the engine
+    /// evaluates only what the output pose reaches.
+    Pose(u32),
 }
 
 impl Default for Value {
@@ -41,6 +45,15 @@ impl Value {
     /// The type's zero value (as [`PropertyValue::default_for`]).
     pub fn default_for(ty: &TypeDesc) -> Self {
         Self::from(&PropertyValue::default_for(ty))
+    }
+
+    /// What a register or function output of this slot starts at: the rest pose for a pose,
+    /// the type's zero value otherwise.
+    pub fn default_for_slot(slot: &crate::compile::SlotType) -> Self {
+        match slot {
+            crate::compile::SlotType::Pose => Self::Pose(0),
+            crate::compile::SlotType::Value(ty) => Self::default_for(ty),
+        }
     }
 
     pub fn as_bool(&self) -> Option<bool> {
@@ -71,9 +84,19 @@ impl Value {
         }
     }
 
+    pub fn as_pose(&self) -> Option<u32> {
+        match self {
+            Self::Pose(handle) => Some(*handle),
+            _ => None,
+        }
+    }
+
     /// The name of the value's kind, for errors.
     pub fn kind_name(&self) -> &'static str {
-        PropertyValue::from(self).kind().name()
+        match self {
+            Self::Pose(_) => crate::types::POSE,
+            other => PropertyValue::from(other).kind().name(),
+        }
     }
 }
 
@@ -143,6 +166,8 @@ impl From<&Value> for PropertyValue {
                     .map(|(n, v)| (n.clone(), Self::from(v)))
                     .collect(),
             ),
+            // A pose has no reflected type; its handle is what an inspector can show.
+            Value::Pose(handle) => Self::U32(*handle),
         }
     }
 }
@@ -158,6 +183,20 @@ impl fmt::Display for Value {
         match self {
             // Text shows as itself, not quoted.
             Self::String(s) | Self::Asset(s) => f.write_str(s),
+            Self::Pose(0) => f.write_str("rest pose"),
+            Self::Pose(handle) => write!(f, "pose {handle}"),
+            // Written here rather than through a reflected value, so the items inside show
+            // the way they do on their own (and a pose shows as a pose, having no type).
+            Self::Array(items) => {
+                f.write_str("[")?;
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(", ")?;
+                    }
+                    item.fmt(f)?;
+                }
+                f.write_str("]")
+            }
             other => PropertyValue::from(other).fmt(f),
         }
     }
@@ -191,6 +230,11 @@ mod tests {
         assert_eq!(Value::Vec2([1.0, 2.5]).to_string(), "(1, 2.5)");
         assert_eq!(Value::Enum(3).as_i32(), Some(3));
         assert_eq!(Value::F32(1.0).kind_name(), "f32");
+        assert_eq!(Value::Pose(7).kind_name(), "pose");
+        assert_eq!(Value::Pose(7).as_pose(), Some(7));
+        assert_eq!(Value::Pose(0).to_string(), "rest pose");
+        assert_eq!(Value::Pose(7).to_string(), "pose 7");
+        assert_eq!(PropertyValue::from(&Value::Pose(7)), PropertyValue::U32(7));
         // Values stay small: a register is three machine words.
         assert!(size_of::<Value>() <= 24, "{}", size_of::<Value>());
     }

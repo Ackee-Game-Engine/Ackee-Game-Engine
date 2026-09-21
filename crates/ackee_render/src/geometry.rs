@@ -142,6 +142,10 @@ struct Region {
     /// device refuses without ray queries. Kept per region rather than passed in, because a
     /// region that grows has to reallocate with the flags it was made with.
     blas_input: bool,
+    /// Anything else this region is used as. The vertices are drawn from directly — a skinned
+    /// mesh's posed copy lives here and is bound as an ordinary vertex buffer — so they carry
+    /// `VERTEX` as well.
+    extra: wgpu::BufferUsages,
 }
 
 impl Region {
@@ -151,6 +155,7 @@ impl Region {
         element_size: u64,
         capacity: u32,
         blas_input: bool,
+        extra: wgpu::BufferUsages,
     ) -> Self {
         Self {
             buffer: create_arena_buffer(
@@ -158,12 +163,14 @@ impl Region {
                 label,
                 element_size * u64::from(capacity),
                 blas_input,
+                extra,
             ),
             element_size,
             capacity,
             slots: FreeList::default(),
             label,
             blas_input,
+            extra,
         }
     }
 
@@ -185,6 +192,7 @@ impl Region {
             self.label,
             self.element_size * u64::from(capacity),
             self.blas_input,
+            self.extra,
         );
         // The whole old buffer: `slots.used` already counts the run this growth is for, which
         // has not been written yet.
@@ -217,12 +225,15 @@ fn create_arena_buffer(
     label: &'static str,
     size: u64,
     blas_input: bool,
+    extra: wgpu::BufferUsages,
 ) -> wgpu::Buffer {
     // `BLAS_INPUT` is a ray-tracing usage and a device without the feature refuses a buffer
     // that asks for it. The arena outlived that assumption when the meshlet path started
     // filling it too, so it is asked for where a BLAS is actually built and nowhere else.
-    let mut usage =
-        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+    let mut usage = wgpu::BufferUsages::STORAGE
+        | wgpu::BufferUsages::COPY_DST
+        | wgpu::BufferUsages::COPY_SRC
+        | extra;
     usage.set(wgpu::BufferUsages::BLAS_INPUT, blas_input);
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
@@ -246,6 +257,10 @@ pub(crate) struct GeometryArena {
     /// Bumped whenever a buffer is reallocated, so the bind group and every BLAS built from
     /// the old buffer are rebuilt.
     generation: u64,
+    /// The largest storage buffer this device will bind. The vertex region is bound whole by
+    /// the skinning pass and by everything that traces, so a region past this is not a slow
+    /// frame but a device that refuses the bind group.
+    binding_limit: u64,
 }
 
 impl GeometryArena {
@@ -260,14 +275,25 @@ impl GeometryArena {
                 4,
                 ARENA_MIN_VERTICES * ARENA_VERTEX_FLOATS,
                 traces,
+                // A skinned mesh's posed copy is written here by the skinning pass and then
+                // drawn from here, through the ordinary vertex path.
+                wgpu::BufferUsages::VERTEX,
             ),
-            indices: Region::new(device, "ackee arena indices", 4, ARENA_MIN_INDICES, traces),
+            indices: Region::new(
+                device,
+                "ackee arena indices",
+                4,
+                ARENA_MIN_INDICES,
+                traces,
+                wgpu::BufferUsages::empty(),
+            ),
             meshlets: Region::new(
                 device,
                 "ackee arena meshlets",
                 size_of::<crate::meshlets::MeshletGpu>() as u64,
                 ARENA_MIN_MESHLETS,
                 false,
+                wgpu::BufferUsages::empty(),
             ),
             meshlet_vertices: Region::new(
                 device,
@@ -275,6 +301,7 @@ impl GeometryArena {
                 4,
                 ARENA_MIN_MESHLETS * 32,
                 false,
+                wgpu::BufferUsages::empty(),
             ),
             meshlet_triangles: Region::new(
                 device,
@@ -282,9 +309,23 @@ impl GeometryArena {
                 4,
                 ARENA_MIN_MESHLETS * 32,
                 false,
+                wgpu::BufferUsages::empty(),
             ),
             generation: 0,
+            binding_limit: device.limits().max_storage_buffer_binding_size,
         }
+    }
+
+    /// Whether the vertex region can take `vertices` more without growing past what the device
+    /// will bind.
+    ///
+    /// Conservative: it asks about the mark everything handed out sits below, not about the
+    /// holes under it, because a request that fits a hole fits this too. A caller told `false`
+    /// does without the copy rather than being handed one the next bind group would refuse.
+    pub fn fits_vertices(&self, vertices: u32) -> bool {
+        let floats =
+            u64::from(self.vertices.slots.used) + u64::from(vertices) * ARENA_VERTEX_FLOATS as u64;
+        floats * 4 <= self.binding_limit
     }
 
     pub fn vertex_buffer(&self) -> &wgpu::Buffer {
@@ -349,6 +390,19 @@ impl GeometryArena {
             index_offset,
             index_count,
         }
+    }
+
+    /// Gives back space that came from [`GeometryArena::reserve`]: the vertices alone.
+    ///
+    /// A reserved range carries the *source* mesh's index range, because a posed copy shares
+    /// the topology it was posed from and never got indices of its own. Handing those back
+    /// would free a run the source mesh is still drawing with, so this frees what was really
+    /// allocated and nothing else.
+    pub fn remove_reserved(&mut self, range: ArenaRange) {
+        self.vertices.free(
+            range.vertex_offset * ARENA_VERTEX_FLOATS,
+            range.vertex_count * ARENA_VERTEX_FLOATS,
+        );
     }
 
     /// Gives a mesh's space back (a replaced mesh; nothing else frees one).

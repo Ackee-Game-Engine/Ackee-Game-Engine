@@ -11,10 +11,10 @@ use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Ref
 use ackee_engine::scene::format::{
     AnimatorDesc, AxisMode, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
     CombineRule, DEFAULT_LAYER, EntityDesc, JointAxisDesc, JointDesc, JointKind, JointMotorDesc,
-    JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc,
-    PhysicalCameraDesc, PointLightDesc, RagdollDesc, RagdollModeDesc, RagdollNetworkDesc,
-    ReplicatedDesc, RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc, StreamingSourceDesc,
-    TerrainDesc, TransformDesc,
+    JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MaterialTemplate, MeshDesc,
+    ParticlesDesc, PhysicalCameraDesc, PointLightDesc, RagdollDesc, RagdollModeDesc,
+    RagdollNetworkDesc, ReplicatedDesc, RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc,
+    StreamingSourceDesc, TerrainDesc, TransformDesc,
 };
 use ackee_engine::scene::volume::{RenderProfile, RenderVolumeDesc, VolumeShapeDesc};
 use egui::{Color32, RichText, Ui};
@@ -76,7 +76,8 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     !inherited(|t| t.material.is_some()),
                     |ui, material| {
                         with_baseline(ui, template.as_ref().and_then(|t| t.material.as_ref()));
-                        reflected_ui(ui, "material", material, editor.asset_root())
+                        reflected_ui(ui, "material", material, editor.asset_root());
+                        face_material_ui(ui, material);
                     },
                 );
                 optional(
@@ -258,7 +259,29 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     !inherited(|t| t.ragdoll.is_some()),
                     |ui, ragdoll| ragdoll_ui(ui, ragdoll, editor, state, entity),
                 );
+                optional(
+                    ui,
+                    "Character",
+                    &mut desc.character,
+                    !inherited(|t| t.character.is_some()),
+                    |ui, character| character_ui(ui, character, editor, state),
+                );
+                optional(
+                    ui,
+                    "Socket",
+                    &mut desc.socket,
+                    !inherited(|t| t.socket.is_some()),
+                    |ui, socket| socket_ui(ui, socket, editor, entity),
+                );
             });
+
+            // Everything about what the entity draws: the import report, the skeleton, the
+            // clips with a scrub bar, the shapes, the outfits and the sockets.
+            if let Some(path) = crate::model::model_path_of(editor, entity) {
+                section(ui, "Model", true, |ui| {
+                    crate::model::model_ui(ui, editor, state, &path)
+                });
+            }
 
             for component in editor.components(entity) {
                 gameplay_component(ui, editor, state, entity, &component);
@@ -1112,6 +1135,288 @@ fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc, asset_root: &Path, laye
 
 /// The ragdoll section: the component's settings, then the skeleton with its bones, the
 /// Generate and Preview buttons, and the bones of the entity's ragdoll file, edited with undo.
+/// The `skin:`, `eye:` and `teeth:` blocks of a face material, under the ordinary fields.
+///
+/// These three are `#[reflect(skip)]` on `MaterialDesc` — a skin has two dozen numbers and
+/// they have no business in the generic grid above — so the block is drawn from its own
+/// serialized form instead: every number becomes a drag field and every flag a checkbox, in
+/// the order the struct declares them. It is not as pretty as a hand-written panel and it
+/// cannot drift from the format, which for a block this size is the better trade.
+fn face_material_ui(ui: &mut Ui, material: &mut MaterialDesc) {
+    let template = material.template;
+    let blocks: [(&str, bool); 3] = [
+        ("skin", template == MaterialTemplate::Skin),
+        ("eye", template.is_eye()),
+        ("teeth", template == MaterialTemplate::Teeth),
+    ];
+    for (name, wanted) in blocks {
+        if !wanted {
+            continue;
+        }
+        let Some(mut value) = block_value(material, name) else {
+            continue;
+        };
+        let mut changed = false;
+        egui::CollapsingHeader::new(format!("{name} parameters"))
+            .id_salt(format!("material_{name}"))
+            .show(ui, |ui| {
+                grid(ui, &format!("material_{name}_grid"), |ui| {
+                    changed = json_grid(ui, &mut value);
+                });
+            });
+        if changed {
+            set_block_value(material, name, value);
+        }
+    }
+}
+
+/// One of the three blocks as JSON, filled in from its default when the material has none:
+/// a `Skin` material with no `skin:` block is using the defaults, and the panel should show
+/// them rather than nothing.
+fn block_value(material: &MaterialDesc, name: &str) -> Option<serde_json::Value> {
+    let value = match name {
+        "skin" => serde_json::to_value(material.skin.clone().unwrap_or_default()),
+        "eye" => serde_json::to_value(material.eye.clone().unwrap_or_default()),
+        _ => serde_json::to_value(material.teeth.clone().unwrap_or_default()),
+    };
+    value.ok().filter(serde_json::Value::is_object)
+}
+
+fn set_block_value(material: &mut MaterialDesc, name: &str, value: serde_json::Value) {
+    match name {
+        "skin" => {
+            if let Ok(block) = serde_json::from_value(value) {
+                material.skin = Some(block);
+            }
+        }
+        "eye" => {
+            if let Ok(block) = serde_json::from_value(value) {
+                material.eye = Some(block);
+            }
+        }
+        _ => {
+            if let Ok(block) = serde_json::from_value(value) {
+                material.teeth = Some(block);
+            }
+        }
+    }
+}
+
+/// A row per field of a JSON object: numbers drag, booleans tick, arrays of numbers get one
+/// field each, and anything else is shown as text and left alone.
+fn json_grid(ui: &mut Ui, value: &mut serde_json::Value) -> bool {
+    let Some(object) = value.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for (name, field) in object.iter_mut() {
+        ui.label(name.replace('_', " "));
+        match field {
+            serde_json::Value::Bool(flag) => {
+                changed |= ui.checkbox(flag, "").changed();
+            }
+            serde_json::Value::Number(number) => {
+                let mut current = number.as_f64().unwrap_or_default();
+                if ui
+                    .add(egui::DragValue::new(&mut current).speed(0.01))
+                    .changed()
+                    && let Some(written) = serde_json::Number::from_f64(current)
+                {
+                    *number = written;
+                    changed = true;
+                }
+            }
+            serde_json::Value::Array(items) => {
+                ui.horizontal(|ui| {
+                    for item in items.iter_mut() {
+                        let Some(mut current) = item.as_f64() else {
+                            continue;
+                        };
+                        if ui
+                            .add(egui::DragValue::new(&mut current).speed(0.01))
+                            .changed()
+                            && let Some(written) = serde_json::Number::from_f64(current)
+                        {
+                            *item = serde_json::Value::Number(written);
+                            changed = true;
+                        }
+                    }
+                });
+            }
+            other => {
+                ui.label(RichText::new(other.to_string()).weak());
+            }
+        }
+        ui.end_row();
+    }
+    changed
+}
+
+/// The character an entity is: its file, the outfit it wears and whether its feet follow the
+/// ground.
+///
+/// The variant list comes from the model the character names, so the combo offers the outfits
+/// the glTF actually has rather than a free-text field that fails at spawn.
+fn character_ui(
+    ui: &mut Ui,
+    character: &mut ackee_engine::scene::format::CharacterDesc,
+    editor: &mut Editor,
+    state: &mut UiState,
+) {
+    grid(ui, "character", |ui| {
+        ui.label("Asset");
+        asset_field_of(
+            ui,
+            &mut character.asset,
+            editor.asset_root(),
+            Some(AssetKind::Character),
+        );
+        ui.end_row();
+
+        ui.label("Outfit");
+        let variants = state
+            .model
+            .inspect(editor, &character.asset)
+            .map(|inspection| inspection.variants.clone())
+            .unwrap_or_default();
+        let current = character
+            .variant
+            .clone()
+            .unwrap_or_else(|| "default".into());
+        egui::ComboBox::from_id_salt("character_variant")
+            .selected_text(&current)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(character.variant.is_none(), "default")
+                    .clicked()
+                {
+                    character.variant = None;
+                }
+                for variant in &variants {
+                    if ui
+                        .selectable_label(character.variant.as_deref() == Some(variant), variant)
+                        .clicked()
+                    {
+                        character.variant = Some(variant.clone());
+                    }
+                }
+            });
+        ui.end_row();
+
+        ui.label("Foot placement")
+            .on_hover_text("The feet follow the ground under them: a ray per foot per tick");
+        ui.checkbox(&mut character.foot_placement, "");
+        ui.end_row();
+    });
+    // A character baked in the creator remembers the recipe it came from.
+    if let Some(recipe) = crate::model::recipe_of(editor, &character.asset)
+        && ui
+            .button("Edit in the creator")
+            .on_hover_text("Open the recipe this character was baked from")
+            .clicked()
+    {
+        state.pending = Some(PendingAction::OpenCreator(Some(recipe)));
+    }
+}
+
+/// Where a child entity rides on the parent's skeleton.
+///
+/// The joint combo is filled from the parent's skeleton and the parent character's named
+/// sockets, which is exactly what the engine will look the name up in.
+fn socket_ui(
+    ui: &mut Ui,
+    socket: &mut ackee_engine::scene::format::SocketDesc,
+    editor: &mut Editor,
+    entity: Entity,
+) {
+    let places: Vec<String> = match editor.parent_of(entity) {
+        Some(parent) => {
+            let named: Vec<String> = editor
+                .character_asset(parent)
+                .map(|asset| {
+                    asset
+                        .sockets
+                        .iter()
+                        .map(|socket| socket.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let joints = editor
+                .skeleton_view(parent)
+                .into_iter()
+                .map(|joint| joint.name);
+            named.into_iter().chain(joints).collect()
+        }
+        None => Vec::new(),
+    };
+    grid(ui, "socket", |ui| {
+        ui.label("Joint");
+        if places.is_empty() {
+            ui.text_edit_singleline(&mut socket.joint);
+        } else {
+            egui::ComboBox::from_id_salt("socket_joint")
+                .selected_text(if socket.joint.is_empty() {
+                    "(none)"
+                } else {
+                    &socket.joint
+                })
+                .show_ui(ui, |ui| {
+                    for place in &places {
+                        if ui.selectable_label(socket.joint == *place, place).clicked() {
+                            socket.joint = place.clone();
+                        }
+                    }
+                });
+        }
+        ui.end_row();
+
+        ui.label("Offset");
+        vec3_row(ui, &mut socket.translation);
+        ui.end_row();
+
+        ui.label("Rotation");
+        let mut euler = quat_to_euler(socket.rotation);
+        if vec3_row(ui, &mut euler) {
+            socket.rotation = euler_to_quat(euler);
+        }
+        ui.end_row();
+    });
+    if places.is_empty() {
+        ui.label(
+            RichText::new("The entity above has no skeleton: a socket rides on a parent's joint.")
+                .weak(),
+        );
+    }
+}
+
+/// Three drag fields in a row, for an offset or an angle triple.
+fn vec3_row(ui: &mut Ui, values: &mut [f32; 3]) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        for value in values.iter_mut() {
+            changed |= ui.add(egui::DragValue::new(value).speed(0.01)).changed();
+        }
+    });
+    changed
+}
+
+fn quat_to_euler(rotation: [f32; 4]) -> [f32; 3] {
+    let quat = ackee_engine::core::math::Quat::from_array(rotation).normalize();
+    let (x, y, z) = quat.to_euler(ackee_engine::core::math::EulerRot::XYZ);
+    [x.to_degrees(), y.to_degrees(), z.to_degrees()]
+}
+
+fn euler_to_quat(euler: [f32; 3]) -> [f32; 4] {
+    ackee_engine::core::math::Quat::from_euler(
+        ackee_engine::core::math::EulerRot::XYZ,
+        euler[0].to_radians(),
+        euler[1].to_radians(),
+        euler[2].to_radians(),
+    )
+    .normalize()
+    .to_array()
+}
+
 fn ragdoll_ui(
     ui: &mut Ui,
     ragdoll: &mut RagdollDesc,
@@ -2232,7 +2537,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 19] = [
+        let engine: [(&str, bool, AddComponent); 21] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -2293,6 +2598,16 @@ fn add_component_menu(
             }),
             ("Ragdoll", desc.ragdoll.is_some(), |d| {
                 d.ragdoll = Some(RagdollDesc::default())
+            }),
+            ("Character", desc.character.is_some(), |d| {
+                d.character = Some(ackee_engine::scene::format::CharacterDesc {
+                    asset: String::new(),
+                    variant: None,
+                    foot_placement: false,
+                })
+            }),
+            ("Socket", desc.socket.is_some(), |d| {
+                d.socket = Some(ackee_engine::scene::format::SocketDesc::default())
             }),
         ];
         for (label, present, add) in engine {

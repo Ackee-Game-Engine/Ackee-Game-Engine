@@ -13,9 +13,46 @@ use std::fmt;
 
 use ackee_reflect::{PropertyType, PropertyValue, TypeDesc};
 
-use crate::asset::NodeId;
+use crate::asset::{NodeId, StateMachine};
 use crate::diagnostic::Section;
 use crate::registry::{EventOp, MathFn, NetQuery};
+
+/// What a register or a function output holds. Nearly everything is a reflected value; a
+/// pose is a handle into the host's arena, which reflection has no type for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SlotType {
+    Value(TypeDesc),
+    /// Starts at the rest pose, handle 0.
+    Pose,
+}
+
+impl SlotType {
+    pub fn value(&self) -> Option<&TypeDesc> {
+        match self {
+            Self::Value(ty) => Some(ty),
+            Self::Pose => None,
+        }
+    }
+
+    pub const fn is_pose(&self) -> bool {
+        matches!(self, Self::Pose)
+    }
+}
+
+impl From<TypeDesc> for SlotType {
+    fn from(ty: TypeDesc) -> Self {
+        Self::Value(ty)
+    }
+}
+
+impl fmt::Display for SlotType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Value(ty) => ty.fmt(f),
+            Self::Pose => f.write_str(crate::types::POSE),
+        }
+    }
+}
 
 /// A register of a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -68,6 +105,12 @@ pub enum Instr {
     ArrayLen {
         dst: Reg,
         array: Operand,
+    },
+    /// Gathers values into an array, for a host call that takes one (a state machine's poses
+    /// and conditions).
+    MakeArray {
+        dst: Reg,
+        items: Box<[Operand]>,
     },
     ArrayGet {
         dst: Reg,
@@ -203,7 +246,7 @@ pub enum BodyKind {
     /// the outputs' zero values.
     Function {
         params: Vec<Reg>,
-        outputs: Vec<TypeDesc>,
+        outputs: Vec<SlotType>,
         pure: bool,
     },
 }
@@ -223,7 +266,7 @@ pub struct Body {
     pub section: Section,
     pub kind: BodyKind,
     /// The type of every register (they start at the type's zero value).
-    pub registers: Vec<TypeDesc>,
+    pub registers: Vec<SlotType>,
     pub code: Vec<Instr>,
     /// One per instruction.
     pub origins: Vec<Origin>,
@@ -264,6 +307,23 @@ pub struct VariableSlot {
     pub notify: Option<String>,
 }
 
+/// A pose node and the id it passes to the host, so the host can key that node's state (a
+/// clip player's playback time) and the debugger can name the node again.
+///
+/// The id is a hash of where the node sits, not a counter: the section it is in, the id of
+/// the node the author sees, and, for a node a macro brought in, the id inside the macro. So
+/// it is the same on every tick, the same across a recompile, and unchanged by edits
+/// elsewhere in the asset; two nodes whose hashes collide are pushed apart at compile time,
+/// which is why this table, rather than the hash alone, is the truth.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimNode {
+    pub id: u32,
+    pub section: Section,
+    pub origin: Origin,
+    /// The host function the node calls.
+    pub native: String,
+}
+
 /// A graph asset compiled.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CompiledGraph {
@@ -275,6 +335,10 @@ pub struct CompiledGraph {
     pub events: Vec<EventEntry>,
     pub constants: Vec<PropertyValue>,
     pub names: Vec<String>,
+    /// Animation graphs: the state machines the `State Machine` nodes drive, as written.
+    pub state_machines: Vec<StateMachine>,
+    /// Animation graphs: every pose node, by the id it gives the host.
+    pub anim_nodes: Vec<AnimNode>,
 }
 
 impl CompiledGraph {
@@ -374,6 +438,9 @@ impl fmt::Display for Disasm<'_> {
             ),
             Instr::ArrayLen { dst, array } => {
                 write!(f, "ArrayLen {} <- {}", r(dst), self.operand(array))
+            }
+            Instr::MakeArray { dst, items } => {
+                write!(f, "MakeArray {} <- [{}]", r(dst), self.operands(items))
             }
             Instr::ArrayGet { dst, array, index } => write!(
                 f,

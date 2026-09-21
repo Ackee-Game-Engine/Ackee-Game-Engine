@@ -3,6 +3,9 @@
 //! collider's shape, a joint's anchor, axis and limits (arcs and cones), and a ragdoll's bone
 //! shapes and joint limits. All in world space.
 
+use ackee_character::Groom;
+use ackee_engine::anim::rig::{Rig, RigAsset};
+use ackee_engine::asset::ModelData;
 use ackee_engine::asset::animation::Skeleton;
 use ackee_engine::asset::probes::ProbeVolumeData;
 use ackee_engine::core::math::{EulerRot, Mat4, Quat, Vec3};
@@ -10,6 +13,7 @@ use ackee_engine::ecs::Entity;
 use ackee_engine::ragdoll::{RagdollAsset, RagdollShape};
 use ackee_engine::render::{PointLight, SpotLight};
 use ackee_engine::scene::Transform;
+use ackee_engine::scene::character::CharacterAsset;
 use ackee_engine::scene::format::{
     AxisMode, ColliderDesc, JointAxisDesc, JointDesc, JointKind, LightProbesDesc, ShapeDesc,
 };
@@ -44,6 +48,26 @@ pub enum GizmoShape {
     TerrainBrush,
     /// Where a terrain brush works at full strength (its hardness).
     TerrainBrushInner,
+    /// A bone of a skeleton: from a joint to one of its children.
+    Bone,
+    /// The cross at a joint's origin.
+    Joint,
+    /// The bone and cross of the joint that is selected in the skeleton tree.
+    JointSelected,
+    /// A socket's three axes.
+    SocketAxis,
+    /// The joints of an inverse kinematics chain, root to end.
+    IkChain,
+    /// Which way a limb's knee or elbow is pushed.
+    IkPole,
+    /// Where a chain is being pulled to.
+    IkTarget,
+    /// What a look-at chain is pointed at.
+    LookAtTarget,
+    /// The ray a foot casts to find the ground under it.
+    FootRay,
+    /// One guide strand of a groom.
+    HairStrand,
 }
 
 /// A world-space line.
@@ -582,6 +606,271 @@ pub fn ragdoll_pose_lines(asset: &RagdollAsset, poses: &[(Vec3, Quat)]) -> Vec<G
     lines
 }
 
+// ----- Characters ------------------------------------------------------------------------
+
+/// How long a socket's axes are drawn, metres.
+pub const SOCKET_AXIS_LENGTH: f32 = 0.08;
+
+/// Which of a character's gizmos the view draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharacterGizmos {
+    pub skeleton: bool,
+    pub sockets: bool,
+    pub rig: bool,
+    pub hair: bool,
+}
+
+impl Default for CharacterGizmos {
+    /// The skeleton and the sockets: what is worth seeing while placing a character, without
+    /// the rig's chains over the top of it.
+    fn default() -> Self {
+        Self {
+            skeleton: true,
+            sockets: true,
+            rig: false,
+            hair: false,
+        }
+    }
+}
+
+impl CharacterGizmos {
+    pub const ALL: Self = Self {
+        skeleton: true,
+        sockets: true,
+        rig: true,
+        hair: true,
+    };
+
+    pub const NONE: Self = Self {
+        skeleton: false,
+        sockets: false,
+        rig: false,
+        hair: false,
+    };
+
+    pub fn any(self) -> bool {
+        self.skeleton || self.sockets || self.rig || self.hair
+    }
+}
+
+/// How long a joint's cross is when the joint has no child to measure against, metres.
+const LONE_JOINT: f32 = 0.02;
+/// The share of a bone's length the cross at its head takes.
+const JOINT_SHARE: f32 = 0.12;
+
+/// A cross at a point, sized to the bone below it.
+fn joint_cross(at: Vec3, size: f32, shape: GizmoShape) -> Vec<GizmoLine> {
+    [Vec3::X, Vec3::Y, Vec3::Z]
+        .into_iter()
+        .map(|axis| GizmoLine {
+            from: at - axis * size,
+            to: at + axis * size,
+            shape,
+        })
+        .collect()
+}
+
+/// A skeleton's bones: a line from every joint to each of its children, and a cross at each
+/// joint. `selected` marks one joint, whose own cross and bones come back as
+/// [`GizmoShape::JointSelected`] so the view can pick them out.
+///
+/// `globals` is the skeleton's model-space joint transforms — the animator's while a clip is
+/// playing, the rest pose's otherwise — and `entity_world` puts them where the entity is.
+pub fn skeleton_lines(
+    entity_world: Mat4,
+    skeleton: &Skeleton,
+    globals: &[Mat4],
+    selected: Option<usize>,
+) -> Vec<GizmoLine> {
+    let origin = |joint: usize| -> Option<Vec3> {
+        let global = globals.get(joint)?;
+        Some((entity_world * *global).transform_point3(Vec3::ZERO))
+    };
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); skeleton.joints.len()];
+    for (index, joint) in skeleton.joints.iter().enumerate() {
+        if let Some(parent) = joint.parent
+            && parent < children.len()
+        {
+            children[parent].push(index);
+        }
+    }
+    let mut lines = Vec::new();
+    for (joint, below) in children.iter().enumerate() {
+        let Some(head) = origin(joint) else { continue };
+        let picked = selected == Some(joint);
+        let shape = if picked {
+            GizmoShape::JointSelected
+        } else {
+            GizmoShape::Bone
+        };
+        let mut longest = 0.0f32;
+        for &child in below {
+            let Some(tail) = origin(child) else { continue };
+            longest = longest.max(head.distance(tail));
+            lines.push(GizmoLine {
+                from: head,
+                to: tail,
+                shape,
+            });
+        }
+        let size = if longest > 0.0 {
+            longest * JOINT_SHARE
+        } else {
+            LONE_JOINT
+        };
+        lines.extend(joint_cross(
+            head,
+            size,
+            if picked {
+                GizmoShape::JointSelected
+            } else {
+                GizmoShape::Joint
+            },
+        ));
+    }
+    lines
+}
+
+/// The three axes of a socket: where the joint is, turned by the socket's own rotation and
+/// moved by its offset. `length` is how long each axis is drawn, in metres.
+pub fn socket_axis_lines(
+    entity_world: Mat4,
+    joint_global: Mat4,
+    translation: Vec3,
+    rotation: Quat,
+    length: f32,
+) -> Vec<GizmoLine> {
+    let world =
+        entity_world * joint_global * Mat4::from_rotation_translation(rotation, translation);
+    let at = world.transform_point3(Vec3::ZERO);
+    [Vec3::X, Vec3::Y, Vec3::Z]
+        .into_iter()
+        .map(|axis| GizmoLine {
+            from: at,
+            to: at + world.transform_vector3(axis).normalize_or_zero() * length,
+            shape: GizmoShape::SocketAxis,
+        })
+        .collect()
+}
+
+/// A rig's chains and what they are being pulled to.
+///
+/// The chains come from the `*.rig.ron` (or the one detected from the skeleton), which is
+/// what names the joints and the pole; the targets come from the [`Rig`] on the entity, which
+/// is where gameplay and the editor put them. Drawing them apart means a character with a rig
+/// and no targets still shows its chains, which is the thing worth seeing while authoring.
+pub fn rig_lines(
+    entity_world: Mat4,
+    skeleton: &Skeleton,
+    globals: &[Mat4],
+    asset: &RigAsset,
+    rig: Option<&Rig>,
+) -> Vec<GizmoLine> {
+    let place = |point: Vec3| entity_world.transform_point3(point);
+    let origin = |name: &str| -> Option<Vec3> {
+        let joint = skeleton.joint_index(name)?;
+        Some((entity_world * *globals.get(joint)?).transform_point3(Vec3::ZERO))
+    };
+    let mut lines = Vec::new();
+    for limb in &asset.limbs {
+        let (Some(root), Some(mid), Some(end)) =
+            (origin(&limb.root), origin(&limb.mid), origin(&limb.end))
+        else {
+            continue;
+        };
+        lines.push(GizmoLine {
+            from: root,
+            to: mid,
+            shape: GizmoShape::IkChain,
+        });
+        lines.push(GizmoLine {
+            from: mid,
+            to: end,
+            shape: GizmoShape::IkChain,
+        });
+        // The pole is a direction in model space; it is drawn from the middle joint, which
+        // is the joint it decides the bend of.
+        let pole = entity_world
+            .transform_vector3(Vec3::from(limb.pole))
+            .normalize_or_zero();
+        let reach = root.distance(mid).max(1e-3);
+        lines.push(GizmoLine {
+            from: mid,
+            to: mid + pole * reach * 0.5,
+            shape: GizmoShape::IkPole,
+        });
+        if let Some(target) = rig
+            .and_then(|rig| rig.targets.get(&limb.name))
+            .filter(|target| target.weight > 0.0)
+        {
+            let at = place(target.position);
+            lines.push(GizmoLine {
+                from: end,
+                to: at,
+                shape: GizmoShape::IkTarget,
+            });
+            lines.extend(joint_cross(at, reach * 0.12, GizmoShape::IkTarget));
+        }
+    }
+    for look in &asset.look_at {
+        let Some(head) = look.joints.first().and_then(|link| origin(&link.joint)) else {
+            continue;
+        };
+        for link in &look.joints {
+            if let Some(at) = origin(&link.joint) {
+                lines.extend(joint_cross(at, LONE_JOINT, GizmoShape::IkChain));
+            }
+        }
+        if let Some(&(point, weight)) = rig.and_then(|rig| rig.look_targets.get(&look.name))
+            && weight > 0.0
+        {
+            let at = place(point);
+            lines.push(GizmoLine {
+                from: head,
+                to: at,
+                shape: GizmoShape::LookAtTarget,
+            });
+            lines.extend(joint_cross(at, LONE_JOINT * 2.0, GizmoShape::LookAtTarget));
+        }
+    }
+    // Each foot's ground ray: down from the ankle by as far as it is allowed to step.
+    for foot in &asset.feet {
+        let Some(limb) = asset.limbs.iter().find(|limb| limb.name == foot.limb) else {
+            continue;
+        };
+        let Some(ankle) = origin(&limb.end) else {
+            continue;
+        };
+        let down = entity_world
+            .transform_vector3(Vec3::NEG_Y)
+            .normalize_or_zero();
+        lines.push(GizmoLine {
+            from: ankle,
+            to: ankle + down * foot.max_step.max(1e-3),
+            shape: GizmoShape::FootRay,
+        });
+    }
+    lines
+}
+
+/// A groom's guide strands: every strand as a polyline, in the space of the joint it rides
+/// on. `joint_global` is that joint's model-space transform.
+pub fn groom_lines(entity_world: Mat4, joint_global: Mat4, groom: &Groom) -> Vec<GizmoLine> {
+    let world = entity_world * joint_global;
+    let mut lines = Vec::new();
+    for strand in 0..groom.strand_count() {
+        let points = groom.strand(strand);
+        for pair in points.windows(2) {
+            lines.push(GizmoLine {
+                from: world.transform_point3(Vec3::from(pair[0])),
+                to: world.transform_point3(Vec3::from(pair[1])),
+                shape: GizmoShape::HairStrand,
+            });
+        }
+    }
+    lines
+}
+
 /// Resizes a primitive shape by a scale ratio per axis, as a scale handle does: boxes by
 /// axis, balls by the largest ratio, capsules, cylinders and cones by Y along their axis and
 /// the larger of X and Z across it. Mesh shapes and height fields don't change.
@@ -641,6 +930,206 @@ impl Editor {
             if let Some(joint) = &desc.joint {
                 lines.extend(joint_lines(&transform, joint));
             }
+        }
+        lines
+    }
+
+    /// The entity's world matrix, its model and the model-space joint transforms the gizmos
+    /// are drawn at: the animator's pose while one is playing, the rest pose otherwise.
+    fn posed_skeleton(
+        &mut self,
+        entity: Entity,
+    ) -> Option<(Mat4, std::sync::Arc<ModelData>, Vec<Mat4>)> {
+        let transform = self.world_transform(entity)?;
+        let model = self.character_model_of(entity)?;
+        let skeleton = model.skeleton.as_ref()?;
+        let globals = match self
+            .world()
+            .get::<ackee_engine::animation::Animator>(entity)
+        {
+            Some(animator) => animator.skeleton().global_poses(&animator.final_pose()),
+            None => skeleton.global_poses(&skeleton.rest_pose()),
+        };
+        let world = Mat4::from_scale_rotation_translation(
+            transform.scale,
+            transform.rotation,
+            transform.translation,
+        );
+        Some((world, model, globals))
+    }
+
+    /// An entity's model: its character's where it is one, else its glTF mesh's.
+    pub fn character_model_of(&mut self, entity: Entity) -> Option<std::sync::Arc<ModelData>> {
+        if let Some(asset) = self.character_asset(entity) {
+            let path = self.asset_root().join(&asset.model);
+            return self.load_model(&path);
+        }
+        self.model_of(entity)
+    }
+
+    /// The character file an entity wears, parsed.
+    pub fn character_asset(&self, entity: Entity) -> Option<CharacterAsset> {
+        let desc = self.description(entity)?;
+        let character = desc.character?;
+        CharacterAsset::load(&self.asset_root().join(&character.asset)).ok()
+    }
+
+    /// The rig a character's chains come from: its `*.rig.ron` where it names one, else the
+    /// one its joint names suggest, which is what the engine would use.
+    pub fn character_rig_asset(&mut self, entity: Entity) -> Option<RigAsset> {
+        let asset = self.character_asset(entity);
+        if let Some(file) = asset.as_ref().and_then(|asset| asset.rig.clone()) {
+            let full = self.asset_root().join(&file);
+            if let Ok(text) = std::fs::read_to_string(&full)
+                && let Ok(rig) = RigAsset::parse(&text, &full)
+            {
+                return Some(rig);
+            }
+        }
+        let model = self.character_model_of(entity)?;
+        let skeleton = model.skeleton.as_ref()?;
+        Some(RigAsset::detect(skeleton))
+    }
+
+    /// An entity's skeleton as gizmo lines, with one joint picked out.
+    pub fn skeleton_lines(&mut self, entity: Entity, selected: Option<usize>) -> Vec<GizmoLine> {
+        let Some((world, model, globals)) = self.posed_skeleton(entity) else {
+            return Vec::new();
+        };
+        let Some(skeleton) = &model.skeleton else {
+            return Vec::new();
+        };
+        skeleton_lines(world, skeleton, &globals, selected)
+    }
+
+    /// The axes of everything attached to an entity's skeleton: the sockets its character
+    /// names, and the child entities that ride on a joint.
+    pub fn socket_lines(&mut self, entity: Entity) -> Vec<GizmoLine> {
+        let Some((world, model, globals)) = self.posed_skeleton(entity) else {
+            return Vec::new();
+        };
+        let Some(skeleton) = &model.skeleton else {
+            return Vec::new();
+        };
+        let mut attached: Vec<(String, Vec3, Quat)> = Vec::new();
+        if let Some(asset) = self.character_asset(entity) {
+            for socket in &asset.sockets {
+                attached.push((
+                    socket.joint.clone(),
+                    Vec3::from(socket.translation),
+                    Quat::from_array(socket.rotation).normalize(),
+                ));
+            }
+        }
+        for child in self.children_of(entity) {
+            if let Some(socket) = self.description(child).and_then(|desc| desc.socket) {
+                attached.push((
+                    socket.joint.clone(),
+                    Vec3::from(socket.translation),
+                    Quat::from_array(socket.rotation).normalize(),
+                ));
+            }
+        }
+        // A socket may name one of the character's own sockets rather than a joint, in which
+        // case the joint is the one that socket sits on.
+        let character = self.character_asset(entity);
+        let mut lines = Vec::new();
+        for (name, translation, rotation) in attached {
+            let joint = skeleton.joint_index(&name).or_else(|| {
+                let socket = character
+                    .as_ref()?
+                    .sockets
+                    .iter()
+                    .find(|socket| socket.name == name)?;
+                skeleton.joint_index(&socket.joint)
+            });
+            let Some(joint) = joint else { continue };
+            let Some(global) = globals.get(joint) else {
+                continue;
+            };
+            lines.extend(socket_axis_lines(
+                world,
+                *global,
+                translation,
+                rotation,
+                SOCKET_AXIS_LENGTH,
+            ));
+        }
+        lines
+    }
+
+    /// A character's inverse kinematics: its limb chains, their poles, whatever they are
+    /// being pulled to and the rays its feet cast.
+    pub fn rig_lines(&mut self, entity: Entity) -> Vec<GizmoLine> {
+        let Some(asset) = self.character_rig_asset(entity) else {
+            return Vec::new();
+        };
+        let Some((world, model, globals)) = self.posed_skeleton(entity) else {
+            return Vec::new();
+        };
+        let Some(skeleton) = &model.skeleton else {
+            return Vec::new();
+        };
+        let rig = self
+            .world()
+            .get::<ackee_engine::rigs::CharacterRig>(entity)
+            .map(|character| &character.rig);
+        rig_lines(world, skeleton, &globals, &asset, rig)
+    }
+
+    /// The guide strands of the grooms a character wears, on the joints they ride.
+    pub fn groom_lines(&mut self, entity: Entity) -> Vec<GizmoLine> {
+        let Some(asset) = self.character_asset(entity) else {
+            return Vec::new();
+        };
+        let Some((world, model, globals)) = self.posed_skeleton(entity) else {
+            return Vec::new();
+        };
+        let Some(skeleton) = &model.skeleton else {
+            return Vec::new();
+        };
+        let root = self.asset_root().to_path_buf();
+        let mut lines = Vec::new();
+        for hair in &asset.hair {
+            let Ok(bytes) = std::fs::read(root.join(&hair.groom)) else {
+                continue;
+            };
+            let Ok(groom) = ackee_character::ackhair::decode(&bytes, hair.groom.clone()) else {
+                continue;
+            };
+            // A groom's points are in the character's own space, so the joint only says
+            // where it rides once the renderer moves it; here the joint is the identity for
+            // a groom the bake wrote, and its transform for one authored on a joint.
+            let joint = skeleton
+                .joint_index(&hair.joint)
+                .and_then(|joint| globals.get(joint).copied())
+                .unwrap_or(Mat4::IDENTITY);
+            let _ = joint;
+            lines.extend(groom_lines(world, Mat4::IDENTITY, &groom));
+        }
+        lines
+    }
+
+    /// Everything Phase 20 draws over a character: its skeleton, its sockets, its rig and
+    /// its hair.
+    pub fn character_lines(
+        &mut self,
+        entity: Entity,
+        selected_joint: Option<usize>,
+        what: CharacterGizmos,
+    ) -> Vec<GizmoLine> {
+        let mut lines = Vec::new();
+        if what.skeleton {
+            lines.extend(self.skeleton_lines(entity, selected_joint));
+        }
+        if what.sockets {
+            lines.extend(self.socket_lines(entity));
+        }
+        if what.rig {
+            lines.extend(self.rig_lines(entity));
+        }
+        if what.hair {
+            lines.extend(self.groom_lines(entity));
         }
         lines
     }

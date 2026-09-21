@@ -1,0 +1,28 @@
+[package]
+name = "ackee_character"
+description = "The character creator's headless core: a procedural base human, sliders, generated skin, outfits fitted by proxy, strand hair, and a byte-identical bake."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_anim.workspace = true
+ackee_asset.workspace = true
+ackee_ragdoll.workspace = true
+ackee_scene.workspace = true
+# MakeHuman's `.target.gz` morph library.
+flate2.workspace = true
+glam.workspace = true
+# The same PNG encoder `ackee_asset::export_glb` embeds with, so a map written beside a
+# character and the copy inside its glb are the same bytes.
+image.workspace = true
+ron.workspace = true
+serde.workspace = true
+# MakeHuman's rigs, skin weights and vertex groups are JSON.
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -4,6 +4,7 @@
 //! reaches the project through the shared [`crate::session::Session`].
 
 pub mod assets;
+pub mod characters;
 pub mod code;
 pub mod graph;
 pub mod live;
@@ -32,6 +33,7 @@ pub fn add_all(
         .add(Box::new(terrain::TerrainTools::new(session.clone())))
         .add(Box::new(code::CodeTools::new(session.clone())))
         .add(Box::new(graph::GraphTools::new(session.clone())))
+        .add(Box::new(characters::CharacterTools::new(session.clone())))
         .add(Box::new(
             run::RunTools::new(session.clone()).with_logs(logs),
         ))
@@ -52,6 +54,7 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(terrain::TOOLS)
         .chain(code::TOOLS)
         .chain(graph::TOOLS)
+        .chain(characters::TOOLS)
         .chain(run::TOOLS)
         .chain(live::TOOLS)
         .collect()

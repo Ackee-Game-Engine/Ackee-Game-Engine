@@ -6,12 +6,14 @@
 //!
 //! An entity argument of 0 (a pin's default) means the calling component's entity.
 
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 
 use ackee_ecs::Entity;
 use ackee_reflect::{FunctionFlags, PropertyValue, TypeDesc};
 use ackee_script_api::{
-    ACKEE_OK, AckeeCharacterMove, AckeeColor, AckeeEntity, AckeeQuat, AckeeRect, AckeeTransform,
+    ACKEE_OK, ACKEE_PROPERTY_BOOL, ACKEE_PROPERTY_F32, ACKEE_PROPERTY_I32, ACKEE_PROPERTY_STRING,
+    ACKEE_PROPERTY_VEC2, ACKEE_PROPERTY_VEC3, AckeeCharacterMove, AckeeColor, AckeeEntity,
+    AckeeQuat, AckeeRect, AckeeStatus, AckeeStr, AckeeTransform, AckeeValue, AckeeValueData,
     AckeeVec2, AckeeVec3,
 };
 
@@ -133,12 +135,816 @@ unsafe fn with_name<T>(
     unsafe { f(host, name.as_ptr().cast(), name.len()) }
 }
 
+// ----- Characters (ABI 1.14) ----------------------------------------------------------------
+
+/// Calls an API function taking an entity, a name and nothing else.
+///
+/// # Safety
+/// As for [`ContextFn`].
+unsafe fn named(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    name: &str,
+    what: &str,
+    f: unsafe extern "C" fn(*mut c_void, AckeeEntity, *const c_char, usize) -> AckeeStatus,
+) -> Result<Option<PropertyValue>, String> {
+    // SAFETY: the name is valid for the call and `host` is live.
+    if unsafe { f(host, entity, name.as_ptr().cast(), name.len()) } == ACKEE_OK {
+        Ok(None)
+    } else {
+        Err(format!("the entity has no {what} `{name}`"))
+    }
+}
+
+/// The ABI value a graph pin holds. Text borrows from `value`, which outlives the call.
+fn to_parameter(value: &PropertyValue) -> Option<AckeeValue> {
+    let (type_, data) = match value {
+        PropertyValue::Bool(v) => (ACKEE_PROPERTY_BOOL, AckeeValueData { boolean: *v }),
+        PropertyValue::I32(v) | PropertyValue::Enum(v) => {
+            (ACKEE_PROPERTY_I32, AckeeValueData { i32_: *v })
+        }
+        PropertyValue::F32(v) => (ACKEE_PROPERTY_F32, AckeeValueData { f32_: *v }),
+        PropertyValue::Vec2([x, y]) => (
+            ACKEE_PROPERTY_VEC2,
+            AckeeValueData {
+                vec2: AckeeVec2 { x: *x, y: *y },
+            },
+        ),
+        PropertyValue::Vec3([x, y, z]) => (
+            ACKEE_PROPERTY_VEC3,
+            AckeeValueData {
+                vec3: AckeeVec3 {
+                    x: *x,
+                    y: *y,
+                    z: *z,
+                },
+            },
+        ),
+        PropertyValue::String(s) | PropertyValue::Asset(s) => (
+            ACKEE_PROPERTY_STRING,
+            AckeeValueData {
+                string: AckeeStr {
+                    data: s.as_ptr().cast(),
+                    length: s.len(),
+                },
+            },
+        ),
+        _ => return None,
+    };
+    Some(AckeeValue {
+        type_,
+        _reserved: 0,
+        data,
+    })
+}
+
+/// A `Set Animation Parameter` node for one pin type. The five of them share this body: the
+/// value crosses the ABI as an [`AckeeValue`] whatever its type, so only the pin differs.
+fn set_parameter_node(suffix: &str, ty: TypeDesc) -> Native {
+    context(
+        &format!("set_animation_parameter_{suffix}"),
+        FunctionFlags::default(),
+        &[
+            ("entity", TypeDesc::Entity),
+            ("name", TypeDesc::String),
+            ("value", ty),
+        ],
+        None,
+        |host, me, args| {
+            let name = text(&args[1]);
+            let Some(value) = to_parameter(&args[2]) else {
+                return Err("that value cannot be a graph parameter".into());
+            };
+            // SAFETY: the name and the value are valid for the call.
+            let status = unsafe {
+                (HOST_API.animation_set_parameter)(
+                    host,
+                    target(me, &args[0]),
+                    name.as_ptr().cast(),
+                    name.len(),
+                    &value,
+                )
+            };
+            if status == ACKEE_OK {
+                Ok(None)
+            } else {
+                Err(format!("the animation graph has no parameter `{name}`"))
+            }
+        },
+    )
+}
+
+/// A `Get Animation Parameter` node for one pin type. A parameter the graph holds as another
+/// type reads as that type's zero, because a node's pin has one type and a graph that asks for
+/// the wrong one has a mistake in it rather than a value.
+fn parameter_node(suffix: &str, ty: TypeDesc) -> Native {
+    // A node's function is a plain pointer and cannot capture the pin's type, so there is one
+    // per type; each of them reads the parameter and asks `parameter_as` for its own.
+    let call: ContextFn = match ty {
+        TypeDesc::Bool => |host, me, args| {
+            let value = read_parameter(host, target(me, &args[0]), text(&args[1]))?;
+            Ok(Some(parameter_as(&value, &TypeDesc::Bool)))
+        },
+        TypeDesc::I32 => |host, me, args| {
+            let value = read_parameter(host, target(me, &args[0]), text(&args[1]))?;
+            Ok(Some(parameter_as(&value, &TypeDesc::I32)))
+        },
+        TypeDesc::Vec3 => |host, me, args| {
+            let value = read_parameter(host, target(me, &args[0]), text(&args[1]))?;
+            Ok(Some(parameter_as(&value, &TypeDesc::Vec3)))
+        },
+        TypeDesc::String => |host, me, args| {
+            let value = read_parameter(host, target(me, &args[0]), text(&args[1]))?;
+            Ok(Some(parameter_as(&value, &TypeDesc::String)))
+        },
+        _ => |host, me, args| {
+            let value = read_parameter(host, target(me, &args[0]), text(&args[1]))?;
+            Ok(Some(parameter_as(&value, &TypeDesc::F32)))
+        },
+    };
+    context(
+        &format!("animation_parameter_{suffix}"),
+        FunctionFlags::PURE,
+        &[("entity", TypeDesc::Entity), ("name", TypeDesc::String)],
+        Some(ty),
+        call,
+    )
+}
+
+/// One graph parameter as a pin of `want` holds it: the value where the two types agree, and
+/// `want`'s zero where they do not.
+fn parameter_as(value: &AckeeValue, want: &TypeDesc) -> PropertyValue {
+    // SAFETY: `type_` names the initialized member of the union (the host's own contract), and a
+    // string points at engine text that lives until this script update finishes.
+    unsafe {
+        let d = &value.data;
+        match want {
+            TypeDesc::Bool => PropertyValue::Bool(value.type_ == ACKEE_PROPERTY_BOOL && d.boolean),
+            TypeDesc::I32 => PropertyValue::I32(match value.type_ {
+                ACKEE_PROPERTY_I32 => d.i32_,
+                _ => 0,
+            }),
+            TypeDesc::Vec3 => PropertyValue::Vec3(match value.type_ {
+                ACKEE_PROPERTY_VEC3 => [d.vec3.x, d.vec3.y, d.vec3.z],
+                _ => [0.0; 3],
+            }),
+            TypeDesc::String => PropertyValue::String(match value.type_ {
+                ACKEE_PROPERTY_STRING if !d.string.data.is_null() => String::from_utf8_lossy(
+                    std::slice::from_raw_parts(d.string.data.cast::<u8>(), d.string.length),
+                )
+                .into_owned(),
+                _ => String::new(),
+            }),
+            _ => PropertyValue::F32(match value.type_ {
+                ACKEE_PROPERTY_F32 => d.f32_,
+                _ => 0.0,
+            }),
+        }
+    }
+}
+
+/// Reads one graph parameter, or says which one is missing. `host` must be a live callback's.
+fn read_parameter(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    name: &str,
+) -> Result<AckeeValue, String> {
+    let mut out = AckeeValue {
+        type_: 0,
+        _reserved: 0,
+        data: AckeeValueData { i64_: 0 },
+    };
+    // SAFETY: the name is valid for the call and `out` is writable.
+    let status = unsafe {
+        (HOST_API.animation_get_parameter)(host, entity, name.as_ptr().cast(), name.len(), &mut out)
+    };
+    if status == ACKEE_OK {
+        Ok(out)
+    } else {
+        Err(format!("the animation graph has no parameter `{name}`"))
+    }
+}
+
+/// One clip event the entity's graph fired, as (clip, name), or `None` for an index nobody fired.
+///
+/// Asked for twice, as every string-returning call in this table is: once with no buffers for the
+/// lengths and once to fill them. A graph pin holds an index as an `i32`, so a negative one is a
+/// mistake in the graph rather than an event and answers like an index past the end.
+///
+/// # Safety
+/// As for [`ContextFn`].
+unsafe fn animation_event(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    index: &PropertyValue,
+) -> Option<(String, String)> {
+    let index = match index {
+        PropertyValue::I32(value) => u32::try_from(*value).ok()?,
+        _ => return None,
+    };
+    let (mut clip_length, mut name_length) = (0usize, 0usize);
+    // SAFETY: caller contract; null buffers ask only for the lengths.
+    let status = unsafe {
+        (HOST_API.animation_event)(
+            host,
+            entity,
+            index,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut clip_length,
+            &mut name_length,
+        )
+    };
+    if status != ACKEE_OK {
+        return None;
+    }
+    let mut clip = vec![0u8; clip_length];
+    let mut name = vec![0u8; name_length];
+    // SAFETY: both buffers are writable for the lengths the call just reported.
+    let status = unsafe {
+        (HOST_API.animation_event)(
+            host,
+            entity,
+            index,
+            clip.as_mut_ptr().cast(),
+            clip.len(),
+            name.as_mut_ptr().cast(),
+            name.len(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if status != ACKEE_OK {
+        return None;
+    }
+    Some((
+        String::from_utf8_lossy(&clip).into_owned(),
+        String::from_utf8_lossy(&name).into_owned(),
+    ))
+}
+
+/// The character nodes, in a stable order.
+fn character_natives() -> Vec<Native> {
+    let pure = FunctionFlags::PURE;
+    let impure = FunctionFlags::default();
+    let entity = || ("entity", TypeDesc::Entity);
+    let mut natives = vec![
+        set_parameter_node("f32", TypeDesc::F32),
+        set_parameter_node("bool", TypeDesc::Bool),
+        set_parameter_node("i32", TypeDesc::I32),
+        set_parameter_node("vec3", TypeDesc::Vec3),
+        set_parameter_node("text", TypeDesc::String),
+        parameter_node("f32", TypeDesc::F32),
+        parameter_node("bool", TypeDesc::Bool),
+        parameter_node("i32", TypeDesc::I32),
+        parameter_node("vec3", TypeDesc::Vec3),
+        parameter_node("text", TypeDesc::String),
+    ];
+    natives.extend([
+        context(
+            "play_animation_graph",
+            impure,
+            &[entity(), ("path", TypeDesc::Asset)],
+            None,
+            |host, me, args| {
+                let path = text(&args[1]);
+                // SAFETY: the path is valid for the call.
+                let status = unsafe {
+                    (HOST_API.animation_play_graph)(
+                        host,
+                        target(me, &args[0]),
+                        path.as_ptr().cast(),
+                        path.len(),
+                    )
+                };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err(format!("the entity cannot play `{path}`"))
+                }
+            },
+        ),
+        context(
+            "animation_state",
+            pure,
+            &[entity(), ("machine", TypeDesc::String)],
+            Some(TypeDesc::String),
+            |host, me, args| {
+                let machine = text(&args[1]);
+                let who = target(me, &args[0]);
+                let mut buffer = vec![0u8; 64];
+                loop {
+                    // SAFETY: the name is valid and the buffer is writable for its length.
+                    let length = unsafe {
+                        (HOST_API.animation_state)(
+                            host,
+                            who,
+                            machine.as_ptr().cast(),
+                            machine.len(),
+                            buffer.as_mut_ptr().cast(),
+                            buffer.len(),
+                        )
+                    };
+                    if length <= buffer.len() {
+                        buffer.truncate(length);
+                        return Ok(Some(PropertyValue::String(
+                            String::from_utf8_lossy(&buffer).into_owned(),
+                        )));
+                    }
+                    buffer.resize(length, 0);
+                }
+            },
+        ),
+        context(
+            "animation_event_count",
+            pure,
+            &[entity()],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.animation_event_count)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::I32(
+                    i32::try_from(count).unwrap_or(i32::MAX),
+                )))
+            },
+        ),
+        context(
+            "animation_event_name",
+            pure,
+            &[entity(), ("index", TypeDesc::I32)],
+            Some(TypeDesc::String),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let event = unsafe { animation_event(host, target(me, &args[0]), &args[1]) };
+                Ok(Some(PropertyValue::String(
+                    event.map(|(_, name)| name).unwrap_or_default(),
+                )))
+            },
+        ),
+        context(
+            "animation_event_clip",
+            pure,
+            &[entity(), ("index", TypeDesc::I32)],
+            Some(TypeDesc::String),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let event = unsafe { animation_event(host, target(me, &args[0]), &args[1]) };
+                Ok(Some(PropertyValue::String(
+                    event.map(|(clip, _)| clip).unwrap_or_default(),
+                )))
+            },
+        ),
+        context(
+            "animation_event_fired",
+            pure,
+            &[entity(), ("name", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let wanted = text(&args[1]);
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.animation_event_count)(host, who) };
+                let fired = (0..count).any(|index| {
+                    // SAFETY: as above; the index is one the count offered.
+                    unsafe { animation_event(host, who, &PropertyValue::I32(index as i32)) }
+                        .is_some_and(|(_, name)| name == wanted)
+                });
+                Ok(Some(PropertyValue::Bool(fired)))
+            },
+        ),
+        context(
+            "set_ik_target",
+            impure,
+            &[
+                entity(),
+                ("chain", TypeDesc::String),
+                ("position", TypeDesc::Vec3),
+                ("weight", TypeDesc::F32),
+            ],
+            None,
+            |host, me, args| {
+                let chain = text(&args[1]);
+                let [x, y, z, _] = vec(&args[2]);
+                // SAFETY: the name and the vector are valid for the call; a null rotation
+                // leaves the end's rotation to the animation.
+                let status = unsafe {
+                    (HOST_API.ik_set_target)(
+                        host,
+                        target(me, &args[0]),
+                        chain.as_ptr().cast(),
+                        chain.len(),
+                        &AckeeVec3 { x, y, z },
+                        std::ptr::null(),
+                        float(&args[3]),
+                    )
+                };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err(format!("the entity's rig has no chain `{chain}`"))
+                }
+            },
+        ),
+        context(
+            "set_ik_target_rotated",
+            impure,
+            &[
+                entity(),
+                ("chain", TypeDesc::String),
+                ("position", TypeDesc::Vec3),
+                ("rotation", TypeDesc::Quat),
+                ("weight", TypeDesc::F32),
+            ],
+            None,
+            |host, me, args| {
+                let chain = text(&args[1]);
+                let [x, y, z, _] = vec(&args[2]);
+                let [qx, qy, qz, qw] = vec(&args[3]);
+                // SAFETY: the name and both values are valid for the call.
+                let status = unsafe {
+                    (HOST_API.ik_set_target)(
+                        host,
+                        target(me, &args[0]),
+                        chain.as_ptr().cast(),
+                        chain.len(),
+                        &AckeeVec3 { x, y, z },
+                        &AckeeQuat {
+                            x: qx,
+                            y: qy,
+                            z: qz,
+                            w: qw,
+                        },
+                        float(&args[4]),
+                    )
+                };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err(format!("the entity's rig has no chain `{chain}`"))
+                }
+            },
+        ),
+        context(
+            "clear_ik_target",
+            impure,
+            &[entity(), ("chain", TypeDesc::String)],
+            None,
+            |host, me, args| {
+                // SAFETY: context function contract.
+                unsafe {
+                    named(
+                        host,
+                        target(me, &args[0]),
+                        text(&args[1]),
+                        "rig chain",
+                        HOST_API.ik_clear_target,
+                    )
+                }
+            },
+        ),
+        context(
+            "set_ik_target_socket",
+            impure,
+            &[
+                entity(),
+                ("chain", TypeDesc::String),
+                ("other", TypeDesc::Entity),
+                ("socket", TypeDesc::String),
+                ("weight", TypeDesc::F32),
+            ],
+            None,
+            |host, me, args| {
+                let chain = text(&args[1]);
+                let socket = text(&args[3]);
+                let other = match args[2] {
+                    PropertyValue::Entity(bits) if bits != 0 => {
+                        to_abi_entity(Entity::from_bits(bits))
+                    }
+                    _ => return Err("`other` must be an entity".into()),
+                };
+                // SAFETY: both names are valid for the call.
+                let status = unsafe {
+                    (HOST_API.ik_set_target_socket)(
+                        host,
+                        target(me, &args[0]),
+                        chain.as_ptr().cast(),
+                        chain.len(),
+                        other,
+                        socket.as_ptr().cast(),
+                        socket.len(),
+                        float(&args[4]),
+                    )
+                };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err(format!("the entity's rig has no chain `{chain}`"))
+                }
+            },
+        ),
+        context(
+            "look_at",
+            impure,
+            &[
+                entity(),
+                ("chain", TypeDesc::String),
+                ("target", TypeDesc::Vec3),
+                ("weight", TypeDesc::F32),
+            ],
+            None,
+            |host, me, args| {
+                let chain = text(&args[1]);
+                let [x, y, z, _] = vec(&args[2]);
+                // SAFETY: the name and the vector are valid for the call.
+                let status = unsafe {
+                    (HOST_API.look_at)(
+                        host,
+                        target(me, &args[0]),
+                        chain.as_ptr().cast(),
+                        chain.len(),
+                        &AckeeVec3 { x, y, z },
+                        float(&args[3]),
+                    )
+                };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err(format!("the entity's rig has no look-at chain `{chain}`"))
+                }
+            },
+        ),
+        context(
+            "clear_look_at",
+            impure,
+            &[entity(), ("chain", TypeDesc::String)],
+            None,
+            |host, me, args| {
+                // SAFETY: context function contract.
+                unsafe {
+                    named(
+                        host,
+                        target(me, &args[0]),
+                        text(&args[1]),
+                        "rig",
+                        HOST_API.look_at_clear,
+                    )
+                }
+            },
+        ),
+        context(
+            "set_foot_placement",
+            impure,
+            &[entity(), ("enabled", TypeDesc::Bool)],
+            None,
+            |host, me, args| {
+                let enabled = matches!(args[1], PropertyValue::Bool(true));
+                // SAFETY: context function contract.
+                let status =
+                    unsafe { (HOST_API.foot_placement_set)(host, target(me, &args[0]), enabled) };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err("the entity has no rig".into())
+                }
+            },
+        ),
+        context(
+            "socket_position",
+            pure,
+            &[entity(), ("socket", TypeDesc::String)],
+            Some(TypeDesc::Vec3),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let (position, _) = unsafe { socket(host, target(me, &args[0]), text(&args[1])) }?;
+                Ok(Some(PropertyValue::Vec3([
+                    position.x, position.y, position.z,
+                ])))
+            },
+        ),
+        context(
+            "socket_rotation",
+            pure,
+            &[entity(), ("socket", TypeDesc::String)],
+            Some(TypeDesc::Quat),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let (_, rotation) = unsafe { socket(host, target(me, &args[0]), text(&args[1])) }?;
+                Ok(Some(PropertyValue::Quat([
+                    rotation.x, rotation.y, rotation.z, rotation.w,
+                ])))
+            },
+        ),
+        context(
+            "set_morph_weight",
+            impure,
+            &[
+                entity(),
+                ("target", TypeDesc::String),
+                ("weight", TypeDesc::F32),
+            ],
+            None,
+            |host, me, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is valid for the call.
+                let status = unsafe {
+                    (HOST_API.morph_set_weight)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        float(&args[2]),
+                    )
+                };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err(format!("the entity's model has no blendshape `{name}`"))
+                }
+            },
+        ),
+        context(
+            "morph_weight",
+            pure,
+            &[entity(), ("target", TypeDesc::String)],
+            Some(TypeDesc::F32),
+            |host, me, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is valid for the call.
+                let weight = unsafe {
+                    (HOST_API.morph_get_weight)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::F32(weight)))
+            },
+        ),
+        context(
+            "set_face_weight",
+            impure,
+            &[
+                entity(),
+                ("shape", TypeDesc::String),
+                ("weight", TypeDesc::F32),
+            ],
+            None,
+            |host, me, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is valid for the call.
+                let status = unsafe {
+                    (HOST_API.face_set_weight)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        float(&args[2]),
+                    )
+                };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err(format!("the entity's face has no ARKit shape `{name}`"))
+                }
+            },
+        ),
+        context(
+            "play_face_performance",
+            impure,
+            &[
+                entity(),
+                ("path", TypeDesc::Asset),
+                ("looping", TypeDesc::Bool),
+            ],
+            None,
+            |host, me, args| {
+                let path = text(&args[1]);
+                let looping = matches!(args[2], PropertyValue::Bool(true));
+                // SAFETY: the path is valid for the call.
+                let status = unsafe {
+                    (HOST_API.face_play_performance)(
+                        host,
+                        target(me, &args[0]),
+                        path.as_ptr().cast(),
+                        path.len(),
+                        looping,
+                    )
+                };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err(format!("the entity's face cannot play `{path}`"))
+                }
+            },
+        ),
+        context("stop_face", impure, &[entity()], None, |host, me, args| {
+            // SAFETY: context function contract.
+            let status = unsafe { (HOST_API.face_stop)(host, target(me, &args[0])) };
+            if status == ACKEE_OK {
+                Ok(None)
+            } else {
+                Err("the entity has no face".into())
+            }
+        }),
+        context(
+            "set_character_variant",
+            impure,
+            &[entity(), ("variant", TypeDesc::String)],
+            None,
+            |host, me, args| {
+                // SAFETY: context function contract.
+                unsafe {
+                    named(
+                        host,
+                        target(me, &args[0]),
+                        text(&args[1]),
+                        "character variant",
+                        HOST_API.character_set_variant,
+                    )
+                }
+            },
+        ),
+        // The weather. Neither of these takes an entity: there is one wind for the world, so a
+        // `Target` pin would offer a choice that does not exist.
+        context(
+            "set_wind",
+            impure,
+            &[("wind", TypeDesc::Vec3)],
+            None,
+            |host, _me, args| {
+                let [x, y, z, _] = vec(&args[0]);
+                // SAFETY: the pointer is to a local that outlives the call.
+                let status = unsafe { (HOST_API.wind_set)(host, &AckeeVec3 { x, y, z }) };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err("the wind has to be a finite vector".into())
+                }
+            },
+        ),
+        context(
+            "wind",
+            pure,
+            &[],
+            Some(TypeDesc::Vec3),
+            |host, _me, _args| {
+                let mut out = AckeeVec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                };
+                // SAFETY: the output is writable.
+                unsafe { (HOST_API.wind_get)(host, &mut out) };
+                Ok(Some(PropertyValue::Vec3([out.x, out.y, out.z])))
+            },
+        ),
+    ]);
+    natives
+}
+
+/// One socket's world transform, or the reason there is none.
+///
+/// # Safety
+/// As for [`ContextFn`].
+unsafe fn socket(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    name: &str,
+) -> Result<(AckeeVec3, AckeeQuat), String> {
+    let mut position = AckeeVec3::default();
+    let mut rotation = AckeeQuat {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 1.0,
+    };
+    // SAFETY: the name is valid for the call and both outputs are writable.
+    let status = unsafe {
+        (HOST_API.socket_transform)(
+            host,
+            entity,
+            name.as_ptr().cast(),
+            name.len(),
+            &mut position,
+            &mut rotation,
+        )
+    };
+    if status == ACKEE_OK {
+        Ok((position, rotation))
+    } else {
+        Err(format!("the entity has no socket `{name}`"))
+    }
+}
+
 /// Every context function, in a stable order.
 pub(crate) fn natives() -> Vec<Native> {
     let pure = FunctionFlags::PURE;
     let impure = FunctionFlags::default();
     let entity = || ("entity", TypeDesc::Entity);
-    vec![
+    let mut natives = vec![
         context(
             "axis",
             pure,
@@ -449,5 +1255,7 @@ pub(crate) fn natives() -> Vec<Native> {
                 }
             },
         ),
-    ]
+    ];
+    natives.extend(character_natives());
+    natives
 }

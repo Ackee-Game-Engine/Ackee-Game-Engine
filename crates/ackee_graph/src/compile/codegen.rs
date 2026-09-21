@@ -9,12 +9,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ackee_reflect::{PropertyType, PropertyValue, TypeDesc};
 
-use super::bytecode::{ConstId, Instr, Label, LocalCall, NameId, Operand, Origin, PinSlot, Reg};
+use super::bytecode::{
+    AnimNode, ConstId, Instr, Label, LocalCall, NameId, Operand, Origin, PinSlot, Reg, SlotType,
+};
 use super::typing::{Input, TypedBody, TypedNode};
-use crate::asset::NodeId;
-use crate::diagnostic::{Diagnostic, Location};
+use crate::asset::{NodeId, StateMachine};
+use crate::diagnostic::{Diagnostic, Location, Section};
 use crate::registry::{
-    EventOp, FlowOp, LatentOp, MathFn, NetQuery, NodeKind, NodeOp, PinDir, PinKind,
+    AnimOp, EventOp, FlowOp, LatentOp, MathFn, NetQuery, NodeKind, NodeOp, PinDir, PinKind,
 };
 
 /// The constants, names and indices shared by all bodies of a graph.
@@ -28,6 +30,39 @@ pub(super) struct Pools {
     pub functions: BTreeMap<String, u16>,
     /// Custom event name to event index.
     pub custom_events: BTreeMap<String, u16>,
+    /// Animation graphs: the asset's state machines, which the `State Machine` node's code
+    /// walks to call every state's pose and every transition's condition.
+    pub state_machines: Vec<StateMachine>,
+    /// Animation graphs: the pose nodes, by the id they give the host.
+    pub anim_nodes: Vec<AnimNode>,
+}
+
+/// FNV-1a over the text naming where a pose node sits.
+fn hash32(text: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in text.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+/// What a pose node's id is hashed from: the graph it sits in, the id the author sees, and,
+/// for a node a macro brought in, its id inside that macro. Nothing else, so an edit
+/// somewhere else in the asset leaves the host's state for this node alone.
+fn anim_key(section: &Section, origin: Origin) -> String {
+    let place = match section {
+        Section::Asset => "asset".to_owned(),
+        Section::Variable(name) => format!("variable:{name}"),
+        Section::EventGraph(name) => format!("event_graph:{name}"),
+        Section::Function(name) => format!("function:{name}"),
+        Section::Macro(name) => format!("macro:{name}"),
+        Section::StateMachine(name) => format!("state_machine:{name}"),
+    };
+    match origin.inner {
+        Some(inner) => format!("{place}#{}.{inner}", origin.node),
+        None => format!("{place}#{}", origin.node),
+    }
 }
 
 impl Pools {
@@ -52,6 +87,30 @@ impl Pools {
         };
         NameId(index as u32)
     }
+
+    /// The id a pose node passes to the host. Hashed from where the node sits, so it holds
+    /// across ticks and across recompiles; two nodes that hash alike are pushed apart here,
+    /// and the table says which id ended up on which node.
+    pub fn anim_id(&mut self, section: &Section, origin: Origin, native: &str) -> u32 {
+        if let Some(node) = self
+            .anim_nodes
+            .iter()
+            .find(|n| n.section == *section && n.origin == origin)
+        {
+            return node.id;
+        }
+        let mut id = hash32(&anim_key(section, origin)).max(1);
+        while self.anim_nodes.iter().any(|n| n.id == id) {
+            id = id.wrapping_add(1).max(1);
+        }
+        self.anim_nodes.push(AnimNode {
+            id,
+            section: section.clone(),
+            origin,
+            native: native.to_owned(),
+        });
+        id
+    }
 }
 
 /// An execution input: a node and the index of one of its execution input pins.
@@ -72,7 +131,9 @@ pub(super) struct Codegen<'a> {
     body: &'a TypedBody,
     pub code: Vec<Instr>,
     pub origins: Vec<Origin>,
-    pub registers: Vec<TypeDesc>,
+    pub registers: Vec<SlotType>,
+    /// A register holding the rest pose, made once per body and never written.
+    rest_pose: Option<Reg>,
     outputs: BTreeMap<(NodeId, usize), Reg>,
     states: BTreeMap<(NodeId, &'static str), Reg>,
     pub locals: BTreeMap<String, Reg>,
@@ -100,6 +161,7 @@ impl<'a> Codegen<'a> {
             code: Vec::new(),
             origins: Vec::new(),
             registers: Vec::new(),
+            rest_pose: None,
             outputs: BTreeMap::new(),
             states: BTreeMap::new(),
             locals: BTreeMap::new(),
@@ -152,8 +214,31 @@ impl<'a> Codegen<'a> {
     }
 
     pub fn register(&mut self, ty: TypeDesc) -> Reg {
-        self.registers.push(ty);
+        self.slot(SlotType::Value(ty))
+    }
+
+    fn slot(&mut self, slot: SlotType) -> Reg {
+        self.registers.push(slot);
         Reg((self.registers.len() - 1) as u16)
+    }
+
+    /// A register of a slot type worked out elsewhere (a function's parameters).
+    pub fn register_slot(&mut self, slot: SlotType) -> Reg {
+        self.slot(slot)
+    }
+
+    /// A register holding the rest pose. Pose handles never come from constants, which are
+    /// reflected values, so the rest pose is a register that starts at handle 0 and that no
+    /// instruction ever writes.
+    fn rest_pose(&mut self) -> Reg {
+        match self.rest_pose {
+            Some(reg) => reg,
+            None => {
+                let reg = self.slot(SlotType::Pose);
+                self.rest_pose = Some(reg);
+                reg
+            }
+        }
     }
 
     /// The register of a value output pin.
@@ -161,8 +246,12 @@ impl<'a> Codegen<'a> {
         if let Some(reg) = self.outputs.get(&(node, pin)) {
             return *reg;
         }
-        let ty = self.node(node).types[pin].clone().unwrap_or(TypeDesc::Bool);
-        let reg = self.register(ty);
+        let reg = if self.node(node).def.pins[pin].kind.is_pose() {
+            self.slot(SlotType::Pose)
+        } else {
+            let ty = self.node(node).types[pin].clone().unwrap_or(TypeDesc::Bool);
+            self.register(ty)
+        };
         self.outputs.insert((node, pin), reg);
         reg
     }
@@ -198,6 +287,10 @@ impl<'a> Codegen<'a> {
     /// The value of an input pin, evaluating the pure nodes it depends on.
     fn input(&mut self, node: NodeId, pin: usize) -> Operand {
         let typed = self.node(node);
+        if typed.def.pins[pin].kind.is_pose() && !matches!(typed.inputs[pin], Input::Link { .. }) {
+            // Nothing is wired to this pose input, so it plays the rest pose.
+            return Operand::Reg(self.rest_pose());
+        }
         match typed.inputs[pin].clone() {
             Input::Const(value) => self.constant(value),
             Input::None => {
@@ -371,9 +464,109 @@ impl<'a> Codegen<'a> {
                 let op = op.clone();
                 self.call(id, &op);
             }
+            NodeOp::Anim(op) => {
+                let op = op.clone();
+                self.anim(id, &op);
+            }
+            // The rest pose is the register's starting value; nothing has to put it there.
+            NodeOp::RestPose => {
+                self.output_named(id, crate::registry::POSE_OUT);
+            }
             other => unreachable!("{other:?} is not a pure operation"),
         }
         self.origin = saved;
+    }
+
+    /// A pose node: one host call, the node's own id first, then the arguments its settings
+    /// decide, then the values of its pins. The host keeps the node's state under that id.
+    fn anim(&mut self, id: NodeId, op: &AnimOp) {
+        let origin = self.node(id).origin;
+        let section = self.body.section.clone();
+        let node_id = self.pools.anim_id(&section, origin, &op.native);
+        let mut args = vec![self.constant(PropertyValue::U32(node_id))];
+        for value in &op.constants {
+            let arg = self.constant(value.clone());
+            args.push(arg);
+        }
+        if let Some(machine) = &op.machine {
+            let (poses, conditions) = self.state_machine_arrays(machine);
+            args.push(poses);
+            args.push(conditions);
+        }
+        args.extend(self.value_inputs(id));
+        let out = self.value_outputs(id).first().copied();
+        let name = self.pools.name(&op.native);
+        self.emit(Instr::CallNative {
+            name,
+            args: args.into_boxed_slice(),
+            out,
+        });
+    }
+
+    /// The two arrays a `State Machine` node passes: every state's pose, in state order, and
+    /// every transition's condition, in transition order. Calling all of them every tick is
+    /// cheap, because a pose function only builds handles; the host decides which ones the
+    /// output pose reaches and evaluates those.
+    fn state_machine_arrays(&mut self, machine: &str) -> (Operand, Operand) {
+        let machine = self
+            .pools
+            .state_machines
+            .iter()
+            .find(|m| m.name == machine)
+            .cloned()
+            .unwrap_or_default();
+        let poses: Vec<Operand> = machine
+            .states
+            .iter()
+            .map(|state| self.call_no_args(&state.pose, true))
+            .collect();
+        let conditions: Vec<Operand> = machine
+            .transitions
+            .iter()
+            .map(|transition| {
+                if transition.condition.is_empty() {
+                    // An automatic transition has no condition; the host fires it when the
+                    // state's clips finish.
+                    self.constant(PropertyValue::Bool(false))
+                } else {
+                    self.call_no_args(&transition.condition, false)
+                }
+            })
+            .collect();
+        let pose_array = self.register(TypeDesc::Array(Box::new(TypeDesc::U32)));
+        self.emit(Instr::MakeArray {
+            dst: pose_array,
+            items: poses.into_boxed_slice(),
+        });
+        let condition_array = self.register(TypeDesc::Array(Box::new(TypeDesc::Bool)));
+        self.emit(Instr::MakeArray {
+            dst: condition_array,
+            items: conditions.into_boxed_slice(),
+        });
+        (Operand::Reg(pose_array), Operand::Reg(condition_array))
+    }
+
+    /// Calls one of the graph's functions with no arguments for its single output. Validation
+    /// has already said the function is there and has the right shape.
+    fn call_no_args(&mut self, function: &str, pose: bool) -> Operand {
+        let Some(index) = self.pools.functions.get(function).copied() else {
+            return if pose {
+                Operand::Reg(self.rest_pose())
+            } else {
+                self.constant(PropertyValue::Bool(false))
+            };
+        };
+        let out = if pose {
+            self.slot(SlotType::Pose)
+        } else {
+            self.register(TypeDesc::Bool)
+        };
+        self.emit(Instr::Call {
+            function: index,
+            args: Box::new([]),
+            outs: Box::new([out]),
+        });
+        Operand::Reg(out)
     }
 
     fn call(&mut self, id: NodeId, op: &NodeOp) {
@@ -641,6 +834,12 @@ impl<'a> Codegen<'a> {
                 let op = op.clone();
                 self.call(id, &op);
                 self.tail(id, "then")
+            }
+            // `Output Pose`: the end of an animation graph's one chain.
+            NodeOp::Anim(op) => {
+                let op = op.clone();
+                self.anim(id, &op);
+                Tail::Ret
             }
             other => unreachable!("{other:?} has no execution input"),
         }
@@ -1036,6 +1235,16 @@ impl<'a> Codegen<'a> {
                 .inner
                 .map(|i| format!(" (node {i} inside the macro)"))
                 .unwrap_or_default();
+            // An animation graph with an Output Pose nothing reaches produces no pose at all,
+            // which is a broken animator rather than a stray node.
+            if matches!(&node.def.op, NodeOp::Anim(op) if op.native == crate::registry::OUTPUT_NATIVE)
+            {
+                diagnostics.push(Diagnostic::error(
+                    at,
+                    "no execution wire reaches Output Pose, so the graph produces no pose",
+                ));
+                continue;
+            }
             match self.read.get(id) {
                 Some((reader, pin)) => diagnostics.push(Diagnostic::error(
                     at,

@@ -1,0 +1,60 @@
+(
+    model: "Ada.glb",
+    ragdoll: Some("Ada.ragdoll.ron"),
+    animation_graph: Some("portrait.animgraph.ron"),
+    rig: Some("Ada.rig.ron"),
+    retarget: Some("Ada.retarget.ron"),
+    events: {
+        "Walk": [
+            (
+                time: 0.04,
+                name: "Footstep",
+            ),
+            (
+                time: 0.54,
+                name: "Footstep",
+            ),
+        ],
+    },
+    hair: [
+        (
+            groom: "Ada.bob.ackhair",
+            joint: "head",
+            look: Some((
+                cuticle_tilt: -6.0,
+                longitudinal_roughness: 5.0,
+                azimuthal_roughness: 0.22,
+                ior: 1.55,
+                specular: 1.5,
+                scatter: 0.85,
+                scatter_depth: 1.1,
+                width_scale: 1.0,
+                card_width: 1.15,
+                self_shadow: 1.2,
+                lod_cards: 140.0,
+                lod_strands: 260.0,
+            )),
+            simulate: Some(true),
+        ),
+    ],
+    cloth: [
+        "Ada.cloth.ron",
+    ],
+    materials: {
+        "Brows": "Ada.Brows.material.ron",
+        "Eyes": "Ada.Eyes.material.ron",
+        "Head": "Ada.Head.material.ron",
+        "Lashes": "Ada.Lashes.material.ron",
+        "Skin": "Ada.Skin.material.ron",
+        "Teeth": "Ada.Teeth.material.ron",
+        "Tongue": "Ada.Tongue.material.ron",
+    },
+    variant: Some("Ivory"),
+    face: Some((
+        jaw: Some("jaw"),
+        left_eye: Some("eye.L"),
+        right_eye: Some("eye.R"),
+    )),
+    recipe: Some("Ada.creator.ron"),
+    shapes: Some("Ada.shapes.ron"),
+)

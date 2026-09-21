@@ -146,6 +146,79 @@ fn a_lit_edge_bleeds_red_into_the_shadow_side_of_a_wax_sphere() {
     assert!(pixel[0] > pixel[2], "the bleed is red, not grey: {pixel:?}");
 }
 
+/// A surface scatters with its own profile and not with whichever one the scene registered
+/// first.
+///
+/// The pre-pass marks every pixel with its profile as index + 1, in the alpha of a target that
+/// is eight bits of unorm (`NORMAL_FORMAT` in screen_space.rs). Written as a plain count, every
+/// index above the first was clamped to one on the way in, so every scattering surface in a
+/// frame read back as profile zero: the blur ran the scene's first profile over all of them and
+/// could not tell one material from another, which also let it carry a cheek into the white of
+/// an eye. Every other test here puts one profile in a scene, which is exactly the case that
+/// cannot see it, so this one registers a narrow profile first and then asks for a wide one.
+#[test]
+fn a_surface_scatters_with_its_own_profile_and_not_the_scenes_first() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer(Tier::Full) else {
+        return;
+    };
+    // Under a third of a millimetre: at this size the blur is below a pixel and the frame is
+    // the frame it would be with no profile at all.
+    // Neither profile lets light through the sphere: translucency is the forward pass's and
+    // lights the whole shadow side whatever the blur does, and this is about the blur.
+    let narrow = DiffusionProfile {
+        scattering_distance: [0.3, 0.25, 0.2],
+        scattering_color: [1.0, 1.0, 1.0],
+        transmission_tint: [0.0; 3],
+        ..DiffusionProfile::default()
+    };
+    // Six millimetres of red, which is several pixels of bleed at this camera.
+    let wide = DiffusionProfile {
+        scattering_distance: [6.0, 2.0, 1.0],
+        scattering_color: [1.0, 0.45, 0.3],
+        transmission_tint: [0.0; 3],
+        ..DiffusionProfile::default()
+    };
+
+    let world = wax_world(&mut renderer, None);
+    let plain = render(&mut renderer, &world);
+    // Registered first, so it takes index zero -- the index every profile used to read as.
+    let world = wax_world(&mut renderer, Some(narrow));
+    let narrow_frame = render(&mut renderer, &world);
+    let world = wax_world(&mut renderer, Some(wide));
+    let wide_frame = render(&mut renderer, &world);
+
+    let row = SIZE / 2;
+    let lit = |image: &ImageData, x: u32| i32::from(image.pixel(x, row)[0]);
+    let terminator = (0..SIZE)
+        .find(|&x| lit(&plain, x) > 8)
+        .map(|first| {
+            (first..SIZE)
+                .find(|&x| lit(&plain, x) <= 8)
+                .unwrap_or(SIZE - 1)
+        })
+        .expect("the sphere is lit somewhere");
+    let past = terminator + 3;
+
+    let (narrow_bleed, wide_bleed) = (lit(&narrow_frame, past), lit(&wide_frame, past));
+    assert!(
+        narrow_bleed <= lit(&plain, past) + 2,
+        "a third of a millimetre does not reach three pixels: {narrow_bleed} against a plain \
+         sphere's {}",
+        lit(&plain, past),
+    );
+    assert!(
+        wide_bleed > narrow_bleed + 3,
+        "and six millimetres does, although the narrow profile was the scene's first: \
+         {wide_bleed} against {narrow_bleed}",
+    );
+    let pixel = wide_frame.pixel(past, row);
+    assert!(
+        pixel[0] > pixel[2],
+        "with the wide profile's own colour rather than the narrow one's white: {pixel:?}",
+    );
+}
+
 #[test]
 fn a_scene_with_no_profiles_is_untouched() {
     let _guard = gpu_lock();

@@ -28,12 +28,10 @@ pub struct SkeletonJointView {
 }
 
 impl Editor {
-    /// The model behind an entity's skinned mesh, loaded once per file.
-    pub fn model_of(&mut self, entity: Entity) -> Option<Arc<ModelData>> {
-        let path = match self.description(entity)?.mesh? {
-            MeshDesc::Gltf(path) => self.asset_root().join(path),
-            _ => return None,
-        };
+    /// A model by its path, loaded once per file and kept for the panels that read
+    /// skeletons.
+    pub fn load_model(&mut self, path: &Path) -> Option<Arc<ModelData>> {
+        let path = path.to_path_buf();
         self.models
             .entry(path.clone())
             .or_insert_with(|| match ackee_engine::asset::load_gltf(&path) {
@@ -44,6 +42,15 @@ impl Editor {
                 }
             })
             .clone()
+    }
+
+    /// The model behind an entity's skinned mesh, loaded once per file.
+    pub fn model_of(&mut self, entity: Entity) -> Option<Arc<ModelData>> {
+        let path = match self.description(entity)?.mesh? {
+            MeshDesc::Gltf(path) => self.asset_root().join(path),
+            _ => return None,
+        };
+        self.load_model(&path)
     }
 
     /// The joints of an entity's skeleton, parents first, with the ragdoll bones on them (as

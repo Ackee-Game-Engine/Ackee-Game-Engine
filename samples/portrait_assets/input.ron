@@ -1,0 +1,12 @@
+// Input map shared by portrait_rust and portrait_cpp.
+(
+    actions: {
+        "Speak": [Key(Space)],
+        "Hush": [Key(KeyX)],
+        "Wardrobe": [Key(KeyW)],
+        "Stroll": [Key(KeyS)],
+        "Knock": [Key(KeyK)],
+        "Fan": [Key(KeyF)],
+    },
+    axes: {},
+)

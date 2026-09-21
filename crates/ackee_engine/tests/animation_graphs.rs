@@ -1,0 +1,791 @@
+//! Animation graphs on a character: blend spaces that follow a parameter, state machines that
+//! transition and fire notifies, clips borrowed from another skeleton, root motion, and the
+//! determinism all of it has to have.
+//!
+//! The figure is `ackee_asset::test_human`, written into a scratch asset directory as a `.glb`
+//! the way `tests/characters.rs` does it, with the clips each test needs added to it before it
+//! is exported -- so the tests meet the model through the importer rather than through a
+//! fixture in the repository. Everything here is headless: an animation graph is simulation,
+//! and none of it needs a GPU.
+
+use std::path::{Path, PathBuf};
+
+use ackee_engine::animation::Animator;
+use ackee_engine::animation_graph::{
+    AnimationGraph, ParameterValue, animation_events, current_state, drain_animation_events,
+    parameter, play_graph, set_parameter, update_animation_graphs,
+};
+use ackee_engine::asset::animation::{AnimationClip, Channel, Keyframes, Skeleton};
+use ackee_engine::asset::test_human::{TestHumanOptions, test_human};
+use ackee_engine::asset::{ModelData, export_glb};
+use ackee_engine::core::{FixedTime, math::Quat, math::Vec3};
+use ackee_engine::game::{GameReport, spawn_scene};
+use ackee_engine::prelude::*;
+use ackee_engine::scene::format::SceneFile;
+
+/// The fixed step every test runs at, which is the engine's own.
+const STEP: f32 = 1.0 / 60.0;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ackee-test-scratch/animation-graphs")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    dir
+}
+
+/// The figure, coarse (the tests count joints, not triangles).
+fn human() -> ModelData {
+    test_human(TestHumanOptions {
+        joints: 150,
+        segments: 4,
+    })
+}
+
+/// A clip that holds one joint at a constant rotation about X, so a test can tell which clip a
+/// pose came from by looking at that joint alone.
+fn held(skeleton: &Skeleton, name: &str, joint: &str, degrees: f32) -> AnimationClip {
+    AnimationClip {
+        name: name.into(),
+        duration: 1.0,
+        channels: vec![Channel {
+            joint: skeleton.joint_index(joint).expect("a joint of the figure"),
+            times: vec![0.0, 1.0],
+            values: Keyframes::Rotation(vec![
+                Quat::from_rotation_x(degrees.to_radians()),
+                Quat::from_rotation_x(degrees.to_radians()),
+            ]),
+            step: false,
+        }],
+        morph_channels: Vec::new(),
+    }
+}
+
+/// A clip that walks the root joint forward `metres` over its second, which is what root motion
+/// takes out of the pose and gives to the entity.
+fn travelling(skeleton: &Skeleton, name: &str, metres: f32) -> AnimationClip {
+    let hips = skeleton.joint_index("hips").expect("the figure has hips");
+    AnimationClip {
+        name: name.into(),
+        duration: 1.0,
+        channels: vec![Channel {
+            joint: hips,
+            times: vec![0.0, 1.0],
+            values: Keyframes::Translation(vec![
+                Vec3::new(0.0, 0.95, 0.0),
+                Vec3::new(0.0, 0.95, -metres),
+            ]),
+            step: false,
+        }],
+        morph_channels: Vec::new(),
+    }
+}
+
+/// Writes the figure with `extra` clips added as `models/human.glb`.
+fn write_human(dir: &Path, extra: impl Fn(&Skeleton) -> Vec<AnimationClip>) {
+    let mut model = human();
+    let skeleton = model.skeleton.clone().expect("the figure is skinned");
+    model.animations.extend(extra(&skeleton));
+    std::fs::write(dir.join("models/human.glb"), export_glb(&model)).unwrap();
+}
+
+fn write(dir: &Path, name: &str, text: &str) {
+    let path = dir.join(name);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, text).unwrap();
+}
+
+/// A world with the scene spawned, a fixed clock, and nothing else: no renderer, no physics.
+fn world_with(dir: &Path, scene: &str) -> World {
+    let file = SceneFile::parse(scene, &dir.join("level.ron")).unwrap();
+    let mut world = World::new();
+    world.insert_resource(FixedTime::default());
+    spawn_scene(&mut world, &file, dir).unwrap();
+    world
+}
+
+fn named(world: &World, name: &str) -> Entity {
+    world
+        .query_ref::<(Entity, &ackee_engine::scene::Name)>()
+        .find(|(_, n)| n.0 == name)
+        .map(|(e, _)| e)
+        .unwrap_or_else(|| panic!("no entity named {name}"))
+}
+
+/// The model-space rotation of a joint in the animator's final pose.
+fn joint_rotation(world: &World, entity: Entity, joint: &str) -> Quat {
+    let animator = world.get::<Animator>(entity).expect("an animator");
+    let index = animator.joint_index(joint).expect("a joint");
+    animator.skeleton().global_poses(&animator.final_pose())[index]
+        .to_scale_rotation_translation()
+        .1
+}
+
+/// One fixed step of the parts of the schedule these tests care about.
+fn step(world: &mut World) {
+    update_animation_graphs(world);
+}
+
+// ----- The graphs the tests play ---------------------------------------------------------
+
+/// A blend space on `speed` between two clips, which is the shape of every locomotion graph.
+const BLEND_SPACE: &str = r#"(
+    version: 1,
+    kind: Animation,
+    variables: [
+        (name: "speed", type: "f32"),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Evaluate", pos: (0.0, 0.0)),
+                (id: 2, key: "self.get.speed", pos: (0.0, 200.0)),
+                (id: 3, key: "anim.BlendSpace1D", pos: (240.0, 120.0), settings: {"samples": [{"clip": "Stroll", "position": 1.0}, {"clip": "Sprint", "position": 5.0}]}),
+                (id: 4, key: "anim.Output", pos: (600.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (4, "exec")),
+                (from: (2, "Value"), to: (3, "X")),
+                (from: (3, "Pose"), to: (4, "Pose")),
+            ],
+        ),
+    ],
+)
+"#;
+
+/// A two-state machine driven by a bool, each state one clip.
+const MACHINE: &str = r#"(
+    version: 1,
+    kind: Animation,
+    variables: [
+        (name: "is_moving", type: "bool"),
+    ],
+    state_machines: [
+        (
+            name: "Locomotion",
+            entry: "Idle",
+            states: [
+                (name: "Idle", pose: "IdlePose"),
+                (name: "Move", pose: "MovePose"),
+            ],
+            transitions: [
+                (from: "Idle", to: "Move", condition: "IsMoving", duration: 0.0),
+                (from: "Move", to: "Idle", condition: "IsStill", duration: 0.0),
+            ],
+        ),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Evaluate", pos: (0.0, 0.0)),
+                (id: 2, key: "anim.StateMachine", pos: (280.0, 120.0), settings: {"machine": "Locomotion"}),
+                (id: 3, key: "anim.Output", pos: (600.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Pose"), to: (3, "Pose")),
+            ],
+        ),
+    ],
+    functions: [
+        (
+            name: "IdlePose",
+            outputs: [(name: "Pose", type: "pose")],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "anim.Clip", pos: (240.0, 120.0), pins: {"Clip": "Stroll"}),
+                (id: 3, key: "function.Return", pos: (560.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Pose"), to: (3, "Pose")),
+            ],
+        ),
+        (
+            name: "MovePose",
+            outputs: [(name: "Pose", type: "pose")],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "anim.Clip", pos: (240.0, 120.0), pins: {"Clip": "Sprint"}),
+                (id: 3, key: "function.Return", pos: (560.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Pose"), to: (3, "Pose")),
+            ],
+        ),
+        (
+            name: "IsMoving",
+            outputs: [(name: "Result", type: "bool")],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "self.get.is_moving", pos: (160.0, 120.0)),
+                (id: 3, key: "function.Return", pos: (480.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Value"), to: (3, "Result")),
+            ],
+        ),
+        (
+            name: "IsStill",
+            outputs: [(name: "Result", type: "bool")],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "self.get.is_moving", pos: (160.0, 120.0)),
+                (id: 3, key: "logic.Not", pos: (320.0, 120.0)),
+                (id: 4, key: "function.Return", pos: (480.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (4, "exec")),
+                (from: (2, "Value"), to: (3, "Value")),
+                (from: (3, "Result"), to: (4, "Result")),
+            ],
+        ),
+    ],
+)
+"#;
+
+/// One clip, looping: what root motion and the determinism tests play.
+const ONE_CLIP: &str = r#"(
+    version: 1,
+    kind: Animation,
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Evaluate", pos: (0.0, 0.0)),
+                (id: 2, key: "anim.Clip", pos: (240.0, 120.0), pins: {"Clip": "March"}),
+                (id: 3, key: "anim.Output", pos: (600.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Pose"), to: (3, "Pose")),
+            ],
+        ),
+    ],
+)
+"#;
+
+const SCENE: &str = r#"(entities: [
+    (name: Some("Hero"), character: Some((asset: "hero.character.ron"))),
+])"#;
+
+// ----- The tests -------------------------------------------------------------------------
+
+#[test]
+fn a_blend_space_follows_its_parameter_and_the_parameter_reads_back() {
+    let dir = scratch("blend_space");
+    write_human(&dir, |skeleton| {
+        vec![
+            held(skeleton, "Stroll", "leftUpperLeg", 10.0),
+            held(skeleton, "Sprint", "leftUpperLeg", 60.0),
+        ]
+    });
+    write(&dir, "hero.animgraph.ron", BLEND_SPACE);
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"))",
+    );
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+    assert!(
+        world.get::<AnimationGraph>(hero).is_some(),
+        "the character's file names a graph, so the entity plays one",
+    );
+
+    let angle_of = |world: &World| {
+        let (axis, angle) = joint_rotation(world, hero, "leftUpperLeg").to_axis_angle();
+        angle.to_degrees() * axis.x.signum()
+    };
+
+    // At the lower sample it is the strolling clip, at the upper the sprinting one, and
+    // between them it is between them.
+    assert!(set_parameter(
+        &mut world,
+        hero,
+        "speed",
+        ParameterValue::Float(1.0)
+    ));
+    step(&mut world);
+    let slow = angle_of(&world);
+    assert!((slow - 10.0).abs() < 0.5, "{slow}");
+
+    assert!(set_parameter(
+        &mut world,
+        hero,
+        "speed",
+        ParameterValue::Float(5.0)
+    ));
+    step(&mut world);
+    let fast = angle_of(&world);
+    assert!((fast - 60.0).abs() < 0.5, "{fast}");
+
+    assert!(set_parameter(
+        &mut world,
+        hero,
+        "speed",
+        ParameterValue::Float(3.0)
+    ));
+    step(&mut world);
+    let middling = angle_of(&world);
+    assert!(
+        middling > slow + 5.0 && middling < fast - 5.0,
+        "halfway between the samples: {middling}",
+    );
+
+    // What was set reads back; what the graph has not got is refused rather than invented.
+    assert_eq!(
+        parameter(&world, hero, "speed"),
+        Some(ParameterValue::Float(3.0))
+    );
+    assert!(!set_parameter(
+        &mut world,
+        hero,
+        "gait",
+        ParameterValue::Float(1.0)
+    ));
+    assert!(!set_parameter(
+        &mut world,
+        hero,
+        "speed",
+        ParameterValue::Bool(true)
+    ));
+    assert_eq!(parameter(&world, hero, "gait"), None);
+}
+
+#[test]
+fn a_state_machine_transitions_on_a_variable_and_a_notify_fires_exactly_once() {
+    let dir = scratch("state_machine");
+    write_human(&dir, |skeleton| {
+        vec![
+            held(skeleton, "Stroll", "leftUpperLeg", 10.0),
+            held(skeleton, "Sprint", "leftUpperLeg", 60.0),
+        ]
+    });
+    write(&dir, "hero.animgraph.ron", MACHINE);
+    // The sprint fires a footstep a third of a second in; the stroll fires nothing.
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"), \
+         events: {\"Sprint\": [(time: 0.35, name: \"Footstep\")]})",
+    );
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+
+    // It starts in the entry state and stays there while nothing says otherwise.
+    for _ in 0..10 {
+        step(&mut world);
+    }
+    assert_eq!(
+        current_state(&world, hero, "Locomotion").as_deref(),
+        Some("Idle")
+    );
+    assert!(drain_animation_events(&mut world).is_empty());
+
+    assert!(set_parameter(
+        &mut world,
+        hero,
+        "is_moving",
+        ParameterValue::Bool(true)
+    ));
+    step(&mut world);
+    assert_eq!(
+        current_state(&world, hero, "Locomotion").as_deref(),
+        Some("Move")
+    );
+
+    // A second of Sprint, one frame at a time: the notify at 0.35s fires once, not once a
+    // frame and not once for every tick it is behind.
+    let mut footsteps = 0;
+    for _ in 0..60 {
+        step(&mut world);
+        for event in drain_animation_events(&mut world) {
+            assert_eq!(event.entity, hero);
+            assert_eq!(event.clip, "Sprint");
+            assert_eq!(event.name, "Footstep");
+            footsteps += 1;
+        }
+    }
+    assert_eq!(footsteps, 1, "once in the first pass of the clip");
+
+    // And back again, which stops the clip and so stops the events.
+    assert!(set_parameter(
+        &mut world,
+        hero,
+        "is_moving",
+        ParameterValue::Bool(false)
+    ));
+    step(&mut world);
+    assert_eq!(
+        current_state(&world, hero, "Locomotion").as_deref(),
+        Some("Idle")
+    );
+    for _ in 0..60 {
+        step(&mut world);
+        assert!(drain_animation_events(&mut world).is_empty());
+    }
+    // A machine the graph has not got has no state to report.
+    assert_eq!(current_state(&world, hero, "Nowhere"), None);
+}
+
+/// What gameplay polls: a notify stays on the entity until that entity's graph is evaluated
+/// again, so a component reads it whether it runs before or after the graphs in the fixed step,
+/// and reading it takes it from nobody.
+#[test]
+fn a_notify_stays_on_the_entity_until_the_graph_is_evaluated_again() {
+    let dir = scratch("notify_polling");
+    write_human(&dir, |skeleton| {
+        vec![
+            held(skeleton, "Stroll", "leftUpperLeg", 10.0),
+            held(skeleton, "Sprint", "leftUpperLeg", 60.0),
+        ]
+    });
+    write(&dir, "hero.animgraph.ron", MACHINE);
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"), \
+         events: {\"Sprint\": [(time: 0.05, name: \"Footstep\")]})",
+    );
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+
+    // Standing still fires nothing, and an entity that is not a character has no list at all.
+    step(&mut world);
+    assert!(animation_events(&world, hero).is_empty());
+    let nobody = world.spawn_bundle(Transform::default());
+    assert!(animation_events(&world, nobody).is_empty());
+
+    assert!(set_parameter(
+        &mut world,
+        hero,
+        "is_moving",
+        ParameterValue::Bool(true)
+    ));
+
+    // Step until the footstep at 0.05s is passed; it is offered by exactly one evaluation.
+    let mut steps_with_a_footstep = 0;
+    let mut when = 0;
+    for tick in 1..=30 {
+        step(&mut world);
+        let events = animation_events(&world, hero);
+        if events.iter().any(|event| event.name == "Footstep") {
+            steps_with_a_footstep += 1;
+            when = tick;
+        }
+    }
+    assert_eq!(
+        steps_with_a_footstep, 1,
+        "one evaluation offered the footstep, and the next replaced it"
+    );
+    assert!(when > 1, "the clip had to run before it reached the moment");
+
+    // Read the step it was offered on again, twice: polling takes nothing away, which is what
+    // lets two components on the same entity both hear the same footstep.
+    let dir = scratch("notify_polling_reread");
+    write_human(&dir, |skeleton| {
+        vec![
+            held(skeleton, "Stroll", "leftUpperLeg", 10.0),
+            held(skeleton, "Sprint", "leftUpperLeg", 60.0),
+        ]
+    });
+    write(&dir, "hero.animgraph.ron", MACHINE);
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"), \
+         events: {\"Sprint\": [(time: 0.05, name: \"Footstep\")]})",
+    );
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+    assert!(set_parameter(
+        &mut world,
+        hero,
+        "is_moving",
+        ParameterValue::Bool(true)
+    ));
+    for _ in 0..when {
+        step(&mut world);
+    }
+    let first: Vec<(String, String)> = animation_events(&world, hero)
+        .iter()
+        .map(|event| (event.clip.to_string(), event.name.clone()))
+        .collect();
+    assert_eq!(first, [("Sprint".to_owned(), "Footstep".to_owned())]);
+    let second: Vec<(String, String)> = animation_events(&world, hero)
+        .iter()
+        .map(|event| (event.clip.to_string(), event.name.clone()))
+        .collect();
+    assert_eq!(first, second, "reading them does not consume them");
+}
+
+#[test]
+fn a_clip_from_another_skeleton_plays_through_retargeting() {
+    let dir = scratch("retarget");
+    write_human(&dir, |_| Vec::new());
+    // A library rigged the way Mixamo names things -- the names only; none of its data is
+    // here, and none of it could be: the skeleton is generated from the figure's own rest
+    // pose with the joints renamed.
+    let mut library = human();
+    let skeleton = library.skeleton.as_mut().expect("the figure is skinned");
+    for joint in &mut skeleton.joints {
+        joint.name = format!("mixamorig:{}", mixamo_name(&joint.name));
+    }
+    let renamed = skeleton.clone();
+    library.animations = vec![held(&renamed, "Salute", "mixamorig:LeftArm", -70.0)];
+    std::fs::write(dir.join("models/library.glb"), export_glb(&library)).unwrap();
+
+    write(
+        &dir,
+        "hero.animgraph.ron",
+        &ONE_CLIP.replace("March", "Salute"),
+    );
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animations: [\"models/library.glb\"], \
+         animation_graph: Some(\"hero.animgraph.ron\"))",
+    );
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+    step(&mut world);
+
+    // The arm the library raised is the arm the figure raises, to within a degree of where
+    // the same rotation on the figure's own skeleton would have put it.
+    let played = joint_rotation(&world, hero, "leftUpperArm");
+    let model = human();
+    let own = model.skeleton.expect("skinned");
+    let rest = own.global_poses(&own.rest_pose());
+    let index = own.joint_index("leftUpperArm").unwrap();
+    let wanted = Quat::from_rotation_x((-70.0f32).to_radians())
+        * rest[index].to_scale_rotation_translation().1;
+    let bone = |q: Quat| q * Vec3::Y;
+    let apart = bone(played).angle_between(bone(wanted)).to_degrees();
+    assert!(apart < 1.0, "the bone points within a degree: {apart}");
+}
+
+/// The figure's joint names in Mixamo's spelling, for the retargeting test's library.
+fn mixamo_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut upper = true;
+    for c in name.chars() {
+        if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    // Mixamo's own spellings for the four joints whose names differ from the canonical ones.
+    out.replace("UpperLeg", "UpLeg")
+        .replace("LowerLeg", "Leg")
+        .replace("UpperArm", "Arm")
+        .replace("LowerArm", "ForeArm")
+}
+
+#[test]
+fn root_motion_moves_the_entity_the_distance_the_clip_travels() {
+    let dir = scratch("root_motion");
+    write_human(&dir, |skeleton| vec![travelling(skeleton, "March", 2.0)]);
+    write(&dir, "hero.animgraph.ron", ONE_CLIP);
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"), root_motion: true)",
+    );
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+    let start = world.get::<Transform>(hero).unwrap().translation;
+
+    // Two whole passes of a clip that travels two metres a second, across the loop point.
+    for _ in 0..120 {
+        step(&mut world);
+    }
+    let moved = world.get::<Transform>(hero).unwrap().translation - start;
+    assert!(
+        (moved.z + 4.0).abs() < 0.05,
+        "two passes of two metres, over the loop: {moved}",
+    );
+    assert!(moved.x.abs() < 1e-3 && moved.y.abs() < 1e-3, "{moved}");
+
+    // And the pose stands where the clip started, rather than walking away from the entity.
+    let animator = world.get::<Animator>(hero).unwrap();
+    let hips = animator.joint_index("hips").unwrap();
+    let local = animator.final_pose()[hips].translation;
+    assert!(local.z.abs() < 1e-3, "the travel left the pose: {local}");
+}
+
+#[test]
+fn root_motion_is_off_unless_the_character_asks_for_it() {
+    let dir = scratch("no_root_motion");
+    write_human(&dir, |skeleton| vec![travelling(skeleton, "March", 2.0)]);
+    write(&dir, "hero.animgraph.ron", ONE_CLIP);
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"))",
+    );
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+    let start = world.get::<Transform>(hero).unwrap().translation;
+    for _ in 0..120 {
+        step(&mut world);
+    }
+    assert_eq!(world.get::<Transform>(hero).unwrap().translation, start);
+}
+
+#[test]
+fn two_runs_and_two_thread_counts_produce_the_same_poses() {
+    let run = || -> GameReport {
+        let dir = scratch("determinism");
+        write_human(&dir, |skeleton| {
+            vec![
+                held(skeleton, "Stroll", "leftUpperLeg", 10.0),
+                held(skeleton, "Sprint", "leftUpperLeg", 60.0),
+            ]
+        });
+        write(&dir, "hero.animgraph.ron", BLEND_SPACE);
+        write(
+            &dir,
+            "hero.character.ron",
+            "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"))",
+        );
+        let mut world = world_with(&dir, SCENE);
+        let hero = named(&world, "Hero");
+        for tick in 0..90 {
+            // A parameter that moves, so the blend space is doing something every step.
+            let speed = 1.0 + (tick as f32 * 0.05) % 4.0;
+            set_parameter(&mut world, hero, "speed", ParameterValue::Float(speed));
+            step(&mut world);
+        }
+        GameReport::capture(&world)
+    };
+    let first = run();
+    assert_eq!(first.poses.len(), 1, "the named character is hashed");
+    assert_eq!(first, run(), "twice in one process");
+    assert!(
+        first.to_json().contains("\"poses\""),
+        "and the hashes are in the report: {}",
+        first.to_json()
+    );
+
+    // The same thing again in a process with one worker. `ackee_core::tasks` reads
+    // `ACKEE_THREADS` once per process, so this re-runs the test binary rather than setting
+    // the variable here, which is how the physics and script determinism tests do it.
+    if std::env::var_os("ACKEE_POSE_CHILD").is_some() {
+        println!("POSES {}", first.to_json().replace('\n', " "));
+        return;
+    }
+    let binary = std::env::current_exe().expect("this test binary");
+    for threads in ["1", "4"] {
+        let output = std::process::Command::new(&binary)
+            .args([
+                "two_runs_and_two_thread_counts_produce_the_same_poses",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("ACKEE_POSE_CHILD", "1")
+            .env("ACKEE_THREADS", threads)
+            .output()
+            .expect("the test binary runs");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("POSES "))
+            .unwrap_or_default();
+        assert_eq!(
+            line.trim_start_matches("POSES ").trim(),
+            first.to_json().replace('\n', " ").trim(),
+            "with ACKEE_THREADS={threads}",
+        );
+    }
+}
+
+#[test]
+fn a_graph_can_be_swapped_while_it_plays() {
+    let dir = scratch("swap");
+    write_human(&dir, |skeleton| {
+        vec![
+            held(skeleton, "Stroll", "leftUpperLeg", 10.0),
+            held(skeleton, "Sprint", "leftUpperLeg", 60.0),
+        ]
+    });
+    write(&dir, "hero.animgraph.ron", BLEND_SPACE);
+    write(&dir, "other.animgraph.ron", MACHINE);
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"))",
+    );
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+    step(&mut world);
+    assert_eq!(current_state(&world, hero, "Locomotion"), None);
+
+    assert!(play_graph(&mut world, hero, "other.animgraph.ron"));
+    step(&mut world);
+    assert_eq!(
+        current_state(&world, hero, "Locomotion").as_deref(),
+        Some("Idle"),
+        "the new graph's machine is running",
+    );
+    // Playing the graph that is already playing is a no-op that still succeeds, and a graph
+    // that is not there is refused and leaves the one that is.
+    assert!(play_graph(&mut world, hero, "other.animgraph.ron"));
+    assert!(!play_graph(&mut world, hero, "missing.animgraph.ron"));
+    step(&mut world);
+    assert_eq!(
+        current_state(&world, hero, "Locomotion").as_deref(),
+        Some("Idle")
+    );
+}
+
+#[test]
+fn a_character_with_no_graph_is_left_exactly_as_it_was() {
+    let dir = scratch("untouched");
+    write_human(&dir, |_| Vec::new());
+    write(&dir, "hero.character.ron", "(model: \"models/human.glb\")");
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+    assert!(world.get::<AnimationGraph>(hero).is_none());
+    let animator = world.get::<Animator>(hero).expect("an animator");
+    assert!(
+        !animator.has_graph_pose(),
+        "nothing stands in for the clip layers",
+    );
+    assert_eq!(
+        animator.current(),
+        Some("Walk"),
+        "the first clip, as before"
+    );
+
+    let before = GameReport::capture(&world);
+    // The report has no `poses` section at all, so a report written before this milestone
+    // reads the same.
+    assert!(before.poses.is_empty());
+    assert!(!before.to_json().contains("poses"), "{}", before.to_json());
+
+    for _ in 0..30 {
+        step(&mut world);
+    }
+    assert_eq!(GameReport::capture(&world), before, "nothing moved");
+    assert!(drain_animation_events(&mut world).is_empty());
+}
+
+/// The fixed step is what everything here is stepped by, and it is the engine's own.
+#[test]
+fn the_fixed_step_is_the_only_clock() {
+    assert!((FixedTime::default().step_secs() - STEP).abs() < 1e-6);
+}

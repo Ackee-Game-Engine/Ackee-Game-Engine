@@ -90,6 +90,7 @@ fn scenes_place_terrains_and_cooking_packs_them() {
         input: None,
         compress_textures: false,
         cache: None,
+        ..Default::default()
     };
     let pack_path = dir.join("game.ackpak");
     let report = cook_to_file(&options, &pack_path).unwrap();
@@ -286,6 +287,7 @@ fn terrain_layer_textures_cook_compressed_and_must_share_a_size() {
         input: None,
         compress_textures: true,
         cache: None,
+        ..Default::default()
     };
     let pack_path = dir.join("game.ackpak");
     let report = cook_to_file(&options, &pack_path).unwrap();
@@ -657,6 +659,7 @@ fn painted_trees_collide_and_foliage_files_cook() {
         input: None,
         compress_textures: false,
         cache: None,
+        ..Default::default()
     };
     let report = cook_to_file(&options, &dir.join("woods.ackpak")).unwrap();
     assert_eq!(report.count(CookKind::Foliage), 2);

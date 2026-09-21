@@ -80,6 +80,7 @@ fn doll(world: &mut World, name: &str, id: u64, x: f32, network: RagdollNetwork)
         name: name.into(),
         duration: 1.0,
         channels: Vec::new(),
+        morph_channels: Vec::new(),
     };
     let asset = generate(&skeleton, None, &GenerateOptions::default()).unwrap();
     let mut animator = Animator::new(

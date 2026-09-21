@@ -59,6 +59,62 @@ impl Default for DiffusionProfile {
 }
 
 impl DiffusionProfile {
+    /// Skin, as the three layers a face actually has.
+    ///
+    /// d'Eon and Luebke fit real skin with a sum of six Gaussians over three layers -- a thin
+    /// epidermis that barely scatters at all, a dermis a millimetre or two deep, and a deep
+    /// layer whose widest Gaussian has a standard deviation of 2.72 mm ("Advanced Techniques
+    /// for Realistic Real-Time Skin Rendering", GPU Gems 3, chapter 14). Christensen and
+    /// Burley later showed that one normalized-diffusion profile per channel fits the same
+    /// measurements within a few percent ("Approximate Reflectance Profiles for Efficient
+    /// Subsurface Scattering", Pixar technical memo 15-04), which is the profile this renderer
+    /// blurs with, so the three layers come through as three per-channel distances rather than
+    /// as three passes.
+    ///
+    /// Which channel gets which layer is not a choice: haemoglobin and melanin absorb blue and
+    /// green far more strongly than red, so blue comes back out within the epidermis, green
+    /// from the dermis and red from the deep layer. That is why a lit ear is red at its edge
+    /// and why the terminator on a cheek reddens before it darkens.
+    pub fn skin() -> Self {
+        Self {
+            // Deep scatter, dermis, epidermis, in millimetres.
+            scattering_distance: [4.4, 1.6, 0.9],
+            scattering_color: [0.95, 0.58, 0.45],
+            transmission_tint: [0.9, 0.28, 0.18],
+            thickness_scale: 1.0,
+        }
+    }
+
+    /// The sclera: the white of the eye.
+    ///
+    /// Collagen rather than skin, and much shallower -- the sclera is under a millimetre of
+    /// clear conjunctiva and is itself only about half a millimetre of scattering tissue, which
+    /// is why the white of an eye is bright rather than waxy. Short enough that the blur is a
+    /// softening at the lid line rather than a bleed.
+    pub fn sclera() -> Self {
+        Self {
+            scattering_distance: [1.1, 0.75, 0.55],
+            scattering_color: [0.95, 0.82, 0.8],
+            transmission_tint: [0.8, 0.45, 0.4],
+            thickness_scale: 0.5,
+        }
+    }
+
+    /// Teeth: enamel over dentine.
+    ///
+    /// Enamel is a translucent shell a millimetre or two thick over dentine that scatters much
+    /// as bone does, so light gets a short way in and comes back slightly yellow. A tooth lit
+    /// from the side glows at its edge, which is the whole reason it is not shaded as a white
+    /// ceramic.
+    pub fn teeth() -> Self {
+        Self {
+            scattering_distance: [2.2, 1.9, 1.5],
+            scattering_color: [0.96, 0.92, 0.82],
+            transmission_tint: [0.85, 0.78, 0.6],
+            thickness_scale: 1.0,
+        }
+    }
+
     /// Wax: light gets far and comes back almost white.
     pub fn wax() -> Self {
         Self {
@@ -185,9 +241,11 @@ impl SubsurfaceGpu {
                     count: None,
                 },
                 texture(2, true),
-                // The depth and the pre-pass normal target, both read with textureLoad.
+                // The depth, the pre-pass normal target and the scatter albedo beside it, all
+                // read with textureLoad.
                 texture(3, false),
                 texture(4, false),
+                texture(5, false),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -390,6 +448,10 @@ impl SubsurfaceGpu {
                         binding: 4,
                         resource: wgpu::BindingResource::TextureView(view.normal),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(view.scatter),
+                    },
                 ],
             })
         };
@@ -411,6 +473,8 @@ pub(crate) struct SubsurfaceView<'a> {
     /// The pre-pass depth, and its normal target, whose alpha carries the profile.
     pub depth: &'a wgpu::TextureView,
     pub normal: &'a wgpu::TextureView,
+    /// The pre-pass scatter target: the root of the albedo the shading divided out.
+    pub scatter: &'a wgpu::TextureView,
     pub width: u32,
     pub height: u32,
     pub near: f32,
@@ -461,6 +525,25 @@ mod tests {
         // And the profile falls off, rather than growing.
         for i in 0..3 {
             assert!(far[i] < near[i], "channel {i}: {} -> {}", near[i], far[i]);
+        }
+    }
+
+    /// The built-in profiles are ordered the way the tissues are: skin reaches furthest, a
+    /// tooth's enamel a couple of millimetres, and the sclera barely at all.
+    #[test]
+    fn the_built_in_profiles_scatter_in_the_order_their_tissues_do() {
+        let skin = DiffusionProfile::skin();
+        let teeth = DiffusionProfile::teeth();
+        let sclera = DiffusionProfile::sclera();
+        assert!(skin.radius_mm() > teeth.radius_mm());
+        assert!(teeth.radius_mm() > sclera.radius_mm());
+        // And in every one of them red gets further than blue, which is what makes a lit edge
+        // red rather than grey.
+        for profile in [skin, teeth, sclera] {
+            assert!(
+                profile.scattering_distance[0] > profile.scattering_distance[2],
+                "{profile:?}"
+            );
         }
     }
 

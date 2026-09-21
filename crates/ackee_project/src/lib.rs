@@ -120,12 +120,25 @@ pub struct CookSection {
     /// Block-compress material textures (BC7 for color and data maps, BC5 for normal maps).
     /// Off keeps them uncompressed, so packaged games render exactly like the loose files.
     pub compress_textures: bool,
+    /// Snap character meshes -- the ones with morph targets or more than four influences --
+    /// onto the sixteen-bit grids the cooked format stores. On by default: it is most of what
+    /// makes a character small, and it leaves every other mesh bit for bit as it was.
+    pub quantize_meshes: bool,
+    /// Drop the animation keys a clip can be rebuilt from within a tolerance nobody can see.
+    ///
+    /// **Off** by default, unlike the other two, because `ackee parity` compares a packaged
+    /// run against a loose-file run byte for byte: a clip with fewer keys samples to a
+    /// slightly different pose, which would fail that comparison for every sample that ships.
+    /// A project with an hour of animation and a size budget turns it on knowingly.
+    pub compress_animations: bool,
 }
 
 impl Default for CookSection {
     fn default() -> Self {
         Self {
             compress_textures: true,
+            quantize_meshes: true,
+            compress_animations: false,
         }
     }
 }

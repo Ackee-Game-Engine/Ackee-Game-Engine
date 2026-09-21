@@ -34,6 +34,7 @@ fn loads_module_and_runs_lifecycle() {
     assert_eq!(
         host.type_names(),
         [
+            "probe_rust.Actor",
             "probe_rust.Despawner",
             "probe_rust.Inventory",
             "probe_rust.Mover",
@@ -161,6 +162,19 @@ fn terrain_queries_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_terrain(&mut host, &mut world, "probe_rust.Surveyor");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.14: a real character driven from Rust gameplay code. The C++ half of this is
+/// `cpp_characters_from_gameplay_code`, and both go through `common::check_character`, so the
+/// two languages are held to exactly the same numbers.
+#[test]
+fn characters_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_character(&mut host, &mut world, "probe_rust.Actor");
     host.unload_all(&mut world);
 }
 
@@ -310,6 +324,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
     assert_eq!(
         host.type_names(),
         [
+            "probe_rust.Actor",
             "probe_rust.Added",
             "probe_rust.Inventory",
             "probe_rust.Mover",

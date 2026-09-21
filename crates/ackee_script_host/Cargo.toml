@@ -27,6 +27,10 @@ libloading.workspace = true
 # The native component of the dispatch bench.
 ackee.workspace = true
 ackee_asset.workspace = true
+# The character systems the ABI 1.14 calls reach, for the integration tests alone: the engine
+# depends on this crate, so this is a dev-dependency cycle, which Cargo allows. It is what lets
+# the tests install a real `CharacterApi` and drive a real character from both languages.
+ackee_engine.workspace = true
 ackee_terrain.workspace = true
 # Linked into the static-module tests (the other tests load it as a library).
 probe_rust = { path = "test_modules/probe_rust" }

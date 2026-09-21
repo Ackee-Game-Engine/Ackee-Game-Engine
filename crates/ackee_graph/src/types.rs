@@ -53,6 +53,8 @@ pub enum TypeError {
     Unknown(String),
     /// The name resolved to something other than an enum or struct.
     NotNamed(String),
+    /// `pose` was written where a reflected type belongs.
+    Pose,
 }
 
 impl fmt::Display for TypeError {
@@ -61,6 +63,10 @@ impl fmt::Display for TypeError {
             Self::Syntax(text) => write!(f, "`{text}` is not a type"),
             Self::Unknown(name) => write!(f, "no enum or struct is named `{name}`"),
             Self::NotNamed(name) => write!(f, "`{name}` is not an enum or struct"),
+            Self::Pose => f.write_str(
+                "a pose is not a reflected value: `pose` is only a pin type, so it can't be a \
+                 variable, an array element or an argument sent over the network",
+            ),
         }
     }
 }
@@ -70,11 +76,16 @@ impl std::error::Error for TypeError {}
 impl TypeExpr {
     pub fn parse(text: &str) -> Result<Self, TypeError> {
         let syntax = || TypeError::Syntax(text.to_owned());
+        // An element that is a pose keeps its own message: the array is not the problem.
+        let element_error = move |e: TypeError| match e {
+            TypeError::Pose => e,
+            _ => syntax(),
+        };
         let text = text.trim();
         if let Some(body) = text.strip_suffix(']') {
             let open = body.rfind('[').ok_or_else(syntax)?;
             let count = body[open + 1..].trim().parse().map_err(|_| syntax())?;
-            let element = Self::parse(&body[..open]).map_err(|_| syntax())?;
+            let element = Self::parse(&body[..open]).map_err(element_error)?;
             return Ok(Self::FixedArray(Box::new(element), count));
         }
         if let Some(element) = text
@@ -82,11 +93,16 @@ impl TypeExpr {
             .and_then(|rest| rest.strip_suffix('>'))
         {
             return Ok(Self::Array(Box::new(
-                Self::parse(element).map_err(|_| syntax())?,
+                Self::parse(element).map_err(element_error)?,
             )));
         }
         if let Some(kind) = SIMPLE.iter().find(|kind| kind.name() == text) {
             return Ok(Self::Simple(*kind));
+        }
+        // `pose` is a name like any other, so it would otherwise be read as an enum nobody
+        // declares; saying why here keeps the message about poses rather than about modules.
+        if text == POSE {
+            return Err(TypeError::Pose);
         }
         if is_path(text) {
             Ok(Self::Named(text.to_owned()))
@@ -160,14 +176,20 @@ impl fmt::Display for TypeExpr {
     }
 }
 
-/// The type of a function or macro pin: a value, an execution wire, or (macros only) a
-/// wildcard that takes the type of whatever is connected.
+/// How graph files spell the pose pin type.
+pub const POSE: &str = "pose";
+
+/// The type of a function or macro pin: a value, an execution wire, a pose (animation graphs
+/// only), or (macros only) a wildcard that takes the type of whatever is connected.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PinType {
     /// `exec`.
     Exec,
     /// `wildcard`.
     Wildcard,
+    /// `pose`: a handle into the animator's pose arena, not a reflected value. The pose
+    /// itself never reaches the VM, which is why it has no [`TypeExpr`].
+    Pose,
     Value(TypeExpr),
 }
 
@@ -176,6 +198,7 @@ impl PinType {
         match text.trim() {
             "exec" => Ok(Self::Exec),
             "wildcard" => Ok(Self::Wildcard),
+            POSE => Ok(Self::Pose),
             other => TypeExpr::parse(other).map(Self::Value),
         }
     }
@@ -186,6 +209,10 @@ impl PinType {
             _ => None,
         }
     }
+
+    pub const fn is_pose(&self) -> bool {
+        matches!(self, Self::Pose)
+    }
 }
 
 impl fmt::Display for PinType {
@@ -193,6 +220,7 @@ impl fmt::Display for PinType {
         match self {
             Self::Exec => f.write_str("exec"),
             Self::Wildcard => f.write_str("wildcard"),
+            Self::Pose => f.write_str(POSE),
             Self::Value(ty) => ty.fmt(f),
         }
     }
@@ -268,6 +296,11 @@ mod tests {
         assert_eq!(PinType::parse("exec").unwrap(), PinType::Exec);
         assert_eq!(PinType::parse("wildcard").unwrap().to_string(), "wildcard");
         assert!(PinType::parse("vec3").unwrap().value().is_some());
+        assert_eq!(PinType::parse("pose").unwrap().to_string(), "pose");
+        assert!(PinType::parse("pose").unwrap().is_pose());
+        assert_eq!(TypeExpr::parse("pose"), Err(TypeError::Pose));
+        assert_eq!(TypeExpr::parse("array<pose>"), Err(TypeError::Pose));
+        assert!(TypeError::Pose.to_string().contains("only a pin type"));
     }
 
     #[test]

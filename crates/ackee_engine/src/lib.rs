@@ -16,17 +16,26 @@
 //! app.run().unwrap();
 //! ```
 
+pub mod animation_graph;
 mod app;
+pub mod character_api;
+pub mod characters;
+pub mod cloth;
 pub mod cook;
 pub mod engine_components;
 mod error;
+pub mod faces;
 pub mod game;
+pub mod hair;
+pub mod import_report;
 pub mod netplay;
 pub mod render_volumes;
 pub mod replication;
+pub mod rigs;
 mod runner;
 pub mod schedule;
 mod scripting;
+pub mod simulation;
 pub mod terrain_foliage;
 pub mod terrain_physics;
 pub mod terrain_streaming;
@@ -38,6 +47,7 @@ pub use scripting::{
     ModuleId, ReloadReport, ScriptError, ScriptHost, ScriptPlugin, load_graph_module,
 };
 
+pub use ackee_anim as anim;
 pub use ackee_asset as asset;
 pub use ackee_audio as audio;
 pub use ackee_core as core;

@@ -25,6 +25,8 @@ pub enum Section {
     Function(String),
     /// The macro with this name.
     Macro(String),
+    /// The state machine with this name (animation graphs).
+    StateMachine(String),
 }
 
 /// Where in an asset: a section, and optionally a node and one of its pins.
@@ -73,6 +75,7 @@ impl fmt::Display for Location {
             Section::EventGraph(name) => write!(f, "event graph `{name}`")?,
             Section::Function(name) => write!(f, "function `{name}`")?,
             Section::Macro(name) => write!(f, "macro `{name}`")?,
+            Section::StateMachine(name) => write!(f, "state machine `{name}`")?,
         }
         if let Some(node) = self.node {
             write!(f, ", node {node}")?;

@@ -9,6 +9,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_character.workspace = true
 ackee_core.workspace = true
 ackee_editor_core.workspace = true
 ackee_engine.workspace = true

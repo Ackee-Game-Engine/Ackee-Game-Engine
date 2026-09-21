@@ -156,8 +156,8 @@ pub(crate) struct RasterShaders<'a> {
     pub hdr_format: wgpu::TextureFormat,
     pub depth_format: wgpu::TextureFormat,
     pub shadow_format: wgpu::TextureFormat,
-    /// The depth and motion pre-pass's three colour targets, in the order it attaches them.
-    pub motion_formats: [wgpu::TextureFormat; 3],
+    /// The depth and motion pre-pass's four colour targets, in the order it attaches them.
+    pub motion_formats: [wgpu::TextureFormat; 4],
     /// The pre-pass's own depth buffer.
     pub motion_depth_format: wgpu::TextureFormat,
 }

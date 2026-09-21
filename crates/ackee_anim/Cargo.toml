@@ -1,0 +1,18 @@
+[package]
+name = "ackee_anim"
+description = "Animation runtime: pose expressions and their evaluation, blend spaces, state machines, retargeting, inverse kinematics."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_asset.workspace = true
+glam.workspace = true
+ron.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

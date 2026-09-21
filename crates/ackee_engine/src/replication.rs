@@ -18,6 +18,9 @@ use ackee_render::animation::Animator;
 use ackee_scene::Transform;
 use ackee_script_host::ScriptHost;
 
+use crate::animation_graph::{AnimationGraph, ParameterValue};
+use crate::faces::{FacePlayer, SHAPE_COUNT};
+
 /// Metres from the origin within which positions are replicated (to about a millimetre).
 pub const WORLD_EXTENT: f32 = 4096.0;
 /// Bits per position axis: 8192 m in 2²³ steps is 0.98 mm.
@@ -94,7 +97,190 @@ pub fn engine_registry() -> ReplicationRegistry {
     );
     registry.register("Animator", AnimatorSource::fields(), AnimatorSource);
     registry.register("Ragdoll", RagdollSource::fields(), RagdollSource);
+    registry.register(
+        "AnimationGraph",
+        AnimationGraphSource::fields(),
+        AnimationGraphSource,
+    );
+    registry.register("Face", FaceSource::fields(), FaceSource);
     registry
+}
+
+/// The widest a replicated graph parameter can be, metres or whatever the parameter counts.
+/// At twenty bits that is a step of two millimetres, which is finer than anything a blend
+/// space or a speed reads differently.
+pub const MAX_GRAPH_PARAMETER: f32 = 1024.0;
+/// Bits per replicated graph parameter.
+pub const GRAPH_PARAMETER_BITS: u32 = 20;
+/// Bits per replicated face weight. Six is what [`ackee_anim::face::encode_weights`] packs
+/// them at, so the whole face is thirty-nine bytes and a client is shown exactly what the
+/// server is showing rather than a rounding of it.
+pub const FACE_WEIGHT_BITS: u32 = 6;
+
+/// An animation graph's parameters and which graph is playing.
+///
+/// Clients evaluate their own graphs; **no pose is ever sent**. What crosses the wire is the
+/// handful of numbers the graph reads, which is a few bytes against the hundreds a skeleton
+/// would cost, and it stays right through a lost packet because the client keeps evaluating.
+///
+/// Fields, in the registry's order: `bools`, `floats` (quantized over
+/// ±[`MAX_GRAPH_PARAMETER`] at [`GRAPH_PARAMETER_BITS`]), `graph` (the file playing, so a
+/// client that is told to swap graphs does) and `ints`. Each array is the graph's parameters
+/// of that type **in name order**, which both ends work out from the same compiled graph, so
+/// the names themselves are never sent. Parameters of other types (vectors, text) are not
+/// replicated: they are configuration rather than the per-tick state a client needs.
+#[derive(Debug)]
+struct AnimationGraphSource;
+
+impl AnimationGraphSource {
+    fn fields() -> Vec<FieldDesc> {
+        vec![
+            field("bools", TypeDesc::Array(Box::new(TypeDesc::Bool)), None),
+            field(
+                "floats",
+                TypeDesc::Array(Box::new(TypeDesc::F32)),
+                quantized(
+                    -MAX_GRAPH_PARAMETER,
+                    MAX_GRAPH_PARAMETER,
+                    GRAPH_PARAMETER_BITS,
+                ),
+            ),
+            field("graph", TypeDesc::String, None),
+            field("ints", TypeDesc::Array(Box::new(TypeDesc::I32)), None),
+        ]
+    }
+}
+
+impl ReplicationSource for AnimationGraphSource {
+    fn has(&self, world: &World, entity: Entity) -> bool {
+        world.has::<AnimationGraph>(entity)
+    }
+
+    fn read(&self, world: &World, entity: Entity) -> Option<Vec<PropertyValue>> {
+        let graph = world.get::<AnimationGraph>(entity)?;
+        let (mut bools, mut floats, mut ints) = (Vec::new(), Vec::new(), Vec::new());
+        for (_, value) in graph.parameters() {
+            match value {
+                ParameterValue::Bool(v) => bools.push(PropertyValue::Bool(v)),
+                ParameterValue::Float(v) => floats.push(PropertyValue::F32(v)),
+                ParameterValue::Int(v) => ints.push(PropertyValue::I32(v)),
+                _ => {}
+            }
+        }
+        Some(vec![
+            PropertyValue::Array(bools),
+            PropertyValue::Array(floats),
+            PropertyValue::String(graph.path.clone()),
+            PropertyValue::Array(ints),
+        ])
+    }
+
+    fn write(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        field: usize,
+        value: &PropertyValue,
+    ) -> Result<(), String> {
+        // The graph is swapped first, because the arrays that follow are that graph's.
+        if field == 2 {
+            let path = as_str(value)?.to_owned();
+            if !path.is_empty() {
+                crate::animation_graph::play_graph(world, entity, &path);
+            }
+            return Ok(());
+        }
+        let PropertyValue::Array(items) = value else {
+            return Err("expected an array".into());
+        };
+        let graph = world
+            .get_mut::<AnimationGraph>(entity)
+            .ok_or("no AnimationGraph")?;
+        let names: Vec<(String, ParameterValue)> = graph
+            .parameters()
+            .into_iter()
+            .filter(|(_, value)| match field {
+                0 => matches!(value, ParameterValue::Bool(_)),
+                1 => matches!(value, ParameterValue::Float(_)),
+                3 => matches!(value, ParameterValue::Int(_)),
+                _ => false,
+            })
+            .collect();
+        if names.is_empty() && !items.is_empty() {
+            return Err("AnimationGraph has four fields".into());
+        }
+        for ((name, _), item) in names.iter().zip(items) {
+            let set = match (field, item) {
+                (0, PropertyValue::Bool(v)) => ParameterValue::Bool(*v),
+                (1, PropertyValue::F32(v)) => ParameterValue::Float(*v),
+                (3, PropertyValue::I32(v)) => ParameterValue::Int(*v),
+                _ => continue,
+            };
+            graph.set(name, &set);
+        }
+        Ok(())
+    }
+}
+
+/// A character's face: the fifty-two ARKit weights.
+///
+/// One field, `weights`, quantized to [`FACE_WEIGHT_BITS`] over zero to one -- the same
+/// packing [`ackee_anim::face::encode_weights`] does, thirty-nine bytes for the whole face.
+/// The player snaps its own weights onto that grid [`FACE_WIRE_RATE`] times a second and holds
+/// them between refreshes, so the field changes at that rate and the delta encoder sends it
+/// then: replication has no per-source rate to ask for, and this is how the ragdoll's pose
+/// does it too.
+#[derive(Debug)]
+struct FaceSource;
+
+impl FaceSource {
+    fn fields() -> Vec<FieldDesc> {
+        vec![field(
+            "weights",
+            TypeDesc::Array(Box::new(TypeDesc::F32)),
+            quantized(0.0, 1.0, FACE_WEIGHT_BITS),
+        )]
+    }
+}
+
+impl ReplicationSource for FaceSource {
+    fn has(&self, world: &World, entity: Entity) -> bool {
+        world.has::<FacePlayer>(entity)
+    }
+
+    fn read(&self, world: &World, entity: Entity) -> Option<Vec<PropertyValue>> {
+        let face = world.get::<FacePlayer>(entity)?;
+        Some(vec![PropertyValue::Array(
+            face.wire_weights()
+                .iter()
+                .map(|w| PropertyValue::F32(*w))
+                .collect(),
+        )])
+    }
+
+    fn write(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        field: usize,
+        value: &PropertyValue,
+    ) -> Result<(), String> {
+        if field != 0 {
+            return Err("Face has one field".into());
+        }
+        let PropertyValue::Array(items) = value else {
+            return Err("expected an array".into());
+        };
+        let face = world.get_mut::<FacePlayer>(entity).ok_or("no FacePlayer")?;
+        let mut weights = [0.0f32; SHAPE_COUNT];
+        for (slot, item) in weights.iter_mut().zip(items) {
+            if let PropertyValue::F32(v) = item {
+                *slot = *v;
+            }
+        }
+        face.set_remote_weights(weights);
+        Ok(())
+    }
 }
 
 /// The registry for this build: the engine's components plus every loaded gameplay

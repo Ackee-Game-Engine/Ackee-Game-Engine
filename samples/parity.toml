@@ -117,3 +117,18 @@ frames = 420
 replay = "villa_assets/replays/tour.ron"
 simulate_frames = 900
 package = true
+
+[[sample]]
+# The portrait. At frame 500 -- eight and a third seconds in -- Ada has the indigo dress on
+# (the wardrobe changed at 420), she is a third of a second into the stroll with her feet
+# placed on the slope and her skirt swinging, her head and eyes are on the lens and the key is
+# still on her face. It was frame 240 until Phase 20's last pass, which is a hundred and eighty
+# frames before the wardrobe change -- and that is exactly why a fault that made her vanish the
+# moment the outfit changed went through parity untouched. The frame compared is now after it.
+# The engine simulates 1200 so the whole stroll up the lawn, the second performance, the
+# knockdown and the get-up are all in the report.
+name = "portrait"
+frames = 500
+replay = "portrait_assets/replays/portrait.ron"
+simulate_frames = 1200
+package = true

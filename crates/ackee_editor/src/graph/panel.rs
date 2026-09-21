@@ -57,6 +57,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry
         header(ui, tab, registry);
         naming_prompt(ui, tab, registry);
         sections(ui, tab);
+        state_machines(ui, tab);
         variables(ui, tab);
         details(ui, editor, tab, registry);
         problems(ui, tab);
@@ -249,7 +250,10 @@ fn sections(ui: &mut egui::Ui, tab: &mut GraphTab) {
                 tab.open_section(section);
             }
             ui.horizontal(|ui| {
-                if widgets::button(ui, Some(Icon::Plus), "Event graph", ButtonKind::Quiet).clicked()
+                // An animation graph has its one Evaluate graph and no others.
+                if !tab.doc.is_animation()
+                    && widgets::button(ui, Some(Icon::Plus), "Event graph", ButtonKind::Quiet)
+                        .clicked()
                 {
                     tab.naming = Some((Naming::EventGraph, "EventGraph2".into()));
                 }
@@ -259,6 +263,186 @@ fn sections(ui: &mut egui::Ui, tab: &mut GraphTab) {
             });
         },
     );
+}
+
+/// A free name in `taken`, from `base` on.
+fn fresh(taken: &[String], base: &str) -> String {
+    if !taken.iter().any(|name| name == base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{base}_{n}"))
+        .find(|name| !taken.iter().any(|taken| taken == name))
+        .unwrap_or_else(|| base.to_owned())
+}
+
+/// An animation graph's state machines: its states, what each one plays, and the transitions
+/// between them. A canvas for them is a later milestone; this is the list the compiler reads.
+fn state_machines(ui: &mut egui::Ui, tab: &mut GraphTab) {
+    if !tab.doc.is_animation() {
+        return;
+    }
+    egui::CollapsingHeader::new("State Machines")
+        .default_open(true)
+        .show(ui, |ui| {
+            let machines = tab.doc.asset().state_machines.clone();
+            for machine in &machines {
+                let name = machine.name.clone();
+                egui::CollapsingHeader::new(&name)
+                    .id_salt(("machine", &name))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Name");
+                            if let Some(text) =
+                                text_field(ui, tab, &format!("machine {name}"), &name)
+                            {
+                                let result = tab.doc.rename_state_machine(&name, text.trim());
+                                tab.report(result, "Renamed the state machine");
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Entry");
+                            egui::ComboBox::from_id_salt(("entry", &name))
+                                .selected_text(&machine.entry)
+                                .show_ui(ui, |ui| {
+                                    for state in &machine.states {
+                                        if ui
+                                            .selectable_label(
+                                                machine.entry == state.name,
+                                                &state.name,
+                                            )
+                                            .clicked()
+                                        {
+                                            let result =
+                                                tab.doc.set_entry_state(&name, &state.name);
+                                            tab.report(result, "Changed the entry state");
+                                        }
+                                    }
+                                });
+                        });
+                        ui.label("States");
+                        for state in &machine.states {
+                            let state_name = state.name.clone();
+                            ui.horizontal(|ui| {
+                                if let Some(text) = text_field(
+                                    ui,
+                                    tab,
+                                    &format!("state {name} {state_name}"),
+                                    &state_name,
+                                ) {
+                                    let result =
+                                        tab.doc.rename_state(&name, &state_name, text.trim());
+                                    tab.report(result, "Renamed the state");
+                                }
+                                if let Some(text) = text_field(
+                                    ui,
+                                    tab,
+                                    &format!("pose {name} {state_name}"),
+                                    &state.pose,
+                                ) {
+                                    let pose = text.trim().to_owned();
+                                    let result =
+                                        tab.doc.set_state(&name, &state_name, |s| s.pose = pose);
+                                    tab.report(result, "Changed the pose");
+                                }
+                                if ui.small_button("x").clicked() {
+                                    let result = tab.doc.remove_state(&name, &state_name);
+                                    tab.report(result, "Deleted the state");
+                                }
+                            });
+                        }
+                        ui.label("Transitions");
+                        for (index, transition) in machine.transitions.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("{} -> {}", transition.from, transition.to));
+                                if let Some(text) = text_field(
+                                    ui,
+                                    tab,
+                                    &format!("condition {name} {index}"),
+                                    &transition.condition,
+                                ) {
+                                    let condition = text.trim().to_owned();
+                                    let result = tab.doc.set_transition(&name, index, |t| {
+                                        t.condition = condition;
+                                    });
+                                    tab.report(result, "Changed the condition");
+                                }
+                                let mut duration = transition.duration;
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut duration)
+                                            .speed(0.01)
+                                            .range(0.0..=10.0)
+                                            .suffix(" s"),
+                                    )
+                                    .changed()
+                                {
+                                    let result = tab.doc.set_transition(&name, index, |t| {
+                                        t.duration = duration;
+                                    });
+                                    tab.report(result, "Changed the cross-fade");
+                                }
+                                let mut priority = transition.priority;
+                                if ui
+                                    .add(egui::DragValue::new(&mut priority).prefix("p"))
+                                    .changed()
+                                {
+                                    let result = tab.doc.set_transition(&name, index, |t| {
+                                        t.priority = priority;
+                                    });
+                                    tab.report(result, "Changed the priority");
+                                }
+                                let mut automatic = transition.automatic;
+                                if ui.checkbox(&mut automatic, "auto").changed() {
+                                    let result = tab.doc.set_transition(&name, index, |t| {
+                                        t.automatic = automatic;
+                                    });
+                                    tab.report(result, "Changed the transition");
+                                }
+                                if ui.small_button("x").clicked() {
+                                    let result = tab.doc.remove_transition(&name, index);
+                                    tab.report(result, "Deleted the transition");
+                                }
+                            });
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.small_button("+ State").clicked() {
+                                let taken: Vec<String> =
+                                    machine.states.iter().map(|s| s.name.clone()).collect();
+                                let result = tab.doc.add_state(&name, &fresh(&taken, "State"), "");
+                                tab.report(result, "Added a state");
+                            }
+                            if ui.small_button("+ Transition").clicked() {
+                                let first = machine
+                                    .states
+                                    .first()
+                                    .map(|s| s.name.clone())
+                                    .unwrap_or_default();
+                                let second = machine
+                                    .states
+                                    .get(1)
+                                    .map(|s| s.name.clone())
+                                    .unwrap_or_else(|| first.clone());
+                                let result = tab.doc.add_transition(
+                                    &name,
+                                    ackee_engine::graph::Transition::new(first, second, "", 0.2),
+                                );
+                                tab.report(result, "Added a transition");
+                            }
+                            if ui.small_button("Delete").clicked() {
+                                let result = tab.doc.remove_state_machine(&name);
+                                tab.report(result, "Deleted the state machine");
+                            }
+                        });
+                    });
+            }
+            if ui.small_button("+ State Machine").clicked() {
+                let taken: Vec<String> = machines.iter().map(|m| m.name.clone()).collect();
+                let result = tab.doc.add_state_machine(&fresh(&taken, "Machine"));
+                tab.report(result, "Added a state machine");
+            }
+        });
 }
 
 fn variables(ui: &mut egui::Ui, tab: &mut GraphTab) {

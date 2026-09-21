@@ -101,6 +101,7 @@ fn mesh_colliders_materials_and_compound_bodies_load_loose_and_packed() {
             input: None,
             compress_textures: false,
             cache: None,
+            ..Default::default()
         },
         &pack,
     )
@@ -134,6 +135,7 @@ fn mesh_colliders_materials_and_compound_bodies_load_loose_and_packed() {
             input: None,
             compress_textures: false,
             cache: None,
+            ..Default::default()
         },
         &scratch.join("broken.ackpak"),
     )

@@ -838,6 +838,14 @@ fn render_stats(session: &Session) -> Result<ToolOutput, ToolError> {
         "foliageCandidates": stats.foliage_candidates,
         "foliageInstances": stats.foliage_instances,
         "foliageShadowInstances": stats.foliage_shadow_instances,
+        // What the characters cost: the skinned draws that survived culling, the compute
+        // dispatches that posed them, and the bytes of posed vertices those wrote.
+        "skinnedDraws": stats.skinned_draws,
+        "skinnedCulled": stats.skinned_culled,
+        "skinningDispatches": stats.skinning_dispatches,
+        "skinnedInstances": stats.skinned_instances,
+        "morphRecords": stats.morph_records,
+        "posedBytes": stats.posed_bytes,
     })))
 }
 

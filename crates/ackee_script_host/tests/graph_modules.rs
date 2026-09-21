@@ -550,3 +550,413 @@ fn graph_hot_reload_keeps_changed_variables_and_applies_new_defaults() {
         other => panic!("expected a compile error, got {other:?}"),
     }
 }
+
+// ----- ABI 1.14 character nodes ------------------------------------------------------------
+
+use ackee_core::math::{Quat, Vec3};
+use ackee_ecs::Entity;
+use ackee_script_host::{CharacterApi, CharacterParameter};
+use std::sync::{Arc, Mutex};
+
+/// A character API that records what a graph asked for, so the nodes can be exercised at the VM
+/// level without the engine's animation stack behind them. `common::check_character` covers the
+/// real systems; this covers the wiring from a node, through the host table, to the API.
+#[derive(Debug, Clone, Default)]
+struct RecordingCharacters {
+    calls: Arc<Mutex<Vec<String>>>,
+    /// What the last evaluation of the graph fired, as (clip, name). A test moves this on to say
+    /// that the animation graphs have run again.
+    events: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl RecordingCharacters {
+    fn record(&self, what: String) -> bool {
+        self.calls.lock().unwrap().push(what);
+        true
+    }
+
+    fn taken(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// Stands in for one evaluation of the entity's animation graph: what it fired replaces what
+    /// the evaluation before it fired, which is what the engine's component does.
+    fn fire(&self, events: &[(&str, &str)]) {
+        *self.events.lock().unwrap() = events
+            .iter()
+            .map(|(clip, name)| ((*clip).to_owned(), (*name).to_owned()))
+            .collect();
+    }
+}
+
+impl CharacterApi for RecordingCharacters {
+    fn set_parameter(
+        &self,
+        _: &mut World,
+        _: Entity,
+        name: &str,
+        value: CharacterParameter,
+    ) -> bool {
+        self.record(format!("set {name} = {value:?}"))
+    }
+
+    fn parameter(&self, _: &World, _: Entity, name: &str) -> Option<CharacterParameter> {
+        match name {
+            "speed" => Some(CharacterParameter::Float(4.5)),
+            "is_moving" => Some(CharacterParameter::Bool(true)),
+            "weapon" => Some(CharacterParameter::Text("Rifle".into())),
+            _ => None,
+        }
+    }
+
+    fn play_graph(&self, _: &mut World, _: Entity, path: &str) -> bool {
+        self.record(format!("graph {path}"))
+    }
+
+    fn current_state(&self, _: &World, _: Entity, machine: &str) -> Option<String> {
+        (machine == "Locomotion").then(|| "Move".to_owned())
+    }
+
+    fn animation_event_count(&self, _: &World, _: Entity) -> usize {
+        self.events.lock().unwrap().len()
+    }
+
+    fn animation_event(&self, _: &World, _: Entity, index: usize) -> Option<(String, String)> {
+        self.events.lock().unwrap().get(index).cloned()
+    }
+
+    fn ik_set_target(
+        &self,
+        _: &mut World,
+        _: Entity,
+        chain: &str,
+        position: Vec3,
+        rotation: Option<Quat>,
+        weight: f32,
+    ) -> bool {
+        self.record(format!(
+            "ik {chain} {position} rotated={} {weight}",
+            rotation.is_some()
+        ))
+    }
+
+    fn ik_clear_target(&self, _: &mut World, _: Entity, chain: &str) -> bool {
+        self.record(format!("clear ik {chain}"))
+    }
+
+    fn ik_set_target_socket(
+        &self,
+        _: &mut World,
+        _: Entity,
+        chain: &str,
+        _: Entity,
+        socket: &str,
+        _: f32,
+    ) -> bool {
+        self.record(format!("ik {chain} on {socket}"))
+    }
+
+    fn look_at(&self, _: &mut World, _: Entity, chain: &str, target: Vec3, weight: f32) -> bool {
+        self.record(format!("look {chain} {target} {weight}"))
+    }
+
+    fn clear_look_at(&self, _: &mut World, _: Entity, chain: &str) -> bool {
+        self.record(format!("clear look {chain}"))
+    }
+
+    fn set_foot_placement(&self, _: &mut World, _: Entity, enabled: bool) -> bool {
+        self.record(format!("feet {enabled}"))
+    }
+
+    fn socket_transform(&self, _: &World, _: Entity, name: &str) -> Option<(Vec3, Quat)> {
+        (name == "Grip").then(|| (Vec3::new(0.5, 1.5, 0.0), Quat::IDENTITY))
+    }
+
+    fn set_morph_weight(&self, _: &mut World, _: Entity, name: &str, weight: f32) -> bool {
+        self.record(format!("morph {name} {weight}"))
+    }
+
+    fn morph_weight(&self, _: &World, _: Entity, name: &str) -> f32 {
+        if name == "jawOpen" { 0.5 } else { 0.0 }
+    }
+
+    fn set_face_weight(&self, _: &mut World, _: Entity, name: &str, weight: f32) -> bool {
+        self.record(format!("face {name} {weight}"))
+    }
+
+    fn play_face_performance(&self, _: &mut World, _: Entity, path: &str, looping: bool) -> bool {
+        self.record(format!("perform {path} looping={looping}"))
+    }
+
+    fn stop_face(&self, _: &mut World, _: Entity) -> bool {
+        self.record("stop face".into())
+    }
+
+    fn set_variant(&self, _: &mut World, _: Entity, name: &str) -> bool {
+        self.record(format!("variant {name}"))
+    }
+
+    fn set_wind(&self, _: &mut World, wind: [f32; 3]) -> bool {
+        self.record(format!("wind {wind:?}"))
+    }
+
+    fn wind(&self, _: &World) -> [f32; 3] {
+        [-0.5, 0.0, 2.2]
+    }
+}
+
+const ACTOR_GRAPH: &str = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "speed", type: "f32"),
+        (name: "state", type: "string"),
+        (name: "grip", type: "vec3"),
+        (name: "jaw", type: "f32"),
+        (name: "breeze", type: "vec3"),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Tick"),
+                (id: 2, key: "native.set_animation_parameter_f32", pins: {"name": "speed", "value": 3.0}),
+                (id: 3, key: "self.set.speed"),
+                (id: 4, key: "native.animation_parameter_f32", pins: {"name": "speed"}),
+                (id: 5, key: "self.set.state"),
+                (id: 6, key: "native.animation_state", pins: {"machine": "Locomotion"}),
+                (id: 7, key: "native.look_at", pins: {"chain": "Head", "target": [0.0, 1.5, -5.0], "weight": 1.0}),
+                (id: 8, key: "self.set.grip"),
+                (id: 9, key: "native.socket_position", pins: {"socket": "Grip"}),
+                (id: 10, key: "native.set_morph_weight", pins: {"target": "jawOpen", "weight": 0.25}),
+                (id: 11, key: "self.set.jaw"),
+                (id: 12, key: "native.morph_weight", pins: {"target": "jawOpen"}),
+                (id: 13, key: "native.set_character_variant", pins: {"variant": "Winter"}),
+                (id: 14, key: "native.set_wind", pins: {"wind": [1.0, 0.0, -2.0]}),
+                (id: 15, key: "self.set.breeze"),
+                (id: 16, key: "native.wind"),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (2, "then"), to: (3, "exec")),
+                (from: (4, "Result"), to: (3, "Value")),
+                (from: (3, "then"), to: (5, "exec")),
+                (from: (6, "Result"), to: (5, "Value")),
+                (from: (5, "then"), to: (7, "exec")),
+                (from: (7, "then"), to: (8, "exec")),
+                (from: (9, "Result"), to: (8, "Value")),
+                (from: (8, "then"), to: (10, "exec")),
+                (from: (10, "then"), to: (11, "exec")),
+                (from: (12, "Result"), to: (11, "Value")),
+                (from: (11, "then"), to: (13, "exec")),
+                (from: (13, "then"), to: (14, "exec")),
+                (from: (14, "then"), to: (15, "exec")),
+                (from: (16, "Result"), to: (15, "Value")),
+            ],
+        ),
+    ],
+)"#;
+
+/// The ABI 1.14 character nodes, from a component graph through the host table to the engine's
+/// character API - the same path a C++ or Rust module's calls take.
+#[test]
+fn graphs_drive_characters_through_the_character_nodes() {
+    const ACTOR: &str = "graphs.Actor";
+    let (mut world, mut host, _dir) = setup("characters", &[("Actor", ACTOR_GRAPH)]);
+    let recorder = RecordingCharacters::default();
+    host.set_character_api(Some(Box::new(recorder.clone())));
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, ACTOR).unwrap();
+
+    host.update(&mut world, 0.1);
+
+    assert_eq!(
+        property(&host, &world, entity, ACTOR, "speed"),
+        PropertyValue::F32(4.5),
+        "the parameter node read what the API holds"
+    );
+    assert_eq!(
+        property(&host, &world, entity, ACTOR, "state"),
+        PropertyValue::String("Move".into())
+    );
+    assert_eq!(
+        property(&host, &world, entity, ACTOR, "grip"),
+        PropertyValue::Vec3([0.5, 1.5, 0.0])
+    );
+    assert_eq!(
+        property(&host, &world, entity, ACTOR, "jaw"),
+        PropertyValue::F32(0.5)
+    );
+    assert_eq!(
+        property(&host, &world, entity, ACTOR, "breeze"),
+        PropertyValue::Vec3([-0.5, 0.0, 2.2]),
+        "the wind node read what the API holds"
+    );
+    assert_eq!(
+        recorder.taken(),
+        [
+            "set speed = Float(3.0)",
+            "look Head [0, 1.5, -5] 1",
+            "morph jawOpen 0.25",
+            "variant Winter",
+            "wind [1.0, 0.0, -2.0]",
+        ],
+        "every node reached the API, in the order the graph runs them",
+    );
+
+    // Every character node is in the registry graphs and the editor read from.
+    for name in [
+        "animation_event_count",
+        "animation_event_name",
+        "animation_event_clip",
+        "animation_event_fired",
+        "set_animation_parameter_f32",
+        "set_animation_parameter_bool",
+        "set_animation_parameter_i32",
+        "set_animation_parameter_vec3",
+        "set_animation_parameter_text",
+        "animation_parameter_f32",
+        "animation_parameter_bool",
+        "animation_parameter_i32",
+        "animation_parameter_vec3",
+        "animation_parameter_text",
+        "play_animation_graph",
+        "animation_state",
+        "set_ik_target",
+        "set_ik_target_rotated",
+        "clear_ik_target",
+        "set_ik_target_socket",
+        "look_at",
+        "clear_look_at",
+        "set_foot_placement",
+        "socket_position",
+        "socket_rotation",
+        "set_morph_weight",
+        "morph_weight",
+        "set_face_weight",
+        "play_face_performance",
+        "stop_face",
+        "set_character_variant",
+        "set_wind",
+        "wind",
+    ] {
+        assert!(
+            host.native_functions().iter().any(|f| f.name == name),
+            "`native.{name}` is missing from the node catalogue",
+        );
+    }
+}
+
+/// A graph that counts footsteps: every tick it asks whether its own entity's graph fired one and
+/// adds to a tally when it did, and records what the last evaluation fired for a test to read.
+const WALKER_GRAPH: &str = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "steps", type: "i32"),
+        (name: "fired", type: "i32"),
+        (name: "clip", type: "string"),
+        (name: "name", type: "string"),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Tick"),
+                (id: 2, key: "native.animation_event_fired", pins: {"name": "Footstep"}),
+                (id: 3, key: "flow.Branch"),
+                (id: 4, key: "self.get.steps"),
+                (id: 5, key: "math.Add.i32", pins: {"B": 1.0}),
+                (id: 6, key: "self.set.steps"),
+                (id: 7, key: "native.animation_event_count"),
+                (id: 8, key: "self.set.fired"),
+                (id: 9, key: "native.animation_event_clip", pins: {"index": 0.0}),
+                (id: 10, key: "self.set.clip"),
+                (id: 11, key: "native.animation_event_name", pins: {"index": 0.0}),
+                (id: 12, key: "self.set.name"),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Result"), to: (3, "Condition")),
+                (from: (3, "True"), to: (6, "exec")),
+                (from: (4, "Value"), to: (5, "A")),
+                (from: (5, "Result"), to: (6, "Value")),
+                (from: (6, "then"), to: (8, "exec")),
+                (from: (7, "Result"), to: (8, "Value")),
+                (from: (8, "then"), to: (10, "exec")),
+                (from: (9, "Result"), to: (10, "Value")),
+                (from: (10, "then"), to: (12, "exec")),
+                (from: (11, "Result"), to: (12, "Value")),
+            ],
+        ),
+    ],
+)"#;
+
+/// A component graph hears a clip's notify, and hears it once.
+///
+/// The events of an evaluation stand until the next one replaces them, so a graph that ticks
+/// twice between evaluations would tally the same footstep twice if the once-ness were the
+/// reader's business rather than the engine's. Here the recorder is moved on between updates the
+/// way `update_animation_graphs` moves the component's list on, and the tally stays at one.
+#[test]
+fn a_graph_hears_a_clip_notify_exactly_once() {
+    const WALKER: &str = "graphs.Walker";
+    let (mut world, mut host, _dir) = setup("notifies", &[("Walker", WALKER_GRAPH)]);
+    let recorder = RecordingCharacters::default();
+    host.set_character_api(Some(Box::new(recorder.clone())));
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, WALKER).unwrap();
+
+    // Nothing has been played yet, so nothing has fired.
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "steps"),
+        PropertyValue::I32(0),
+        "a graph that fired nothing gives the tally nothing",
+    );
+
+    // One evaluation fires a footstep. The graph sees it, and sees which clip it came from.
+    recorder.fire(&[("Walk", "Footstep")]);
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "steps"),
+        PropertyValue::I32(1)
+    );
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "fired"),
+        PropertyValue::I32(1),
+        "the count node saw one event",
+    );
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "clip"),
+        PropertyValue::String("Walk".into())
+    );
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "name"),
+        PropertyValue::String("Footstep".into())
+    );
+
+    // The next evaluation fires nothing, and the tally stays where it was: the footstep was
+    // offered for one evaluation and is gone.
+    recorder.fire(&[]);
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "steps"),
+        PropertyValue::I32(1),
+        "the footstep was counted once, not once a tick",
+    );
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "fired"),
+        PropertyValue::I32(1),
+        "and the branch did not run again, so the count it recorded stands",
+    );
+
+    // An event of another name is not a footstep.
+    recorder.fire(&[("Run", "Shout")]);
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "steps"),
+        PropertyValue::I32(1),
+        "a notify of another name is another notify",
+    );
+}

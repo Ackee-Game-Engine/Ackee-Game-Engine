@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <source_location>
@@ -723,6 +724,247 @@ void fake_setting_set(void*, const char* name, std::size_t length, double value)
 }
 void fake_scene_reload(void*) { g_front.reloaded = true; }
 
+// ABI 1.14: a character with one animation graph, one rig, one socket, blendshapes, a face and
+// a variant. Entity 7 is the character; everything else has none of it, which is how the
+// wrappers' "no such component" answers are checked.
+struct FakeCharacter {
+    std::map<std::string, AckeeValue, std::less<>> parameters;
+    std::string graph = "characters/hero.animgraph.ron";
+    std::string state = "Idle";
+    std::string ik_chain;
+    ackee::Vec3 ik_position{};
+    bool ik_rotated = false;
+    float ik_weight = 0.0f;
+    std::string ik_socket;
+    AckeeEntity ik_socket_other{};
+    std::string look_chain;
+    ackee::Vec3 look_target{};
+    bool feet = false;
+    std::map<std::string, float, std::less<>> morphs;
+    std::map<std::string, float, std::less<>> face;
+    std::string performance;
+    bool performance_looping = false;
+    std::string variant;
+    // What the last evaluation of the graph fired, as (clip, name) in the order they fired.
+    std::vector<std::pair<std::string, std::string>> events{{"Walk", "Footstep"}, {"Walk", "Shout"}};
+    // The weather, which belongs to the world rather than to the character: still air to begin
+    // with, as an engine nothing has set the wind on reports.
+    AckeeVec3 wind{};
+    // The text a `Text` parameter points at, kept alive as the engine keeps its own.
+    std::string text;
+};
+FakeCharacter g_character;
+
+bool is_character(AckeeEntity e) { return e.index == 7; }
+
+AckeeStatus fake_animation_set_parameter(void*, AckeeEntity e, const char* name, std::size_t length,
+                                         const AckeeValue* value) {
+    if (!is_character(e) || value == nullptr) {
+        return ACKEE_ERROR;
+    }
+    const std::string key(name, length);
+    if (key == "NoSuchParameter") {
+        return ACKEE_ERROR;
+    }
+    AckeeValue stored = *value;
+    if (stored.type_ == ACKEE_PROPERTY_STRING) {
+        g_character.text.assign(stored.data.string.data, stored.data.string.length);
+        stored.data.string = AckeeStr{g_character.text.data(), g_character.text.size()};
+    }
+    g_character.parameters[key] = stored;
+    return ACKEE_OK;
+}
+AckeeStatus fake_animation_get_parameter(void*, AckeeEntity e, const char* name, std::size_t length,
+                                         AckeeValue* out) {
+    if (!is_character(e) || out == nullptr) {
+        return ACKEE_ERROR;
+    }
+    const auto found = g_character.parameters.find(std::string_view(name, length));
+    if (found == g_character.parameters.end()) {
+        return ACKEE_ERROR;
+    }
+    *out = found->second;
+    return ACKEE_OK;
+}
+AckeeStatus fake_animation_play_graph(void*, AckeeEntity e, const char* path, std::size_t length) {
+    const std::string_view wanted(path, length);
+    if (!is_character(e) || wanted == "characters/missing.animgraph.ron") {
+        return ACKEE_ERROR;
+    }
+    g_character.graph.assign(wanted);
+    return ACKEE_OK;
+}
+std::size_t fake_animation_state(void*, AckeeEntity e, const char* machine, std::size_t machine_length, char* out,
+                                 std::size_t capacity) {
+    if (!is_character(e) || std::string_view(machine, machine_length) != "Locomotion") {
+        return 0;
+    }
+    if (out != nullptr) {
+        std::memcpy(out, g_character.state.data(), std::min(capacity, g_character.state.size()));
+    }
+    return g_character.state.size();
+}
+AckeeStatus fake_ik_set_target(void*, AckeeEntity e, const char* chain, std::size_t length, const AckeeVec3* position,
+                               const AckeeQuat* rotation, float weight) {
+    if (!is_character(e) || position == nullptr || std::string_view(chain, length) == "Tail") {
+        return ACKEE_ERROR;
+    }
+    g_character.ik_chain.assign(chain, length);
+    g_character.ik_position = ackee::Vec3{position->x, position->y, position->z};
+    g_character.ik_rotated = rotation != nullptr;
+    g_character.ik_weight = weight;
+    return ACKEE_OK;
+}
+AckeeStatus fake_ik_clear_target(void*, AckeeEntity e, const char* chain, std::size_t length) {
+    if (!is_character(e) || std::string_view(chain, length) == "Tail") {
+        return ACKEE_ERROR;
+    }
+    g_character.ik_chain.clear();
+    return ACKEE_OK;
+}
+AckeeStatus fake_ik_set_target_socket(void*, AckeeEntity e, const char* chain, std::size_t chain_length,
+                                      AckeeEntity other, const char* socket, std::size_t socket_length, float weight) {
+    if (!is_character(e)) {
+        return ACKEE_ERROR;
+    }
+    g_character.ik_chain.assign(chain, chain_length);
+    g_character.ik_socket.assign(socket, socket_length);
+    g_character.ik_socket_other = other;
+    g_character.ik_weight = weight;
+    return ACKEE_OK;
+}
+AckeeStatus fake_look_at(void*, AckeeEntity e, const char* chain, std::size_t length, const AckeeVec3* target,
+                         float weight) {
+    if (!is_character(e) || target == nullptr) {
+        return ACKEE_ERROR;
+    }
+    g_character.look_chain.assign(chain, length);
+    g_character.look_target = ackee::Vec3{target->x, target->y, target->z};
+    g_character.ik_weight = weight;
+    return ACKEE_OK;
+}
+AckeeStatus fake_look_at_clear(void*, AckeeEntity e, const char* chain, std::size_t length) {
+    if (!is_character(e)) {
+        return ACKEE_ERROR;
+    }
+    if (g_character.look_chain == std::string_view(chain, length)) {
+        g_character.look_chain.clear();
+    }
+    return ACKEE_OK;
+}
+AckeeStatus fake_foot_placement_set(void*, AckeeEntity e, bool enabled) {
+    if (!is_character(e)) {
+        return ACKEE_ERROR;
+    }
+    g_character.feet = enabled;
+    return ACKEE_OK;
+}
+AckeeStatus fake_socket_transform(void*, AckeeEntity e, const char* name, std::size_t length, AckeeVec3* out_position,
+                                  AckeeQuat* out_rotation) {
+    if (!is_character(e) || std::string_view(name, length) != "RightHand") {
+        return ACKEE_ERROR;
+    }
+    if (out_position != nullptr) {
+        *out_position = AckeeVec3{0.3f, 1.2f, 0.1f};
+    }
+    if (out_rotation != nullptr) {
+        *out_rotation = AckeeQuat{0.0f, 0.0f, 0.0f, 1.0f};
+    }
+    return ACKEE_OK;
+}
+AckeeStatus fake_morph_set_weight(void*, AckeeEntity e, const char* name, std::size_t length, float weight) {
+    const std::string key(name, length);
+    if (!is_character(e) || key == "noSuchShape") {
+        return ACKEE_ERROR;
+    }
+    if (weight < 0.0f) {
+        g_character.morphs.erase(key);
+    } else {
+        g_character.morphs[key] = weight;
+    }
+    return ACKEE_OK;
+}
+float fake_morph_get_weight(void*, AckeeEntity e, const char* name, std::size_t length) {
+    if (!is_character(e)) {
+        return 0.0f;
+    }
+    const auto found = g_character.morphs.find(std::string_view(name, length));
+    return found == g_character.morphs.end() ? 0.0f : found->second;
+}
+AckeeStatus fake_face_set_weight(void*, AckeeEntity e, const char* name, std::size_t length, float weight) {
+    const std::string key(name, length);
+    if (!is_character(e) || key == "notAnArkitShape") {
+        return ACKEE_ERROR;
+    }
+    if (weight < 0.0f) {
+        g_character.face.erase(key);
+    } else {
+        g_character.face[key] = weight;
+    }
+    return ACKEE_OK;
+}
+AckeeStatus fake_face_play_performance(void*, AckeeEntity e, const char* path, std::size_t length, bool looping) {
+    if (!is_character(e)) {
+        return ACKEE_ERROR;
+    }
+    g_character.performance.assign(path, length);
+    g_character.performance_looping = looping;
+    return ACKEE_OK;
+}
+AckeeStatus fake_face_stop(void*, AckeeEntity e) {
+    if (!is_character(e)) {
+        return ACKEE_ERROR;
+    }
+    g_character.performance.clear();
+    return ACKEE_OK;
+}
+AckeeStatus fake_character_set_variant(void*, AckeeEntity e, const char* name, std::size_t length) {
+    const std::string wanted(name, length);
+    if (!is_character(e) || wanted == "NoSuchVariant") {
+        return ACKEE_ERROR;
+    }
+    g_character.variant = wanted;
+    return ACKEE_OK;
+}
+std::uint32_t fake_animation_event_count(void*, AckeeEntity e) {
+    return is_character(e) ? static_cast<std::uint32_t>(g_character.events.size()) : 0;
+}
+AckeeStatus fake_animation_event(void*, AckeeEntity e, std::uint32_t index, char* clip_out, std::size_t clip_capacity,
+                                 char* name_out, std::size_t name_capacity, std::size_t* out_clip_len,
+                                 std::size_t* out_name_len) {
+    if (!is_character(e) || index >= g_character.events.size()) {
+        return ACKEE_ERROR;
+    }
+    const auto& [clip, name] = g_character.events[index];
+    if (clip_out != nullptr) {
+        std::memcpy(clip_out, clip.data(), std::min(clip_capacity, clip.size()));
+    }
+    if (name_out != nullptr) {
+        std::memcpy(name_out, name.data(), std::min(name_capacity, name.size()));
+    }
+    if (out_clip_len != nullptr) {
+        *out_clip_len = clip.size();
+    }
+    if (out_name_len != nullptr) {
+        *out_name_len = name.size();
+    }
+    return ACKEE_OK;
+}
+AckeeStatus fake_wind_set(void*, const AckeeVec3* wind) {
+    if (wind == nullptr || !std::isfinite(wind->x) || !std::isfinite(wind->y) || !std::isfinite(wind->z)) {
+        return ACKEE_ERROR;
+    }
+    g_character.wind = *wind;
+    return ACKEE_OK;
+}
+AckeeStatus fake_wind_get(void*, AckeeVec3* out) {
+    if (out == nullptr) {
+        return ACKEE_ERROR;
+    }
+    *out = g_character.wind;
+    return ACKEE_OK;
+}
+
 // A component of its own, unregistered: every engine call on `ackee::Component` is
 // protected, because only a component's own code has a context to make one with. A derived
 // class is how gameplay reaches them and so is how a test does.
@@ -751,6 +993,32 @@ struct FrontEndProbe : ackee::Component {
     using ackee::Component::set_resolution;
     using ackee::Component::set_setting;
     using ackee::Component::setting;
+};
+
+// ABI 1.14: every character wrapper, so the fakes above see the arguments the SDK sent.
+struct CharacterProbe : ackee::Component {
+    using ackee::Component::animation_event_fired;
+    using ackee::Component::animation_events;
+    using ackee::Component::animation_parameter;
+    using ackee::Component::animation_state;
+    using ackee::Component::clear_ik_target;
+    using ackee::Component::clear_look_at;
+    using ackee::Component::has_characters;
+    using ackee::Component::ik_target;
+    using ackee::Component::ik_target_socket;
+    using ackee::Component::look_at;
+    using ackee::Component::morph_weight;
+    using ackee::Component::play_animation_graph;
+    using ackee::Component::play_face_performance;
+    using ackee::Component::set_animation_parameter;
+    using ackee::Component::set_character_variant;
+    using ackee::Component::set_face_weight;
+    using ackee::Component::set_foot_placement;
+    using ackee::Component::set_morph_weight;
+    using ackee::Component::set_wind;
+    using ackee::Component::socket_transform;
+    using ackee::Component::stop_face;
+    using ackee::Component::wind;
 };
 
 const AckeeApi g_api{
@@ -867,6 +1135,28 @@ const AckeeApi g_api{
     fake_setting_get,
     fake_setting_set,
     fake_scene_reload,
+    // ABI 1.14, appended in the order `AckeeApi` declares them.
+    fake_animation_set_parameter,
+    fake_animation_get_parameter,
+    fake_animation_play_graph,
+    fake_animation_state,
+    fake_ik_set_target,
+    fake_ik_clear_target,
+    fake_ik_set_target_socket,
+    fake_look_at,
+    fake_look_at_clear,
+    fake_foot_placement_set,
+    fake_socket_transform,
+    fake_morph_set_weight,
+    fake_morph_get_weight,
+    fake_face_set_weight,
+    fake_face_play_performance,
+    fake_face_stop,
+    fake_character_set_variant,
+    fake_animation_event_count,
+    fake_animation_event,
+    fake_wind_set,
+    fake_wind_get,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -1028,6 +1318,110 @@ int main() {
         check(g_front.reloaded, "reload_scene reaches the engine");
         probe.quit();
         check(g_front.quit, "quit reaches the engine");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.14: characters. The context's entity (7) is the character; entity 8 has none of it.
+    {
+        CharacterProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity hero{AckeeEntity{7, 3}};
+        const ackee::Entity nobody{AckeeEntity{8, 1}};
+        check(probe.has_characters(), "the fake host is ABI 1.14 or newer");
+
+        // One call per parameter type, through the tagged union.
+        check(probe.set_animation_parameter(hero, "Speed", 3.2f) &&
+                  probe.animation_parameter(hero, "Speed")->as_float() == 3.2f,
+              "a float parameter is set and read back");
+        check(probe.set_animation_parameter(hero, "Crouching", true) &&
+                  probe.animation_parameter(hero, "Crouching")->as_bool() == true,
+              "a bool parameter");
+        check(probe.set_animation_parameter(hero, "Stance", std::int32_t{2}) &&
+                  probe.animation_parameter(hero, "Stance")->as_int() == 2,
+              "an int parameter");
+        check(probe.set_animation_parameter(hero, "Aim", ackee::Vec3{0.0f, 1.0f, 2.0f}) &&
+                  probe.animation_parameter(hero, "Aim")->as_vec3() == ackee::Vec3{0.0f, 1.0f, 2.0f},
+              "a vector parameter");
+        check(probe.set_animation_parameter(hero, "Weapon", "Rifle") &&
+                  probe.animation_parameter(hero, "Weapon")->as_text() == "Rifle",
+              "a text parameter, which is how an enumerator is named");
+        check(probe.animation_parameter(hero, "Speed")->as_bool() == std::nullopt,
+              "a parameter read as the wrong type is nothing, not a zero");
+        check(!probe.set_animation_parameter(hero, "NoSuchParameter", 1.0f) &&
+                  !probe.animation_parameter(hero, "NoSuchParameter"),
+              "a name the graph has not got");
+        check(!probe.set_animation_parameter(nobody, "Speed", 1.0f) && !probe.animation_parameter(nobody, "Speed"),
+              "an entity with no animation graph");
+
+        check(probe.play_animation_graph(hero, "characters/swimming.animgraph.ron") &&
+                  g_character.graph == "characters/swimming.animgraph.ron",
+              "play_animation_graph passes the path through");
+        check(!probe.play_animation_graph(hero, "characters/missing.animgraph.ron"),
+              "a graph that will not load leaves the old one");
+        check(probe.animation_state(hero, "Locomotion") == "Idle", "animation_state reads the machine's state");
+        check(!probe.animation_state(hero, "NoSuchMachine") && !probe.animation_state(nobody, "Locomotion"),
+              "no machine, no state");
+
+        check(probe.ik_target(hero, "RightHand", {1.0f, 2.0f, 3.0f}, std::nullopt, 0.75f) &&
+                  g_character.ik_chain == "RightHand" && g_character.ik_position == ackee::Vec3{1.0f, 2.0f, 3.0f} &&
+                  g_character.ik_weight == 0.75f && !g_character.ik_rotated,
+              "ik_target without a rotation passes a null one");
+        check(probe.ik_target(hero, "RightHand", {1.0f, 2.0f, 3.0f}, ackee::Quat::identity(), 1.0f) &&
+                  g_character.ik_rotated,
+              "ik_target with a rotation passes it");
+        check(!probe.ik_target(hero, "Tail", {}, std::nullopt, 1.0f), "a chain the rig has not got");
+        check(probe.ik_target_socket(hero, "LeftHand", nobody, "Grip", 0.5f) && g_character.ik_socket == "Grip" &&
+                  g_character.ik_socket_other.index == 8,
+              "ik_target_socket names the other entity's socket");
+        check(probe.clear_ik_target(hero, "RightHand") && g_character.ik_chain.empty(), "clear_ik_target releases it");
+        check(probe.look_at(hero, "Head", {0.0f, 1.6f, -4.0f}, 1.0f) && g_character.look_chain == "Head" &&
+                  g_character.look_target == ackee::Vec3{0.0f, 1.6f, -4.0f},
+              "look_at passes the world point");
+        check(probe.clear_look_at(hero, "Head") && g_character.look_chain.empty(), "clear_look_at stops it");
+        check(probe.set_foot_placement(hero, true) && g_character.feet && !probe.set_foot_placement(nobody, true),
+              "foot placement on a rig, and nothing without one");
+
+        const auto socket = probe.socket_transform(hero, "RightHand");
+        check(socket && socket->position == ackee::Vec3{0.3f, 1.2f, 0.1f} && socket->rotation.w == 1.0f,
+              "socket_transform reads the world position and rotation");
+        check(!probe.socket_transform(hero, "NoSuchSocket"), "a name that is neither joint nor socket");
+
+        check(probe.set_morph_weight(hero, "browInnerUp", 0.4f) && probe.morph_weight(hero, "browInnerUp") == 0.4f,
+              "a blendshape is held by name and read back");
+        check(probe.set_morph_weight(hero, "browInnerUp", -1.0f) && probe.morph_weight(hero, "browInnerUp") == 0.0f,
+              "a negative weight gives the target back");
+        check(!probe.set_morph_weight(hero, "noSuchShape", 1.0f) && probe.morph_weight(nobody, "browInnerUp") == 0.0f,
+              "a target the model has not got reads zero");
+        check(probe.set_face_weight(hero, "jawOpen", 0.8f) && g_character.face.at("jawOpen") == 0.8f,
+              "an ARKit shape is held over whatever is playing");
+        check(!probe.set_face_weight(hero, "notAnArkitShape", 0.5f), "only the fifty-two shapes");
+        check(probe.play_face_performance(hero, "faces/line1.facecap.ron", true) &&
+                  g_character.performance == "faces/line1.facecap.ron" && g_character.performance_looping,
+              "play_face_performance passes the path and the loop");
+        check(probe.stop_face(hero) && g_character.performance.empty(), "stop_face falls back to blinking");
+        check(!probe.stop_face(nobody), "an entity with no face");
+        check(probe.set_character_variant(hero, "Winter") && g_character.variant == "Winter",
+              "set_character_variant wears one");
+        check(!probe.set_character_variant(hero, "NoSuchVariant"), "a variant the model has not got");
+
+        const std::vector<ackee::AnimationEvent> events = probe.animation_events(hero);
+        check(events.size() == 2 && events[0] == ackee::AnimationEvent{"Walk", "Footstep"} &&
+                  events[1] == ackee::AnimationEvent{"Walk", "Shout"},
+              "animation_events reads the clip and the name of each, in the order they fired");
+        check(probe.animation_events(hero) == events, "and reading them again takes none of them away");
+        check(probe.animation_event_fired(hero, "Footstep") && !probe.animation_event_fired(hero, "Reload"),
+              "animation_event_fired asks for one by name");
+        check(probe.animation_events(nobody).empty() && !probe.animation_event_fired(nobody, "Footstep"),
+              "an entity with no animation graph fired nothing");
+
+        // The weather: one wind for the world, so it takes no entity at all.
+        check(probe.wind() == ackee::Vec3{}, "the wind starts as still air");
+        check(probe.set_wind(ackee::Vec3{-0.5f, 0.0f, 2.2f}) && probe.wind() == ackee::Vec3{-0.5f, 0.0f, 2.2f},
+              "set_wind blows and wind reads it back");
+        check(!probe.set_wind(ackee::Vec3{std::numeric_limits<float>::infinity(), 0.0f, 0.0f}),
+              "a wind that is not finite is refused");
+        check(probe.wind() == ackee::Vec3{-0.5f, 0.0f, 2.2f}, "and leaves the wind as it was");
+        check(probe.set_wind(ackee::Vec3{}), "and still air is a wind like any other");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

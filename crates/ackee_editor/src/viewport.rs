@@ -151,6 +151,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     for entity in editor.selected() {
         draw_selection(&painter, editor, entity, rect);
         draw_light_gizmos(&painter, editor, entity, rect);
+        draw_character_gizmos(&painter, editor, state, entity, rect);
     }
     if let Some(preview) = &state.ragdoll_preview {
         let stroke = Stroke::new(1.5, theme::gizmo::PREVIEW);
@@ -496,6 +497,40 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
         GizmoShape::TerrainBrush => Stroke::new(1.8, Color32::from_rgb(255, 255, 255)),
         GizmoShape::TerrainBrushInner => {
             Stroke::new(1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 140))
+        }
+        GizmoShape::Bone => Stroke::new(1.2, Color32::from_rgb(150, 200, 255)),
+        GizmoShape::Joint => Stroke::new(1.0, Color32::from_rgba_unmultiplied(150, 200, 255, 170)),
+        GizmoShape::JointSelected => Stroke::new(2.0, Color32::from_rgb(255, 235, 120)),
+        GizmoShape::SocketAxis => Stroke::new(1.5, Color32::from_rgb(120, 255, 210)),
+        GizmoShape::IkChain => Stroke::new(1.6, Color32::from_rgb(255, 170, 90)),
+        GizmoShape::IkPole => Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 170, 90, 150)),
+        GizmoShape::IkTarget => Stroke::new(1.8, Color32::from_rgb(255, 110, 110)),
+        GizmoShape::LookAtTarget => Stroke::new(1.6, Color32::from_rgb(200, 140, 255)),
+        GizmoShape::FootRay => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(160, 220, 160, 170))
+        }
+        GizmoShape::HairStrand => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(220, 180, 140, 120))
+        }
+    }
+}
+
+/// A selected character's skeleton, sockets, inverse kinematics chains and hair, as the
+/// Model section's checkboxes have them.
+fn draw_character_gizmos(
+    painter: &egui::Painter,
+    editor: &mut Editor,
+    state: &UiState,
+    entity: ackee_engine::ecs::Entity,
+    rect: Rect,
+) {
+    if !state.model.gizmos.any() {
+        return;
+    }
+    let joint = state.model.selected_joint;
+    for line in editor.character_lines(entity, joint, state.model.gizmos) {
+        if let Some((p, q)) = project_segment(&editor.camera, rect, line.from, line.to) {
+            painter.line_segment([p, q], gizmo_stroke(line.shape));
         }
     }
 }

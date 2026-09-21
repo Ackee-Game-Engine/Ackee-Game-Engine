@@ -43,6 +43,11 @@ using ackee::Property;
 using ackee::PropertyValue;
 using ackee::TransformRef;
 
+// Characters (ABI 1.14).
+using ackee::AnimationEvent;
+using ackee::AnimationParameter;
+using ackee::SocketTransform;
+
 // Physics (ABI 1.5), ragdolls (ABI 1.6), networking (ABI 1.7) and terrain (ABI 1.8).
 using ackee::JointAxis;
 using ackee::net_server;

@@ -1,0 +1,19 @@
+[project]
+name = "portrait_cpp"
+language = "cpp"
+
+[game]
+scene = "../portrait_assets/level.ron"
+input = "../portrait_assets/input.ron"
+
+[window]
+title = "Ackee Portrait (C++)"
+
+[cook]
+# The packaged run has to render exactly like the loose files for the parity check, and
+# block compression is lossy.
+compress_textures = false
+# So are quantized vertices and compressed curves, and a face that is a fifty-second of a
+# millimetre out is a face that does not match the loose-file run.
+quantize_meshes = false
+compress_animations = false

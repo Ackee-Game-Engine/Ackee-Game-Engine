@@ -244,6 +244,100 @@ enum class JointAxis : std::uint32_t {
     AngularZ = ACKEE_JOINT_AXIS_ANGULAR_Z,
 };
 
+// ----- Characters (ABI 1.14) ----------------------------------------------------------------
+
+/// A value an animation-graph parameter can hold.
+///
+/// The ABI carries one as an `AckeeValue`, the tagged union reflection v2 already passes
+/// function arguments and component fields in, so a parameter of any of these types is one call
+/// rather than one call per type. A plain `bool`, `std::int32_t`, `float`, `Vec2`, `Vec3` or
+/// string converts to one, so `set_animation_parameter(e, "Speed", 3.2f)` needs no wrapper at
+/// the call site.
+class AnimationParameter {
+public:
+    AnimationParameter(bool value) : value_{make(ACKEE_PROPERTY_BOOL)} { value_.data.boolean = value; }
+    AnimationParameter(std::int32_t value) : value_{make(ACKEE_PROPERTY_I32)} { value_.data.i32_ = value; }
+    AnimationParameter(float value) : value_{make(ACKEE_PROPERTY_F32)} { value_.data.f32_ = value; }
+    AnimationParameter(Vec2 value) : value_{make(ACKEE_PROPERTY_VEC2)} {
+        value_.data.vec2 = AckeeVec2{value.x, value.y};
+    }
+    AnimationParameter(Vec3 value) : value_{make(ACKEE_PROPERTY_VEC3)} {
+        value_.data.vec3 = AckeeVec3{value.x, value.y, value.z};
+    }
+    /// Text, and the name of an enumerator. The characters must outlive the call, which a
+    /// literal and any string the caller is holding do.
+    AnimationParameter(std::string_view value) : value_{make(ACKEE_PROPERTY_STRING)} {
+        value_.data.string = AckeeStr{value.data(), value.size()};
+    }
+    AnimationParameter(const char* value) : AnimationParameter(std::string_view(value)) {}
+
+    /// The value as the engine returned it (see `Component::animation_parameter`).
+    explicit AnimationParameter(const AckeeValue& raw) : value_{raw} {}
+
+    [[nodiscard]] const AckeeValue& raw() const { return value_; }
+    [[nodiscard]] std::uint32_t type() const { return value_.type_; }
+
+    [[nodiscard]] std::optional<bool> as_bool() const {
+        return value_.type_ == ACKEE_PROPERTY_BOOL ? std::optional<bool>(value_.data.boolean) : std::nullopt;
+    }
+    [[nodiscard]] std::optional<std::int32_t> as_int() const {
+        return value_.type_ == ACKEE_PROPERTY_I32 || value_.type_ == ACKEE_PROPERTY_ENUM
+                   ? std::optional<std::int32_t>(value_.data.i32_)
+                   : std::nullopt;
+    }
+    [[nodiscard]] std::optional<float> as_float() const {
+        return value_.type_ == ACKEE_PROPERTY_F32 ? std::optional<float>(value_.data.f32_) : std::nullopt;
+    }
+    [[nodiscard]] std::optional<Vec2> as_vec2() const {
+        return value_.type_ == ACKEE_PROPERTY_VEC2 ? std::optional<Vec2>(Vec2{value_.data.vec2.x, value_.data.vec2.y})
+                                                   : std::nullopt;
+    }
+    [[nodiscard]] std::optional<Vec3> as_vec3() const {
+        return value_.type_ == ACKEE_PROPERTY_VEC3
+                   ? std::optional<Vec3>(Vec3{value_.data.vec3.x, value_.data.vec3.y, value_.data.vec3.z})
+                   : std::nullopt;
+    }
+    /// The text of a string parameter. It points at engine memory that lives until the current
+    /// script update finishes, so copy it to keep it.
+    [[nodiscard]] std::optional<std::string_view> as_text() const {
+        if (value_.type_ != ACKEE_PROPERTY_STRING && value_.type_ != ACKEE_PROPERTY_ASSET) {
+            return std::nullopt;
+        }
+        if (value_.data.string.data == nullptr) {
+            return std::string_view{};
+        }
+        return std::string_view(value_.data.string.data, value_.data.string.length);
+    }
+
+private:
+    static AckeeValue make(std::uint32_t type) {
+        AckeeValue value{};
+        value.type_ = type;
+        return value;
+    }
+
+    AckeeValue value_;
+};
+
+/// Result of `Component::socket_transform`: where a socket is in world space.
+struct SocketTransform {
+    Vec3 position;
+    Quat rotation;
+};
+
+/// A named moment a clip passed over: the clip it belongs to and the moment's own name.
+///
+/// A character file names where they are (`events: {"Walk": [(time: 0.15, name: "Footstep")]}`),
+/// the graph fires them as it passes them, and gameplay reads them back with
+/// `Component::animation_events`.
+struct AnimationEvent {
+    /// The clip the moment belongs to, so that one handler can tell a walk's step from a run's.
+    std::string clip;
+    std::string name;
+
+    friend bool operator==(const AnimationEvent&, const AnimationEvent&) = default;
+};
+
 // ----- Components --------------------------------------------------------------------------
 
 class Component;
@@ -704,6 +798,252 @@ protected:
     /// before calling this and read it in `on_begin_play`.
     void reload_scene() { api().scene_reload(context().host); }
 
+    // ----- ABI 1.14: characters ---------------------------------------------------------------
+    //
+    // Animation graphs, rigs, sockets, blendshapes, faces and variants. All of it is simulation
+    // rather than drawing, so a `--simulate` run does what a windowed one does, and every one of
+    // these has the same name and behaviour in the Rust SDK.
+    //
+    // A host older than ABI 1.14 has none of these calls in its table, and reading a function
+    // pointer that is not there would be undefined: each one asks `has_characters()` first and
+    // answers false or nothing, so a module built against a newer SDK than its engine degrades
+    // instead of crashing.
+
+    /// Whether the host is new enough for the calls below.
+    [[nodiscard]] bool has_characters() const { return api().abi_minor >= ACKEE_CHARACTERS_MINOR; }
+
+    /// Sets one parameter of the entity's animation graph, by the name the graph gives it:
+    /// `set_animation_parameter(e, "Speed", 3.2f)`. False for an entity with no graph, a name
+    /// the graph has not got, and a value of the wrong type for that parameter.
+    bool set_animation_parameter(Entity e, std::string_view name, AnimationParameter value) {
+        if (!has_characters()) {
+            return false;
+        }
+        const AckeeValue raw = value.raw();
+        return api().animation_set_parameter(context().host, e.raw(), name.data(), name.size(), &raw) == ACKEE_OK;
+    }
+    /// One parameter of the entity's animation graph. Nothing for an entity with no graph and a
+    /// name the graph has not got.
+    [[nodiscard]] std::optional<AnimationParameter> animation_parameter(Entity e, std::string_view name) const {
+        if (!has_characters()) {
+            return std::nullopt;
+        }
+        AckeeValue out{};
+        if (api().animation_get_parameter(context().host, e.raw(), name.data(), name.size(), &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return AnimationParameter{out};
+    }
+    /// Swaps the animation graph the entity plays, keeping the clips it can play. Parameters
+    /// start at the new graph's defaults. False for an entity with no graph, and for a file that
+    /// will not load or compile (which is logged).
+    bool play_animation_graph(Entity e, std::string_view path) {
+        if (!has_characters()) {
+            return false;
+        }
+        return api().animation_play_graph(context().host, e.raw(), path.data(), path.size()) == ACKEE_OK;
+    }
+    /// The state a machine of the entity's animation graph is in, by the name the graph gives the
+    /// machine. Nothing for an entity with no graph, a machine the graph has not got, and a
+    /// machine no tick has reached yet.
+    [[nodiscard]] std::optional<std::string> animation_state(Entity e, std::string_view machine) const {
+        if (!has_characters()) {
+            return std::nullopt;
+        }
+        const std::size_t length =
+            api().animation_state(context().host, e.raw(), machine.data(), machine.size(), nullptr, 0);
+        if (length == 0) {
+            return std::nullopt;
+        }
+        std::string state(length, '\0');
+        api().animation_state(context().host, e.raw(), machine.data(), machine.size(), state.data(), length);
+        return state;
+    }
+    /// The clip events the entity's animation graph fired during its most recent evaluation, in
+    /// the order they fired. Empty for an entity with no graph.
+    ///
+    /// They are polled rather than delivered to a callback, so that every language and every run
+    /// sees the same footsteps in the same order. They stand until that entity's graph is
+    /// evaluated again - one fixed step - and reading them takes nothing away from anything else
+    /// that reads them, so a component may poll from `on_fixed_tick` or from `on_tick` and will
+    /// see each event exactly once either way. Gameplay's fixed tick runs before the animation
+    /// graphs of the same step, so `on_fixed_tick` sees the previous step's events.
+    [[nodiscard]] std::vector<AnimationEvent> animation_events(Entity e) const {
+        std::vector<AnimationEvent> events;
+        if (!has_characters()) {
+            return events;
+        }
+        const std::uint32_t count = api().animation_event_count(context().host, e.raw());
+        events.reserve(count);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            if (std::optional<AnimationEvent> event = animation_event(e, index)) {
+                events.push_back(std::move(*event));
+            }
+        }
+        return events;
+    }
+    /// Whether the entity's graph fired an event of this name in its most recent evaluation - what
+    /// a footstep handler asks when it does not care which clip the step came from.
+    [[nodiscard]] bool animation_event_fired(Entity e, std::string_view name) const {
+        if (!has_characters()) {
+            return false;
+        }
+        const std::uint32_t count = api().animation_event_count(context().host, e.raw());
+        for (std::uint32_t index = 0; index < count; ++index) {
+            const std::optional<AnimationEvent> event = animation_event(e, index);
+            if (event && event->name == name) {
+                return true;
+            }
+        }
+        return false;
+    }
+    /// Points a chain of the entity's rig at a world-space position, and at a rotation where one
+    /// is given. `weight` is how much of the way there the chain goes; zero releases it.
+    ///
+    /// The target is held in world space, so a character walking past a handle keeps reaching for
+    /// the handle. False for an entity with no rig and a chain the rig has not got.
+    bool ik_target(Entity e, std::string_view chain, Vec3 position, std::optional<Quat> rotation, float weight) {
+        if (!has_characters()) {
+            return false;
+        }
+        const AckeeVec3 raw_position{position.x, position.y, position.z};
+        const AckeeQuat raw_rotation =
+            rotation ? AckeeQuat{rotation->x, rotation->y, rotation->z, rotation->w} : AckeeQuat{};
+        return api().ik_set_target(context().host, e.raw(), chain.data(), chain.size(), &raw_position,
+                                   rotation ? &raw_rotation : nullptr, weight) == ACKEE_OK;
+    }
+    /// Releases a chain, so the animation alone decides where it is again.
+    bool clear_ik_target(Entity e, std::string_view chain) {
+        if (!has_characters()) {
+            return false;
+        }
+        return api().ik_clear_target(context().host, e.raw(), chain.data(), chain.size()) == ACKEE_OK;
+    }
+    /// Puts a chain's end on another entity's socket - a hand on the grip of a rifle another
+    /// character is holding - and keeps it there as both move. The socket is resolved every step,
+    /// so the two need not spawn in any particular order.
+    bool ik_target_socket(Entity e, std::string_view chain, Entity other, std::string_view socket, float weight) {
+        if (!has_characters()) {
+            return false;
+        }
+        return api().ik_set_target_socket(context().host, e.raw(), chain.data(), chain.size(), other.raw(),
+                                          socket.data(), socket.size(), weight) == ACKEE_OK;
+    }
+    /// Turns a look-at chain of the entity's rig towards a world-space point, by `weight` of the
+    /// way and within the chain's own limits.
+    bool look_at(Entity e, std::string_view chain, Vec3 target, float weight) {
+        if (!has_characters()) {
+            return false;
+        }
+        const AckeeVec3 raw{target.x, target.y, target.z};
+        return api().look_at(context().host, e.raw(), chain.data(), chain.size(), &raw, weight) == ACKEE_OK;
+    }
+    /// Stops a look-at chain looking. False only for an entity with no rig.
+    bool clear_look_at(Entity e, std::string_view chain) {
+        if (!has_characters()) {
+            return false;
+        }
+        return api().look_at_clear(context().host, e.raw(), chain.data(), chain.size()) == ACKEE_OK;
+    }
+    /// Turns foot placement on or off: the feet follow the ground under them rather than the
+    /// clip's flat floor. False for an entity with no rig.
+    bool set_foot_placement(Entity e, bool enabled) {
+        if (!has_characters()) {
+            return false;
+        }
+        return api().foot_placement_set(context().host, e.raw(), enabled) == ACKEE_OK;
+    }
+    /// Where one of the entity's sockets is in world space, from the pose after everything that
+    /// changes it. The name is a joint of the skeleton or a socket the character file names: what
+    /// to ask before spawning a muzzle flash or parenting a torch.
+    [[nodiscard]] std::optional<SocketTransform> socket_transform(Entity e, std::string_view name) const {
+        if (!has_characters()) {
+            return std::nullopt;
+        }
+        AckeeVec3 position{};
+        AckeeQuat rotation{0.0f, 0.0f, 0.0f, 1.0f};
+        if (api().socket_transform(context().host, e.raw(), name.data(), name.size(), &position, &rotation) !=
+            ACKEE_OK) {
+            return std::nullopt;
+        }
+        return SocketTransform{{position.x, position.y, position.z}, {rotation.x, rotation.y, rotation.z, rotation.w}};
+    }
+    /// Holds one of the model's blendshapes at `weight`, by the target's own name. The weight is
+    /// kept on a manual layer written after the animation, so it holds even for a target a clip or
+    /// a facial performance also drives; a negative weight gives the target back to them.
+    bool set_morph_weight(Entity e, std::string_view name, float weight) {
+        if (!has_characters()) {
+            return false;
+        }
+        return api().morph_set_weight(context().host, e.raw(), name.data(), name.size(), weight) == ACKEE_OK;
+    }
+    /// The weight a blendshape is at after the last step, whatever set it. Zero for an entity with
+    /// no blendshapes and a target the model has not got.
+    [[nodiscard]] float morph_weight(Entity e, std::string_view name) const {
+        if (!has_characters()) {
+            return 0.0f;
+        }
+        return api().morph_get_weight(context().host, e.raw(), name.data(), name.size());
+    }
+    /// Holds one ARKit shape of the entity's face at `weight`, over whatever is playing. A
+    /// negative weight releases it. False for an entity with no face, and for a name that is not
+    /// one of the fifty-two ARKit shapes.
+    bool set_face_weight(Entity e, std::string_view name, float weight) {
+        if (!has_characters()) {
+            return false;
+        }
+        return api().face_set_weight(context().host, e.raw(), name.data(), name.size(), weight) == ACKEE_OK;
+    }
+    /// Plays a `*.facecap.ron` on the entity's face from its start. False for an entity with no
+    /// face, and for a file that will not load (which is logged).
+    bool play_face_performance(Entity e, std::string_view path, bool looping = false) {
+        if (!has_characters()) {
+            return false;
+        }
+        return api().face_play_performance(context().host, e.raw(), path.data(), path.size(), looping) == ACKEE_OK;
+    }
+    /// Stops whatever the face is playing; it falls back to blinking.
+    bool stop_face(Entity e) {
+        if (!has_characters()) {
+            return false;
+        }
+        return api().face_stop(context().host, e.raw()) == ACKEE_OK;
+    }
+    /// Wears one of the model's material variants - a uniform, a season, a faction's colours.
+    /// False for an entity that is not a character, and for a variant its model has not got.
+    bool set_character_variant(Entity e, std::string_view name) {
+        if (!has_characters()) {
+            return false;
+        }
+        return api().character_set_variant(context().host, e.raw(), name.data(), name.size()) == ACKEE_OK;
+    }
+
+    /// Sets the wind every groom and every garment feels, in metres a second, world space. It
+    /// takes effect on the next fixed tick.
+    ///
+    /// There is one wind and it is not per entity: a scene's `environment.wind` says what it
+    /// starts at, and this is how a fan, a storm or a passing lorry moves it. A game that wants
+    /// wind falling off with distance works the falloff out itself and sets what the character
+    /// in shot should feel. False for a vector that is not finite; the wind is then unchanged.
+    bool set_wind(Vec3 wind) {
+        if (!has_characters()) {
+            return false;
+        }
+        const AckeeVec3 raw{wind.x, wind.y, wind.z};
+        return api().wind_set(context().host, &raw) == ACKEE_OK;
+    }
+    /// The wind in force, which is still air where nothing has set any.
+    [[nodiscard]] Vec3 wind() const {
+        if (!has_characters()) {
+            return Vec3{};
+        }
+        AckeeVec3 out{};
+        if (api().wind_get(context().host, &out) != ACKEE_OK) {
+            return Vec3{};
+        }
+        return Vec3{out.x, out.y, out.z};
+    }
+
     /// Screen size in UI units (the height is always 720).
     [[nodiscard]] Vec2 ui_screen_size() const {
         AckeeVec2 out{};
@@ -1045,6 +1385,23 @@ private:
         return *ctx_;
     }
     [[nodiscard]] const AckeeApi& api() const { return *context().api; }
+
+    /// One clip event by index, asked for twice as every string this ABI returns is: once with no
+    /// buffers for the lengths and once to fill them.
+    [[nodiscard]] std::optional<AnimationEvent> animation_event(Entity e, std::uint32_t index) const {
+        std::size_t clip_length = 0;
+        std::size_t name_length = 0;
+        if (api().animation_event(context().host, e.raw(), index, nullptr, 0, nullptr, 0, &clip_length,
+                                  &name_length) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        AnimationEvent event{std::string(clip_length, '\0'), std::string(name_length, '\0')};
+        if (api().animation_event(context().host, e.raw(), index, event.clip.data(), clip_length, event.name.data(),
+                                  name_length, nullptr, nullptr) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return event;
+    }
 
     /// Gathers the entities an engine function writes into a buffer of `capacity` entities,
     /// returning the total count: a small buffer first, then one of the right size.

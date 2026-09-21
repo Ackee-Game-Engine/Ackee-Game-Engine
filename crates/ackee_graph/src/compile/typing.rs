@@ -109,7 +109,9 @@ pub(super) fn type_body(flat: FlatBody, diagnostics: &mut Vec<Diagnostic>) -> Ty
     };
     let type_of = |groups: &BTreeMap<(NodeId, u8), TypeDesc>, id: NodeId, kind: &PinKind| match kind
     {
-        PinKind::Exec => None,
+        // A pose has no reflected type, so nothing infers one from it and a wildcard next to
+        // one stays undecided, which the link check below reports as the mismatch it is.
+        PinKind::Exec | PinKind::Pose => None,
         PinKind::Value(ty) => Some(ty.clone()),
         PinKind::Wildcard(w) => groups.get(&(id, w.group)).map(|t| {
             if w.array {
@@ -240,6 +242,31 @@ pub(super) fn type_body(flat: FlatBody, diagnostics: &mut Vec<Diagnostic>) -> Ty
         if from_kind.is_exec() || to_kind.is_exec() {
             continue;
         }
+        if from_kind.is_pose() || to_kind.is_pose() {
+            if from_kind.is_pose() && to_kind.is_pose() {
+                nodes.get_mut(&to).expect("resolved").inputs[to_pin] = Input::Link {
+                    node: from,
+                    pin: from_pin,
+                    convert: None,
+                };
+                consumers.entry(from).or_default().push(to);
+            } else {
+                let other = if from_kind.is_pose() {
+                    &to_kind
+                } else {
+                    &from_kind
+                };
+                diagnostics.push(Diagnostic::error(
+                    at(to, Some(link.to.pin()), origin_of(to)),
+                    format!(
+                        "a pose and a `{other}` don't connect: a pose pin takes a pose and \
+                         nothing else{}",
+                        inner_note(to)
+                    ),
+                ));
+            }
+            continue;
+        }
         let from_ty = nodes[&from].types[from_pin].clone();
         let to_ty = nodes[&to].types[to_pin].clone();
         let (Some(from_ty), Some(to_ty)) = (from_ty, to_ty) else {
@@ -270,7 +297,9 @@ pub(super) fn type_body(flat: FlatBody, diagnostics: &mut Vec<Diagnostic>) -> Ty
     for (id, node) in &mut nodes {
         let pins = &flat.nodes[id].pins;
         for (index, pin) in node.def.pins.iter().enumerate() {
-            if pin.dir != PinDir::In || pin.kind.is_exec() {
+            // An unconnected pose input is the rest pose, which is a handle rather than a
+            // literal, so code generation gives it one instead of a constant.
+            if pin.dir != PinDir::In || pin.kind.is_exec() || pin.kind.is_pose() {
                 continue;
             }
             if matches!(node.inputs[index], Input::Link { .. }) {

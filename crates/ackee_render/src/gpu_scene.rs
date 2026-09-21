@@ -247,8 +247,29 @@ pub struct RenderStats {
     pub blas_builds: u32,
     /// Skinned characters posed into the geometry arena for the ray scene.
     pub ray_skinned: u32,
+    /// Draws the frame offered from skinned models: one per primitive of a character, and one
+    /// more for each level of detail it is crossing between.
+    pub skinned_draws: u32,
+    /// Of those, the ones outside the camera's view. A skinned draw is culled by the bounds its
+    /// palette gives it, so a character with its arm raised is culled by where the arm is.
+    pub skinned_culled: u32,
+    /// Compute dispatches the skinning pass ran: one per mesh, whatever the crowd wearing it.
+    pub skinning_dispatches: u32,
+    /// Copies those dispatches posed. A character of six primitives is six; a hundred of them
+    /// are six hundred, in six dispatches.
+    pub skinned_instances: u32,
+    /// Blendshape records the frame read: the sparse deltas of every target of every posed
+    /// mesh, whether its weight was zero or not.
+    pub morph_records: u32,
+    /// What the posed copies cost in the geometry arena, both frames of them. A character is
+    /// kept twice over, because last frame's pose is where its motion vectors come from.
+    pub posed_bytes: u64,
     /// Terrain tiles in the ray scene.
     pub ray_terrain_tiles: u32,
+    /// What the hair passes came to: grooms, strands, points, and which paths ran.
+    pub hair: crate::hair::HairStats,
+    /// What the cloth pass came to: garments, particles, sweeps, and which path ran.
+    pub cloth: crate::cloth::ClothStats,
 }
 
 /// Where per-object data lives on the GPU.

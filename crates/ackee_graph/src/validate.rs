@@ -7,11 +7,24 @@
 
 use std::collections::BTreeSet;
 
+use ackee_reflect::PropertyType;
+
 use crate::asset::{
     FunctionFlag, GraphAsset, GraphBody, GraphKind, Param, VariableFlag, literal_value,
 };
 use crate::diagnostic::{Diagnostic, Location, Section};
-use crate::types::{PinType, is_identifier, is_path};
+use crate::types::{PinType, TypeExpr, is_identifier, is_path};
+
+/// The types an animation graph's parameters may have. The engine replicates them itself and
+/// sets them every tick, so they are small values with no reflection flags.
+const PARAMETER_TYPES: [PropertyType; 6] = [
+    PropertyType::Bool,
+    PropertyType::I32,
+    PropertyType::F32,
+    PropertyType::Vec2,
+    PropertyType::Vec3,
+    PropertyType::String,
+];
 
 impl GraphAsset {
     /// Errors and warnings about the asset's structure, in file order.
@@ -21,6 +34,7 @@ impl GraphAsset {
         self.check_variables(&mut out);
         self.check_functions(&mut out);
         self.check_macros(&mut out);
+        self.check_state_machines(&mut out);
         unique_names(
             self.event_graphs.iter().map(|g| g.name.as_str()),
             Section::EventGraph,
@@ -79,6 +93,150 @@ impl GraphAsset {
                     ));
                 }
             }
+            GraphKind::Animation => {
+                if self.event_graphs.len() != 1 {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        format!(
+                            "an animation graph has one event graph, not {}",
+                            self.event_graphs.len()
+                        ),
+                    ));
+                }
+                for variable in &self.variables {
+                    let here = || Location::section(Section::Variable(variable.name.clone()));
+                    let allowed = match &variable.ty {
+                        TypeExpr::Simple(kind) => PARAMETER_TYPES.contains(kind),
+                        // An enum parameter is a state the engine sets by name.
+                        TypeExpr::Named(_) => true,
+                        _ => false,
+                    };
+                    if !allowed {
+                        out.push(Diagnostic::error(
+                            here(),
+                            format!(
+                                "an animation parameter is a bool, i32, f32, vec2, vec3, string \
+                                 or enum, not `{}`",
+                                variable.ty
+                            ),
+                        ));
+                    }
+                    if variable.has_flag(VariableFlag::Replicated) {
+                        out.push(Diagnostic::error(
+                            here(),
+                            "the engine replicates an animator's parameters itself",
+                        ));
+                    }
+                }
+            }
+        }
+        if !self.state_machines.is_empty() && self.kind != GraphKind::Animation {
+            out.push(Diagnostic::error(
+                asset(),
+                "only an animation graph has state machines",
+            ));
+        }
+    }
+
+    /// State machines name states and the functions that give them a pose and move between
+    /// them. What those functions do is the compiler's business; that they exist and have the
+    /// right shape is checked here.
+    fn check_state_machines(&self, out: &mut Vec<Diagnostic>) {
+        unique_names(
+            self.state_machines.iter().map(|m| m.name.as_str()),
+            Section::StateMachine,
+            "state machine",
+            out,
+        );
+        for machine in &self.state_machines {
+            let here = || Location::section(Section::StateMachine(machine.name.clone()));
+            unique_names(
+                machine.states.iter().map(|s| s.name.as_str()),
+                |_| Section::StateMachine(machine.name.clone()),
+                "state",
+                out,
+            );
+            if machine.state(&machine.entry).is_none() {
+                out.push(Diagnostic::error(
+                    here(),
+                    format!(
+                        "the entry state `{}` is not one of the states",
+                        machine.entry
+                    ),
+                ));
+            }
+            for state in &machine.states {
+                self.check_state_function(
+                    &state.pose,
+                    true,
+                    &format!("state `{}`", state.name),
+                    &here,
+                    out,
+                );
+            }
+            for transition in &machine.transitions {
+                for (side, name) in [("from", &transition.from), ("to", &transition.to)] {
+                    if machine.state(name).is_none() {
+                        out.push(Diagnostic::error(
+                            here(),
+                            format!("a transition's `{side}` names `{name}`, which is not a state"),
+                        ));
+                    }
+                }
+                let what = format!("the transition {} -> {}", transition.from, transition.to);
+                if transition.condition.is_empty() {
+                    if !transition.automatic {
+                        out.push(Diagnostic::error(
+                            here(),
+                            format!(
+                                "{what} has no condition and isn't automatic, so it never fires"
+                            ),
+                        ));
+                    }
+                } else {
+                    self.check_state_function(&transition.condition, false, &what, &here, out);
+                }
+                if transition.duration < 0.0 || transition.duration.is_nan() {
+                    out.push(Diagnostic::error(
+                        here(),
+                        format!(
+                            "{what} cross-fades over `{}` seconds, which is not a length of time",
+                            transition.duration
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    /// A state's pose function or a transition's condition: no inputs, and one output of the
+    /// kind the machine needs.
+    fn check_state_function(
+        &self,
+        name: &str,
+        wants_pose: bool,
+        what: &str,
+        here: &dyn Fn() -> Location,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        let wanted = if wants_pose { "one pose" } else { "one bool" };
+        let Some(function) = self.function(name) else {
+            out.push(Diagnostic::error(
+                here(),
+                format!("{what} names `{name}`, which is not a function of this graph"),
+            ));
+            return;
+        };
+        let fits = match function.outputs.as_slice() {
+            [only] if wants_pose => only.ty.is_pose(),
+            [only] => only.ty == PinType::Value(TypeExpr::Simple(PropertyType::Bool)),
+            _ => false,
+        };
+        if !function.inputs.is_empty() || !fits {
+            out.push(Diagnostic::error(
+                here(),
+                format!("{what} needs `{name}` to take nothing and return {wanted}"),
+            ));
         }
     }
 
@@ -168,9 +326,17 @@ impl GraphAsset {
             "function",
             out,
         );
+        let poses = self.kind == GraphKind::Animation;
         for function in &self.functions {
             let here = || Location::section(Section::Function(function.name.clone()));
-            check_params(&function.inputs, &function.outputs, false, &here, out);
+            check_params(
+                &function.inputs,
+                &function.outputs,
+                false,
+                poses,
+                &here,
+                out,
+            );
             let rpcs = function.flags.iter().filter(|f| f.is_rpc()).count();
             if rpcs > 1 {
                 out.push(Diagnostic::error(here(), "a function is one kind of RPC"));
@@ -239,9 +405,10 @@ impl GraphAsset {
             "macro",
             out,
         );
+        let poses = self.kind == GraphKind::Animation;
         for def in &self.macros {
             let here = || Location::section(Section::Macro(def.name.clone()));
-            check_params(&def.inputs, &def.outputs, true, &here, out);
+            check_params(&def.inputs, &def.outputs, true, poses, &here, out);
         }
     }
 }
@@ -249,7 +416,7 @@ impl GraphAsset {
 /// Names must be identifiers, and unique within their kind.
 fn unique_names<'a>(
     names: impl Iterator<Item = &'a str>,
-    section: fn(String) -> Section,
+    section: impl Fn(String) -> Section,
     what: &str,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -271,14 +438,18 @@ fn unique_names<'a>(
 }
 
 /// Parameter names are identifiers and unique on each side. Functions pass values only;
-/// macros may also have execution and wildcard pins.
+/// macros may also have execution and wildcard pins. Poses pass through functions and macros
+/// of an animation graph (`poses`), where a state's pose is a function returning one, and
+/// nowhere else: a pose is a handle into this tick's arena, so it can't leave the animator.
 fn check_params(
     inputs: &[Param],
     outputs: &[Param],
     is_macro: bool,
+    poses: bool,
     here: &dyn Fn() -> Location,
     out: &mut Vec<Diagnostic>,
 ) {
+    let what = if is_macro { "macro" } else { "function" };
     for (side, params) in [("input", inputs), ("output", outputs)] {
         let mut seen = BTreeSet::new();
         for param in params {
@@ -293,7 +464,18 @@ fn check_params(
                     format!("two {side}s are named `{}`", param.name),
                 ));
             }
-            if !is_macro && !matches!(param.ty, PinType::Value(_)) {
+            if param.ty.is_pose() {
+                if !poses {
+                    out.push(Diagnostic::error(
+                        here(),
+                        format!(
+                            "the {side} `{}` is a pose, and only an animation graph's {what}s \
+                             pass poses",
+                            param.name
+                        ),
+                    ));
+                }
+            } else if !is_macro && !matches!(param.ty, PinType::Value(_)) {
                 out.push(Diagnostic::error(
                     here(),
                     format!(

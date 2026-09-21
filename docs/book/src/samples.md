@@ -20,6 +20,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Gallery (virtual geometry) | `samples/gallery_rust` | `samples/gallery_cpp` | Sixteen statues of a quarter of a million triangles each, streamed a page at a time and drawn at whatever detail the frame can resolve: a cluster DAG cut on the GPU, a visibility buffer shaded once a pixel, statues turning on their pedestals and a spot light sweeping the hall |
 | Villa (photoreal) | `samples/villa_rust` | `samples/villa_cpp` | A terrace at golden hour under a computed sky: volumetric shafts through a colonnade, soft and contact shadows from a four-degree sun, the glTF material extensions one prop at a time, a rect panel and an IES downlight indoors, a render volume that takes two stops off on the way in, and a physical camera pulling focus |
 | Character studio | `samples/character_rust` | `samples/character_cpp` | A skinned figure under portrait lighting: a procedural body and face with baked base colour, normal, roughness and occlusion maps, alpha-cut hair, image-based lighting from a studio HDR, three shadowing spot lights, ambient occlusion and TAA, and a turntable camera |
+| Portrait (digital humans) | `samples/portrait_rust` | `samples/portrait_cpp` | A character built in the creator and baked into the repository: a synthesised facial performance, a look-at that keeps her head and eyes on the lens, a wardrobe of material variants, a stroll onto a sloped lawn with foot IK and footstep notifies, strand hair simulated on the CPU, a cloth-painted dress and a ragdoll knockdown that ends in a get-up |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
 
 ## Demo
@@ -380,6 +381,91 @@ target/debug/ackee render samples/villa_rust --out frames/ \
 
 Components: `Photographer`, `FanSpin`, `Stroll`.
 Assets: `samples/villa_assets`.
+
+## Portrait
+
+```bash
+target/debug/ackee run samples/portrait_rust
+```
+
+![The portrait](images/portrait.png)
+
+> **Work in progress.** Everything the sample exercises runs, is deterministic and is compared
+> between the C++ and Rust builds, but Ada does not yet look the way the phase wants her to. What
+> is known to be wrong is written down in [docs/perf.md](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)
+> under "The portrait at 1080p": the skirt lets her thighs through when she walks, the hairline
+> is ragged, the face is soft because MakeHuman's CC0 skins paint the whole body into one 2048
+> atlas and the face gets a few hundred pixels of it, and the expression wrinkle maps are not
+> written. The pictures on this page are of that state.
+
+Ada stands on the flagstones in front of a paper backdrop, lit by a photographer's key at
+forty-five degrees with a fill, a rim and a wash on the paper behind her, and says hello. Space
+plays her performance again, X stops it, W changes the dress, S sends her for a walk up the lawn
+behind her (and out of the light, which is what walking off a set looks like), F switches the fan
+off and on again, and K knocks her over.
+
+She is the only character in the repository nobody drew. Her body, her face, her skin, her eyes,
+her hair and her dress come out of `crates/ackee_character` and its content pack -- a processed
+subset of MakeHuman's CC0 asset library, see [The character creator](character-creator.md) --
+from a few hundred bytes of recipe (`Ada.creator.ron`), baked into a glTF and committed:
+
+```bash
+cargo run --release -p ackee_engine --example make_portrait_assets
+```
+
+writes the whole of `samples/portrait_assets` -- 16.67 MiB of it -- the same bytes every time.
+
+Six of the seven components are each one thing the phase added, and each leaves a number in the
+report; the seventh, `PortraitCamera`, swings the lens through a thirty-degree arc in front of
+her and follows her up the lawn:
+
+- **`Performance`** plays `hello.facecap.ron` through `play_face_performance`. The clip is
+  synthesised rather than captured: a viseme sequence for the mouth with blinks, brows and a
+  smile written over it. It carries no head rotation on purpose, because the look-at owns the
+  head.
+- **`LookAt`** calls `look_at` on the `head`, `left_eye` and `right_eye` chains every fixed tick
+  with the camera's position, at a weight that eases in and out. The chains share the turn and
+  each stops at its own limit, which is the difference between a look and a head on backwards.
+- **`Wardrobe`** cycles `set_character_variant`. A bake wears the outfits its recipe named and
+  cannot take one off again, so what changes here is a `KHR_materials_variants` variant the
+  generator adds over the dress.
+- **`Stroll`** drives the graph's `speed` parameter into a blend space, walks her off the
+  flagstones with `set_foot_placement(true)` on, and counts the walk clip's own `Footstep`
+  notifies through `animation_event_fired`. The lawn is one generated heightfield tile with a
+  cross-fall and a ripple on it: wherever the cycle plants a foot, the sole is within two
+  centimetres of the ground, all the way up.
+- **`Knockdown`** hands her to the ragdoll, waits, calls `ragdoll_get_up`, and sets the graph's
+  `getting_up` for one step, which is what sends the state machine into `GetUp`. The transition
+  back out of it is automatic when the clip ends.
+- **`FanSpin`** turns the pedestal fan and blows the wind it stands for: while it is running it
+  calls `set_wind` with the direction the fan faces at a couple of metres a second, and F eases
+  the wind back to still air. That direction comes out of a sine and a cosine rather than a
+  quaternion turning a vector -- the two SDKs disagree on that arithmetic by a bit, and this
+  number reaches the cloth solver, whose hash is in the report.
+
+The scene asks for `hair: Cpu` and `cloth: Cpu`, which is what makes the sample comparable at
+all. The strands and the skirt are stepped by `ackee_anim`'s XPBD on the fixed tick instead of
+by the renderer's compute simulation, which costs a few hundred microseconds and buys hashes the
+report can carry -- so two runs of the portrait can be held to the same hair and the same skirt,
+and the C++ half to the Rust one. The wind that moves both is the fan's.
+
+The skirt fits inside the CPU path's budget because the creator gives a garment's simulated
+region a primitive of its own: the dress bakes as a bodice that only follows the skin and a
+skirt that hangs, and what is measured against `MAX_DOWNLEVEL_CLOTH_VERTICES` is the skirt
+alone. `crates/ackee_engine/tests/portrait.rs` holds the engine to all of it, and her whole
+ragdoll -- shins and feet included -- is on her while she walks, because a foot-placement ray
+excludes every body of the character that cast it.
+
+Nothing in it was scanned or bought: no Mixamo clip, no captured face, no HDRI and no stock
+texture. Ada is baked from the creator's pack, which is MakeHuman's asset library -- released as
+CC0 in 2020 -- processed by this repository's own code; everything else here is written by that
+code and nothing else.
+[`samples/portrait_assets/LICENSES.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/samples/portrait_assets/LICENSES.md)
+says where each file came from, file by file.
+
+Components: `PortraitCamera`, `Performance`, `LookAt`, `Wardrobe`, `Knockdown`, `Stroll`,
+`FanSpin`.
+Assets: `samples/portrait_assets`.
 
 ## Breachline
 

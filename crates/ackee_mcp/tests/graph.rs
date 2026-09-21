@@ -548,3 +548,85 @@ fn the_graph_table_is_sound() {
     let tools: Vec<_> = ackee_mcp::tools::graph::TOOLS.iter().collect();
     assert_eq!(ackee_mcp::desc::check_table(&tools), Vec::<String>::new());
 }
+
+#[test]
+fn an_animation_graph_is_created_read_and_compiled() {
+    let (dir, _session, mut harness) = harness("graph_animation");
+    // The kind and the suffix have to agree.
+    let message = failed(&harness.call(
+        "graph.create",
+        json!({ "path": "graphs/Locomotion.graph.ron", "kind": "animation" }),
+    ));
+    assert!(message.contains(".animgraph.ron"), "{message}");
+    let message = failed(&harness.call(
+        "graph.create",
+        json!({ "path": "graphs/Door.animgraph.ron" }),
+    ));
+    assert!(message.contains(".graph.ron"), "{message}");
+
+    let result = harness.call(
+        "graph.create",
+        json!({ "path": "graphs/Locomotion.animgraph.ron", "kind": "animation" }),
+    );
+    let created = ok(&result);
+    assert_eq!(created["kind"], "animation");
+    assert_eq!(created["eventGraphs"], json!(["EventGraph"]));
+    assert!(dir.join("graphs/Locomotion.animgraph.ron").exists());
+    let text = std::fs::read_to_string(dir.join("graphs/Locomotion.animgraph.ron")).unwrap();
+    assert!(text.contains("kind: Animation"), "{text}");
+
+    // The pose nodes are on offer, and the component-only ones are not.
+    let result = harness.call("graph.catalog", json!({ "limit": 500 }));
+    let keys: Vec<String> = ok(&result)["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .map(|node| node["key"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    for key in ["anim.Clip", "anim.Blend", "anim.Output", "event.Evaluate"] {
+        assert!(keys.contains(&key.to_owned()), "{key} is missing");
+    }
+    assert!(!keys.contains(&"event.Tick".to_owned()));
+
+    // Evaluate, a clip and the output: an animation graph that compiles.
+    let evaluate = node_id(&harness.call("graph.add_node", json!({ "key": "event.Evaluate" })));
+    let clip = node_id(&harness.call("graph.add_node", json!({ "key": "anim.Clip" })));
+    let output = node_id(&harness.call("graph.add_node", json!({ "key": "anim.Output" })));
+    ok(&harness.call(
+        "graph.connect",
+        json!({
+            "a": { "node": evaluate, "pin": "then" },
+            "b": { "node": output, "pin": "exec" },
+        }),
+    ));
+    ok(&harness.call(
+        "graph.connect",
+        json!({
+            "a": { "node": clip, "pin": "Pose" },
+            "b": { "node": output, "pin": "Pose" },
+        }),
+    ));
+    // A pose pin takes a pose and nothing else.
+    let message = failed(&harness.call(
+        "graph.connect",
+        json!({
+            "a": { "node": evaluate, "pin": "DeltaSeconds" },
+            "b": { "node": output, "pin": "Pose" },
+        }),
+    ));
+    assert!(message.contains("can't connect"), "{message}");
+
+    let result = harness.call("graph.compile", json!({}));
+    let compiled = ok(&result);
+    assert_eq!(compiled["ok"], true, "{compiled}");
+
+    // Reopening reports the kind and the state machines it holds.
+    ok(&harness.call("graph.save", json!({})));
+    let result = harness.call(
+        "graph.open",
+        json!({ "path": "graphs/Locomotion.animgraph.ron" }),
+    );
+    let opened = ok(&result);
+    assert_eq!(opened["kind"], "animation");
+    assert!(opened.get("stateMachines").is_none(), "{opened}");
+}

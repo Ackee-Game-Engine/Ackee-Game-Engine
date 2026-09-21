@@ -112,9 +112,18 @@ fn distance_to_top(r: f32, mu: f32) -> f32 {
     return max(0.0, -r * mu + sqrt(max(discriminant, 0.0)));
 }
 
+// The nearer root of the ray against the planet, as the product of the two over the farther.
+//
+// The obvious form, `-r mu - sqrt(discriminant)`, subtracts two numbers near `r` to get one
+// near the camera's height, and a camera at sea level has no height: what was left was the
+// rounding of forty million, a metre either way and the sign of it a matter of chance. The
+// farther root is a sum and loses nothing, and the product of the roots is `r^2 - R^2`, which
+// written as a difference of radii is exact where it matters: on the ground it is zero.
 fn distance_to_ground(r: f32, mu: f32) -> f32 {
     let discriminant = r * r * (mu * mu - 1.0) + planet_radius() * planet_radius();
-    return max(0.0, -r * mu - sqrt(max(discriminant, 0.0)));
+    let farther = -r * mu + sqrt(max(discriminant, 0.0));
+    let product = max(r - planet_radius(), 0.0) * (r + planet_radius());
+    return product / max(farther, 1e-6);
 }
 
 fn radius_at(r: f32, mu: f32, t: f32) -> f32 {
@@ -284,15 +293,28 @@ fn sample_multiscatter(r: f32, mu_sun: f32) -> vec3<f32> {
 
 // The radiance arriving along `view` from a camera at radius `r`, for a sun of unit
 // irradiance: the same march `Atmosphere::radiance` takes.
-fn sky_radiance(r: f32, view: vec3<f32>, sun: vec3<f32>, steps: u32, max_distance: f32) -> vec4<f32> {
+//
+// `to_planet` says what ends the ray. The sky ends at the model's own planet, a smooth ball,
+// and takes the light that ball reflects. The air in front of a surface does not: the scene's
+// geometry ends that ray, and it has already been shaded, shadows and all. Letting the ball
+// end it as well put the ball's sunlit ground into the froxels as though the air had
+// scattered it -- unshadowed, so it lit the floor of a closed room -- and did so at random,
+// because a camera at sea level stands *on* the ball. There the distance to the ground along
+// any downward ray is zero, computed as the difference of two numbers near forty million
+// whose rounding is worth a metre either way: a froxel whose rounding came out positive hit
+// the ground within its slice and took the whole term, and its neighbour took nothing.
+fn sky_radiance(r: f32, view: vec3<f32>, sun: vec3<f32>, steps: u32, max_distance: f32, to_planet: bool) -> vec4<f32> {
     let mu = view.y;
-    let ground = hits_ground(r, mu);
+    let ground = to_planet && hits_ground(r, mu);
     var distance = distance_to_top(r, mu);
     if ground {
         distance = distance_to_ground(r, mu);
     }
     distance = min(distance, max_distance);
-    if distance <= 0.0 {
+    // No air to look through. A ray that ends on the ground still ends on it, though: standing
+    // at sea level and looking down, the distance is zero and what is seen is the ground, not
+    // nothing.
+    if distance <= 0.0 && !ground {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let cos_sun = dot(view, sun);
@@ -333,7 +355,7 @@ fn sky_radiance(r: f32, view: vec3<f32>, sun: vec3<f32>, steps: u32, max_distanc
 fn fs_sky_view(in: FullscreenOut) -> @location(0) vec4<f32> {
     let r = planet_radius() + max(air.planet.z, 0.0);
     let view = sky_view_direction(in.uv);
-    let sky = sky_radiance(r, view, air.sun.xyz, SCATTERING_STEPS, 1e9);
+    let sky = sky_radiance(r, view, air.sun.xyz, SCATTERING_STEPS, 1e9, true);
     return vec4<f32>(sky.rgb * air.sun_colour.rgb, 1.0);
 }
 
@@ -347,7 +369,7 @@ fn fs_aerial(in: FullscreenOut) -> @location(0) vec4<f32> {
     let far = air.inverse_view_proj * vec4<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, 1.0, 1.0);
     let view = normalize(far.xyz / far.w - air.camera.xyz);
     let r = planet_radius() + max(air.planet.z, 0.0);
-    let sky = sky_radiance(r, view, air.sun.xyz, AERIAL_STEPS, distance);
+    let sky = sky_radiance(r, view, air.sun.xyz, AERIAL_STEPS, distance, false);
     return vec4<f32>(sky.rgb * air.sun_colour.rgb, sky.a);
 }
 #endif

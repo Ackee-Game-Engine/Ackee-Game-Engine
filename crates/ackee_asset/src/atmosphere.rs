@@ -230,7 +230,10 @@ impl Atmosphere {
             true => distance_to_ground(r, mu, self.planet_radius),
             false => distance_to_top(r, mu, self.top_radius()),
         };
-        if distance <= 0.0 {
+        // No air to look through. A ray that ends on the ground still ends on it, though:
+        // standing at sea level and looking down, the distance is zero and what is seen is the
+        // ground, not nothing.
+        if distance <= 0.0 && !ground {
             return Vec3::ZERO;
         }
         let cos_sun = view.dot(sun);
@@ -353,10 +356,19 @@ fn distance_to_top(r: f32, mu: f32, top_radius: f32) -> f32 {
     (-r * mu + discriminant.max(0.0).sqrt()).max(0.0)
 }
 
-/// How far it travels before it hits the ground.
+/// How far it travels before it hits the ground: the nearer root of the ray against the
+/// planet, as the product of the two over the farther.
+///
+/// The obvious form, `-r mu - sqrt(discriminant)`, subtracts two numbers near `r` to get one
+/// near the camera's height, and a camera at sea level has no height: what was left was the
+/// rounding of forty million, a metre either way and the sign of it a matter of chance. The
+/// farther root is a sum and loses nothing, and the product of the roots is `r^2 - R^2`, which
+/// written as a difference of radii is exact where it matters: on the ground it is zero.
 fn distance_to_ground(r: f32, mu: f32, planet_radius: f32) -> f32 {
     let discriminant = r * r * (mu * mu - 1.0) + planet_radius * planet_radius;
-    (-r * mu - discriminant.max(0.0).sqrt()).max(0.0)
+    let farther = -r * mu + discriminant.max(0.0).sqrt();
+    let product = (r - planet_radius).max(0.0) * (r + planet_radius);
+    product / farther.max(1e-6)
 }
 
 /// The radius of a point `t` along a ray that left radius `r` at cosine `mu`.
@@ -430,6 +442,46 @@ mod tests {
         assert!(
             high.length() < ground.length(),
             "thirty kilometres up there is less air overhead to scatter: {ground:?} -> {high:?}"
+        );
+    }
+
+    /// From sea level every downward ray meets the ground where it starts, and what it sees is
+    /// the ground in the sun.
+    ///
+    /// The distance used to be the difference of two numbers near the planet's radius, which at
+    /// no height at all is rounding: a metre either way, and where it rounded to nothing the
+    /// ray saw nothing. Neighbouring directions came out black and lit by turns, which banded
+    /// the sky under the horizon and, through the aerial-perspective froxels, put squares of
+    /// sunlight on the floor of a closed room.
+    #[test]
+    fn looking_down_from_sea_level_sees_the_ground_in_every_direction() {
+        let air = Atmosphere::default();
+        let sun = sun_at(42.0);
+        let lit = Vec3::from(air.ground_albedo) / std::f32::consts::PI
+            * sun.y
+            * air.transmittance(air.planet_radius, sun.y);
+        for step in 1..=200 {
+            // From just under the horizon to straight down, finely enough to land on both
+            // sides of whatever the rounding does.
+            let mu = -(step as f32) / 200.0;
+            assert_eq!(
+                distance_to_ground(air.planet_radius, mu, air.planet_radius),
+                0.0,
+                "the ground is underfoot at a cosine of {mu}"
+            );
+            let view = Vec3::new(0.0, mu, -(1.0 - mu * mu).max(0.0).sqrt());
+            let seen = air.radiance(0.0, view, sun);
+            assert!(
+                (seen - lit).abs().max_element() <= lit.max_element() * 1e-3,
+                "at a cosine of {mu} the ground is {lit:?} and the ray saw {seen:?}"
+            );
+        }
+        // And with some height to lose, the stable form is still the distance: straight down
+        // from a kilometre up is a kilometre.
+        let down = distance_to_ground(air.planet_radius + 1.0, -1.0, air.planet_radius);
+        assert!(
+            (down - 1.0).abs() < 1e-3,
+            "a kilometre up is a kilometre down: {down}"
         );
     }
 

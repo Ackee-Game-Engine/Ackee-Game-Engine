@@ -298,8 +298,9 @@ pub const TOOLS: &[ToolDesc] = &[
         title: "Bake the character",
         summary: "Turns the recipe into a self-contained character at the asset root.",
         details: "A bake writes a glTF, its levels of detail, a ragdoll, a rig, a retarget \
-                  profile, the grooms, the shape and cloth side-cars, the skin, eye and \
-                  teeth materials, the recipe and a `LICENSES.md`, all naming each other by \
+                  profile, the grooms, the shape and cloth side-cars, a material file per \
+                  material the base carries, the maps they name, the recipe and a \
+                  `LICENSES.md`, all naming each other by \
                   their bare names — which is why they go at the asset root and nowhere \
                   else. Two bakes of one recipe write the same bytes. The files themselves \
                   are not undoable; `place` is, like any other scene edit.",

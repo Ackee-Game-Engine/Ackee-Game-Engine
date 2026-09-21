@@ -1256,7 +1256,7 @@ Returns: the creator's state.
 
 Picks a groom and the colours its strands fade between.
 
-Leaving `groom` out takes the hair off; brows and lashes are part of the base mesh whatever this says.
+Leaving `groom` out takes the hair off; brows and lashes come with the base whatever this says.
 
 Permission: `edit`
 

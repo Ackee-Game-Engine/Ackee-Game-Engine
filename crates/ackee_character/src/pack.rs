@@ -673,9 +673,20 @@ pub fn licenses(index: &PackIndex) -> String {
         text.push_str(
             "\nThe community packs credit their authors in the pack's own JSON: the painted \
              skins are by *onlytheghosts*, *callharvey3d*, *cutoff3d* and MakeHuman's own \
-             system pack; the face units are the `faceunits01` pack. The `skins01`, \
-             `faceunits01`, `eyebrows01` and `eyelashes01` packs and MakeHuman's system assets \
-             are all CC0 as published on `files2.makehumancommunity.org`.\n",
+             system pack; the face units are the `faceunits01` pack. The `olive` skin in \
+             particular is *young_african_female* by **callharvey3d** (`skins01`, node 802), \
+             which is the sharpest natural young-female skin in the library by measured cheek \
+             detail and is what the portrait sample wears. The `skins01`, `faceunits01`, \
+             `eyebrows01` and `eyelashes01` packs and MakeHuman's system assets are all CC0 as \
+             published on `files2.makehumancommunity.org`.\n\n\
+             **No skin in either pack ships a normal, bump or specular map** -- several \
+             `.mhmat` files set a `bump` or `normal` shader flag with nothing behind it, and \
+             two more name a map in a commented-out line. Anything a character needs beyond a \
+             diffuse is therefore generated or derived at bake time: \
+             `ackee_character::head` derives a normal and a cavity from the diffuse's own \
+             high-frequency luminance, and `ackee_character::skin` and \
+             `ackee_character::weave` generate the pore and cloth maps from value noise. Both \
+             are CC0 either way.\n",
         );
     } else {
         text.push_str(

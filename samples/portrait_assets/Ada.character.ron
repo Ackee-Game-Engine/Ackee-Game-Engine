@@ -20,6 +20,20 @@
         (
             groom: "Ada.bob.ackhair",
             joint: "head",
+            look: Some((
+                cuticle_tilt: -6.0,
+                longitudinal_roughness: 5.0,
+                azimuthal_roughness: 0.22,
+                ior: 1.55,
+                specular: 1.5,
+                scatter: 0.85,
+                scatter_depth: 1.1,
+                width_scale: 1.0,
+                card_width: 1.15,
+                self_shadow: 1.2,
+                lod_cards: 140.0,
+                lod_strands: 260.0,
+            )),
             simulate: Some(true),
         ),
     ],
@@ -29,6 +43,7 @@
     materials: {
         "Brows": "Ada.Brows.material.ron",
         "Eyes": "Ada.Eyes.material.ron",
+        "Head": "Ada.Head.material.ron",
         "Lashes": "Ada.Lashes.material.ron",
         "Skin": "Ada.Skin.material.ron",
         "Teeth": "Ada.Teeth.material.ron",

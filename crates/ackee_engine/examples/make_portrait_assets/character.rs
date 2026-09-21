@@ -12,9 +12,12 @@
 //!   nothing for `set_character_variant` to switch. The model is read back in, two variants
 //!   are added over the dress's material, and it is written out again. `Wardrobe` cycles
 //!   those.
-//! * **Clips.** The base has a walk and an idle and nothing else, so the get-ups the ragdoll
-//!   asks for by name and the breath the graph layers on top are generated here and added to
-//!   the same model.
+//! * **Clips.** The base has a walk and an idle and nothing else, and both of them are written
+//!   as a rotation about a fixed axis -- which swings a leg on any rig and rolls an arm in its
+//!   socket on a rig bound in an A-pose, as MakeHuman's is. So `clips.rs` writes all five of
+//!   hers by humanoid role in the model's own space: its walk and its idle over the base's two,
+//!   and the get-ups the ragdoll asks for by name and the breath the graph layers on top beside
+//!   them.
 //!
 //! Both are pure functions of the bake, so the result is still the same bytes on every run.
 
@@ -90,7 +93,33 @@ pub fn build(started: &Instant) -> BTreeMap<String, Vec<u8>> {
     let mut model = load_gltf_slice(Path::new("Ada.glb"), &baked.glb).expect("read the bake back");
     add_variants(&mut model);
     let skeleton = model.skeleton.clone().expect("Ada has a skeleton");
-    model.animations.extend(crate::clips::extra(&skeleton));
+    // The skirt, carried by her pelvis rather than by whichever thigh the fit found nearest.
+    // `skirt.rs` says what that was doing to it; the numbers below are the measurement, and a
+    // fit that stopped needing this would print a zero rather than quietly stop mattering.
+    let stride = stride(&skeleton);
+    let torn = crate::skirt::worst_skinned_edge(&model, DRESS[1], &skeleton, &stride);
+    let (moved, worst) = crate::skirt::carry_from_the_hips(&mut model, DRESS[1]);
+    println!(
+        "the skirt: {moved} vertices were carried by a leg, the worst of them {:.0}% by one femur",
+        worst * 100.0,
+    );
+    println!(
+        "  mid-stride, skinning alone pulled an edge of it to {torn:.1} times its length; now {:.1}",
+        crate::skirt::worst_skinned_edge(&model, DRESS[1], &skeleton, &stride),
+    );
+    // The generator's own clips, over the base's two of the same names. A base's walk and idle
+    // are there so that a baked character has something to play at all; the portrait is a
+    // portrait, and `clips.rs` says what it wants of each of them.
+    for clip in crate::clips::all(&skeleton) {
+        match model
+            .animations
+            .iter()
+            .position(|had| had.name == clip.name)
+        {
+            Some(index) => model.animations[index] = clip,
+            None => model.animations.push(clip),
+        }
+    }
     println!(
         "Ada plays {} clips: {}",
         model.animations.len(),
@@ -120,11 +149,34 @@ pub fn build(started: &Instant) -> BTreeMap<String, Vec<u8>> {
     // Here the character shares one with the room, the graph, the performance and the lawn, so
     // `samples/portrait_assets/LICENSES.md` is written by hand and covers all of it.
     files.remove("LICENSES.md");
+    // The skirt's leash, which the pack sets for a dress in general and this sample sets for
+    // Ada's stride. `skirt.rs` says why.
+    let cloth = format!("{STEM}{}", ackee_character::outfit::CLOTH_SUFFIX);
+    if let Some(text) = files.get(&cloth) {
+        let patched =
+            crate::skirt::patch_sidecar(std::str::from_utf8(text).expect("RON is text"), DRESS[1]);
+        files.insert(cloth, patched.into_bytes());
+    }
     let character = format!("{STEM}{CHARACTER_SUFFIX}");
     let text = files.get(&character).expect("the bake names the character");
     let patched = patch_character(std::str::from_utf8(text).expect("RON is text"));
     files.insert(character, patched.into_bytes());
     files
+}
+
+/// A pose in the middle of a stride, for measuring what skinning does to the skirt: the legs
+/// at the extremes the stroll swings them to, and nothing else.
+fn stride(skeleton: &ackee_asset::animation::Skeleton) -> Vec<ackee_asset::animation::JointPose> {
+    use ackee_anim::humanoid::{HumanoidRole, Side};
+    let mut pose = ackee_anim::RolePose::new(skeleton);
+    let right = pose.right();
+    for (side, degrees) in [(Side::Left, 26.0f32), (Side::Right, -26.0)] {
+        pose.turn(
+            HumanoidRole::UpperLeg(side),
+            ackee_core::math::Quat::from_axis_angle(right, degrees.to_radians()),
+        );
+    }
+    pose.pose()
 }
 
 /// Ada, as the creator's panels hold her.
@@ -155,10 +207,13 @@ fn recipe() -> CharacterRecipe {
             colour: "green".into(),
             tint: None,
         },
+        // Dark brown, and warm, rather than the near-black it was. Black hair gives the three
+        // specular lobes nothing to be brighter than, so the whole shading model comes out as
+        // one flat silhouette and the strand structure the renderer drew is thrown away.
         hair: Some(HairChoice {
             groom: "bob".into(),
-            root: Some([0.045, 0.030, 0.022]),
-            tip: Some([0.105, 0.070, 0.048]),
+            root: Some([0.062, 0.036, 0.023]),
+            tip: Some([0.150, 0.092, 0.055]),
         }),
         // The dress is the one outfit in the pack with cloth paint on it, which is why it is
         // the one the portrait wears: the skirt is what the fan is for.
@@ -213,6 +268,9 @@ fn patch_character(text: &str) -> String {
         CharacterAsset::parse(text, Path::new("Ada.character.ron")).expect("the bake's own file");
     asset.animation_graph = Some(crate::graph::FILE.to_owned());
     asset.variant = Some(VARIANTS[0].to_owned());
+    for hair in &mut asset.hair {
+        hair.look = Some(bob_look());
+    }
     asset.events.insert(
         "Walk".to_owned(),
         FOOTSTEPS
@@ -224,4 +282,41 @@ fn patch_character(text: &str) -> String {
             .collect(),
     );
     asset.to_ron()
+}
+
+/// How the bob is shaded.
+///
+/// A groom that says nothing takes `ackee_render::HairMaterial`'s defaults, and those are drawn
+/// for hair in daylight: a seven-and-a-half-degree primary lobe, a full multiple-scattering
+/// term through one and a half fibre widths, and a self-shadow of 1.6. Under one key at
+/// f/16 that comes out as a black shape with a wash of brown down the lit side — no separated
+/// highlights, so nothing says the shape is made of fibres.
+///
+/// What this changes and why, against Marschner et al. ("Light Scattering from Human Hair
+/// Fibers", SIGGRAPH 2003, §4, which is where the defaults come from too):
+///
+/// * The **primary lobe is narrowed** to five degrees, at the tight end of the measured range,
+///   because a narrow lobe is a band across the hair rather than a sheen over all of it. The
+///   band is the thing the eye reads as "hair".
+/// * The **cuticle tilt** is six degrees rather than seven and a half, which moves the
+///   secondary highlight closer to the primary one; at this scale two bands a long way apart
+///   read as two objects.
+/// * The **azimuthal roughness** comes down with it, so the secondary highlight stays a
+///   highlight instead of being smeared round the fibre.
+/// * **Specular counts half again**, and the **scattering term a little less and through less
+///   hair**, which is the trade a dark brown wants: the colour is dark enough that what is
+///   seen of it is nearly all surface.
+/// * The **self-shadow** comes down to 1.2, because the groom is twice as dense as the one the
+///   1.6 was chosen for and the mass had gone solid black inside its own shadow.
+fn bob_look() -> ackee_scene::format::HairMaterialDesc {
+    ackee_scene::format::HairMaterialDesc {
+        cuticle_tilt: -6.0,
+        longitudinal_roughness: 5.0,
+        azimuthal_roughness: 0.22,
+        specular: 1.5,
+        scatter: 0.85,
+        scatter_depth: 1.1,
+        self_shadow: 1.2,
+        ..Default::default()
+    }
 }

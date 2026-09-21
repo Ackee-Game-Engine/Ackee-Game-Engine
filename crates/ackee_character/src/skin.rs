@@ -145,7 +145,9 @@ impl Default for MapSizes {
     fn default() -> Self {
         Self {
             atlas: 1024,
-            micro: 256,
+            // The pore map holds cells a few dozen across the tile and creases finer than
+            // that, and a lattice sampled at four pixels a cell is the lattice plus aliasing.
+            micro: 512,
             iris: 256,
         }
     }
@@ -375,27 +377,107 @@ pub fn plain_occlusion_roughness(settings: &SkinSettings, size: u32) -> ImageDat
     }
 }
 
-/// A tiling tangent-space normal map of pores.
+/// The pore lattices: cells across one tile of the map, the seed that jitters them, and how
+/// deep their pits go.
 ///
-/// The pores are a fixed set of centres measured with wrapped distance, so the map meets
-/// itself exactly at every edge and can be repeated over a body through the second texture
-/// coordinate without a seam.
+/// Three of them, at densities that share no common factor, because one lattice of pits is a
+/// lattice however hard its points are jittered — the eye finds the row. Summing three that
+/// never line up leaves pores of several sizes in no order at all, which is what skin has.
+const PORE_LATTICES: [(i32, u32, f32); 3] = [(29, 5, 0.62), (43, 17, 0.36), (61, 29, 0.20)];
+
+/// The microrelief: the fine lines that cross each other all over human skin.
+///
+/// Each family is a direction as whole cycles across the tile — whole, so the lines meet
+/// themselves at the edge — with the seed of the noise that bends it and the depth of its cut.
+/// The first two cross at about ninety degrees near thirty degrees off the texel grid, the
+/// third lies across both at a shallower angle, and none of the three is axis-aligned, which
+/// is the entire difference between skin and canvas.
+const CREASE_LINES: [(f32, f32, u32, f32); 3] = [
+    (13.0, 7.0, 41, 0.052),
+    (7.0, -13.0, 53, 0.043),
+    (17.0, 4.0, 67, 0.022),
+];
+
+/// The two lattices the creases are bent by, in cells across the tile, and how far each bends
+/// them in radians.
+///
+/// A ruled line is a machine. Two bends rather than one because a single lattice moves a whole
+/// neighbourhood of lines together, which is a wave and not a wander: the coarse one carries
+/// the lines about, the fine one breaks each of them up, and between them a line never stays
+/// parallel to its neighbour for long enough to read as weaving. A crease spacing is about
+/// half a millimetre at the tiling a face is given, so it takes very little to hide.
+const CREASE_WOBBLE: [(i32, f32); 2] = [(7, 3.1), (23, 1.5)];
+
+/// The grain under everything: wrapping value noise at three densities, and its depth.
+const GRAIN_LATTICES: [(i32, u32, f32); 3] = [(73, 83, 0.030), (113, 97, 0.020), (181, 101, 0.012)];
+
+/// What the height field's slope is multiplied by on its way to a normal.
+///
+/// The slope is measured per unit of `u`, so the map has the same relief whatever size it is
+/// baked at — the previous version scaled its own strength with its resolution, which is why a
+/// pack map and a test map were two different surfaces.
+const MICRO_RELIEF: f32 = 0.011;
+
+/// A tiling tangent-space normal map of skin micro-structure: pores, microrelief and grain.
+///
+/// Every lattice behind it wraps over the tile, so the map meets itself exactly at every edge
+/// and can be repeated over a body through [`crate::format`]'s `micro_tiling` without a seam.
+/// What it must *also* not do is look repeated, and that is the harder half: a single cell
+/// lattice reads as a grid and a single value-noise lattice reads as a weave, which is how the
+/// first version of this map put canvas over a face. Three pore lattices at coprime densities,
+/// three families of creases at angles off the texel grid and three octaves of grain leave a
+/// field with no direction in it and no period a viewer can find.
+///
+/// The height is in the same arbitrary units throughout: pits are negative, and only the slope
+/// reaches the shader.
 pub fn micro_normal(size: u32) -> ImageData {
-    const CELLS: i32 = 24;
-    let cells = CELLS as f32;
     let height = |u: f32, v: f32| -> f32 {
-        // Both lattices wrap every `CELLS`, so the map meets itself at every edge.
-        let pores = cells2(u * cells, v * cells, CELLS, 5);
-        let fine = noise2_tiling(u * cells * 4.0, v * cells * 4.0, CELLS * 4, 9);
-        -0.65 * (1.0 - pores).powi(3) + 0.12 * (fine - 0.5)
+        // Pores: a pit at each lattice point, steep-walled and small, so the highlight breaks
+        // over them rather than the diffuse shading dimpling.
+        let mut value = 0.0;
+        for (cells, seed, depth) in PORE_LATTICES {
+            let distance = cells2(u * cells as f32, v * cells as f32, cells, seed);
+            value -= depth * (1.0 - distance).powi(5);
+        }
+        // The microrelief. `sin` folded about zero gives a valley with a flat between: a
+        // crease is a cut, not a wave. The bend is a wrapping noise added to the phase, which
+        // leaves the period exactly what it was while leaving the line nothing like straight.
+        for (fu, fv, seed, depth) in CREASE_LINES {
+            let mut bend = 0.0;
+            for (cells, amount) in CREASE_WOBBLE {
+                bend += amount
+                    * (noise2_tiling(
+                        u * cells as f32,
+                        v * cells as f32,
+                        cells,
+                        seed ^ cells as u32,
+                    ) - 0.5);
+            }
+            let phase = (fu * u + fv * v) * std::f32::consts::TAU + bend;
+            // Where the line is drawn at all: another wrapping noise, so a crease fades out
+            // along its own length instead of ruling the whole tile.
+            let along = noise2_tiling(
+                u * CREASE_WOBBLE[0].0 as f32 + 3.7,
+                v * CREASE_WOBBLE[0].0 as f32 + 1.3,
+                CREASE_WOBBLE[0].0,
+                seed ^ 0x5bd1_e995,
+            );
+            value -= depth * (0.15 + 0.85 * along) * (1.0 - phase.sin().abs());
+        }
+        // Grain, fine enough to be under the pores rather than beside them.
+        for (cells, seed, depth) in GRAIN_LATTICES {
+            let n = noise2_tiling(u * cells as f32, v * cells as f32, cells, seed);
+            value += depth * (n - 0.5);
+        }
+        value
     };
     let step = 1.0 / size as f32;
     let mut rgba8 = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
         for x in 0..size {
             let (u, v) = ((x as f32 + 0.5) * step, (y as f32 + 0.5) * step);
-            let dx = (height(u + step, v) - height(u - step, v)) * 6.0;
-            let dy = (height(u, v + step) - height(u, v - step)) * 6.0;
+            let dx = (height(u + step, v) - height(u - step, v)) * MICRO_RELIEF / (2.0 * step);
+            let dy = (height(u, v + step) - height(u, v - step)) * MICRO_RELIEF / (2.0 * step);
             let normal = Vec3::new(-dx, -dy, 1.0).normalize();
             rgba8.extend_from_slice(&[
                 to_byte(normal.x * 0.5 + 0.5),

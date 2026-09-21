@@ -273,6 +273,11 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // at one, which is what a surface with nothing to occlude it gets.
     var cavity = 1.0;
     var ambient_occlusion = 1.0;
+    // How much of this fragment scatters. One everywhere but under an eye's cornea, which is a
+    // clear dome over a chamber of fluid and carries no light sideways at all; the pre-pass
+    // withholds the diffusion profile over exactly the same footprint, so the blur and the
+    // shading agree about where the white of the eye stops.
+    var scatter = 1.0;
     let view_depth_here = dot(in.world_position - frame.camera_position.xyz, frame.camera_forward.xyz);
     if kind == SURFACE_SKIN {
         metallic = 0.0;
@@ -317,13 +322,17 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
             material_uv_ddx,
             material_uv_ddy,
         );
-        // How much of this texel is iris rather than sclera, with the limbus as the band
-        // between them.
+        // How much of this texel is cornea rather than sclera, with the limbus as the band
+        // between them, and where it sits on the surface. Both are asked of the mesh's own uv
+        // and not of the refracted one: the limbus is a ring on the eyeball, and the iris
+        // slides under it rather than carrying it along. `eye_iris_coverage` is the same
+        // function the pre-pass keeps the subsurface blur off the cornea with.
         let limbus = max(material.eye_iris.w, 1e-5);
-        let iris_mask = 1.0 - smoothstep(radius - limbus, radius, distance_from_centre);
+        let on_surface = length(in.uv - centre);
+        let iris_mask = eye_iris_coverage(in.uv);
         // The limbus itself: a soft dark ring where the cornea meets the sclera and the
         // tissue is at its thickest, which reads as a dark rim however light the eye is.
-        let limbus_dark = 1.0 - 0.85 * smoothstep(radius - limbus * 2.0, radius, distance_from_centre);
+        let limbus_dark = 1.0 - 0.85 * smoothstep(radius - limbus * 2.0, radius, on_surface);
         // The pupil is a hole into a dark chamber, wherever the dilation has put it.
         let pupil = clamp(material.eye_pupil.z, 1e-3, 0.95);
         let pupil_open = smoothstep(pupil * 0.9, pupil * 1.1, r);
@@ -358,6 +367,13 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         );
         albedo = vec4<f32>(mix(veined, iris_colour, iris_mask), albedo.a);
         metallic = 0.0;
+        // The cornea is wet glass over the iris, whatever roughness the white of the eye was
+        // given: the one small hard highlight it holds is most of what makes an eye look alive,
+        // and a sclera's roughness spreads that highlight across the whole iris.
+        roughness = mix(roughness, min(roughness, CORNEA_ROUGHNESS), iris_mask);
+        // And it scatters nothing: the pre-pass keeps the blur off this footprint, and this
+        // keeps the terminator wrap and the translucency off it too, so both tiers agree.
+        scatter = 1.0 - iris_mask;
     } else if kind == SURFACE_TEETH {
         // A tooth scatters, and a molar behind a closed lip scatters light that is not there.
         // Without this the back of the mouth glows, which is the one thing that gives a
@@ -509,11 +525,11 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // A surface light goes into rather than off: what came through the thin parts, and --
     // where there is no screen-space blur to do it across a neighbourhood -- the terminator
     // softened and reddened in place.
-    if material_scatters() {
+    if material_scatters() && scatter > 0.0 {
         let thickness = material_thickness(layer_map) * material_thickness_scale();
-        direct += translucency(n, v, l, frame.light_color.rgb, thickness);
+        var scattered = translucency(n, v, l, frame.light_color.rgb, thickness);
         for (var i = 0u; i < frame.light_counts.x; i++) {
-            direct += translucency(
+            scattered += translucency(
                 n,
                 v,
                 normalize(-frame.extra_directions[i].xyz),
@@ -522,9 +538,10 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
             );
         }
 #ifndef TIER_FULL
-        direct += wrap_diffuse(dot(n, l), frame.light_color.rgb, albedo.rgb)
+        scattered += wrap_diffuse(dot(n, l), frame.light_color.rgb, albedo.rgb)
             * main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
 #endif
+        direct += scattered * scatter;
     }
 
     var color = direct * PI + ambient + material_emissive_factor() * emissive_map;
@@ -563,6 +580,21 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         // showed itself where the light is not would be a grey line along the lid.
         alpha = clamp(luminance(color) * albedo.a, 0.0, 1.0);
     }
+#ifdef TIER_FULL
+    // The scatter split: what this pixel is worth before the blur moves it about.
+    //
+    // The blur runs across the lit frame, so without this it carries the albedo with it and a
+    // painted edge -- a lip against a cheek -- is dragged millimetres sideways along with the
+    // light. Dividing by the root of the albedo here and multiplying by it again once the blur
+    // is done leaves a pixel that scattered nowhere exactly as it was and tints one that moved
+    // half by where the light went in and half by where it came out, so what crosses the edge
+    // is the root of the contrast rather than all of it. `material_subsurface_code_at` is the
+    // same test the pre-pass marks the pixel with, so the two undo each other exactly; on the
+    // Downlevel tier there is no blur to undo and this does not happen at all.
+    if material_subsurface_code_at(in.uv) > 0.0 {
+        color /= material_scatter_albedo(uv, in.uv1);
+    }
+#endif
     return vec4<f32>(color, alpha);
 }
 

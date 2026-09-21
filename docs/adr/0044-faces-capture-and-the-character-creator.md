@@ -225,7 +225,30 @@ wrong in the same way.
 ### Skin and iris are painted where the pack paints them, generated where it does not
 `skin::bake` writes four images from three numbers (melanin, redness, roughness) and an iris
 colour: a base colour atlas, an occlusion-and-roughness map (occlusion in red, roughness in
-green), a tiling pore normal map, and an iris chart. Sizes default to 1024 / 256 / 256.
+green), a tiling pore normal map, and an iris chart. Sizes default to 1024 / 512 / 256.
+
+**The head is a primitive of its own.** MakeHuman's atlas gives the head island about a quarter
+of the sheet and the front of a face about a tenth of it, so a 2048 skin holds a face six hundred
+texels across — soft under any camera that fills a frame with it, and nothing in the shading
+fixes texels that are not there. `ackee_character::head` cuts the head off at the narrowest
+section of the neck along the mesh's own triangle edges, repacks its UV islands into a sheet of
+its own at one common scale, and resamples the body's atlas through them. Beside that sheet go
+three **derived** maps — a tangent-space normal and a cavity taken from the high-frequency
+luminance of the diffuse itself, and a region mask rasterised from the support of the model's own
+ARKit shapes — because no skin in either CC0 pack ships a normal, bump or specular map, and a
+photograph's own shading is the only high-frequency information there is. The head is then
+subdivided once (Loop, since the importer has already fanned hm08's quads) at the first level of
+detail only, because a jaw line and an ear are silhouettes and no normal map fixes a silhouette;
+every attribute and every morph delta goes through the same stencils, so subdivision commutes
+with morphing, and boundaries are refined rather than smoothed so the cut at the neck still meets
+the body across it.
+
+**The pore map is applied once.** It used to ride in the glTF normal-map slot through the second
+UV set *and* through the skin template's own micro path, so a tiled 512 map at fifty-two repeats
+over a 2K atlas — far below a pixel on a body — was applied twice, once with no distance fade.
+What is left of a lattice below a pixel is a moiré of it, and that moiré was the woven canvas
+over the first portrait's face. Only `micro_map` carries it now, where `micro_fade` can retire
+it.
 
 A `SkinEntry` or an `EyeEntry` may name a texture, and where it does the bake uses that image in
 place of the atlas the numbers would have generated. `content/humans` names one for all six skin
@@ -323,8 +346,12 @@ free to ship as something this repository computed, and they are a *human*.
 
 What it costs, and each of these is the price rather than a surprise:
 
-- **37 MiB committed**, against a budget the generator now asserts at 40. Thirty of the
-  thirty-seven are the six 2048² skins, and a smaller pack is a pack with fewer skin tones in it.
+- **39.4 MiB committed**, against a budget the generator asserts at 48. Thirty of the
+  thirty-nine are the six 2048² skins, and a smaller pack is a pack with fewer skin tones in it.
+  A baked character no longer carries all of that: with the head on a sheet of its own the body
+  is holding a face nothing samples at run time, so the bake ships the body's atlas halved and
+  the head's 2048 sheet in its place. `samples/portrait_assets` comes to 24.6 MiB against a
+  budget of 30.
 - **A licence audit per asset.** Every file used had to be checked as explicitly CC0 rather than
   assumed to be, and the pack's `LICENSES.md` records each one and the credits its own files
   carry. Community assets outside those packs are licensed one by one and none of them is in here.
@@ -415,7 +442,7 @@ between them. All fifty-five humanoid roles resolve on the shipped base.
   seventeen methods and one `Box<dyn>`.
 - **Shipping a processed subset of MakeHuman's CC0 assets. Taken.** It was first rejected for the
   obvious reasons — a large binary blob in a repository that already worries about its size, and a
-  per-asset licence audit — and both of those came true: 37 MiB committed, and every file checked
+  per-asset licence audit — and both of those came true: 39 MiB committed, and every file checked
   as explicitly CC0 rather than assumed. What the rejection undervalued is that a generated figure
   is a mannequin, and that the difference between a mannequin and a human is most of what this
   phase is for. See the decision above for the fetch script, the budget and the fallback.

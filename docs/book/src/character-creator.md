@@ -229,20 +229,22 @@ let written = baked.write(Path::new("assets/characters"))?;
 
 | Field | Default | |
 |---|---|---|
-| `sizes` | 1024 / 256 / 256 | The skin atlas, the pore map and the iris chart |
+| `sizes` | 1024 / 512 / 256 | The skin atlas, the pore map and the iris chart |
 | `levels` | `[0.5, 0.2]` | The fraction of the triangles each level below the first keeps |
 | `screen_heights` | `[1.0, 0.4, 0.15]` | Where each level starts being used, the first included; one longer than `levels` |
 | `micro_tiling` | 52.0 | How many times the pore map repeats across the skin atlas |
+| `head_map` | 2048 | The head's own texture sheet, in texels; 0 leaves the head on the body's atlas |
 | `mass` | 70.0 | What the ragdoll weighs, in kilograms |
 
-`BakeOptions::small()` is the same thing with 64/32/32 maps and one level — a bake a test can
-afford.
+`BakeOptions::small()` is the same thing with 64/32/32 maps, a 64-texel head sheet and one
+level — a bake a test can afford. The head sheet is small rather than off, because the split is
+part of what a bake is now and a test that skipped it would be testing a character nobody ships.
 
 For a recipe named `Ada`, a default bake writes:
 
 | File | |
 |---|---|
-| `Ada.glb` | The character: eight meshes (the base's six and the dress's two), one skeleton, the sliders applied, the fifty-two expressions kept |
+| `Ada.glb` | The character: nine meshes (the base's six, the head cut off the first of them, and the dress's two), one skeleton, the sliders applied, the fifty-two expressions kept |
 | `Ada_lod1.glb`, `Ada_lod2.glb` | The lower levels |
 | `Ada.lods.ron` | Which level starts at which screen height |
 | `Ada.shapes.ron` | Which morph target each ARKit shape is, and which the rig cannot make |
@@ -251,13 +253,14 @@ For a recipe named `Ada`, a default bake writes:
 | `Ada.rig.ron` | The IK chains, look-at chains and feet |
 | `Ada.ragdoll.ron` | Bone shapes, masses, limits and drives |
 | `Ada.bob.ackhair` | The groom, re-rooted onto this character's head; one file per groom worn |
-| `Ada.Skin.material.ron`, `Ada.Eyes.material.ron`, `Ada.Teeth.material.ron`, `Ada.Tongue.material.ron`, `Ada.Brows.material.ron`, `Ada.Lashes.material.ron` | One per material the base carries |
-| `Ada_skin_base_colour.png`, `Ada_skin_occlusion_roughness.png`, `Ada_skin_pores.png`, `Ada_eye.png`, `Ada_brows.png`, `Ada_lashes.png` | The maps, loose beside the character for the material files to name |
+| `Ada.Skin.material.ron`, `Ada.Head.material.ron`, `Ada.Eyes.material.ron`, `Ada.Teeth.material.ron`, `Ada.Tongue.material.ron`, `Ada.Brows.material.ron`, `Ada.Lashes.material.ron` | One per material the character carries, the head's included |
+| `Ada_skin_base_colour.png`, `Ada_skin_occlusion_roughness.png`, `Ada_skin_pores.png`, `Ada_eye.png`, `Ada_brows.png`, `Ada_lashes.png` | The body's maps, loose beside the character for the material files to name |
+| `Ada_head_base_colour.png`, `Ada_head_normal.png`, `Ada_head_occlusion.png`, `Ada_head_regions.png` | The head's own set: the body atlas resampled through the head's charts, and three maps derived from it |
 | `Ada.creator.ron` | The recipe, so the character can be rebuilt |
 | `Ada.character.ron` | The list that names all of the above |
 | `LICENSES.md` | What each file is and that it is CC0 |
 
-A character at 1K maps comes to 19.89 MiB across 24 files, the images being most of it — they are
+A character at 1K maps comes to 24.3 MiB across 28 files, the images being most of it — they are
 embedded in the `.glb` and written loose beside it, the loose copies being what the material files
 point at.
 
@@ -323,6 +326,95 @@ pupil -- eleven degrees of the eyeball, measured from the optical axis to the hi
 leaves showing -- so the base applies 0.6 of its own `eyeWide` shapes to the neutral and leaves the
 fifty-two alone. Every expression is a delta from wherever the neutral is, so a blink still shuts
 and a brow raise still raises.
+
+### The head
+
+MakeHuman's atlas is one chart for a whole body, and a body is mostly not a face. hm08 gives the
+head island about a quarter of the sheet and the front of the face about a tenth of it, so a 2048
+skin holds a face six hundred texels across — and a portrait lens puts that face across most of a
+1080-line frame. Nothing in the shading fixes that; the texels are not there.
+
+So the bake **cuts the head off the body** (`ackee_character::head`) and gives it a primitive, a
+material and a texture set of its own.
+
+* **The cut** runs round the narrowest horizontal section of the neck, measured on the mesh rather
+  than assumed. Each triangle goes to one side whole, so the cut follows edges that already exist,
+  and a vertex both sides use is duplicated with the same position, normal, tangent, joints,
+  weights and morph deltas. Only the texture coordinate differs, which is the one thing that has
+  to. `head.rs`'s own tests hold it to that.
+* **The charts** are the head's UV islands, found by walking its triangles, repacked to fill the
+  sheet at one common scale — one scale rather than a per-island fit, because the pore map is
+  tiled by a single number and an island magnified twice as much as its neighbour would wear pores
+  half the size. For hm08 the scale comes out at about 1.5, so a 2048 head sheet carries the face
+  at about two and a quarter times the texels the body atlas gave it.
+* **The maps** are resampled out of the body's atlas through those charts (Catmull-Rom, which is a
+  magnification and adds no detail on its own) and then sharpened by what the magnification cost,
+  with a fine generated grain above the source's own Nyquist. Beside the base colour go three
+  **derived** maps: a tangent-space normal and a cavity, both taken from the high-frequency
+  luminance of that same base colour, and a region mask rasterised from the mesh.
+* **Derived is derived.** A normal map taken from a photograph's luminance is an inference about
+  what the photograph's shading implies, not a measurement of a face. It is used because it is the
+  only high-frequency information the CC0 library actually holds, and at a little over half
+  strength beside a generated pore map it puts detail where a face has it rather than uniformly
+  over it.
+* **The region mask** is measured off the shapes rather than guessed off the atlas: `mouthPucker`
+  moves the lips and nothing else, `noseSneer*` moves the nose, `eyeBlink*` moves the lids, so the
+  support of those targets gives regions that follow the mesh through every slider the creator
+  has. The four channels are lips, T-zone, cheeks and under-eye, and `SkinDesc::region_roughness`
+  turns each into a multiplier: a lip is wet and smooth, a T-zone is oily, a cheek is whatever the
+  painting painted.
+* **The scalp is darkened** towards the hair standing on it, along `hair::scalp_coverage`'s own
+  hairline, so the darkening and the strands are one hairline rather than two drawings of one.
+* **The body's atlas is then halved.** With the head on a sheet of its own the body is carrying a
+  face nothing samples — read once at bake time and never at run time — so the character ships the
+  body's half of a body atlas at half the size.
+
+The head is also **subdivided once, at the first level of detail only**. What a face shows at
+portrait distance that a body at walking distance does not is its own silhouette: a jaw line, an
+ear and the outline of a cheek are a chain of straight segments at hm08's density and read as
+facets however the shading is smoothed, because an outline is geometry and no normal map fixes an
+outline. It is Loop and not Catmull-Clark because the mesh that reaches the bake is triangles —
+hm08 is quads and the importer fans them, which is the only place the quads still existed.
+
+Everything goes through the **same stencils**: positions, normals, tangents and every morph
+target's deltas, which is what makes subdivision commute with morphing. A shape applied to the
+subdivided head and the same shape applied first and then subdivided are the same mesh, because
+both are the same linear map; a test holds them to it. Texture coordinates and skin weights are
+*not* smoothed — a chart is a piecewise-linear map that refining must refine rather than reshape,
+and a weight that drifted would have to be renormalised and stop being linear. Boundaries are
+refined and not smoothed: the cut at the neck is a boundary and the body on the other side of it
+is not subdivided, so boundary vertices stay where they are and a boundary edge's new vertex is
+its midpoint, which lies on the straight edge the body still has.
+
+What it costs, for Ada: the head goes from 3,825 vertices and 7,222 triangles to 14,867 and
+28,888, and the subdivided targets are re-sparsified at a quarter of a millimetre — a quarter of a
+texel of the head sheet at the distance the sheet was sized for. The levels below keep the coarse
+mesh through the simplifier described next: they are chosen by screen height, and a head two
+hundred pixels tall has no silhouette to lose.
+
+### Cloth
+
+A garment in the pack is a mesh and a colour, which is why a shirt used to read as a white shape.
+`ackee_character::weave` generates a plain weave — warp over weft in the alternation a loom makes,
+with fibre along each thread — as a tiling normal and a tiling occlusion-roughness, and the bake
+hangs both on every outfit's material through the second UV set along with Phase 19's
+`KHR_materials_sheen`. The sheen is most of what separates cloth from paper: light that grazes a
+weave is scattered forward by the fibre standing off it, so a shirt has a bright rim along every
+fold that its diffuse cannot account for.
+
+The thread pitch is chosen to be **resolvable, not true**. A shirting weave is nearer half a
+millimetre than two, and at half a millimetre the map is far below a pixel by the time a shirt is
+in frame — which is how a normal map becomes a moiré rather than a fabric.
+
+### What an outfit hides
+
+A body vertex under an opaque garment is dropped, or the skin pokes through the cloth. Which
+vertices those are is **measured outwards**: a ray along the vertex's own normal, three
+centimetres long, and the vertex is covered when that ray meets the cloth. That is the question a
+garment actually answers — is there cloth between this patch of skin and whoever is looking at it.
+Asking instead whether *any* cloth vertex was within three centimetres, which is what this did
+first, hid the throat above an open collar — whose nearest cloth is the collar's own rim a
+centimetre below it — and the bake then deleted the chest the opening exists to show.
 
 The lower levels come from a simplifier of the creator's own, not the engine's. The virtual
 geometry simplifier is free to put the survivor of an edge collapse at the midpoint of the edge,

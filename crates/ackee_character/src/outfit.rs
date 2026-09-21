@@ -25,7 +25,7 @@
 //! the body survives right up to a hem and stops a ring inside it: a shoulder never shows
 //! through a shirt and a shirt never shows a hole.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ackee_asset::{AlphaMode, MaterialData, MeshData};
 use glam::Vec3;
@@ -296,25 +296,142 @@ fn from_shell(
     }
 }
 
-/// How near a body vertex must be to the cloth to count as under it.
+/// How far a garment may stand off the skin and still count as covering it.
 const COVERED: f32 = 0.030;
+
+/// How far *inside* the skin a garment may sit and still count, which is what a tight fit and a
+/// millimetre of numerical slack come to between them.
+const COVERED_INSIDE: f32 = 0.004;
+
+/// The cloth as a surface a ray can be fired at, in cells of [`COVERED`].
+///
+/// A triangle goes into every cell its bounding box touches, so a ray no longer than a cell
+/// meets only the handful of triangles in the cells its own box spans. Without this the test
+/// below is fourteen thousand rays against four thousand triangles.
+struct ClothSurface {
+    triangles: Vec<[Vec3; 3]>,
+    cells: BTreeMap<[i32; 3], Vec<u32>>,
+}
+
+impl ClothSurface {
+    fn build(pieces: &[&MeshData]) -> Self {
+        let mut triangles = Vec::new();
+        for mesh in pieces {
+            for triangle in mesh.indices.chunks(3) {
+                if triangle.len() < 3 {
+                    continue;
+                }
+                triangles.push([
+                    Vec3::from(mesh.positions[triangle[0] as usize]),
+                    Vec3::from(mesh.positions[triangle[1] as usize]),
+                    Vec3::from(mesh.positions[triangle[2] as usize]),
+                ]);
+            }
+        }
+        let mut cells: BTreeMap<[i32; 3], Vec<u32>> = BTreeMap::new();
+        for (index, corners) in triangles.iter().enumerate() {
+            let low = corners[0].min(corners[1]).min(corners[2]);
+            let high = corners[0].max(corners[1]).max(corners[2]);
+            for cell in span(low, high) {
+                cells.entry(cell).or_default().push(index as u32);
+            }
+        }
+        Self { triangles, cells }
+    }
+
+    /// Whether the segment from `from` along `direction` for `length` meets any triangle.
+    ///
+    /// Möller and Trumbore's test, taking both facings: which way a garment's triangles wind is
+    /// the author's business and not this question's.
+    fn hit(&self, from: Vec3, direction: Vec3, length: f32) -> bool {
+        let end = from + direction * length;
+        let low = from.min(end) - Vec3::splat(COVERED_INSIDE);
+        let high = from.max(end) + Vec3::splat(COVERED_INSIDE);
+        let mut seen: Option<&Vec<u32>> = None;
+        for cell in span(low, high) {
+            let Some(bucket) = self.cells.get(&cell) else {
+                continue;
+            };
+            // Cheap guard against testing the same bucket twice for a ray inside one cell.
+            if seen.is_some_and(|last| std::ptr::eq(last, bucket)) {
+                continue;
+            }
+            seen = Some(bucket);
+            for &index in bucket {
+                let [a, b, c] = self.triangles[index as usize];
+                let edge1 = b - a;
+                let edge2 = c - a;
+                let h = direction.cross(edge2);
+                let determinant = edge1.dot(h);
+                if determinant.abs() < 1e-9 {
+                    continue;
+                }
+                let inverse = 1.0 / determinant;
+                let s = from - a;
+                let u = inverse * s.dot(h);
+                if !(-1e-5..=1.000_01).contains(&u) {
+                    continue;
+                }
+                let q = s.cross(edge1);
+                let v = inverse * direction.dot(q);
+                if v < -1e-5 || u + v > 1.000_01 {
+                    continue;
+                }
+                let t = inverse * edge2.dot(q);
+                if (-COVERED_INSIDE..=length).contains(&t) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Every cell of the [`COVERED`] grid a box touches.
+fn span(low: Vec3, high: Vec3) -> impl Iterator<Item = [i32; 3]> {
+    let cell = |v: f32| (v / COVERED).floor() as i32;
+    let (x0, y0, z0) = (cell(low.x), cell(low.y), cell(low.z));
+    let (x1, y1, z1) = (cell(high.x), cell(high.y), cell(high.z));
+    (z0..=z1).flat_map(move |z| (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| [x, y, z])))
+}
 
 /// The body vertices an opaque outfit covers, with two rings taken off the edge of what it
 /// covers.
 ///
-/// Measured rather than remembered: a vertex is covered when a cloth vertex is within
-/// [`COVERED`] of it, which is true of anything an offset shell was built from and false of the
-/// legs inside a skirt's hem. Eroding twice keeps the body alive right up to a hem, so
-/// dropping these triangles never opens a hole where the cloth ends.
-fn covered(body: &MeshData, cloth: &[[f32; 3]]) -> Vec<u32> {
+/// Measured rather than remembered, and measured **outwards**: a vertex is covered when a ray
+/// fired along its own normal meets the cloth within [`COVERED`]. That is the question a
+/// garment actually answers — is there cloth between this patch of skin and whoever is looking
+/// at it — and it is the question the first version of this got wrong. Asking instead whether
+/// *any* cloth vertex was within three centimetres hid the throat above an open collar, whose
+/// nearest cloth is the collar's own rim a centimetre below it, and the bake then deleted the
+/// chest the opening exists to show. A ray from the throat goes forward into the room and meets
+/// nothing, so the throat stays; a ray from the chest under the bodice meets the bodice, so the
+/// chest goes.
+///
+/// Eroding twice on top of that keeps the body alive right up to a hem, so dropping these
+/// triangles never opens a hole where the cloth ends.
+fn covered(body: &MeshData, cloth: &ClothSurface) -> Vec<u32> {
     let mut hidden: Vec<bool> = body
         .positions
         .iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(vertex, p)| {
             let point = Vec3::from(*p);
-            cloth
-                .iter()
-                .any(|q| point.distance_squared(Vec3::from(*q)) <= COVERED * COVERED)
+            let normal = body
+                .normals
+                .get(vertex)
+                .map(|n| Vec3::from(*n))
+                .filter(|n| n.length_squared() > 1e-8)
+                .map(Vec3::normalize);
+            match normal {
+                Some(normal) => cloth.hit(point, normal, COVERED),
+                // A body with no normals is not a body this can measure; fall back to asking
+                // whether the cloth is anywhere near, which is what it used to ask of everything.
+                None => cloth.triangles.iter().any(|t| {
+                    t.iter()
+                        .any(|q| point.distance_squared(*q) <= COVERED * COVERED)
+                }),
+            }
         })
         .collect();
     let mut neighbours: Vec<Vec<u32>> = vec![Vec::new(); body.positions.len()];
@@ -380,12 +497,8 @@ fn bind(base: &HumanBase, outfit: &mut Outfit) {
     }
     // What is hidden is what the garment hides between all of its pieces: a bodice and a skirt
     // cover the trunk together, and neither covers it alone.
-    let cloth: Vec<[f32; 3]> = outfit
-        .pieces
-        .iter()
-        .flat_map(|piece| piece.mesh.positions.iter().copied())
-        .collect();
-    outfit.hides = covered(body, &cloth);
+    let pieces: Vec<&MeshData> = outfit.pieces.iter().map(|piece| &piece.mesh).collect();
+    outfit.hides = covered(body, &ClothSurface::build(&pieces));
 }
 
 /// Ties an outfit read back from a file to a base. It is the same nearest-surface search that

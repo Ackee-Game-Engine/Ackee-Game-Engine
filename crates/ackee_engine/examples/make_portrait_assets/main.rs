@@ -17,16 +17,17 @@ mod character;
 mod clips;
 mod face;
 mod graph;
+mod skirt;
 mod terrain;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// How large `samples/portrait_assets` may be. It is committed, so it has to stay small: a
-/// character at 1K maps with no levels of detail is about five megabytes of it, the lawn's one
-/// tile is another three quarters, and the rest is text.
-const BUDGET: usize = 25 * 1024 * 1024;
+/// How large `samples/portrait_assets` may be. It is committed, so it has to stay small: Ada
+/// with a 2K painted body skin and a 2K sheet of her own for her head is most of it, the lawn's
+/// one tile is another three quarters of a megabyte, and the rest is text.
+const BUDGET: usize = 30 * 1024 * 1024;
 
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/portrait_assets");

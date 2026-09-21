@@ -281,6 +281,15 @@ fn pupil_centre(image: &ImageData, window: usize) -> f32 {
     let darkest = (first_lit + margin..last_lit - margin)
         .min_by(|a, b| lit[*a].total_cmp(&lit[*b]))
         .expect("the quad is on screen");
+    // A pupil nothing blurs is flat across its floor, and the first of many equal minima is its
+    // left edge: a window about that would cut the right side off and pull the answer left.
+    // The middle of the floor is what the window is centred on.
+    let floor = lit[darkest] + 2.0;
+    let floor_end = (darkest..last_lit - margin)
+        .take_while(|x| lit[*x] <= floor)
+        .last()
+        .unwrap_or(darkest);
+    let darkest = (darkest + floor_end) / 2;
     let first = darkest.saturating_sub(window);
     let last = (darkest + window + 1).min(lit.len());
     let mut weight = 0.0;
@@ -292,6 +301,86 @@ fn pupil_centre(image: &ImageData, window: usize) -> f32 {
     }
     assert!(weight > 0.0, "the pupil is somewhere on the row");
     moment / weight
+}
+
+/// An eye chart painted the way this template asks for one: the eyeball seen face on, with the
+/// pupil a dark disc in the middle of it, the iris a coloured ring around that and the white of
+/// the eye outside.
+///
+/// `radius` is where the iris meets the white, in UV, and `pupil` is the painted pupil's radius
+/// as a fraction of it -- the two numbers [`EyeParams`] has to be told about a painting. The
+/// iris has radial fibres in it so a test can tell a sample of the iris from a flat fill.
+fn painted_eye(radius: f32, pupil: f32) -> ImageData {
+    const N: u32 = 256;
+    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
+    for y in 0..N {
+        for x in 0..N {
+            let u = (x as f32 + 0.5) / N as f32 - 0.5;
+            let v = (y as f32 + 0.5) / N as f32 - 0.5;
+            let distance = (u * u + v * v).sqrt() / radius;
+            let pixel = if distance < pupil {
+                [8, 8, 10, 255]
+            } else if distance < 1.0 {
+                let fibres = 0.85 + 0.15 * (v.atan2(u) * 24.0).sin();
+                [
+                    (44.0 * fibres) as u8,
+                    (170.0 * fibres) as u8,
+                    (72.0 * fibres) as u8,
+                    255,
+                ]
+            } else {
+                [238, 238, 235, 255]
+            };
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    ImageData {
+        width: N,
+        height: N,
+        rgba8: rgba,
+    }
+}
+
+/// An eyeball's own size, in metres, and how far the camera stands off it.
+///
+/// Life-sized, and that is the point of the number rather than a detail of the framing. A
+/// diffusion profile is measured in millimetres and the subsurface blur walks it in millimetres,
+/// so how much of an eye the blur can reach across depends on how big the eye really is. A quad
+/// the size of a face would be blurred over a fortieth of its iris and would prove nothing; this
+/// is the twelve millimetres of cornea an eye actually has, at a distance that fills the frame
+/// with it.
+const EYE_SIZE: f32 = 0.022;
+const EYE_CAMERA: f32 = 0.0295;
+
+/// Pixels per UV unit across the life-sized eye quad.
+fn eye_scale(size: u32) -> f32 {
+    EYE_SIZE * (size as f32 / 2.0) / (EYE_CAMERA * (QUAD_FOV.to_radians() / 2.0).tan())
+}
+
+/// The life-sized eye quad, seen face on under a flat ambient, so what the frame shows is the
+/// albedo the eye branch built rather than where a lamp happens to be.
+fn painted_eye_world(renderer: &mut Renderer, material: Handle<Material>) -> World {
+    let quad = renderer.upload_mesh(&eye_quad(EYE_SIZE));
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, EYE_CAMERA),
+        Camera {
+            fov_y_radians: QUAD_FOV.to_radians(),
+            near: 0.001,
+            far: 10.0,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    key_light(&mut world, -Vec3::Z, 0.0, [1.0; 3]);
+    world.spawn_bundle((
+        Transform::default(),
+        MeshRenderer {
+            mesh: quad,
+            material,
+        },
+    ));
+    world
 }
 
 /// A three-row wrinkle texture: each row is a tangent-space normal in X and Y and its own region
@@ -428,6 +517,110 @@ fn the_iris_shifts_with_the_view_angle_by_the_refraction_formula() {
             (measured - predicted).abs() <= 2.0,
             "iris at u = {centre_u}: the pupil is at {measured:.2} px, the refraction formula              puts it at {predicted:.2}, and a flat iris would be at {flat:.2}",
         );
+    }
+}
+
+/// An eye reads back what was painted on it: a dark pupil, a coloured iris around it and the
+/// white of the eye outside that, at whatever radius the pupil has been opened to.
+///
+/// Every other eye test here shades a material with no painting bound at all, so the iris is
+/// white and everything the frame shows is the shader's own arithmetic. That left the one thing
+/// an eye is mostly made of untested, and it was broken: the whole eyeball was handed to the
+/// subsurface blur, which is measured in millimetres and ran across a pupil four millimetres
+/// wide, so it filled the pupil in and mixed the white of the eye into the iris until what was
+/// left was one pale disc. The quad here is a real eye's twelve millimetres for that reason: at
+/// any other size the blur has nothing to reach across and the frame looks fine however the
+/// profile is applied.
+#[test]
+fn an_eye_shows_the_pupil_the_iris_and_the_white_that_were_painted() {
+    const SIZE_EYE: u32 = 256;
+    /// Where the chart below puts the iris and the pupil it was painted with.
+    const IRIS: f32 = 0.28;
+    const PAINTED_PUPIL: f32 = 0.32;
+
+    for tier in [Tier::Full, Tier::Downlevel] {
+        let _guard = gpu_lock();
+        let Some(mut renderer) = headless(tier, SIZE_EYE) else {
+            continue;
+        };
+        let chart =
+            renderer.upload_texture_with(&painted_eye(IRIS, PAINTED_PUPIL), TextureOptions::COLOR);
+        // Narrow, as painted, and wide: a pupil that is not the painted one is a pupil the warp
+        // has moved, and the pattern around it has to survive the move.
+        for pupil in [0.26f32, PAINTED_PUPIL, 0.44] {
+            let material = renderer.create_material(MaterialDesc {
+                surface_kind: SurfaceKind::Eye,
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                // The same painting in both slots, as a face material binds it: the base colour
+                // is the white of the eye and the region slot is the iris.
+                base_color_texture: Some(chart.into()),
+                region_texture: Some(chart.into()),
+                roughness: 0.22,
+                metallic: 0.0,
+                eye: EyeParams {
+                    // A chamber behind the cornea, so the refraction is under test rather than
+                    // switched off.
+                    iris_depth: 0.14,
+                    iris_radius: IRIS,
+                    limbus_width: 0.022,
+                    texture_pupil: PAINTED_PUPIL,
+                    pupil_override: Some(pupil),
+                    caustic: 0.15,
+                    ..Default::default()
+                },
+                // What a scene gives every eye: the white of an eye scatters.
+                subsurface: Some(DiffusionProfile::sclera()),
+                ..Default::default()
+            });
+            let world = painted_eye_world(&mut renderer, material);
+            let frame = render(&mut renderer, &world);
+            save(&frame, &format!("eye_painted_{tier:?}_{pupil}.png"));
+
+            // A point on the middle row, `distance` iris radii out from the centre.
+            let at = |distance: f32| {
+                let x = SIZE_EYE as f32 / 2.0 + distance * IRIS * eye_scale(SIZE_EYE);
+                frame.pixel(x.round() as u32, SIZE_EYE / 2)
+            };
+            let green = |p: [u8; 4]| f64::from(p[1]);
+            let centre = at(0.0);
+            // Either side of the centre: the caustic brightens the half of the iris away from
+            // the light, so both halves are measured rather than whichever one it fell on.
+            let iris = [at(0.62), at(-0.62)];
+            let white = [at(1.35), at(-1.35)];
+            let iris_green = (green(iris[0]) + green(iris[1])) / 2.0;
+            let white_green = (green(white[0]) + green(white[1])) / 2.0;
+
+            let where_at = format!("{tier:?}, pupil {pupil}");
+            assert!(
+                green(centre) < iris_green * 0.40,
+                "{where_at}: the pupil is a hole and is dark: {centre:?} against an iris at \
+                 {iris_green:.1}",
+            );
+            // And the little it does show is the cornea reflecting the room, which this scene
+            // makes neutral on purpose. Iris colour in the pupil is iris colour that leaked in
+            // from around it, which is what the blur running across the cornea looked like.
+            assert!(
+                green(centre) < f64::from(centre[0]) * 1.2,
+                "{where_at}: the pupil shows the room and not the iris around it: {centre:?}",
+            );
+            for sample in iris {
+                let (r, g, b) = (
+                    f64::from(sample[0]),
+                    f64::from(sample[1]),
+                    f64::from(sample[2]),
+                );
+                assert!(
+                    g > r * 1.5 && g > b * 1.5,
+                    "{where_at}: the iris is the colour it was painted rather than a wash: \
+                     {sample:?}",
+                );
+            }
+            assert!(
+                white_green > iris_green * 1.4,
+                "{where_at}: the white of the eye is lighter than the iris: {white_green:.1} \
+                 against {iris_green:.1}",
+            );
+        }
     }
 }
 

@@ -232,6 +232,9 @@ struct HairMotion {
     @location(0) velocity: vec4<f32>,
     @location(1) depth: vec4<f32>,
     @location(2) normal: vec4<f32>,
+    // The scatter split's tint. Hair is shaded by its own model and never marked for the
+    // subsurface blur, so this is one and the multiply it feeds changes nothing.
+    @location(3) scatter: vec4<f32>,
 };
 
 // What hair puts in the pre-pass, so the temporal filter, the depth of field and the ambient
@@ -253,6 +256,7 @@ fn hair_motion_targets(surface: HairSurface) -> HairMotion {
     let t = normalize(surface.tangent);
     let normal = normalize(view - t * dot(t, view));
     out.normal = vec4<f32>(octahedral_encode(normal), 0.6, 0.0);
+    out.scatter = vec4<f32>(1.0);
     return out;
 }
 

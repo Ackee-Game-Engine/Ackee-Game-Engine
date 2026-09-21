@@ -24,8 +24,8 @@
     ),
     hair: Some((
         groom: "bob",
-        root: Some((0.045, 0.03, 0.022)),
-        tip: Some((0.105, 0.07, 0.048)),
+        root: Some((0.062, 0.036, 0.023)),
+        tip: Some((0.15, 0.092, 0.055)),
     )),
     outfits: [
         "dress",

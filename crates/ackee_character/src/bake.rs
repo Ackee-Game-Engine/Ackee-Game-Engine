@@ -55,6 +55,13 @@ pub struct BakeOptions {
     pub screen_heights: Vec<f32>,
     /// How many times the pore map repeats across the skin atlas.
     pub micro_tiling: f32,
+    /// The head's own texture sheet, in texels. Zero leaves the head on the body's atlas, which
+    /// is where every character before Phase 20 kept it.
+    ///
+    /// The head is cut off the body and repacked into a sheet of its own because MakeHuman's
+    /// atlas gives a face about a tenth of the sheet, and a tenth of 2048 is a face six hundred
+    /// texels across -- soft under any camera that fills a frame with it. See [`crate::head`].
+    pub head_map: u32,
     /// What the ragdoll weighs, in kilograms.
     pub mass: f32,
 }
@@ -66,6 +73,7 @@ impl Default for BakeOptions {
             levels: vec![0.5, 0.2],
             screen_heights: vec![1.0, 0.4, 0.15],
             micro_tiling: 52.0,
+            head_map: 2048,
             mass: 70.0,
         }
     }
@@ -78,6 +86,9 @@ impl BakeOptions {
             sizes: MapSizes::small(),
             levels: vec![0.5],
             screen_heights: vec![1.0, 0.4],
+            // Small, but not off: the split is part of what a bake is, and a test that skipped
+            // it would be testing a character nobody ships.
+            head_map: 64,
             ..Default::default()
         }
     }
@@ -162,12 +173,14 @@ pub fn bake(
     }
     let body_mesh = model.primitives[body_index].mesh.clone();
     let mut cloth = ClothSidecar::default();
+    let mut garments: Vec<usize> = Vec::new();
     for outfit in &worn {
         // One primitive per piece, all of them wearing the outfit's one material: what a piece
         // is for is that a simulated part is counted on its own (see `ackee_character::outfit`),
         // not that a dress is two fabrics.
         let material = model.materials.len();
         model.materials.push(outfit.material.clone());
+        garments.push(material);
         for piece in &outfit.pieces {
             model.primitives.push(Primitive {
                 mesh: piece.fit(&body_mesh, &before, &after),
@@ -201,17 +214,8 @@ pub fn bake(
     if let Some(painted) = pack.eye_texture(&recipe.eyes.colour) {
         maps.iris = painted.clone();
     }
-    // The base has images of its own and its materials already point at them, so the four maps
-    // go on the end of the list rather than over the front of it.
-    let first_map = model.images.len();
-    model.images.extend([
-        TextureData::Image(maps.base_colour.clone()),
-        TextureData::Image(maps.occlusion_roughness.clone()),
-        TextureData::Image(maps.micro_normal.clone()),
-        TextureData::Image(maps.iris.clone()),
-    ]);
-    dress_materials(&mut model.materials, first_map, base);
     // The pore map repeats through the second texture coordinate; the atlas keeps the first.
+    // Done before the head is cut off, so that both halves carry the same repeat.
     for primitive in &mut model.primitives {
         if primitive.material == Some(SKIN_MATERIAL) {
             primitive.mesh.uvs1 = primitive
@@ -223,17 +227,93 @@ pub fn bake(
         }
     }
 
+    // The head, cut off the body and repacked into a sheet of its own.
+    // The colour the groom is, so the scalp under it can be darkened towards it: whatever the
+    // recipe overrode, else whatever the pack's groom is.
+    let hair_colour = recipe.hair.as_ref().and_then(|choice| {
+        choice
+            .root
+            .or_else(|| pack.grooms.get(&choice.groom).map(|g| g.root_colour))
+    });
+    let head = split_head(
+        &mut model,
+        body_index,
+        &settings,
+        &maps,
+        hair_colour,
+        options,
+    );
+
+    // With the head on a sheet of its own, the body's atlas is carrying a face nothing samples:
+    // the head island is about a quarter of it and the neck strip another fiftieth, and both
+    // are now read through the head's charts at the full resolution the pack painted -- but
+    // read at bake time, off `maps.base_colour` above, not at run time. What the character
+    // ships is the body's half of a body atlas, so it ships it at half the size. The arms and
+    // the hands lose a factor of two they were never seen at; the face gains one and a half.
+    if head.is_some() && maps.base_colour.width > 512 {
+        maps.base_colour = downscale(&maps.base_colour, 2);
+        maps.occlusion_roughness = downscale(&maps.occlusion_roughness, 2);
+    }
+
+    // The base has images of its own and its materials already point at them, so the four maps
+    // go on the end of the list rather than over the front of it.
+    let first_map = model.images.len();
+    model.images.extend([
+        TextureData::Image(maps.base_colour.clone()),
+        TextureData::Image(maps.occlusion_roughness.clone()),
+        TextureData::Image(maps.micro_normal.clone()),
+        TextureData::Image(maps.iris.clone()),
+    ]);
+    dress_materials(&mut model.materials, first_map, base);
+    dress_outfits(&mut model, &garments, options);
+    if let Some(head) = &head {
+        let first = model.images.len();
+        model.images.extend([
+            TextureData::Image(head.base_colour.clone()),
+            TextureData::Image(head.normal.clone()),
+            TextureData::Image(head.occlusion.clone()),
+            TextureData::Image(head.regions.clone()),
+        ]);
+        if let Some(material) = model.materials.get_mut(head.material) {
+            material.base_color_factor = [1.0; 4];
+            material.base_color_texture = Some(TextureRef::new(first));
+            material.metallic_factor = 0.0;
+            material.roughness_factor = head.roughness;
+            material.metallic_roughness_texture = None;
+            material.normal_texture = Some(TextureRef::new(first + 1));
+            material.normal_scale = HEAD_NORMAL_SCALE;
+            material.occlusion_texture = Some(TextureRef::new(first + 2));
+            material.occlusion_strength = 1.0;
+            material.emissive_texture = Some(TextureRef::new(first + 3));
+        }
+    }
+
     // The fifty-two, through the table.
     let missing = resolve_shapes(base, &mut model);
     model.morph_names = ARKIT_SHAPES.iter().map(|&name| name.to_owned()).collect();
     model.morph_defaults = vec![0.0; ARKIT_SHAPES.len()];
     model.copyright = Some(COPYRIGHT.into());
 
+    // One level of subdivision, on the head, at the first level of detail only.
+    //
+    // What a face shows at portrait distance that a body at walking distance does not is its
+    // own silhouette: a jaw line, an ear and the outline of a cheek are a chain of straight
+    // segments at hm08's density and read as facets however the shading is smoothed, because
+    // the outline is geometry and no normal fixes an outline. The levels below keep the coarse
+    // mesh, which is what `coarse` is for: they are chosen by screen height, and a head two
+    // hundred pixels tall has no silhouette to lose.
+    let coarse = model.clone();
+    if head.is_some() {
+        subdivide_head(&mut model);
+    }
+
     let glb = ackee_asset::export_glb(&model);
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
 
     // Levels of detail: the same meshes with fewer triangles, the same skeleton, the same
-    // shapes, and maps a power of two smaller each time.
+    // shapes, and maps a power of two smaller each time. They start from the mesh before the
+    // head was subdivided.
+    let model = coarse;
     let mut levels: Vec<(u32, Vec<String>, f32)> = vec![(
         0,
         sorted_names(&model),
@@ -355,7 +435,7 @@ pub fn bake(
     // beside them as PNGs, because a `*.material.ron` names files rather than reaching into a
     // glTF's image list; the glb keeps its own embedded copies so that the `.glb` on its own is
     // still a whole character.
-    let materials = face_materials(&stem, base, &maps, options, &mut files);
+    let materials = face_materials(&stem, base, &maps, head.as_ref(), options, &mut files);
 
     // The recipe it was baked from, so the creator can reopen this character rather than
     // rebuild it from memory. The cook leaves it out of the pack: it is what a character was
@@ -460,6 +540,7 @@ fn face_materials(
     stem: &str,
     base: &HumanBase,
     maps: &skin::SkinMaps,
+    head: Option<&HeadMaps>,
     options: &BakeOptions,
     files: &mut BTreeMap<String, Vec<u8>>,
 ) -> BTreeMap<String, String> {
@@ -488,16 +569,22 @@ fn face_materials(
         // The preset's roughness is painted into the map's green, varying over the body, so
         // the factor is one and the map decides.
         roughness: 1.0,
-        micro_map: Some(pores),
+        micro_map: Some(pores.clone()),
         skin: Some(ackee_scene::format::SkinDesc {
             // The same repeat the glb's second UV set bakes in, done in the shader instead.
             micro_tiling: options.micro_tiling,
-            micro_strength: 0.22,
-            // A cheek is oilier than a forehead by a little, and this is the little. Without a
-            // region mask the four numbers all apply at once, so they stay at one.
+            micro_strength: SKIN_MICRO_STRENGTH,
+            // The body's occlusion map is one image read twice, so its green is the roughness
+            // and not a cavity. Reading it as one darkened every specular on the body by the
+            // roughness, which is not a thing a cavity means. The head has a cavity map of its
+            // own; the body has none, and says so.
+            cavity_strength: 0.0,
+            // Without a region mask the four numbers would all apply at once, so they stay at
+            // one: the head's material is the one that has a mask to drive them.
             fuzz: 0.25,
             ..Default::default()
         }),
+        layers: skin_layers(),
         ..Default::default()
     };
     let eyes = ackee_scene::format::MaterialDesc {
@@ -534,6 +621,51 @@ fn face_materials(
         ("Eyes".to_owned(), eyes),
         ("Teeth".to_owned(), teeth),
     ]);
+    // The head, where a face has enough texels to be a face: its own magnified base colour, a
+    // normal and a cavity derived from that base colour's own high-frequency luminance, and a
+    // region mask that says which part of a face each texel is.
+    if let Some(head) = head {
+        let head_colour = format!("{stem}_head_base_colour.png");
+        let head_normal = format!("{stem}_head_normal.png");
+        let head_occlusion = format!("{stem}_head_occlusion.png");
+        let head_regions = format!("{stem}_head_regions.png");
+        for (name, image) in [
+            (&head_colour, &head.base_colour),
+            (&head_normal, &head.normal),
+            (&head_occlusion, &head.occlusion),
+            (&head_regions, &head.regions),
+        ] {
+            files.insert(name.clone(), png(image));
+        }
+        descriptions.insert(
+            HEAD_MATERIAL_NAME.to_owned(),
+            ackee_scene::format::MaterialDesc {
+                template: ackee_scene::format::MaterialTemplate::Skin,
+                base_color: [1.0; 4],
+                texture: Some(head_colour),
+                normal_map: Some(head_normal),
+                normal_scale: HEAD_NORMAL_SCALE,
+                // No metallic-roughness map: the preset's roughness is the factor and the
+                // region mask is what varies it over a face.
+                metallic: 0.0,
+                roughness: head.roughness,
+                occlusion_map: Some(head_occlusion),
+                region_map: Some(head_regions),
+                micro_map: Some(pores),
+                skin: Some(ackee_scene::format::SkinDesc {
+                    micro_tiling: head.micro_tiling,
+                    micro_strength: SKIN_MICRO_STRENGTH,
+                    // Here the green of the occlusion map really is a cavity, so it counts.
+                    cavity_strength: 0.75,
+                    region_roughness: HEAD_REGION_ROUGHNESS,
+                    fuzz: 0.30,
+                    ..Default::default()
+                }),
+                layers: skin_layers(),
+                ..Default::default()
+            },
+        );
+    }
     // What the base asks for on top: a tongue, a sheet of alpha-cut brow cards, and an eye
     // whose iris is where its own painting put it rather than where the generated chart does.
     for part in &base.parts {
@@ -585,6 +717,262 @@ pub(crate) fn png(image: &ImageData) -> Vec<u8> {
     bytes
 }
 
+/// Skin's index of refraction, and with it how much light bounces off rather than going in.
+///
+/// 1.4 is the measured value for the outermost layer of skin, against the 1.5 every
+/// metallic-roughness material assumes: a reflectance of 0.028 rather than 0.040, which is
+/// thirty per cent less specular. It matters here because the specular was until now being
+/// quietly cut by a "cavity" that was really the roughness map read a second time (see the
+/// `Skin` material below), and taking that away without this would leave a face shinier than a
+/// face is.
+fn skin_layers() -> ackee_scene::format::MaterialLayersDesc {
+    ackee_scene::format::MaterialLayersDesc {
+        ior: 1.40,
+        ..Default::default()
+    }
+}
+
+/// How strongly the tiling pore normal counts on skin.
+///
+/// Lower than it was, because the map under it is no longer a canvas weave: what is wanted is
+/// a break-up of the highlight that a close-up only just finds, not relief in the diffuse.
+const SKIN_MICRO_STRENGTH: f32 = 0.32;
+
+/// How strongly the head's derived normal map counts once it is on the surface.
+///
+/// A quarter of what a sculpted normal map would take. What is in it was inferred from a
+/// photograph's shading rather than measured off a face, so it is worth something and not worth
+/// everything: enough to break the specular where the skin creases, not enough to turn a
+/// freckle into a bump.
+const HEAD_NORMAL_SCALE: f32 = 0.55;
+
+/// How much relief the high-pass of the diffuse is read back as, before that scale.
+const HEAD_DETAIL: f32 = 4.5;
+
+/// How far above the cut the head's derived detail has come fully in, in metres.
+///
+/// Three centimetres of neck. The body below the cut has no derived detail at all -- its atlas
+/// has no resolution to derive any from -- and a step from full detail to none would be a line
+/// drawn round a throat. Fading it over a band puts the change where nothing changes.
+const HEAD_DETAIL_FADE: f32 = 0.030;
+
+/// What the head's own sheet holds.
+pub(crate) struct HeadMaps {
+    /// The material the `Head` primitive wears, in [`ModelData::materials`].
+    pub material: usize,
+    pub base_colour: ImageData,
+    pub normal: ImageData,
+    /// Occlusion in R, cavity in G.
+    pub occlusion: ImageData,
+    /// The region mask: lips, T-zone, cheeks, under-eye, one per channel.
+    pub regions: ImageData,
+    /// How many times the pore map repeats across the head's own UVs, which is the body's
+    /// repeat divided by how much the repack magnified them.
+    pub micro_tiling: f32,
+    pub roughness: f32,
+}
+
+/// Cuts the head off the skin primitive and builds the sheet it is textured from.
+///
+/// Returns `None` when there is nothing to cut -- no skin primitive, a mesh with no triangles
+/// on one side of the neck, a base that already has a head of its own (the generated figure
+/// does, and two primitives called `Head` are one mesh at two levels of detail as far as the
+/// side-car can tell), or `head_map` set to zero, which is how a caller asks for the character
+/// every bake before Phase 20 produced.
+fn split_head(
+    model: &mut ModelData,
+    body_index: usize,
+    settings: &skin::SkinSettings,
+    maps: &skin::SkinMaps,
+    hair_colour: Option<[f32; 3]>,
+    options: &BakeOptions,
+) -> Option<HeadMaps> {
+    if options.head_map == 0 {
+        return None;
+    }
+    if model
+        .primitives
+        .iter()
+        .any(|p| p.name.as_deref() == Some(HEAD_PRIMITIVE))
+    {
+        return None;
+    }
+    let body = model.primitives.get(body_index)?;
+    if body.material != Some(SKIN_MATERIAL) {
+        return None;
+    }
+    let cut = crate::head::neck_cut(&body.mesh);
+    let split = crate::head::split(&body.mesh, cut)?;
+    let charts = crate::head::Charts::pack(&split.head);
+    let mut head = split.head;
+    charts.remap(&mut head);
+    let micro_tiling = options.micro_tiling / charts.scale.max(1e-3);
+    head.uvs1 = head
+        .uvs
+        .iter()
+        .map(|uv| [uv[0] * micro_tiling, uv[1] * micro_tiling])
+        .collect();
+
+    // How far above the cut a texel is, in the head's own sheet. Everything derived is faded
+    // out through it, so the detail dies before the seam rather than stopping at it: the body
+    // below has none, and a step from full detail to none is a line across a neck.
+    let band = HEAD_DETAIL_FADE;
+    let fade: Vec<f32> = head
+        .positions
+        .iter()
+        .map(|p| crate::surface::smoothstep(cut, cut + band, p[1]))
+        .collect();
+    let painted = crate::head::rasterize(&head, &fade, (options.head_map / 4).max(8), 6);
+
+    let mut base_colour = crate::head::base_colour(
+        &charts,
+        &maps.base_colour,
+        &painted,
+        options.head_map,
+        HEAD_SHARPEN,
+        HEAD_GRAIN,
+    );
+    // The scalp under the groom, darkened towards it.
+    if let Some(hair) = hair_colour {
+        crate::head::shade_scalp(&mut base_colour, &head, hair);
+    }
+    let detail = crate::head::detail(
+        &base_colour,
+        &painted,
+        HEAD_DETAIL,
+        (options.head_map / 2).max(8),
+    );
+    let regions = crate::head::region_map(&head, (options.head_map / 4).max(8));
+
+    let material = model.materials.len();
+    let mut skin_material = model
+        .materials
+        .get(SKIN_MATERIAL)
+        .cloned()
+        .unwrap_or_default();
+    skin_material.name = Some(HEAD_MATERIAL_NAME.to_owned());
+    model.materials.push(skin_material);
+    model.primitives[body_index].mesh = split.body;
+    model.primitives.push(Primitive {
+        mesh: head,
+        material: Some(material),
+        transform: IDENTITY,
+        name: Some(HEAD_PRIMITIVE.to_owned()),
+        variant_materials: Vec::new(),
+    });
+    Some(HeadMaps {
+        material,
+        base_colour,
+        normal: detail.normal,
+        occlusion: detail.occlusion,
+        regions,
+        micro_tiling,
+        roughness: settings.roughness,
+    })
+}
+
+/// What the head's primitive and its material are called. The character file hangs the head's
+/// `*.material.ron` on the second of these, and a level of detail lists the first.
+pub const HEAD_PRIMITIVE: &str = "Head";
+pub const HEAD_MATERIAL_NAME: &str = "Head";
+
+/// How hard the magnified sheet is sharpened back up, and how much generated grain goes over
+/// it. Both are small: a sharpened photograph is still that photograph.
+const HEAD_SHARPEN: f32 = 0.55;
+const HEAD_GRAIN: f32 = 0.10;
+
+/// What each channel of the head's region mask does to its roughness.
+///
+/// Lips are wet and smooth, the T-zone is oily, a cheek is whatever the painting painted, and
+/// the skin under an eye is thin enough to be a little shinier than the cheek beside it. The
+/// shader normalises the mask by its own sum, so a texel no region claims keeps the material's
+/// roughness and the four numbers never multiply each other.
+const HEAD_REGION_ROUGHNESS: [f32; 4] = [0.62, 0.82, 1.0, 0.92];
+
+/// Subdivides the `Head` primitive in place, returning what it came to.
+fn subdivide_head(model: &mut ModelData) -> Option<(usize, usize)> {
+    let head = model
+        .primitives
+        .iter_mut()
+        .find(|primitive| primitive.name.as_deref() == Some(HEAD_PRIMITIVE))?;
+    head.mesh = crate::head::subdivide(&head.mesh);
+    Some((head.mesh.positions.len(), head.mesh.indices.len() / 3))
+}
+
+/// How many times the weave repeats across a garment's UVs, and how large its maps are.
+///
+/// MakeHuman's garment charts run roughly a metre of cloth across the unit square, so sixteen
+/// repeats of a sixteen-thread tile puts a thread at about two and a half millimetres -- an
+/// oxford shirting. Finer than that and the map is under a pixel at conversation distance,
+/// which is not a weave but a moiré of one.
+const WEAVE_TILING: f32 = 52.0;
+const WEAVE_MAP: u32 = 256;
+
+/// The sheen a cotton shirting throws at a grazing angle, and how tight that lobe is.
+///
+/// Phase 19's `KHR_materials_sheen`. It is most of what separates cloth from paper: the light
+/// that grazes a weave is scattered forward by the fibre standing up off it, so a shirt has a
+/// bright rim along every fold that its diffuse cannot account for.
+const WEAVE_SHEEN: [f32; 3] = [0.30, 0.29, 0.27];
+const WEAVE_SHEEN_ROUGHNESS: f32 = 0.32;
+
+/// Gives every garment the pack is wearing a woven cloth to be made of.
+///
+/// The maps tile, so they ride on the second UV set the way the pores do, and the repeat is
+/// baked into that set rather than into a texture transform -- glTF's transform extension
+/// applies to one map at a time and this is two of them. What the garment keeps is its own
+/// colour and its own base roughness; what it gains is the weave under them and the sheen the
+/// weave implies.
+fn dress_outfits(model: &mut ModelData, garments: &[usize], options: &BakeOptions) {
+    if garments.is_empty() {
+        return;
+    }
+    let roughness = garments
+        .first()
+        .and_then(|&index| model.materials.get(index))
+        .map(|material| material.roughness_factor)
+        .unwrap_or(0.62);
+    let maps = crate::weave::bake(WEAVE_MAP.min(options.sizes.micro.max(8)), roughness);
+    let first = model.images.len();
+    model.images.extend([
+        TextureData::Image(maps.normal),
+        TextureData::Image(maps.occlusion_roughness),
+    ]);
+    for &index in garments {
+        let Some(material) = model.materials.get_mut(index) else {
+            continue;
+        };
+        material.normal_texture = Some(TextureRef {
+            image: first,
+            uv_set: 1,
+        });
+        material.normal_scale = 1.0;
+        material.metallic_roughness_texture = Some(TextureRef {
+            image: first + 1,
+            uv_set: 1,
+        });
+        // The map's green already carries the factor, so the factor is one and the map decides.
+        material.roughness_factor = 1.0;
+        material.occlusion_texture = Some(TextureRef {
+            image: first + 1,
+            uv_set: 1,
+        });
+        material.occlusion_strength = 1.0;
+        material.extensions.sheen_color = WEAVE_SHEEN;
+        material.extensions.sheen_roughness = WEAVE_SHEEN_ROUGHNESS;
+    }
+    for primitive in &mut model.primitives {
+        if primitive.material.is_some_and(|m| garments.contains(&m)) {
+            primitive.mesh.uvs1 = primitive
+                .mesh
+                .uvs
+                .iter()
+                .map(|uv| [uv[0] * WEAVE_TILING, uv[1] * WEAVE_TILING])
+                .collect();
+        }
+    }
+}
+
 /// Hangs the generated maps on the base's materials, which begin at `first` in the image list.
 fn dress_materials(materials: &mut [MaterialData], first: usize, base: &HumanBase) {
     if let Some(skin) = materials.get_mut(SKIN_MATERIAL) {
@@ -595,12 +983,17 @@ fn dress_materials(materials: &mut [MaterialData], first: usize, base: &HumanBas
         skin.metallic_roughness_texture = Some(TextureRef::new(first + 1));
         skin.occlusion_texture = Some(TextureRef::new(first + 1));
         skin.occlusion_strength = 1.0;
-        // The pores tile, so they are sampled with the second set.
-        skin.normal_texture = Some(TextureRef {
-            image: first + 2,
-            uv_set: 1,
-        });
-        skin.normal_scale = 0.22;
+        // **No normal map.** The pore map used to be hung here, tiled through the second UV
+        // set, so that a plain glTF viewer would see pores. The renderer read it too -- a
+        // material with a normal map takes the normal map path -- and then applied the same
+        // pore map a second time through the skin template's own micro path, which has the
+        // distance fade the tiled one has not. Two copies of one tiled map, one of them at a
+        // fixed repeat with no fade, is what put the woven canvas over the face: at fifty-two
+        // repeats of a 512 map over a 2K atlas the pores are far below a pixel on a body, and
+        // what is left of a lattice below a pixel is a moiré of it. The pores now arrive once,
+        // through `micro_map`, where `micro_fade` can retire them.
+        skin.normal_texture = None;
+        skin.normal_scale = 1.0;
     }
     // Whichever material the eyes wear, found by the primitive name: the generated base puts it
     // second and a base that also has a tongue and a sheet of brows does not.
@@ -930,8 +1323,16 @@ mod tests {
         let pack = pack();
         let baked = bake(&pack.base, &recipe(), &pack, &BakeOptions::small()).unwrap();
         let model = ackee_asset::load_gltf_slice(Path::new("Ada.glb"), &baked.glb).unwrap();
-        // Five primitives of the base plus the dress's two pieces.
+        // Five primitives of the generated base, whose head is a primitive already and so is
+        // not cut a second time, and the dress's two pieces.
         assert_eq!(model.primitives.len(), 7);
+        assert!(
+            model
+                .primitives
+                .iter()
+                .any(|p| p.name.as_deref() == Some(HEAD_PRIMITIVE)),
+            "the head is a primitive of its own"
+        );
         assert_eq!(model.morph_names.len(), 52);
         assert!(
             model
@@ -960,15 +1361,17 @@ mod tests {
         assert!(moved >= 8, "the walk moved {moved} joints");
         let thigh = skeleton.joint_index("leftUpperLeg").unwrap();
         assert_ne!(pose[thigh].rotation, skeleton.joints[thigh].rest.rotation);
-        assert_eq!(model.images.len(), 4);
+        // The four skin maps and the weave's two. The head's four belong to a head the bake
+        // cut itself, which `head.rs` tests on a mesh of its own.
+        assert_eq!(model.images.len(), 6);
         assert_eq!(
             model.copyright.as_deref(),
             Some("Generated by Ackee Engine's character creator; CC0")
         );
         // The dress came through as two primitives: a bodice that only follows the skin, and
         // the skirt with its cloth paint in glTF's `_CLOTH` attribute, which is where the
-        // side-car reference says a painted mesh carries it -- and its second UV set is free
-        // for what a second UV set is for.
+        // side-car reference says a painted mesh carries it -- and its second UV set carries
+        // the repeat the weave is tiled at, which is what a second UV set is for.
         let primitive = |name: &str| {
             model
                 .primitives
@@ -983,7 +1386,7 @@ mod tests {
         assert_eq!(skirt.mesh.cloth.len(), skirt.mesh.positions.len());
         assert!(skirt.mesh.cloth.iter().any(|&weight| weight > 0.5));
         assert!(skirt.mesh.cloth.contains(&0.0), "the waist is pinned");
-        assert!(skirt.mesh.uvs1.is_empty());
+        assert_eq!(skirt.mesh.uvs1.len(), skirt.mesh.positions.len());
         assert!(skirt.mesh.is_skinned());
         // And the side-car names the skirt, which is the mesh that simulates.
         let sidecar: ClothSidecar =

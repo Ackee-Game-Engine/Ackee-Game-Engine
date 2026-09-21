@@ -276,6 +276,9 @@ fn a_painted_mesh_with_no_side_car_simulates_on_the_defaults() {
         cloth.params(),
         ackee_engine::render::ClothParams {
             damping: 0.98f32.powf(60.0),
+            // Not the renderer's four: a garment is kept twelve millimetres off the capsules
+            // that stand in for the body under it (`GARMENT_CLEARANCE` in cloth.rs says why).
+            collision_margin: 0.012,
             ..Default::default()
         },
         "the defaults the side-car reference gives",
@@ -415,12 +418,13 @@ fn a_garment_is_pinned_at_the_bodice_and_leashed_at_the_hem() {
             }
         }
         // The figure's ragdoll is a little fatter than the clothes over it, so the push-out is
-        // what decides the worst case rather than the leash. Five centimetres over the leash is
-        // the whole of that push and is checked so it cannot quietly grow.
+        // what decides the worst case rather than the leash. Six centimetres over the leash is
+        // the whole of that push -- five of the capsules' own, and the garment's clearance on
+        // top -- and is checked so it cannot quietly grow.
         let worst = (0..points.len())
             .map(|p| points[p].distance(skinned[p]) - paint[p] * 0.08)
             .fold(0.0f32, f32::max);
-        assert!(worst < 0.05, "tick {tick}: {worst} past the leash");
+        assert!(worst < 0.06, "tick {tick}: {worst} past the leash");
         assert!(points.iter().all(|p| p.is_finite()), "tick {tick}");
     }
     let cloth = world.get::<ClothSimulation>(hero).expect("a simulation");

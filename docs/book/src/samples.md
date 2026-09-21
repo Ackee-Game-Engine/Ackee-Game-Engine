@@ -390,6 +390,14 @@ target/debug/ackee run samples/portrait_rust
 
 ![The portrait](images/portrait.png)
 
+> **Work in progress.** Everything the sample exercises runs, is deterministic and is compared
+> between the C++ and Rust builds, but Ada does not yet look the way the phase wants her to. What
+> is known to be wrong is written down in [docs/perf.md](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)
+> under "The portrait at 1080p": the skirt lets her thighs through when she walks, the hairline
+> is ragged, the face is soft because MakeHuman's CC0 skins paint the whole body into one 2048
+> atlas and the face gets a few hundred pixels of it, and the expression wrinkle maps are not
+> written. The pictures on this page are of that state.
+
 Ada stands on the flagstones in front of a paper backdrop, lit by a photographer's key at
 forty-five degrees with a fill, a rim and a wash on the paper behind her, and says hello. Space
 plays her performance again, X stops it, W changes the dress, S sends her for a walk up the lawn

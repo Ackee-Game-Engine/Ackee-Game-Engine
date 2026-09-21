@@ -260,7 +260,38 @@ pub fn generate(
         .map(|j| HumanoidBone::from_name_in(&j.name, makehuman))
         .collect();
     let humanoid = roles.iter().any(Option::is_some);
-    let bounds = mesh.map(|mesh| skin_bounds(skeleton, mesh, &globals));
+    // Where a joint's skin is counted. A joint that gets no body of its own hands its skin to
+    // the nearest one above it that does, because the shape there is the only thing that will
+    // ever cover it. MakeHuman is the rig that makes this matter: its hips carry almost nothing
+    // directly (`pelvis.L` and `pelvis.R` carry the pelvis, and neither plays a role), so the
+    // hips came out as a box five centimetres across -- a pelvis with nothing over it, which a
+    // skirt collapses onto and the body pokes through. The same hand-up gives the upper arm the
+    // half of itself that its twist bone holds.
+    let counted_on: Vec<usize> = (0..skeleton.joints.len())
+        .map(|joint| {
+            if !(options.humanoid_only && humanoid) {
+                return joint;
+            }
+            let mut at = joint;
+            while roles[at].is_none() {
+                match skeleton.joints[at].parent {
+                    Some(parent) => at = parent,
+                    None => return joint,
+                }
+            }
+            at
+        })
+        .collect();
+    let bounds = mesh.map(|mesh| skin_bounds(mesh, &globals, &counted_on));
+
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); skeleton.joints.len()];
+    for (index, joint) in skeleton.joints.iter().enumerate() {
+        if let Some(parent) = joint.parent
+            && parent < children.len()
+        {
+            children[parent].push(index);
+        }
+    }
 
     let mut bones = Vec::new();
     for (index, joint) in skeleton.joints.iter().enumerate() {
@@ -271,22 +302,20 @@ pub fn generate(
         let global = globals[index];
         let inverse = global.inverse();
         let origin = global.transform_point3(Vec3::ZERO);
-        // The bone runs from its joint to the child that continues the chain (the farthest
-        // child, so a spine picks its chest over a shoulder).
-        let child_end = skeleton
-            .joints
-            .iter()
-            .enumerate()
-            .filter(|(_, j)| j.parent == Some(index))
-            .filter(|(child, _)| {
-                !options.humanoid_only || !humanoid || is_chain_child(role, roles[*child])
-            })
-            .map(|(child, _)| globals[child].transform_point3(Vec3::ZERO))
-            .max_by(|a, b| {
-                a.distance(origin)
-                    .partial_cmp(&b.distance(origin))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
+        // The bone runs from its joint to the joint that continues the chain (the farthest one,
+        // so a spine picks its chest over a shoulder).
+        let ends: Vec<Vec3> = match options.humanoid_only && humanoid {
+            true => chain_ends(&globals, &roles, &children, index),
+            false => children[index]
+                .iter()
+                .map(|&child| globals[child].transform_point3(Vec3::ZERO))
+                .collect(),
+        };
+        let child_end = ends.into_iter().max_by(|a, b| {
+            a.distance(origin)
+                .partial_cmp(&b.distance(origin))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         let weighted = bounds.as_ref().and_then(|b| b[index].as_ref());
         // Direction and length in the bone's own space.
         let (direction, length) = match child_end {
@@ -319,11 +348,14 @@ pub fn generate(
                 (parent_direction, length)
             }
         };
-        let radius = weighted
-            .map(|b| b.across(direction))
-            .filter(|r| *r > options.min_radius)
-            .unwrap_or(length * options.radius_ratio)
+        // How thick the limb is, and where the middle of it sits across the bone.
+        let fitted = weighted
+            .map(|b| b.across(direction, length))
+            .filter(|(radius, _)| *radius > options.min_radius);
+        let radius = fitted
+            .map_or(length * options.radius_ratio, |(radius, _)| radius)
             .max(options.min_radius);
+        let sideways = fitted.map_or(Vec3::ZERO, |(_, sideways)| sideways);
         let mut center = direction * (length * 0.5);
         let rotation = Quat::from_rotation_arc(Vec3::Y, direction);
         let shape = match role {
@@ -349,10 +381,15 @@ pub fn generate(
                     ],
                 }
             }
-            _ => RagdollShape::Capsule {
-                half_height: (length * 0.5 - radius).max(0.0),
-                radius,
-            },
+            _ => {
+                // A limb's capsule is fitted to the limb, which is not centred on the bone: the
+                // femur is at the front of the thigh and the humerus at the back of the arm.
+                center += sideways;
+                RagdollShape::Capsule {
+                    half_height: (length * 0.5 - radius).max(0.0),
+                    radius,
+                }
+            }
         };
         let (mass_share, joint_limits, drive) = match role {
             Some(role) => (role.mass_share(), role.limits(), role.drive()),
@@ -412,6 +449,50 @@ pub fn generate(
     Some(asset)
 }
 
+/// Where the bone at `index` could end: every joint below it that continues its chain, found
+/// through the joints that play no role at all.
+///
+/// MakeHuman's rig puts a twist bone between the upper arm and the forearm, between the thigh
+/// and the shin and under every other limb bone, and a twist bone plays no humanoid role of its
+/// own -- it must not, or a clip retargeted onto the arm would be applied to it twice. Looking
+/// only at a bone's **direct** children therefore found nothing that continued the chain, and
+/// every limb bone on that rig was taken for the end of one. A leaf is sized along its parent's
+/// direction and across it, so a thigh came out as a ball as wide as the whole leg is long
+/// (186 mm of radius, against the 90 mm a thigh is), which is what pushed a skirt out into a
+/// tutu and tore it at the hips. Its five-bone spine went the same way: `spine05` found only
+/// `spine04` under it, which plays no role, and became a box a centimetre tall.
+///
+/// So the search walks **through** the joints that play no role and stops at the first joint
+/// that plays one, on each branch. A branch that ends without one (a hand's fingers, a foot's
+/// toes, a head's face muscles) contributes nothing, and the bone is sized as the leaf it is,
+/// exactly as before.
+fn chain_ends(
+    globals: &[Mat4],
+    roles: &[Option<HumanoidBone>],
+    children: &[Vec<usize>],
+    index: usize,
+) -> Vec<Vec3> {
+    let role = roles[index];
+    let mut ends = Vec::new();
+    let mut look_under = vec![index];
+    while let Some(joint) = look_under.pop() {
+        for &child in &children[joint] {
+            match roles[child] {
+                // A bone of its own: the end of this one where it continues the chain, and
+                // the start of another (a clavicle off a spine) where it does not.
+                Some(_) => {
+                    if is_chain_child(role, roles[child]) {
+                        ends.push(globals[child].transform_point3(Vec3::ZERO));
+                    }
+                }
+                // A twist bone, a helper, a face muscle: look past it.
+                None => look_under.push(child),
+            }
+        }
+    }
+    ends
+}
+
 /// Whether `child` continues `parent`'s bone (the chest continues the spine, not the arms).
 fn is_chain_child(parent: Option<HumanoidBone>, child: Option<HumanoidBone>) -> bool {
     use HumanoidBone::*;
@@ -444,12 +525,86 @@ impl SkinBounds {
             .fold(0.0, f32::max)
     }
 
-    /// The largest distance from the bone's axis.
-    fn across(&self, direction: Vec3) -> f32 {
-        self.points
+    /// The smallest capsule about the bone's own direction that holds the skin beside it: how
+    /// thick it is, and where its axis sits across the bone.
+    ///
+    /// Two things it is not, and a skirt needed both.
+    ///
+    /// It is not "how far the furthest vertex lies from the bone's axis". A bone does not run
+    /// down the middle of the flesh it carries -- the femur is at the front of the thigh, with
+    /// the buttock 116 mm behind it -- so measuring from the axis gives a radius half as big
+    /// again as the leg, and a capsule is round, so that radius applies **sideways too**. The
+    /// leg comes out wider than the hip above it, which is wide enough to fill a skirt and push
+    /// its hem out into a tutu. Half the *width* of the skin is what the limb is thick, and the
+    /// middle of that width is where its axis should be; moved there, the capsule covers the
+    /// front of the thigh and the buttock alike without being fat in either direction.
+    ///
+    /// It is not the mean of the two axes either, tempting as that is for a round shape over a
+    /// limb that is not round. A capsule thinner than the body somewhere is a capsule the cloth
+    /// falls through, and a garment is drawn where the body is not: the wider of the two is the
+    /// one that keeps the skin inside, and once the axis is in the right place the narrow
+    /// direction costs a centimetre of looseness rather than a tutu.
+    fn across(&self, direction: Vec3, length: f32) -> (f32, Vec3) {
+        let points = self.beside(direction, Some(length));
+        let side = direction.any_orthonormal_vector();
+        let front = direction.cross(side);
+        let span = |axis: Vec3| {
+            let (mut low, mut high) = (f32::MAX, f32::MIN);
+            for point in &points {
+                low = low.min(point.dot(axis));
+                high = high.max(point.dot(axis));
+            }
+            match low <= high {
+                true => ((high - low) * 0.5, (high + low) * 0.5),
+                false => (0.0, 0.0),
+            }
+        };
+        let ((wide, middle), (deep, centre)) = (span(side), span(front));
+        (wide.max(deep), side * middle + front * centre)
+    }
+
+    /// The skin beside the bone -- between its joint and the joint below it -- or all of the
+    /// bucket where a span keeps nothing.
+    ///
+    /// A joint's bucket holds every vertex the mesh weights to it more than to anything else,
+    /// and off the end of a bone that is somebody else's skin: the neck's runs up into the jaw,
+    /// and measuring a neck against a chin makes it 96 mm thick where it is 70. A bone is as
+    /// thick as the skin between it and the joint below it; the shapes on either side cover the
+    /// rest. A leaf has no span, and is measured over the whole of its bucket as it always was.
+    fn beside(&self, direction: Vec3, span: Option<f32>) -> Vec<Vec3> {
+        let Some(length) = span else {
+            return self.points.clone();
+        };
+        let kept: Vec<Vec3> = self
+            .points
             .iter()
-            .map(|p| (*p - direction * p.dot(direction)).length())
-            .fold(0.0, f32::max)
+            .copied()
+            .filter(|p| {
+                let along = p.dot(direction);
+                along >= 0.0 && along <= length
+            })
+            .collect();
+        match kept.is_empty() {
+            true => self.points.clone(),
+            false => kept,
+        }
+    }
+
+    /// How far the skin reaches from the bone's own axis on each of the two axes across it, the
+    /// wider first. A box is placed on the joint and has the corners to reach what a capsule
+    /// cannot, so a torso is measured this way and a limb by [`SkinBounds::across`].
+    fn cross_extents(&self, direction: Vec3, span: Option<f32>) -> (f32, f32) {
+        let points = self.beside(direction, span);
+        let side = direction.any_orthonormal_vector();
+        let front = direction.cross(side);
+        let extent = |axis: Vec3| {
+            points
+                .iter()
+                .map(|p| p.dot(axis).abs())
+                .fold(0.0f32, f32::max)
+        };
+        let (a, b) = (extent(side), extent(front));
+        (a.max(b), a.min(b))
     }
 
     /// The smallest sphere about the middle of the skin's own bounds that holds all of it.
@@ -476,25 +631,18 @@ impl SkinBounds {
         (centre, radius)
     }
 
-    /// Half extents across the bone: sideways (the wider one) and front to back.
+    /// Half extents across the bone: sideways (the wider one) and front to back. A torso is
+    /// measured over the whole of its skin: unlike a limb it is what its shoulders and its hips
+    /// are as wide as, and a box has the corners to say so.
     fn box_extents(&self, direction: Vec3) -> (f32, f32) {
-        let side = direction.any_orthonormal_vector();
-        let front = direction.cross(side);
-        let extent = |axis: Vec3| {
-            self.points
-                .iter()
-                .map(|p| p.dot(axis).abs())
-                .fold(0.0, f32::max)
-        };
-        let (a, b) = (extent(side), extent(front));
-        (a.max(b), a.min(b))
+        self.cross_extents(direction, None)
     }
 }
 
-fn skin_bounds(skeleton: &Skeleton, mesh: &MeshData, globals: &[Mat4]) -> Vec<Option<SkinBounds>> {
-    let mut points: Vec<Vec<Vec3>> = vec![Vec::new(); skeleton.joints.len()];
+fn skin_bounds(mesh: &MeshData, globals: &[Mat4], counted_on: &[usize]) -> Vec<Option<SkinBounds>> {
+    let mut points: Vec<Vec<Vec3>> = vec![Vec::new(); counted_on.len()];
     if mesh.joints.len() != mesh.positions.len() || mesh.weights.len() != mesh.positions.len() {
-        return vec![None; skeleton.joints.len()];
+        return vec![None; counted_on.len()];
     }
     for ((position, joints), weights) in mesh.positions.iter().zip(&mesh.joints).zip(&mesh.weights)
     {
@@ -508,7 +656,9 @@ fn skin_bounds(skeleton: &Skeleton, mesh: &MeshData, globals: &[Mat4]) -> Vec<Op
         if weights[slot] <= 0.0 {
             continue;
         }
-        let joint = usize::from(joints[slot]);
+        let Some(&joint) = counted_on.get(usize::from(joints[slot])) else {
+            continue;
+        };
         if let Some(bucket) = points.get_mut(joint) {
             let local = globals[joint]
                 .inverse()
@@ -558,5 +708,121 @@ mod tests {
         for (name, expected) in cases {
             assert_eq!(HumanoidBone::from_name(name), expected, "{name}");
         }
+    }
+
+    /// A leg with a twist bone in the middle of it, and skin on it: a thigh from the hip to the
+    /// knee, 80 mm wide sideways and 160 mm front to back, with the bone up against its front
+    /// face the way a femur is.
+    ///
+    /// The arm is there so that the rig is recognised as MakeHuman's at all: `spine05`,
+    /// `upperarm01.L` and `root` together are what [`is_makehuman`] asks for, and without them
+    /// `upperleg02.L` reads as a second thigh under the usual rules rather than as the twist
+    /// bone it is.
+    fn twisted_leg() -> (Skeleton, MeshData) {
+        use ackee_asset::animation::{Joint, JointPose};
+        let bones: [(&str, Option<usize>, Vec3); 9] = [
+            ("root", None, Vec3::new(0.0, 0.95, 0.0)),
+            ("spine05", Some(0), Vec3::new(0.0, 0.10, 0.0)),
+            ("spine03", Some(1), Vec3::new(0.0, 0.20, 0.0)),
+            ("clavicle.L", Some(2), Vec3::new(-0.05, 0.15, 0.0)),
+            ("upperarm01.L", Some(3), Vec3::new(-0.10, 0.0, 0.0)),
+            ("pelvis.L", Some(0), Vec3::new(-0.06, 0.0, 0.0)),
+            ("upperleg01.L", Some(5), Vec3::new(-0.05, -0.02, 0.0)),
+            ("upperleg02.L", Some(6), Vec3::new(0.0, -0.10, 0.0)),
+            ("lowerleg01.L", Some(7), Vec3::new(0.0, -0.32, 0.0)),
+        ];
+        let mut positions: Vec<Vec3> = Vec::new();
+        let joints = bones
+            .iter()
+            .map(|(name, parent, offset)| {
+                positions.push(parent.map_or(Vec3::ZERO, |p: usize| positions[p]) + *offset);
+                Joint {
+                    name: (*name).into(),
+                    parent: *parent,
+                    rest: JointPose {
+                        translation: *offset,
+                        ..Default::default()
+                    },
+                }
+            })
+            .collect();
+        let mut skeleton = Skeleton {
+            joints,
+            inverse_bind: Vec::new(),
+            root: Mat4::IDENTITY,
+        };
+        skeleton.inverse_bind = skeleton
+            .global_poses(&skeleton.rest_pose())
+            .iter()
+            .map(Mat4::inverse)
+            .collect();
+
+        // The thigh's skin, weighted to the thigh above the twist bone and to the twist bone
+        // below it, as a rig with a twist bone weights it. The bone runs down its front face.
+        let thigh = positions[6];
+        let mut mesh = MeshData::default();
+        for step in 0..=8 {
+            let down = step as f32 / 8.0 * 0.42;
+            for corner in [(-0.04, -0.03), (0.04, -0.03), (-0.04, 0.13), (0.04, 0.13)] {
+                mesh.positions
+                    .push((thigh + Vec3::new(corner.0, -down, corner.1)).to_array());
+                let joint = if down < 0.10 { 6u16 } else { 7 };
+                mesh.joints.push([joint, 0, 0, 0]);
+                mesh.weights.push([1.0, 0.0, 0.0, 0.0]);
+            }
+        }
+        mesh.indices = (0..(mesh.positions.len() as u32 - 2))
+            .flat_map(|i| [i, i + 1, i + 2])
+            .collect();
+        (skeleton, mesh)
+    }
+
+    /// A rig with twist bones gets limbs, not beach balls.
+    ///
+    /// Every limb bone of MakeHuman's rig has a twist bone under it, and a twist bone plays no
+    /// humanoid role -- it must not, or a clip retargeted onto the arm would be applied to it
+    /// twice. Looking only at a bone's direct children therefore found nothing that continued
+    /// the chain, and every limb was taken for the end of one: a thigh came out as a sphere
+    /// 186 mm in radius, wider than the hip above it, which held a skirt out in a tutu.
+    #[test]
+    fn a_limb_with_a_twist_bone_under_it_is_still_a_limb() {
+        let (skeleton, mesh) = twisted_leg();
+        let asset = generate(&skeleton, Some(&mesh), &GenerateOptions::default()).unwrap();
+        let thigh = asset
+            .bones
+            .iter()
+            .find(|bone| bone.bone == "upperleg01.L")
+            .expect("the thigh gets a body");
+        let RagdollShape::Capsule {
+            half_height,
+            radius,
+        } = thigh.shape
+        else {
+            panic!("a thigh is a capsule: {:?}", thigh.shape);
+        };
+        // The bone runs 0.42 m from the hip to the knee, through the twist bone in the middle.
+        assert!(
+            (half_height + radius - 0.21).abs() < 0.01,
+            "it reaches the knee: {half_height} + {radius}",
+        );
+        // And it is as thick as the leg -- 160 mm front to back is the widest of it -- rather
+        // than as far as the furthest of the leg lies from the femur, which is 130 mm from a
+        // bone up against the front face and would be a leg 260 mm wide.
+        assert!(
+            (radius - 0.08).abs() < 0.005,
+            "and as thick as the leg: {radius}",
+        );
+        // Sat on the leg rather than on the bone: the axis is 50 mm back from the femur, which
+        // is the middle of the 160 mm the thigh is deep.
+        assert!(
+            (Vec3::from(thigh.offset).z - 0.05).abs() < 0.005,
+            "and centred on the flesh: {:?}",
+            thigh.offset,
+        );
+        // The twist bone itself gets no body, or the leg would have two.
+        assert!(
+            !asset.bones.iter().any(|bone| bone.bone == "upperleg02.L"),
+            "the twist bone gets no body of its own",
+        );
     }
 }

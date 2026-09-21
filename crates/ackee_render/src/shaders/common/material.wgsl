@@ -384,12 +384,46 @@ fn material_iridescence(layer_map: vec4<f32>) -> vec2<f32> {
     return vec2<f32>(clamp(material.iridescence.x, 0.0, 1.0), thickness);
 }
 
-// The diffusion profile this material scatters with, as index + 1 (0: it does not scatter).
+// The diffusion profile this material scatters with, as index + 1 (0: it does not scatter),
+// over 255.
 //
 // The pre-pass writes this into the alpha of its normal target, which is how the subsurface
-// blur knows which pixels share a profile without a stencil buffer.
+// blur knows which pixels share a profile without a stencil buffer. That target is
+// `Rgba8Unorm` (screen_space.rs), so what a fragment writes is clamped to zero and one on its
+// way in: an index written as a plain count came back as one whatever it was, every scattering
+// surface in the frame read as profile zero, and the blur could not tell a cheek from the white
+// of an eye -- it ran skin's profile over both and carried one into the other. Scaling by 255
+// is what the channel can actually hold; `MAX_DIFFUSION_PROFILES` is sixteen, so there is room
+// to spare and every index survives the round trip exactly.
 fn material_subsurface_code() -> f32 {
-    return f32(material.parameters.w);
+    return f32(material.parameters.w) / 255.0;
+}
+
+// The darkest albedo the scatter split will divide by, so the division stays bounded.
+const SCATTER_ALBEDO_FLOOR: f32 = 0.06;
+
+// The root of the albedo a scattering surface is shaded with.
+//
+// The subsurface blur moves light sideways across the frame, and the frame it moves is the lit
+// one -- albedo and all. Light really does wander four millimetres through a cheek, but the red
+// of a lip is pigment sitting on the surface, not a colour the light carries with it: blur the
+// two together and the pigment is carried those four millimetres as well, which is why a mouth
+// came out as a soft red band with no edge anywhere in it.
+//
+// The fix is the split every separable implementation of this uses. The shading multiplies by
+// the root of the albedo instead of the whole of it, the blur runs, and the blur's last act is
+// to multiply by that root again. Light that stayed where it landed is multiplied by the same
+// albedo it always was; light that moved is tinted half by where it went in and half by where
+// it came out, which is what actually happens. What the blur can carry across an edge is then
+// the root of the contrast rather than the whole of it, and the painted edge stays put.
+//
+// Both the shading and the pre-pass work this out, and they have to agree: the pre-pass writes
+// it into a target of its own and the shading divides the colour it writes by it. The floor
+// bounds the division -- an eyelash or a pupil is dark enough that dividing by its albedo would
+// cost the frame's precision, and a surface that dark scatters nothing anyone can see anyway.
+fn material_scatter_albedo(uv: vec2<f32>, uv1: vec2<f32>) -> vec3<f32> {
+    let albedo = material_albedo(uv, uv1).rgb;
+    return sqrt(clamp(albedo, vec3<f32>(SCATTER_ALBEDO_FLOOR), vec3<f32>(1.0)));
 }
 
 fn material_scatters() -> bool {
@@ -527,6 +561,33 @@ fn skin_specular_occlusion(n_dot_v: f32, occlusion: f32, roughness: f32) -> f32 
     );
 }
 
+// How rough the cornea is.
+//
+// The front of an eye is a tear film over clear collagen -- wet glass -- and is far smoother
+// than the white around it, whatever roughness a material gave that white. It is what puts the
+// single small hard highlight in an eye, and that highlight is most of what separates a face
+// that is looking at you from a mannequin. The tearline takes 0.03; the cornea is the same
+// surface a millimetre further in.
+const CORNEA_ROUGHNESS: f32 = 0.05;
+
+// How much of a point on an eye is cornea rather than white, 1 inside and 0 outside.
+//
+// This is anatomy and not parallax, so it is asked of the mesh's own uv and never of the
+// refracted one: the limbus is the ring where the cornea meets the sclera, and it is a place on
+// the surface. The iris slides under it as the head turns -- that is what `eye_iris_uv` is for
+// -- and the ring it slides under does not move, exactly as it does not move on a face. Asking
+// it of the refracted uv instead would carry the whole iris out over the white at a grazing
+// angle, which no eye does.
+//
+// Both the shading and the pre-pass ask this, and they have to get the same answer: the shading
+// composites the iris over the white with it, and the pre-pass withholds the diffusion profile
+// with it.
+fn eye_iris_coverage(uv: vec2<f32>) -> f32 {
+    let radius = max(material.eye_iris.z, 1e-4);
+    let limbus = max(material.eye_iris.w, 1e-5);
+    return 1.0 - smoothstep(radius - limbus, radius, length(uv - material.eye_pupil.xy));
+}
+
 // Where the iris really is, seen through the cornea.
 //
 // The cornea is a clear dome of index 1.376 over an anterior chamber about three millimetres
@@ -573,4 +634,31 @@ fn eye_pupil_warp(radius: f32) -> f32 {
         return radius / pupil * painted;
     }
     return painted + (radius - pupil) / max(1.0 - pupil, 1e-3) * (1.0 - painted);
+}
+
+// The diffusion profile a point scatters with, as index + 1, for a pass that knows the point.
+//
+// The white of an eye scatters: it is collagen under a wet membrane, and the profile is what
+// softens it where the lid meets it. The cornea does not. It is a clear dome over three
+// millimetres of aqueous humour with the iris hanging at the back of them, and nothing in that
+// stack carries light sideways. Handing the blur the whole eyeball is what made an eye read
+// dead: the blur's radius is millimetres and a pupil is four of them across, so it filled the
+// pupil in, mixed the white into the iris until what was left was one pale disc, and smeared
+// the highlight the cornea should hold in a point over the whole of it.
+//
+// So the cornea's footprint takes no profile at all and comes out of the blur exactly as it was
+// shaded. The white around it still scatters, and cannot reach in past the limbus: the blur
+// counts a tap only where the profile matches, and inside the cornea there is none.
+fn material_subsurface_code_at(uv: vec2<f32>) -> f32 {
+    let kind = surface_kind();
+    if kind == SURFACE_EYE && eye_iris_coverage(uv) > 0.0 {
+        return 0.0;
+    }
+    // The two shells around an eye are not volumes either, and they are alpha blended, so the
+    // pre-pass never draws them: saying here that they do not scatter keeps the shading and the
+    // pre-pass agreeing about every pixel rather than about most of them.
+    if kind == SURFACE_TEARLINE || kind == SURFACE_EYE_OCCLUSION {
+        return 0.0;
+    }
+    return material_subsurface_code();
 }

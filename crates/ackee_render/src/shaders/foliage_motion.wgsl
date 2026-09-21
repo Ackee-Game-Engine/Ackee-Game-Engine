@@ -43,6 +43,9 @@ struct MotionTargets {
     @location(1) depth: vec4<f32>,
     // rg: the octahedral normal, b: the roughness.
     @location(2) normal: vec4<f32>,
+    // The scatter split's tint, which a leaf never takes: foliage does its scattering in the
+    // forward shader and is never marked for the blur, so this is the one that changes nothing.
+    @location(3) scatter: vec4<f32>,
 };
 
 fn motion_targets(in: MotionOut) -> MotionTargets {
@@ -57,6 +60,7 @@ fn motion_targets(in: MotionOut) -> MotionTargets {
         clamp(material_roughness_factor(), 0.0, 1.0),
         material_subsurface_code(),
     );
+    out.scatter = vec4<f32>(1.0);
     return out;
 }
 

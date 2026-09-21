@@ -241,9 +241,11 @@ impl SubsurfaceGpu {
                     count: None,
                 },
                 texture(2, true),
-                // The depth and the pre-pass normal target, both read with textureLoad.
+                // The depth, the pre-pass normal target and the scatter albedo beside it, all
+                // read with textureLoad.
                 texture(3, false),
                 texture(4, false),
+                texture(5, false),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -446,6 +448,10 @@ impl SubsurfaceGpu {
                         binding: 4,
                         resource: wgpu::BindingResource::TextureView(view.normal),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(view.scatter),
+                    },
                 ],
             })
         };
@@ -467,6 +473,8 @@ pub(crate) struct SubsurfaceView<'a> {
     /// The pre-pass depth, and its normal target, whose alpha carries the profile.
     pub depth: &'a wgpu::TextureView,
     pub normal: &'a wgpu::TextureView,
+    /// The pre-pass scatter target: the root of the albedo the shading divided out.
+    pub scatter: &'a wgpu::TextureView,
     pub width: u32,
     pub height: u32,
     pub near: f32,

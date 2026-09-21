@@ -61,6 +61,23 @@ use ackee_scene::format::{ClothDesc, ClothParamsDesc, EntityDesc, MeshDesc, Simu
 use crate::characters::{Character, world_matrix};
 use crate::simulation::{BoneCapsule, RendererStepped, bone_capsules, model_scale};
 
+/// How far a character's garment is kept off the bodies it rests on, in metres.
+///
+/// The renderer's default is four millimetres, which is the right number for a flag against a
+/// pole: a clearance is an error term, and a pole is exactly the shape the solver is told it is.
+/// A **body** is not. What a garment collides with is a dozen capsules standing in for a skinned
+/// mesh, and the two agree to a centimetre at best -- a thigh is an ellipse in section and a
+/// capsule is a circle, and one of them has to be inside the other. A garment resting four
+/// millimetres off that stand-in is resting on the skin itself wherever the stand-in is a
+/// little small, and a coarse garment is worse again: the cloth between two particles is a
+/// straight chord and the leg under it is round, so the chord cuts the corner even where every
+/// particle is outside. Both come out as the same picture -- a leg through a skirt.
+///
+/// Twelve millimetres is a hem hanging clear of a thigh and is still under the thickness of the
+/// cloth anybody would cut it from. Cloth a scene puts on an entity keeps the renderer's number:
+/// a scene that says `cloth:` has said what it is simulating and what the shapes around it are.
+const GARMENT_CLEARANCE: f32 = 0.012;
+
 /// The rate a side-car's `damping` is converted against where a world has no fixed step to ask,
 /// in hertz. Sixty is the engine's own default and the rate a groom's `shape` is written against.
 const DEFAULT_HZ: f32 = 60.0;
@@ -261,6 +278,9 @@ pub struct ClothSimulation {
     skinned: Vec<Vec3>,
     /// Where the owner was last tick, to tell a walk from a cut.
     previous_owner: Option<Vec3>,
+    /// The owner's uniform scale this tick: what a rest length authored in the model's own
+    /// space is multiplied by before it is compared with a world-space edge.
+    world_scale: f32,
     /// Whether this tick was a cut. The renderer's compute path needs to be told; the CPU one
     /// has already been.
     teleported: bool,
@@ -352,6 +372,66 @@ impl ClothSimulation {
         self.hash
     }
 
+    /// The longest of the garment's edges this tick as a multiple of the length it was built
+    /// at: 1 is a garment at its rest size, and a seam pulled open reads several.
+    ///
+    /// Only the edges are measured, not the bending pairs across them: a bending pair is a
+    /// diagonal and is *meant* to close as the cloth folds, so a hem hanging in a fold would
+    /// read as compressed rather than as anything wrong. Zero before the first tick, and for a
+    /// garment the renderer is the one stepping.
+    ///
+    /// What it is for: a tear has no hash and no single bad particle, but it always has an edge
+    /// stretched past anything cloth does. It is the cheap half of "the garment is still a
+    /// garment", and `crates/ackee_engine/tests/portrait.rs` holds the skirt to it.
+    pub fn worst_stretch(&self) -> f32 {
+        self.stretched().0
+    }
+
+    /// How far past the length it was built at the most stretched of the garment's edges is
+    /// pulled, in metres.
+    ///
+    /// The companion to [`ClothSimulation::worst_stretch`] and the one to reach for on a mesh
+    /// that has been through a decimator: a ratio taken over a five-millimetre edge left by a
+    /// simplifier says three where the hole it stands for is a millimetre wide, and a hole is a
+    /// distance rather than a multiple.
+    pub fn worst_gap(&self) -> f32 {
+        self.stretched().1
+    }
+
+    /// The worst edge this tick, as a multiple of its rest length and as metres past it.
+    fn stretched(&self) -> (f32, f32) {
+        let scale = self.world_scale;
+        let points = self.positions();
+        if points.is_empty() || scale <= 0.0 {
+            return (0.0, 0.0);
+        }
+        self.painted
+            .topology
+            .constraints
+            .iter()
+            .filter(|constraint| !constraint.bending && constraint.rest > 1e-6)
+            .filter_map(|constraint| {
+                let a = points.get(constraint.a as usize)?;
+                let b = points.get(constraint.b as usize)?;
+                let rest = constraint.rest * scale;
+                let length = a.distance(*b);
+                Some((length / rest, length - rest))
+            })
+            .fold((0.0, 0.0), |(ratio, gap), (r, g)| {
+                (ratio.max(r), gap.max(g))
+            })
+    }
+
+    /// How far the furthest particle is from where skinning put it this tick, in metres. Zero
+    /// before the first tick, and for a garment the renderer is the one stepping.
+    pub fn worst_drift(&self) -> f32 {
+        self.positions()
+            .iter()
+            .zip(&self.skinned)
+            .map(|(particle, skinned)| particle.distance(*skinned))
+            .fold(0.0, f32::max)
+    }
+
     /// Puts the cloth back on the skin and forgets its motion, as a teleport does.
     /// The next tick works it out; nothing is needed here but the flag.
     pub fn teleport(&mut self) {
@@ -402,6 +482,7 @@ impl ClothSimulation {
         // the skin and forget its motion, rather than letting a leash drag it there at the speed
         // the jump implies.
         let origin = owner.w_axis.truncate();
+        self.world_scale = model_scale(owner);
         self.teleported = self
             .previous_owner
             .is_none_or(|previous| previous.distance(origin) > self.params.teleport_distance);
@@ -645,6 +726,7 @@ fn install(
             sim,
             skinned: Vec::new(),
             previous_owner: None,
+            world_scale: 1.0,
             teleported: false,
             simulate,
             cpu,
@@ -756,6 +838,7 @@ fn region_params(region: &ClothRegion, hz: f32) -> ClothParams {
         wind: region.wind,
         self_collision: region.self_collision,
         damping: (1.0 - region.damping.clamp(0.0, 1.0)).powf(hz),
+        collision_margin: GARMENT_CLEARANCE,
         ..ClothParams::default()
     }
 }

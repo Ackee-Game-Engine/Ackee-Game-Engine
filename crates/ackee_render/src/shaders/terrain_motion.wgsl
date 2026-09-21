@@ -39,6 +39,9 @@ struct MotionTargets {
     @location(1) depth: vec4<f32>,
     // rg: the octahedral normal, b: the roughness.
     @location(2) normal: vec4<f32>,
+    // The scatter split's tint. Ground is not a volume the blur ever runs over, so this is one
+    // and the multiply it feeds changes nothing.
+    @location(3) scatter: vec4<f32>,
 };
 
 @fragment
@@ -55,5 +58,6 @@ fn fs_terrain_motion(in: MotionOut) -> MotionTargets {
     // Ground therefore sits past the reflection cut and keeps the probes and the sky, which is
     // what it had before this target existed.
     out.normal = vec4<f32>(octahedral_encode(terrain_normal(in.slot, in.cell)), 1.0, 1.0);
+    out.scatter = vec4<f32>(1.0);
     return out;
 }

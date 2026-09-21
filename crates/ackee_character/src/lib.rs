@@ -14,7 +14,9 @@
 //! - [`base`] assembles those into a [`base::HumanBase`]: a skinned model whose morph targets
 //!   are the sliders and the fifty-two expressions, and nothing else.
 //! - [`recipe`] is what the creator saves; [`morph`] applies it; [`skin`], [`outfit`] and
-//!   [`hair`] dress the result.
+//!   [`hair`] dress the result, and [`weave`] is the cloth the outfits are cut from.
+//! - [`head`] cuts the head off the body and gives it a texture sheet of its own, because an
+//!   atlas laid out for a whole body has a tenth of itself to spend on a face.
 //! - [`arkit`] maps a base's own expressions onto the fifty-two ARKit names.
 //! - [`makehuman`] builds a base and a pack out of MakeHuman's CC0 asset library.
 //! - [`simplify`] makes the levels of detail, keeping skin weights and morph targets.
@@ -60,6 +62,7 @@ pub mod base;
 pub mod expression;
 pub mod figure;
 pub mod hair;
+pub mod head;
 pub mod makehuman;
 pub mod makehuman_import;
 pub mod morph;
@@ -72,6 +75,7 @@ pub mod simplify;
 pub mod skin;
 pub mod sliders;
 pub mod surface;
+pub mod weave;
 
 pub use ackhair::Groom;
 pub use arkit::{ArkitTable, ShapesSidecar};

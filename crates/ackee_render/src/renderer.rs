@@ -8508,9 +8508,10 @@ impl Renderer {
                 graph.import("scene depth", screen_space.depth_view()),
                 graph.import("motion vectors", screen_space.velocity_view()),
                 graph.import("normals and roughness", screen_space.normal_view()),
+                graph.import("scatter albedo", screen_space.scatter_view()),
             )
         });
-        if let Some((scene_depth, velocity, normals)) = motion_targets {
+        if let Some((scene_depth, velocity, normals, scatter)) = motion_targets {
             let motion_batches = &forward_batches;
             let previous_posed = &previous_posed;
             let terrain_draws = &terrain_draws;
@@ -8519,7 +8520,7 @@ impl Renderer {
             graph.add_pass(
                 "depth and motion",
                 &motion_reads,
-                &[scene_depth, velocity, normals],
+                &[scene_depth, velocity, normals, scatter],
                 move |ctx| {
                     let target = |view, clear| {
                         Some(wgpu::RenderPassColorAttachment {
@@ -8538,6 +8539,8 @@ impl Renderer {
                             target(ctx.view(velocity), wgpu::Color::TRANSPARENT),
                             target(ctx.view(scene_depth), wgpu::Color::WHITE),
                             target(ctx.view(normals), wgpu::Color::TRANSPARENT),
+                            // White, so a pixel the pre-pass never drew multiplies by one.
+                            target(ctx.view(scatter), wgpu::Color::WHITE),
                         ],
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                             view: screen_space.depth_buffer_view(),
@@ -8664,7 +8667,7 @@ impl Renderer {
                 graph.add_pass(
                     "hair depth and motion",
                     &reads,
-                    &[scene_depth, velocity, normals],
+                    &[scene_depth, velocity, normals, scatter],
                     move |ctx| {
                         let keep = |view| {
                             Some(wgpu::RenderPassColorAttachment {
@@ -8683,6 +8686,7 @@ impl Renderer {
                                 keep(ctx.view(velocity)),
                                 keep(ctx.view(scene_depth)),
                                 keep(ctx.view(normals)),
+                                keep(ctx.view(scatter)),
                             ],
                             depth_stencil_attachment: Some(
                                 wgpu::RenderPassDepthStencilAttachment {
@@ -8791,7 +8795,7 @@ impl Renderer {
                 graph.add_pass(
                     "depth and motion recovery",
                     &[recovered],
-                    &[scene_depth, velocity, normals],
+                    &[scene_depth, velocity, normals, scatter],
                     move |ctx| {
                         let target = |view| {
                             Some(wgpu::RenderPassColorAttachment {
@@ -8810,6 +8814,7 @@ impl Renderer {
                                 target(ctx.view(velocity)),
                                 target(ctx.view(scene_depth)),
                                 target(ctx.view(normals)),
+                                target(ctx.view(scatter)),
                             ],
                             depth_stencil_attachment: Some(
                                 wgpu::RenderPassDepthStencilAttachment {
@@ -9065,7 +9070,7 @@ impl Renderer {
                 },
             );
         }
-        if let (true, Some((scene_depth, velocity, _))) = (taa, motion_targets) {
+        if let (true, Some((scene_depth, velocity, _, _))) = (taa, motion_targets) {
             graph.add_pass(
                 "temporal anti-aliasing",
                 &[hdr, scene_depth, velocity],
@@ -9082,7 +9087,7 @@ impl Renderer {
         // Light that went into a surface and came out a little way away: the lit frame blurred
         // across the pixels that share a diffusion profile. Before TAA, because it is part of
         // what the surface looks like rather than something done to the picture of it.
-        if let (true, Some((scene_depth, _, normals))) = (subsurface, motion_targets) {
+        if let (true, Some((scene_depth, _, normals, scatter))) = (subsurface, motion_targets) {
             let (width, height) = (self.width, self.height);
             let (near, far) = (camera.near, camera.far);
             // The vertical field of view, back out of the projection: the blur is in world
@@ -9092,7 +9097,7 @@ impl Renderer {
             let packed = screen_space.packed_depth();
             graph.add_pass(
                 "subsurface scattering",
-                &[hdr, scene_depth, normals],
+                &[hdr, scene_depth, normals, scatter],
                 &[hdr],
                 move |ctx| {
                     subsurface_gpu.record(
@@ -9103,6 +9108,7 @@ impl Renderer {
                             hdr: &post.hdr_view,
                             depth: screen_space.depth_view(),
                             normal: screen_space.normal_view(),
+                            scatter: screen_space.scatter_view(),
                             width,
                             height,
                             near,
@@ -9116,7 +9122,7 @@ impl Renderer {
         }
         // The lens and the shutter, after TAA so the history stays sharp, and before the
         // composite so the grade and the bloom see a blurred frame rather than making one.
-        if let (true, Some((scene_depth, velocity, _))) = (effects.wanted(), motion_targets) {
+        if let (true, Some((scene_depth, velocity, _, _))) = (effects.wanted(), motion_targets) {
             graph.add_pass(
                 "camera effects",
                 &[hdr, scene_depth, velocity],
@@ -10406,6 +10412,7 @@ fn foliage_inputs<'a>(
         depth_format: DEPTH_FORMAT,
         velocity_format: crate::screen_space::VELOCITY_FORMAT,
         normal_format: crate::screen_space::NORMAL_FORMAT,
+        scatter_format: crate::screen_space::SCATTER_FORMAT,
         depth_copy_format: screen_space.depth_copy_format(),
         cache,
     }
@@ -10430,6 +10437,7 @@ fn terrain_inputs<'a>(
         depth_format: DEPTH_FORMAT,
         velocity_format: crate::screen_space::VELOCITY_FORMAT,
         normal_format: crate::screen_space::NORMAL_FORMAT,
+        scatter_format: crate::screen_space::SCATTER_FORMAT,
         depth_copy_format: screen_space.depth_copy_format(),
         cache,
     }

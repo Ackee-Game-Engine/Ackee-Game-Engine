@@ -35,6 +35,9 @@ use crate::gpu_scene::{OBJECT_CHUNK, ObjectBuffers};
 pub(crate) const VELOCITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// The pre-pass's third target: rg an octahedral world normal, b the roughness, a unused.
 pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The root of the albedo a scattering surface was shaded with, which is what the subsurface
+/// blur has to put back (`SCATTER_ALBEDO_FLOOR` in common/material.wgsl says why a root).
+pub(crate) const SCATTER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// Reflections keep a colour and how much it is to be believed.
 const REFLECTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -44,16 +47,17 @@ const DEPTH_COPY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// The same, packed into 24 bits, on GPUs that can't render to 32-bit float textures.
 const PACKED_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// The depth and motion pre-pass's three colour targets, in the order it attaches them, and
+/// The depth and motion pre-pass's four colour targets, in the order it attaches them, and
 /// its own depth buffer's format. What a pipeline drawing into it has to be built for.
 pub(crate) fn motion_formats(
     packed_depth: bool,
-) -> ([wgpu::TextureFormat; 3], wgpu::TextureFormat) {
+) -> ([wgpu::TextureFormat; 4], wgpu::TextureFormat) {
     (
         [
             VELOCITY_FORMAT,
             depth_copy_format(packed_depth),
             NORMAL_FORMAT,
+            SCATTER_FORMAT,
         ],
         DEPTH_FORMAT,
     )
@@ -200,6 +204,8 @@ struct Targets {
     velocity: wgpu::TextureView,
     /// The octahedral shading normal and the roughness at each pixel.
     normal: wgpu::TextureView,
+    /// The root of the albedo a scattering surface was shaded with, for the subsurface blur.
+    scatter: wgpu::TextureView,
     ao_raw: wgpu::TextureView,
     ao: wgpu::TextureView,
     /// How much of the main light the screen-space march left at each pixel.
@@ -668,6 +674,13 @@ impl ScreenSpace {
             NORMAL_FORMAT,
             U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
         );
+        let scatter = texture(
+            "ackee scatter albedo",
+            width,
+            height,
+            SCATTER_FORMAT,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+        );
         let ao_raw = texture(
             "ackee ambient occlusion (noisy)",
             half_width,
@@ -825,6 +838,7 @@ impl ScreenSpace {
             depth,
             velocity,
             normal,
+            scatter,
             ao_raw,
             ao,
             contact,
@@ -973,6 +987,15 @@ impl ScreenSpace {
             .as_ref()
             .expect("targets are created first")
             .normal
+    }
+
+    /// The pre-pass's scatter albedo: the root of what a scattering surface was shaded with.
+    pub fn scatter_view(&self) -> &wgpu::TextureView {
+        &self
+            .targets
+            .as_ref()
+            .expect("targets are created first")
+            .scatter
     }
 
     pub fn ao_target(&self) -> &wgpu::TextureView {
@@ -1619,8 +1642,8 @@ impl Pipelines {
     }
 }
 
-/// The pre-pass's three colour targets, in the order `motion.wgsl` writes them.
-pub(crate) fn motion_targets(packed_depth: bool) -> [Option<wgpu::ColorTargetState>; 3] {
+/// The pre-pass's four colour targets, in the order `motion.wgsl` writes them.
+pub(crate) fn motion_targets(packed_depth: bool) -> [Option<wgpu::ColorTargetState>; 4] {
     let target = |format| {
         Some(wgpu::ColorTargetState {
             format,
@@ -1632,6 +1655,7 @@ pub(crate) fn motion_targets(packed_depth: bool) -> [Option<wgpu::ColorTargetSta
         target(VELOCITY_FORMAT),
         target(depth_copy_format(packed_depth)),
         target(NORMAL_FORMAT),
+        target(SCATTER_FORMAT),
     ]
 }
 

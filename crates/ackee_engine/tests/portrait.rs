@@ -74,6 +74,20 @@ struct Observed {
     animated_at_the_end: bool,
     /// The states the machine was seen in, hashed the way the module hashes them.
     states: Vec<f64>,
+    /// Her arms while she stands still, sampled once a second: how far each wrist is below the
+    /// shoulder above it and how far it is from her hips horizontally, in metres.
+    idle_arms: Vec<(f32, f32)>,
+    /// Where each wrist is fore and aft of her hips, in her own space, once a frame through the
+    /// stroll. Both, so that a swing can be told from a lean.
+    stroll_wrists: Vec<(f32, f32)>,
+    /// The worst the skirt was stretched and the worst it strayed from where skinning put it,
+    /// over the whole run: the two numbers a garment that has torn open cannot keep down.
+    skirt_stretch: f32,
+    skirt_gap: f32,
+    skirt_drift: f32,
+    /// The frames those two were worst at, for the message when one of them is.
+    skirt_stretch_frame: u64,
+    skirt_drift_frame: u64,
     report: GameReport,
 }
 
@@ -98,15 +112,19 @@ fn hashed(name: &str) -> f64 {
 const HIPS: &str = "root";
 const KNEE: [&str; 2] = ["lowerleg01.L", "lowerleg01.R"];
 const FOOT: [&str; 2] = ["foot.L", "foot.R"];
+/// The shoulder and the wrist of each arm, left first. `clavicle` is the shoulder role on this
+/// rig; `wrist` is the hand.
+const SHOULDER: [&str; 2] = ["clavicle.L", "clavicle.R"];
+const WRIST: [&str; 2] = ["wrist.L", "wrist.R"];
 
 /// How far the ankle joint rides above the sole in the base's rest pose, in metres. It is what
 /// `Ada.rig.ron` measured and what the foot solver plants the foot by.
 const ANKLE_HEIGHT: f32 = 0.08;
 
 /// Where along the knee-to-ankle segment the ragdoll's shin capsule begins and ends, as
-/// fractions of it. `Ada.ragdoll.ron` puts a 229 mm capsule of 93 mm radius centred 113 mm
-/// below the knee, which on this base's 420 mm shin reaches from the knee to just past halfway
-/// down; below that the foot's own body takes over.
+/// fractions of it. `Ada.ragdoll.ron` puts a 302 mm capsule of 63 mm radius centred 211 mm
+/// below the knee, which on this base's 420 mm shin reaches from the knee to past halfway down;
+/// below that the foot's own body takes over.
 const SHIN_CAPSULE: (f32, f32) = (0.0, 0.55);
 
 /// How far a point is from the segment `a`-`b`.
@@ -223,15 +241,14 @@ fn run() -> Observed {
 
             // The skirt against her shins. The solver's capsules are the ragdoll's, so the
             // axis to measure against is the segment from each knee to the ankle below it.
-            let shins: Vec<(Vec3, Vec3)> =
-                [(KNEE[0], FOOT[0]), (KNEE[1], FOOT[1])]
-                    .iter()
-                    .filter_map(|(knee, ankle)| {
-                        let (knee, _) = socket_transform(world, ada, knee)?;
-                        let (ankle, _) = socket_transform(world, ada, ankle)?;
-                        Some((knee, ankle))
-                    })
-                    .collect();
+            let shins: Vec<(Vec3, Vec3)> = [(KNEE[0], FOOT[0]), (KNEE[1], FOOT[1])]
+                .iter()
+                .filter_map(|(knee, ankle)| {
+                    let (knee, _) = socket_transform(world, ada, knee)?;
+                    let (ankle, _) = socket_transform(world, ada, ankle)?;
+                    Some((knee, ankle))
+                })
+                .collect();
             if let Some(cloth) = world.get::<ClothSimulation>(ada)
                 && !shins.is_empty()
             {
@@ -270,6 +287,57 @@ fn run() -> Observed {
             }
             if frame == FRAMES - 1 {
                 out.animated_at_the_end = *ragdoll.mode() == RagdollMode::Kinematic;
+            }
+        }
+
+        // Her arms. While she stands still they hang; while she strolls they swing against her
+        // legs. Both are measured from her hips in her own space, so walking away from the
+        // origin and up a slope does not come into it.
+        let arms: Vec<(f32, f32, f32)> = SHOULDER
+            .iter()
+            .zip(&WRIST)
+            .filter_map(|(shoulder, wrist)| {
+                let (shoulder, _) = socket_transform(world, ada, shoulder)?;
+                let (wrist, _) = socket_transform(world, ada, wrist)?;
+                let (hips, _) = socket_transform(world, ada, HIPS)?;
+                let local = here.rotation.inverse() * (wrist - hips);
+                Some((
+                    shoulder.y - wrist.y,
+                    Vec3::new(local.x, 0.0, local.z).length(),
+                    local.z,
+                ))
+            })
+            .collect();
+        if arms.len() == 2 {
+            // Standing: the first eight seconds, after the cross-fade out of the bind pose.
+            if (60..500).contains(&frame) && frame % 60 == 0 {
+                out.idle_arms
+                    .extend(arms.iter().map(|&(drop, out, _)| (drop, out)));
+            }
+            if STROLL.contains(&frame) {
+                out.stroll_wrists.push((arms[0].2, arms[1].2));
+            }
+        }
+
+        // The skirt, every frame she is on her feet. Not while she is down: a limp character's
+        // legs go where the physics puts them, which for a knockdown is splayed on a slope, and
+        // this garment's vertices are skinned to whichever thigh was nearest when the creator
+        // fitted it -- so the pose skinning puts the skirt in is itself pulled apart, and what
+        // the solver does with it is not a fact about the solver. The stroll is the honest test
+        // of a skirt and is what these two measure.
+        if frame < 880
+            && let Some(cloth) = world.get::<ClothSimulation>(ada)
+        {
+            if cloth.worst_gap() > out.skirt_gap {
+                out.skirt_stretch = cloth.worst_stretch();
+                out.skirt_gap = cloth.worst_gap();
+                out.skirt_stretch_frame = frame;
+            }
+            // Drift while she stands still, only: walking, the hem is *meant* to trail, and
+            // how far it trails is the leash's business rather than the garment's health.
+            if frame < 480 && cloth.worst_drift() > out.skirt_drift {
+                out.skirt_drift = cloth.worst_drift();
+                out.skirt_drift_frame = frame;
             }
         }
 
@@ -509,6 +577,61 @@ fn the_report_carries_her_pose_and_her_hair() {
     );
 }
 
+/// Her arms hang at her sides in the idle and swing in the stroll, which is not what a bind
+/// pose does.
+///
+/// Ada's base is MakeHuman's and MakeHuman binds a figure in an A-pose, with the upper arm
+/// running out and down along its own length. The generated walk and idle she used to play were
+/// written as rotations about a fixed axis, which swings a leg on any rig and *rolls* an arm in
+/// its socket on this one: her legs walked, her arms never moved off the bind for the whole of
+/// the replay, and she stood there with her hands out like a scarecrow. `clips.rs` now writes
+/// every clip by humanoid role in her own model space (`ackee_anim::RolePose`), which is what
+/// these two measurements are of.
+///
+/// The A-pose fails both of them and not by a little: it holds each wrist 0.35 m below the
+/// shoulder and 0.55 m out from the hips, where a hanging arm is half a metre down and a
+/// quarter of a metre out, and it holds them there while she walks.
+#[test]
+fn her_arms_hang_at_her_sides_and_swing_when_she_walks() {
+    let observed = observed();
+    assert_eq!(observed.idle_arms.len(), 16, "eight seconds of both arms");
+    for &(drop, out) in &observed.idle_arms {
+        assert!(
+            drop > 0.45,
+            "the wrist hangs below the shoulder while she stands: {drop} m down",
+        );
+        assert!(
+            out < 0.35,
+            "and beside her hip rather than out to the side: {out} m out",
+        );
+    }
+
+    // The stroll. Each wrist travels fore and aft of her hips, and the two do it in opposite
+    // phase: arms that swing together are a shuffle, and arms that do not swing at all leave
+    // the difference between them at a constant.
+    let swing = |pick: fn(&(f32, f32)) -> f32| {
+        let (low, high) = observed
+            .stroll_wrists
+            .iter()
+            .map(pick)
+            .fold((f32::MAX, f32::MIN), |(low, high), z| {
+                (low.min(z), high.max(z))
+            });
+        high - low
+    };
+    assert!(
+        swing(|w| w.0) > 0.12 && swing(|w| w.1) > 0.12,
+        "both arms swing through the stroll: {} m and {} m",
+        swing(|w| w.0),
+        swing(|w| w.1),
+    );
+    assert!(
+        swing(|w| w.0 - w.1) > 0.2,
+        "and against each other rather than together: {} m between them",
+        swing(|w| w.0 - w.1),
+    );
+}
+
 /// The skirt is simulation, so two runs of the scene hash it the same, and what it does while
 /// she walks is stay out of her legs.
 #[test]
@@ -529,11 +652,49 @@ fn the_skirt_is_hashed_the_same_twice_and_keeps_out_of_her_legs() {
     assert_eq!(hashes[0], hashes[1], "and hashes the same on both runs");
 
     // And through the stroll it never sinks into a leg. The solver keeps every particle off the
-    // ragdoll's capsules, and the shin's is 67 mm in radius, so the nearest the hem comes to
-    // the middle of a shin is a hem resting on that surface -- a shade under 67 mm, because
+    // ragdoll's capsules, and the shin's is 63 mm in radius, so the nearest the hem comes to
+    // the middle of a shin is a hem resting on that surface -- a shade under 63 mm, because
     // `SHIN_CAPSULE` measures against a straight line the real capsule is slightly off. A hem
     // through the leg reads two centimetres or less, which is what this would catch.
     let observed = observed();
+    // And it stayed a skirt. Two hash-free measurements, taken on every tick she is on her
+    // feet, that a garment which has torn open cannot keep down:
+    //
+    // * **The gap**: how far past the length it was built at the most stretched edge is pulled.
+    //   Cloth stretches, and a decimated mesh's shortest edges make a ratio say three where the
+    //   hole it stands for is a millimetre, so the metres are what is asserted and the multiple
+    //   is only printed. Thirty-six millimetres is where this sits, on an edge of eighty-three.
+    // * **The drift**, while she is standing still: how far the furthest particle is from where
+    //   skinning puts it. A skirt on a figure that is not moving sits on her, a few centimetres
+    //   off the pose skinning gives it; one being held out by something it is colliding with
+    //   has every free particle jammed against the end of its leash. (Walking, the hem is
+    //   *meant* to trail, and how far it trails is the leash's business.)
+    //
+    // What the two of them caught, in the order they were found:
+    //
+    // 1. `ackee_ragdoll` sized this rig's limbs as if each were the end of its chain, because
+    //    MakeHuman puts a twist bone under every one of them and a twist bone plays no humanoid
+    //    role. A thigh came out as a ball 186 mm across -- wider than the hip above it -- and
+    //    the two of them held the skirt out in a tutu of spikes and flaps.
+    // 2. The skirt was skinned to whichever thigh the creator's proxy fit found nearest, so the
+    //    stride pulled an 83 mm edge of it across a 218 mm gap before the solver saw it at all.
+    //    `make_portrait_assets/skirt.rs` carries it from the hips instead.
+    // 3. Its leash was then too short for it to get out of the way of her own knee, and the leg
+    //    capsules punched through it once a stride. Same file, and it says why.
+    assert!(
+        observed.skirt_gap < 0.06,
+        "no edge of the skirt is pulled far past its length: {} m ({} times) at frame {}",
+        observed.skirt_gap,
+        observed.skirt_stretch,
+        observed.skirt_stretch_frame,
+    );
+    assert!(
+        observed.skirt_drift < 0.12,
+        "and the skirt sits on her while she stands still: {} m off the skin at frame {}",
+        observed.skirt_drift,
+        observed.skirt_drift_frame,
+    );
+
     assert!(
         observed.hem_clear_of_legs > 0.045,
         "the hem stays out of the leg capsules while she strolls: {} m from the middle of a          shin at its nearest",

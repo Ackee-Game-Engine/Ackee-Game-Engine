@@ -416,6 +416,22 @@ impl History {
         self.undo.iter().map(|e| e.label.as_str())
     }
 
+    /// The undo stack, oldest first: each step's id and label.
+    pub fn undo_steps(&self) -> impl DoubleEndedIterator<Item = (u64, &str)> {
+        self.undo.iter().map(|e| (e.id, e.label.as_str()))
+    }
+
+    /// The redo stack, the next edit to redo first: each step's id and label.
+    pub fn redo_steps(&self) -> impl DoubleEndedIterator<Item = (u64, &str)> {
+        self.redo.iter().rev().map(|e| (e.id, e.label.as_str()))
+    }
+
+    /// The id the next recorded edit gets. Ids only grow, so the edits recorded between two
+    /// reads of this are the ones whose ids fall between them.
+    pub fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();

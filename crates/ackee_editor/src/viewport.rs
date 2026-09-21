@@ -14,6 +14,7 @@ use transform_gizmo_egui::math::{DMat4, DQuat, DVec3};
 use transform_gizmo_egui::{GizmoConfig, GizmoExt, GizmoMode, GizmoOrientation, GizmoVisuals};
 
 use crate::app::{GizmoKind, UiState, ViewCamera};
+use crate::theme;
 
 /// Dragged from the content browser.
 #[derive(Debug, Clone)]
@@ -27,9 +28,62 @@ pub enum Navigation {
     Orbit,
 }
 
+/// The strip above the view: which camera it shows, how it is shaded, and what is drawn
+/// over it. These belong to the view, so they live on it rather than in the toolbar.
+fn header(ui: &mut egui::Ui, state: &mut UiState, strip: Rect) {
+    use crate::icons::Icon;
+    use crate::widgets;
+    ui.painter().rect_filled(strip, 0.0, theme::PANEL);
+    ui.painter().hline(
+        strip.x_range(),
+        strip.bottom() - 0.5,
+        Stroke::new(1.0, theme::LINE_DARK),
+    );
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(strip.shrink2(egui::vec2(8.0, 0.0)))
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    let ui = &mut ui;
+    widgets::icon_toggle(
+        ui,
+        &mut state.collider_handles,
+        Icon::Capsule,
+        "The scale tool resizes the selection's collider shape instead of the entity",
+    );
+    widgets::icon_toggle(
+        ui,
+        &mut state.physics_debug,
+        Icon::Physics,
+        "Draw collider shapes, joints and contacts",
+    );
+    egui::ComboBox::from_id_salt("debug_view")
+        .selected_text(state.debug_view.label())
+        .show_ui(ui, |ui| {
+            for view in ackee_engine::render::DebugView::ALL {
+                ui.selectable_value(&mut state.debug_view, view, view.label());
+            }
+        })
+        .response
+        .on_hover_text(
+            "Albedo, normals, how many lights shade each cluster, shadow cascades, overdraw, \
+             the voxel clipmap, the dynamic probes, the traced reflections and how far their \
+             rays went, the meshlets the GPU draws, or what the depth pyramid culled",
+        );
+    // Right to left: Game is laid out first so Scene reads first.
+    widgets::segmented(
+        ui,
+        &mut state.view,
+        &[(ViewCamera::Game, "Game"), (ViewCamera::Scene, "Scene")],
+    );
+}
+
 pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
-    let rect = ui.available_rect_before_wrap();
-    ui.allocate_rect(rect, egui::Sense::hover());
+    let full = ui.available_rect_before_wrap();
+    ui.allocate_rect(full, egui::Sense::hover());
+    let strip = Rect::from_min_size(full.min, egui::vec2(full.width(), theme::STRIP));
+    header(ui, state, strip);
+    let rect = Rect::from_min_max(egui::pos2(full.left(), strip.bottom()), full.max);
     let pixels_per_point = ui.ctx().pixels_per_point();
     state.viewport_pixels = Some([
         (rect.width() * pixels_per_point).round().max(1.0) as u32,
@@ -52,8 +106,18 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
             );
         }
         None => {
-            painter.rect_filled(rect, 0.0, Color32::from_gray(24));
+            painter.rect_filled(rect, 0.0, theme::INSET);
         }
+    }
+
+    // The running game wears the play color around its view.
+    if !editor.is_editing() {
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(2.0, theme::STOP),
+            egui::StrokeKind::Inside,
+        );
     }
 
     let game_view = state.view == ViewCamera::Game;
@@ -90,7 +154,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         draw_character_gizmos(&painter, editor, state, entity, rect);
     }
     if let Some(preview) = &state.ragdoll_preview {
-        let stroke = Stroke::new(1.5, Color32::from_rgb(90, 230, 255));
+        let stroke = Stroke::new(1.5, theme::gizmo::PREVIEW);
         for line in &preview.lines {
             if let Some((p, q)) = project_segment(&editor.camera, rect, line.from, line.to) {
                 painter.line_segment([p, q], stroke);
@@ -124,7 +188,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     overlay_text(
         &painter,
         rect,
-        "RMB drag: look + WASD/QE fly   MMB drag: pan   Alt+LMB: orbit   Wheel: zoom   F: frame",
+        "RMB fly    MMB pan    Alt+LMB orbit    Wheel zoom    F frame",
     );
 }
 
@@ -132,12 +196,23 @@ fn overlay_text(painter: &egui::Painter, rect: Rect, text: &str) {
     if text.is_empty() {
         return;
     }
-    painter.text(
-        rect.left_top() + egui::vec2(8.0, 6.0),
-        egui::Align2::LEFT_TOP,
-        text,
-        egui::FontId::proportional(12.0),
-        Color32::from_white_alpha(150),
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        egui::FontId::proportional(11.5),
+        theme::TEXT_SECONDARY,
+    );
+    let pill = Rect::from_min_size(
+        egui::pos2(
+            rect.left() + 10.0,
+            rect.bottom() - 10.0 - galley.size().y - 10.0,
+        ),
+        galley.size() + egui::vec2(18.0, 10.0),
+    );
+    painter.rect_filled(pill, 5.0, theme::WINDOW.gamma_multiply(0.78));
+    painter.galley(
+        pill.min + egui::vec2(9.0, 5.0),
+        galley,
+        theme::TEXT_SECONDARY,
     );
 }
 
@@ -354,10 +429,7 @@ fn draw_grid(painter: &egui::Painter, camera: &EditorCamera, rect: Rect) {
         }
     }
     let e = extent as f32;
-    for (axis, color) in [
-        (Vec3::X, Color32::from_rgb(200, 70, 90)),
-        (Vec3::Z, Color32::from_rgb(70, 120, 220)),
-    ] {
+    for (axis, color) in [(Vec3::X, theme::AXIS_X), (Vec3::Z, theme::AXIS_Z)] {
         if let Some((p, q)) = project_segment(camera, rect, -axis * e, axis * e) {
             painter.line_segment([p, q], Stroke::new(1.5, color.gamma_multiply(0.8)));
         }
@@ -379,9 +451,9 @@ fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {
         }
         let selected = editor.is_selected(entity);
         let color = match kind {
-            EntityKind::Light => Color32::from_rgb(255, 214, 90),
-            EntityKind::Particles => Color32::from_rgb(255, 150, 60),
-            _ => Color32::from_rgb(150, 200, 255),
+            EntityKind::Light => theme::gizmo::LIGHT,
+            EntityKind::Particles => theme::gizmo::JOINT,
+            _ => theme::gizmo::CAMERA,
         };
         let color = if selected { Color32::WHITE } else { color };
         painter.circle_stroke(pos, 9.0, Stroke::new(2.0, color));
@@ -412,24 +484,16 @@ fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {
 /// The stroke for a gizmo line.
 pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
     match shape {
-        GizmoShape::LightRange => Stroke::new(1.2, Color32::from_rgb(255, 214, 90)),
-        GizmoShape::InnerCone => {
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 214, 90, 120))
-        }
-        GizmoShape::ProbeVolume => Stroke::new(1.5, Color32::from_rgb(90, 220, 230)),
-        GizmoShape::RenderVolume => Stroke::new(1.5, Color32::from_rgb(200, 160, 255)),
-        GizmoShape::RenderVolumeInner => {
-            Stroke::new(1.0, Color32::from_rgb(200, 160, 255).gamma_multiply(0.5))
-        }
-        GizmoShape::Collider => Stroke::new(1.2, Color32::from_rgb(120, 230, 120)),
-        GizmoShape::JointAnchor => Stroke::new(1.8, Color32::from_rgb(255, 150, 60)),
-        GizmoShape::JointLimit => {
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 150, 60, 170))
-        }
-        GizmoShape::RagdollBone => Stroke::new(1.2, Color32::from_rgb(230, 120, 230)),
-        GizmoShape::RagdollLimit => {
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(230, 120, 230, 150))
-        }
+        GizmoShape::LightRange => Stroke::new(1.2, theme::gizmo::LIGHT),
+        GizmoShape::InnerCone => Stroke::new(1.0, theme::gizmo::LIGHT.gamma_multiply(0.47)),
+        GizmoShape::ProbeVolume => Stroke::new(1.5, theme::gizmo::PROBE),
+        GizmoShape::RenderVolume => Stroke::new(1.5, theme::gizmo::VOLUME),
+        GizmoShape::RenderVolumeInner => Stroke::new(1.0, theme::gizmo::VOLUME.gamma_multiply(0.5)),
+        GizmoShape::Collider => Stroke::new(1.2, theme::gizmo::COLLIDER),
+        GizmoShape::JointAnchor => Stroke::new(1.8, theme::gizmo::JOINT),
+        GizmoShape::JointLimit => Stroke::new(1.0, theme::gizmo::JOINT.gamma_multiply(0.67)),
+        GizmoShape::RagdollBone => Stroke::new(1.2, theme::gizmo::RAGDOLL),
+        GizmoShape::RagdollLimit => Stroke::new(1.0, theme::gizmo::RAGDOLL.gamma_multiply(0.59)),
         GizmoShape::TerrainBrush => Stroke::new(1.8, Color32::from_rgb(255, 255, 255)),
         GizmoShape::TerrainBrushInner => {
             Stroke::new(1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 140))
@@ -496,7 +560,7 @@ fn draw_light_gizmos(
             rect.top() + uv.y * rect.height(),
         );
         if rect.contains(pos) {
-            painter.circle_filled(pos, 2.0, Color32::from_rgba_unmultiplied(90, 220, 230, 170));
+            painter.circle_filled(pos, 2.0, theme::gizmo::PROBE.gamma_multiply(0.67));
         }
     }
 }
@@ -521,7 +585,7 @@ fn draw_selection(
         (2, 6),
         (3, 7),
     ];
-    let stroke = Stroke::new(1.5, Color32::from_rgb(255, 170, 40));
+    let stroke = Stroke::new(1.5, theme::ACCENT);
     for (bounds, matrix) in editor.shapes(entity) {
         let corners = bounds.corners().map(|c| matrix.transform_point3(c));
         for (a, b) in EDGES {
@@ -561,11 +625,8 @@ fn handle_drop(
             rect.left() + uv.x * rect.width(),
             rect.top() + uv.y * rect.height(),
         );
-        ui.painter_at(rect).circle_stroke(
-            at,
-            12.0,
-            Stroke::new(2.0, Color32::from_rgb(120, 220, 140)),
-        );
+        ui.painter_at(rect)
+            .circle_stroke(at, 12.0, Stroke::new(2.0, theme::gizmo::DROP));
     }
     if ui.input(|i| i.pointer.any_released())
         && let Some(payload) = egui::DragAndDrop::take_payload::<AssetPayload>(ctx)

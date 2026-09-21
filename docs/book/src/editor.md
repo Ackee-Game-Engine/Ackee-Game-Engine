@@ -10,26 +10,62 @@ either language.
 
 ![The Ackee Editor](images/editor.png)
 
+The window reads from the top down: the menu bar, with the project and the open scene in the
+middle of it (and a dot while there are unsaved changes); the toolbar, with the move, rotate
+and scale tools, world or local axes, snapping and **Simulate** on the left, **Play**, pause
+and step in the middle, and **Build** on the right; the docked panels; and the status bar.
+While the game runs, the window wears a Rust-orange line along its top, the scene's name
+becomes `PLAYING`, and the view is framed in the same color, so a running game is never
+mistaken for the scene.
+
+Its colors are the Ackee mark's: seed black panels, the aril yellow for the selection and
+the active tool, Rust orange for play mode, and the C++ blue for prefabs and links. They
+live in one module, `ackee_editor::theme`, which every panel draws from. The interface is set
+in Hanken Grotesk, and numbers, paths and code in Azeret Mono, the face of the Ackee wordmark;
+both are bundled under the SIL Open Font License (`crates/ackee_editor/fonts/`).
+
+The bell at the right of the menu bar keeps every notice the status bar has shown (saves,
+builds, bakes, errors), newest first, with a dot while there are ones you have not seen; the
+status bar itself forgets a notice after six seconds.
+
+How the panels are arranged is yours, not the project's: the layout is saved when the editor
+closes, in `<project>/.ackee/layout.ron` beside your breakpoints and out of version control,
+and restored the next time the project opens. Graph tabs and client views belong to a session
+and are not part of it. **Window > Reset Layout** goes back to the default.
+
+## The command palette
+
+**Ctrl+K** (or **Search or run** in the menu bar) opens one field that does anything with a
+name: run a command (save, play, build, bake, the tools, the view), create any preset in
+front of the camera, select and frame an entity, open an asset as a double-click in the
+Content panel would (scenes and graphs open, prefabs and models are placed, a folder is shown),
+or bring a panel forward. Typing matches loosely ("pl" finds Point Light) and the best match
+leads; **Up** and **Down** move, **Enter** runs the lit row, **Tab** narrows the list to one
+kind of thing, **Esc** closes it. Changing the scene from it is refused while the game runs,
+as it is everywhere else.
+
 ## Panels
 
 - **Viewport:** the scene camera, or the game camera while playing. Right-drag to look (with
   WASD/QE to fly), middle-drag to pan, Alt+left-drag to orbit, the wheel to zoom, **F** to
   frame the selection. Click to select, Ctrl+click to add to the selection. **W / E / R**
   switch between the move, rotate and scale gizmos, with local/world space and snapping in the
-  toolbar; the gizmo works in world space, also on children. Drag prefabs and models from the
+  toolbar; the gizmo works in world space, also on children. The strip above the view holds what
+  belongs to the view: the **Scene / Game** camera switch, the shading menu, and the
+  **Physics** and **Collider** overlays. Drag prefabs and models from the
   content browser into the view to place them.
   - A selected point light shows how far it reaches, a spot light its cone (and the brighter
     inner cone), and a light probe volume its box with a dot for every probe.
-  - The toolbar's view menu shows the scene **Lit** or as a debug view: **Albedo** (material
+  - The view's shading menu shows the scene **Lit** or as a debug view: **Albedo** (material
     colors), **Normals**, **Light clusters** (how many point and spot lights reach each part of
     the view: blue for none, green, red at 16, white beyond), **Shadow cascades** (red, green,
     blue and yellow bands for the sun's shadow cascades) and **Overdraw** (brighter where
     surfaces are drawn over each other).
-  - The toolbar's **Physics** toggle outlines every collider, joint and contact, while editing
+  - The view's **Physics** toggle outlines every collider, joint and contact, while editing
     (colliders where the scene puts them) and in play mode (where the simulation has them).
   - The selection's own collider is outlined in green and its joint drawn in orange: the
     anchor cross and axis, a hinge's arc between its limits, a slider's travel, a rope's
-    reach, a ball joint's swing cone and twist range. With the toolbar's **Collider** toggle
+    reach, a ball joint's swing cone and twist range. With the view's **Collider** toggle
     on, the scale tool (R) resizes the collider's shape instead of the entity: boxes by axis,
     balls by the largest change, capsules and cylinders along and across their axis.
   - **Simulate** in the toolbar runs two seconds of physics on the selected bodies while
@@ -45,7 +81,8 @@ either language.
     outlined in the scene view (magenta) with their swing cones and twist ranges, and
     **Preview** simulates the ragdoll loose in a copy of the scene for three seconds and draws
     where its bones go (cyan) without changing anything.
-- **Hierarchy:** the scene as a tree, with a filter. Create entities from presets (Empty, Cube,
+- **Hierarchy:** the scene as a tree, with a filter and an icon for what each entity is
+  (light, camera, mesh, physics body, script, sprite, particles). Create entities from presets (Empty, Cube,
   Sphere, Plane, Capsule, Physics Cube, Directional Light, Point Light, Spot Light, Camera,
   Sprite, 2D Camera, Particle Emitter), at the top level or as children (right-click > Create Child); rename, duplicate
   (Ctrl+D) and delete them. Ctrl+click adds to the selection and Shift+click selects a range;
@@ -60,18 +97,39 @@ either language.
   point and spot light, light probes, terrain, streaming source, rigid body, collider, joint,
   character controller, replicated, sprite, 2D camera, particles, animator, ragdoll, character,
   socket) and gameplay
-  component properties, with a language badge for each component. Prefab instances show
-  overridden values, which you can reset. **Add Component** adds any of them except a joint.
+  component properties. Each component is a card that folds away, with its icon, a language
+  tag on gameplay components (Rust in the mark's orange, C++ in its blue) and a menu at its
+  right end that removes it; a component that comes from a prefab is tagged **PREFAB** and
+  stays. The filter above the cards narrows them by name, which is the quick way to one
+  component among a dozen. On a prefab instance, a property the instance overrides is marked
+  with a dot in the accent color; the arrow at the end of its row, or a right-click on its
+  label, puts it back to what the prefab says. **Add component** adds any of them except a
+  joint.
   - Engine components are drawn from their reflected fields (ranges become sliders, colors
     color pickers, asset paths drop targets).
   - To set an entity property, drag an entity from the hierarchy onto the field. Copies made with
     Duplicate point at each other's copies.
 - **Scene Settings:** the environment (sky and sky intensity, exposure, bloom, anti-aliasing,
   ambient occlusion, gravity) and globals.
-- **Content Browser:** the asset directory. Open scenes, place prefabs and models, and drag
-  textures onto material or sprite texture fields.
-- **Console:** the engine log and build output.
+- **Content:** the asset directory: its folders as a tree down the left, and the open folder
+  as tiles colored by kind, with the path above them and chips that narrow the folder to
+  models, textures, materials, prefabs, scenes, graphs or sounds (folders always show). A
+  texture's tile is the texture itself; thumbnails are made off the UI thread and remade when
+  the file changes. Open scenes, place prefabs and models, and drag textures onto
+  material or sprite texture fields.
+- **Console:** the engine log and build output. Each severity (info, warnings, errors, build
+  output) has a switch with its count, **Collapse** folds a run of the same line into one with
+  a count, and the filter narrows by text.
+- **Problems:** what is wrong, in a list that stays: the compile errors and warnings of every
+  open graph (a graph is compiled when it is saved, and **Compile open graphs** does them
+  all), each a link to its node, and the latest errors the log has seen.
+- **History:** the scene's undo steps, newest first, with undone steps above the current one.
+  Click a step to undo or redo as far as it. Steps an attached
+  [assistant](assistants.md) made carry its mark, and the menu bar shows when one is
+  attached; click that to switch it between editing and read-only.
 - **Profiler:** frame times and a per-scope breakdown ([Profiling](profiling.md)).
+- **Debugger:** the graph debugger's call stack, live variables, breakpoints and stepping; see
+  [Debugging graphs](visual-scripting.md#debugging-graphs).
 - **Terrain:** creates terrains, and sculpts, paints and plants the selected one with brushes in
   the viewport, with heightmap import and export; see [Terrain](terrain.md#editing-terrain).
 

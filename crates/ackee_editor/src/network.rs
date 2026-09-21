@@ -8,6 +8,7 @@ use ackee_editor_core::{Editor, NetPlayMode, NetPlayStats, PlayState};
 use egui::{Color32, Pos2, Rect};
 
 use crate::app::{ClientView, UiState};
+use crate::theme;
 
 /// The Network panel.
 pub fn panel(ui: &mut egui::Ui, editor: &mut Editor, _state: &mut UiState) {
@@ -70,14 +71,19 @@ pub fn panel(ui: &mut egui::Ui, editor: &mut Editor, _state: &mut UiState) {
     });
     if !editing && editor.play_clients() == 0 && editor.net_play.mode != NetPlayMode::Standalone {
         ui.colored_label(
-            Color32::from_rgb(230, 170, 80),
+            theme::WARNING,
             "Networked play did not start; see the console.",
         );
     }
     let stats = editor.net_stats();
     if stats.is_empty() {
         if editing {
-            ui.weak("Settings apply the next time you press Play.");
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Settings apply the next time you press Play.")
+                    .size(11.0)
+                    .color(theme::TEXT_TERTIARY),
+            );
         }
         return;
     }
@@ -180,7 +186,7 @@ pub fn client_view(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, 
             );
         }
         _ => {
-            painter.rect_filled(rect, 0.0, Color32::from_gray(24));
+            painter.rect_filled(rect, 0.0, theme::INSET);
         }
     }
     if index >= editor.play_clients() {
@@ -212,7 +218,7 @@ pub fn client_view(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, 
         painter.rect_stroke(
             rect.shrink(1.0),
             0.0,
-            egui::Stroke::new(2.0, Color32::from_rgb(90, 190, 110)),
+            egui::Stroke::new(2.0, theme::ACCENT),
             egui::StrokeKind::Inside,
         );
     }

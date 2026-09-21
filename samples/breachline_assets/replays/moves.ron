@@ -7,17 +7,19 @@
 (
     events: [
         (frame: 20, key: Enter, down: true), (frame: 22, key: Enter, down: false),
-        (frame: 170, key: ControlLeft, down: true), (frame: 215, key: ControlLeft, down: false),
-        (frame: 290, key: KeyW, down: true),
-        (frame: 300, key: AltLeft, down: true), (frame: 302, key: AltLeft, down: false),
-        (frame: 340, key: KeyW, down: false),
-        (frame: 360, key: KeyV, down: true), (frame: 362, key: KeyV, down: false),
-        (frame: 420, key: Space, down: true), (frame: 422, key: Space, down: false),
-        (frame: 462, key: Space, down: true), (frame: 464, key: Space, down: false),
-        (frame: 520, key: KeyW, down: true), (frame: 640, key: KeyW, down: false),
+        // The briefing: Enter again begins the mission.
+        (frame: 40, key: Enter, down: true), (frame: 42, key: Enter, down: false),
+        (frame: 190, key: ControlLeft, down: true), (frame: 235, key: ControlLeft, down: false),
+        (frame: 310, key: KeyW, down: true),
+        (frame: 320, key: AltLeft, down: true), (frame: 322, key: AltLeft, down: false),
+        (frame: 360, key: KeyW, down: false),
+        (frame: 380, key: KeyV, down: true), (frame: 382, key: KeyV, down: false),
+        (frame: 440, key: Space, down: true), (frame: 442, key: Space, down: false),
+        (frame: 482, key: Space, down: true), (frame: 484, key: Space, down: false),
+        (frame: 540, key: KeyW, down: true), (frame: 660, key: KeyW, down: false),
     ],
     mouse: [
-        (frame: 150, input: Button(button: Right, down: true)),
-        (frame: 240, input: Button(button: Right, down: false)),
+        (frame: 170, input: Button(button: Right, down: true)),
+        (frame: 260, input: Button(button: Right, down: false)),
     ],
 )

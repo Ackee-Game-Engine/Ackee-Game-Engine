@@ -21,7 +21,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Villa (photoreal) | `samples/villa_rust` | `samples/villa_cpp` | A terrace at golden hour under a computed sky: volumetric shafts through a colonnade, soft and contact shadows from a four-degree sun, the glTF material extensions one prop at a time, a rect panel and an IES downlight indoors, a render volume that takes two stops off on the way in, and a physical camera pulling focus |
 | Character studio | `samples/character_rust` | `samples/character_cpp` | A skinned figure under portrait lighting: a procedural body and face with baked base colour, normal, roughness and occlusion maps, alpha-cut hair, image-based lighting from a studio HDR, three shadowing spot lights, ambient occlusion and TAA, and a turntable camera |
 | Portrait (digital humans) | `samples/portrait_rust` | `samples/portrait_cpp` | A character built in the creator and baked into the repository: a synthesised facial performance, a look-at that keeps her head and eyes on the lens, a wardrobe of material variants, a stroll onto a sloped lawn with foot IK and footstep notifies, strand hair simulated on the CPU, a cloth-painted dress and a ragdoll knockdown that ends in a get-up |
-| Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
+| Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, a campaign of ten missions - a freighter, a wreck in free fall, two planets' surfaces, a mine, a foundry, a tower in low gravity - with seven kinds of objective, nine kinds of machine and two bosses, a HUD with a compass, checkpoints |
 
 ## Demo
 
@@ -476,10 +476,30 @@ target/debug/ackee run samples/breachline_rust
 ![Breachline](images/breachline.png)
 
 A first-person shooter, and the one sample that is a game from its title screen to its end
-screen rather than a demonstration of one thing. You board the freighter *Halcyon Drift* at its
-docking ring and fight the ship's machines sector by sector - cargo bay, spine, crew deck - to
-the reactor, where the Warden that runs them lives. Clearing a sector unlocks the console by its
-door; opening the door checkpoints the game.
+screen rather than a demonstration of one thing: a campaign of ten missions. It opens aboard the
+freighter *Halcyon Drift*, which you board at its docking ring and fight through sector by
+sector - cargo bay, spine, crew deck - to the reactor, where the Warden that runs the ship's
+machines lives; that mission is the tutorial, and the nine after it follow the machines home.
+Doing what a sector asks unlocks the console by its door; opening the door checkpoints the game.
+
+| | Mission | Where | What it asks | What is new |
+|---|---|---|---|---|
+| 1 | Halcyon Drift | A freighter's decks | Clear each sector; the Warden | Scouts, turrets, crawlers, bulwarks |
+| 2 | Meridian | A wreck with no gravity and its hangar open to space | Recover power cells, some of them up a forty-metre shaft | Flight: thrust along the view, drift, and a shove for a dash. Mites, and the aegis, whose shield turns shots aside |
+| 3 | Cinder Plain | The surface of a planet: dunes, basalt ridges, mountains round it | Bring down three relay dishes out on the plain, then clear the bunker | Terrain, a sun and a sky. Lancers, which aim a thread at you before they fire, and bombards, which mark where a shell will land |
+| 4 | Deepcore | A mine, dark, that turns corners | Start the pumps at their consoles | The flashlight matters. Stalkers, cloaked until close; pools of run-off that burn |
+| 5 | The Foundry | A smelter, slag running in channels through the floor | Destroy the furnace cores, then get down a tunnel the slag crosses | The floor as the enemy: bridges, and gaps to jump |
+| 6 | Arcadia | A biodome | Clear the nursery, hold the atrium for ninety seconds, recover the seed cores | Waves that arrive on a clock |
+| 7 | Frost Shelf | An ice shelf in a blizzard | Recover three data cores, then clear the relay hut | Ice underfoot: slow to start, slow to stop, and a frozen lake to cross |
+| 8 | The Spire | A tower in low gravity | Clear the base, climb fifty metres of ledges, destroy the fire-control cores at the top | Jump pads, and everything above can see you coming |
+| 9 | Basilisk | A dreadnought | Clear the hangar, set charges in the magazine and the engine core | The way out: eighty seconds to run back to where you came in |
+| 10 | The Nexus | Inside what the machines think with | Clear the threshold; the Overmind | A second boss: a sweeping beam, help called in kinds, and rage when it is nearly done |
+
+A mission's objective is one of seven - clear, collect, destroy, activate, hold, reach, or a boss -
+and a mission says how the player moves (on foot, in free fall, or on ice), what gravity is,
+which floors burn and which pads throw. Health, shields and ammunition carry from one mission
+into the next; finishing a mission unlocks the one after it, and Missions on the main menu
+replays any that is unlocked. Each opens with a briefing.
 
 WASD and the mouse, Space to jump, Shift to sprint, C (or Left Alt) to dash, Mouse 1 (or Left
 Ctrl) to fire, Mouse 2 to aim, V to strike with the stock, R to reload, E for door consoles, F
@@ -517,12 +537,16 @@ The shooting is a handful of loops borrowed from the shooters it admires:
 
 And then there is everything round the shooting:
 
-- **It starts at a main menu**: Continue, New Game, Load Game, Options, Quit to Desktop, with
-  the ship turning slowly behind it. `Continue` loads whichever slot was saved last, which it
-  finds by reading a stamp out of each with `save_peek`.
-- **The pause menu** has Continue, Save Game, Load Game, Options, Return to Main Menu and Close
-  to Desktop. Three slots and the checkpoint; each row says where that save is, how long in,
-  and the score, read out of the file without loading it.
+- **It starts at a main menu**: Continue, New Game, Load Game, Missions, Options, Quit to
+  Desktop, with the ship turning slowly behind it. `Continue` loads whichever slot was saved
+  last, which it finds by reading a stamp out of each with `save_peek`. Missions lists the ten
+  with the best score and time on each, and the ones not yet unlocked greyed out.
+- **The pause menu** has Continue, Save Game, Load Game, Restart Mission, Options, Return to
+  Main Menu and Close to Desktop. Three slots and the checkpoint; each row says which mission
+  and sector that save is in, how long in, and the score, read out of the file without
+  loading it. A save embeds its scene, so one from before the campaign would bring back a
+  ship that is no longer there: saves carry a format number, and a slot without the current
+  one reads as empty.
 - **Every widget takes the mouse and the keyboard.** `ui.rs` is a small immediate-mode layer
   over `ui_rect` and `ui_text` - buttons, cyclers, sliders you can drag - in which moving the
   mouse over a widget and arrowing to it are the same thing, so the two never disagree.
@@ -543,26 +567,42 @@ And then there is everything round the shooting:
 - **Options outlive saves.** They are the engine's player settings (`ctx.setting`), kept
   beside the saves and not in them, and go back on top of whatever rendering settings a
   loaded save brings with its scene.
-- **New Game and Return to Main Menu reload the scene** (`ctx.reload_scene`) rather than put
-  the ship back by hand. A global the scene does not name, `boot`, is carried across the
-  reload and tells the component that wakes up in the fresh scene which of the two it was.
+- **A mission is a scene, and starting one loads it** (`ctx.load_scene`); Restart Mission and
+  Return to Main Menu reload (`ctx.reload_scene`) rather than put a level back by hand.
+  Globals the scene does not name are carried across: `boot` tells the component that wakes
+  up in the fresh scene what it was woken for, and a handful of `carry_` globals bring the
+  player's health, shield and ammunition into the next mission.
 - **Its replays use the mouse.** `replays/mouse.ron` clicks through Options, the graphics tab,
   the render resolution and Apply, then New Game, turns and fires with the mouse, pauses, and
   clicks Close to Desktop - which ends the run. `replays/moves.ron` holds Mouse 2 to aim, then
   dashes, strikes and jumps.
 
-The whole game is one component, `Game`, on the player. Everything that moves - 21 machines,
-56 bolts, a dozen drops, tracers, explosions - is in the scene from the start and parked below the deck, so
-nothing is spawned while playing and a save is just where things are plus a few dozen globals.
-`scripts/make_breachline_level.py` writes the scene and the code's layout tables from one
-description, so they cannot disagree; `scripts/make_breachline_sounds.py` synthesizes every
-sound.
+The whole game is one component, `Game`, on the player. Everything that moves - a mission's
+machines, 56 bolts, mortar shells, drops, tracers, explosions - is in the scene from the start
+and parked below the deck, so nothing is spawned while playing and a save is just where things
+are plus a few dozen globals.
 
-The ship is drawn and modelled by a script as well, `scripts/make_breachline_art.py`, with
-Pillow and nothing downloaded. The big surfaces - deck plates, riveted hull panels, a ceiling of
-grilles, corrugated container sides - are tiling texture sets (colour, normal, and occlusion,
-roughness and metal packed into one), and the level's boxes are models made to measure with
-their UVs in metres, which is what a scaled unit cube cannot have. Everything smaller comes off
+Everything but the replays comes out of one Rust program and nothing is downloaded:
+
+```bash
+cargo run --release -p ackee_engine --example make_breachline_assets
+cargo fmt -p breachline_rust
+```
+
+It writes the ten scenes, the game's layout tables (`src/layout.rs`) from the same descriptions
+so that the two cannot disagree, every texture, model, sign and sky, the two planets' terrain,
+and the sounds, which are synthesized. Beside each scene it writes a `_dev` twin, not checked
+in, in which the player cannot die and the guns aim themselves, because a replay of keys alone
+cannot aim.
+
+The big surfaces - deck plates, riveted hull panels, a ceiling of grilles, corrugated container
+sides, and for the later missions burnt plate, cast iron, glasshouse panels, white composite
+and etched black glass - are tiling texture sets (colour, normal, and occlusion, roughness and
+metal packed into one), and the level's boxes are models made to measure with their UVs in
+metres, which is what a scaled unit cube cannot have. The planets are the engine's terrain,
+their heights and painted layers functions the level keeps so that it can stand a dish or a
+boulder on the ground; their skies are painted panoramas with the sun where the light says it
+is, because a dust sky and a blizzard are not Earth's air. Everything smaller comes off
 one trim sheet laid out in strips - painted plate, dark metal, hazard stripes, louvres, worn
 edges, a light strip, a console's screen - so that a blast shutter in its striped frame, a
 console, the ribs and beams of the ship's frames, skirting, pipe runs, lamp fixtures, barricades,
@@ -576,9 +616,10 @@ bay; merged, 28. Decals are kept to the floor - chevrons at the doors, a few sta
 engine draws sixteen, from 256-pixel squares, and lettering wants better than that.
 
 It is a work in progress. It is in Rust only so far, so it is not yet in
-`samples/parity.toml`; the sectors past the cargo bay and the Warden fight have been built but
-not played through; and the machines, the guns and the pickups are still primitives with
-materials on them: the art pass so far is the ship's.
+`samples/parity.toml`; each mission's mechanics have been run headless, but none past the
+first has been played from its first door to its last by a person, so expect the balance to
+be rough; and the first four machines, the guns and the pickups are still primitives with
+materials on them.
 
 Components: `Game`.
 Assets: `samples/breachline_assets`.

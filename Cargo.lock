@@ -192,6 +192,7 @@ dependencies = [
  "ackee_script_host",
  "ackee_terrain",
  "ackee_vfs",
+ "fontdue",
  "image",
  "pollster",
  "serde",

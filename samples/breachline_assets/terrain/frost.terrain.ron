@@ -1,0 +1,12 @@
+(
+    version: 1,
+    tiles: (1, 1),
+    layers: [
+        (name: "snow", size: 6.0, albedo_texture: Some("textures/snow_color.png"), normal_texture: Some("textures/snow_normal.png"), orm_texture: Some("textures/snow_orm.png")),
+        (name: "ice", size: 8.0, albedo_texture: Some("textures/ice_color.png"), normal_texture: Some("textures/ice_normal.png"), orm_texture: Some("textures/ice_orm.png")),
+        (name: "rock", size: 9.0, albedo_texture: Some("textures/rock_color.png"), normal_texture: Some("textures/rock_normal.png"), orm_texture: Some("textures/rock_orm.png")),
+    ],
+    hashes: [
+        "9813f6ba008781f1",
+    ],
+)

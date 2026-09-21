@@ -3,8 +3,9 @@
 (
     events: [
         // No saves yet, so Continue and Load Game are greyed out and the keyboard steps over
-        // them: it starts on New Game, and Options is one down.
+        // them: it starts on New Game, and Options is two down, past Missions.
         (frame: 20, key: ArrowDown, down: true), (frame: 22, key: ArrowDown, down: false),
+        (frame: 30, key: ArrowDown, down: true), (frame: 32, key: ArrowDown, down: false),
         (frame: 40, key: Enter, down: true), (frame: 42, key: Enter, down: false),
         // The tabs are the first three widgets: down one to GRAPHICS and take it.
         (frame: 80, key: ArrowDown, down: true), (frame: 82, key: ArrowDown, down: false),

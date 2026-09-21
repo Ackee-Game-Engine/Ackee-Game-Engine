@@ -1,10 +1,12 @@
-//! The screens that are not the game: the main menu, pause, options, save slots, and the two
-//! ways a run ends. Every widget on them answers to the mouse and to the keyboard.
+//! The screens that are not the game: the main menu, the mission list, the briefing a mission
+//! opens with, pause, options, save slots, and the two ways a mission ends. Every widget on
+//! them answers to the mouse and to the keyboard.
 
 use ackee::prelude::*;
 
+use crate::campaign::mission_label;
 use crate::hud::clock_text;
-use crate::layout::SECTORS;
+use crate::layout::LEVELS;
 use crate::settings::{
     AA_NAMES, ACTION_COUNT, ACTION_NAMES, BLOOM_LEVELS, Binding, FOV_RANGE, PRESET_CUSTOM,
     PRESET_NAMES, REFLECTION_DETAIL_NAMES, REFLECTION_NAMES, RENDER_TARGETS, Settings,
@@ -73,6 +75,8 @@ impl Game {
 
         match self.screen {
             Screen::Main => self.main_menu(ctx, w, h),
+            Screen::Missions => self.missions_menu(ctx, w, back),
+            Screen::Briefing => self.briefing_screen(ctx, w),
             Screen::Pause => self.pause_menu(ctx, w, back),
             Screen::Options => self.options_menu(ctx, w, back),
             Screen::Slots => self.slots_menu(ctx, w, back),
@@ -116,16 +120,21 @@ impl Game {
         self.open_menu(ctx, Screen::Slots);
     }
 
-    /// What a slot holds, for its row in the list: `None` if it is empty.
+    /// What a slot holds, for its row in the list: `None` if it is empty. A save embeds its
+    /// scene, so which mission it is comes out of the same globals as everything else.
     fn slot_summary(&self, ctx: &Context<'_>, slot: &str) -> Option<String> {
-        if !ctx.save_exists(slot) || ctx.save_peek(slot, "saved").unwrap_or(0.0) < 0.5 {
+        if !Self::save_usable(ctx, slot) {
             return None;
         }
         let peek = |name: &str| ctx.save_peek(slot, name).unwrap_or(0.0);
-        let sector = (peek("sector") as usize).min(SECTORS.len() - 1);
+        let level = (peek("level") as usize).min(LEVELS.len() - 1);
+        let sectors = LEVELS[level].sectors;
+        let sector = (peek("sector") as usize).min(sectors.len() - 1);
         Some(format!(
-            "{}  -  {}  -  {:06}",
-            SECTORS[sector].name,
+            "{} {}  -  {}  -  {}  -  {:06}",
+            mission_label(level),
+            LEVELS[level].name,
+            sectors[sector].name,
             clock_text(peek("time") as f32),
             peek("score") as u32
         ))
@@ -156,6 +165,7 @@ impl Game {
             ("CONTINUE", latest.is_some()),
             ("NEW GAME", true),
             ("LOAD GAME", latest.is_some()),
+            ("MISSIONS", true),
             ("OPTIONS", true),
             ("QUIT TO DESKTOP", true),
         ];
@@ -166,17 +176,23 @@ impl Game {
             |text| format!("Continue:  {text}"),
         );
         ctx.ui_text(Vec2::new(centre, 258.0), 15.0, &note, DIM, Align::Center);
-        // Something to beat, once there is something.
+        // How far the campaign has got, once it has got anywhere.
         let difficulty = self.settings.difficulty;
-        let records = Self::read_records(ctx, difficulty);
-        if records.score > 0 {
-            let record = format!(
-                "Best on {}:  {:06}  in  {}",
-                DIFFICULTY_NAMES[difficulty],
-                records.score,
-                clock_text(records.time)
+        let unlocked = self.unlocked(ctx);
+        if unlocked > 0 {
+            let reached = format!(
+                "{} of {} missions unlocked on {}",
+                unlocked + 1,
+                LEVELS.len(),
+                DIFFICULTY_NAMES[difficulty]
             );
-            ctx.ui_text(Vec2::new(centre, 232.0), 15.0, &record, GOOD, Align::Center);
+            ctx.ui_text(
+                Vec2::new(centre, 232.0),
+                15.0,
+                &reached,
+                GOOD,
+                Align::Center,
+            );
         }
         ctx.ui_text(
             Vec2::new(centre, h - 34.0),
@@ -194,9 +210,120 @@ impl Game {
             }
             Some(1) => self.new_game(ctx),
             Some(2) => self.open_slots(ctx, false),
-            Some(3) => self.open_options(ctx),
-            Some(4) => ctx.quit(),
+            Some(3) => self.open_menu(ctx, Screen::Missions),
+            Some(4) => self.open_options(ctx),
+            Some(5) => ctx.quit(),
             _ => {}
+        }
+    }
+
+    // ----- The mission list ------------------------------------------------------------------
+
+    /// Every mission, in order, with what it is and what it has been worth. A mission past the
+    /// campaign's high-water mark is greyed out: they are meant to be played in order, and
+    /// what carries between them only makes sense that way.
+    fn missions_menu(&mut self, ctx: &mut Context<'_>, w: f32, back: bool) {
+        let centre = w / 2.0;
+        let width = 760.0;
+        Ui::panel(
+            ctx,
+            Rect::new(centre - width / 2.0 - 24.0, 40.0, width + 48.0, 644.0),
+        );
+        Ui::heading(ctx, centre, 58.0, "MISSIONS");
+        let difficulty = self.settings.difficulty;
+        let unlocked = self.unlocked(ctx);
+        let mut chosen = None;
+        for (index, level) in LEVELS.iter().enumerate() {
+            let open = index <= unlocked;
+            let records = Self::read_records(ctx, index, difficulty);
+            let note = if !open {
+                "LOCKED".to_string()
+            } else if records.score > 0 {
+                format!(
+                    "best {:06}  in  {}",
+                    records.score,
+                    clock_text(records.time)
+                )
+            } else {
+                level.tagline.to_string()
+            };
+            let label = format!("{}   {}   -   {note}", mission_label(index), level.name);
+            let rect = Rect::new(
+                centre - width / 2.0,
+                104.0 + index as f32 * 46.0,
+                width,
+                40.0,
+            );
+            if self.ui.button(ctx, rect, &label, open) {
+                chosen = Some(index);
+            }
+        }
+        let back_rect = Rect::new(centre - 110.0, 580.0, 220.0, 44.0);
+        let leave = self.ui.button(ctx, back_rect, "BACK", true) || back;
+        if let Some(index) = chosen {
+            self.start_mission(ctx, index);
+        } else if leave {
+            self.open_menu(ctx, Screen::Main);
+        }
+    }
+
+    // ----- The briefing ----------------------------------------------------------------------
+
+    /// What the mission is, before the mouse is taken away. The game is paused behind it, the
+    /// world already set up: pressing Deploy is the first frame of play.
+    fn briefing_screen(&mut self, ctx: &mut Context<'_>, w: f32) {
+        let centre = w / 2.0;
+        let level = self.level();
+        Ui::panel(ctx, Rect::new(centre - 360.0, 80.0, 720.0, 540.0));
+        ctx.ui_text(
+            Vec2::new(centre, 106.0),
+            15.0,
+            &format!("MISSION {} OF {}", self.level + 1, LEVELS.len()),
+            ACCENT,
+            Align::Center,
+        );
+        ctx.ui_text(
+            Vec2::new(centre, 132.0),
+            40.0,
+            &level.name.to_uppercase(),
+            TEXT,
+            Align::Center,
+        );
+        ctx.ui_text(
+            Vec2::new(centre, 186.0),
+            16.0,
+            level.tagline,
+            DIM,
+            Align::Center,
+        );
+        ctx.ui_rect(Rect::new(centre - 300.0, 218.0, 600.0, 2.0), ACCENT);
+        for (index, line) in level.briefing.iter().enumerate() {
+            ctx.ui_text(
+                Vec2::new(centre, 240.0 + index as f32 * 26.0),
+                16.0,
+                line,
+                TEXT,
+                Align::Center,
+            );
+        }
+        let y = 264.0 + level.briefing.len() as f32 * 26.0;
+        ctx.ui_text(
+            Vec2::new(centre, y),
+            13.0,
+            "FIRST OBJECTIVE",
+            DIM,
+            Align::Center,
+        );
+        ctx.ui_text(
+            Vec2::new(centre, y + 22.0),
+            18.0,
+            &self.objective_text(),
+            GOOD,
+            Align::Center,
+        );
+        let deploy = Rect::new(centre - 190.0, 538.0, 380.0, 52.0);
+        if self.ui.button(ctx, deploy, "DEPLOY", true) {
+            self.resume(ctx);
         }
     }
 
@@ -204,26 +331,22 @@ impl Game {
 
     fn pause_menu(&mut self, ctx: &mut Context<'_>, w: f32, back: bool) {
         let centre = w / 2.0;
-        Ui::panel(ctx, Rect::new(centre - 250.0, 110.0, 500.0, 500.0));
-        Ui::heading(ctx, centre, 134.0, "PAUSED");
-        let where_ = format!(
-            "Sector {}  {}  -  {}",
-            self.sector + 1,
-            SECTORS[self.sector].name,
-            clock_text(self.time)
-        );
-        ctx.ui_text(Vec2::new(centre, 176.0), 15.0, &where_, DIM, Align::Center);
+        Ui::panel(ctx, Rect::new(centre - 250.0, 100.0, 500.0, 520.0));
+        Ui::heading(ctx, centre, 124.0, "PAUSED");
+        let where_ = format!("{}  -  {}", self.where_text(), clock_text(self.time));
+        ctx.ui_text(Vec2::new(centre, 166.0), 15.0, &where_, DIM, Align::Center);
 
         let can_load = self.latest_slot(ctx).is_some();
         let items = [
             ("CONTINUE", true),
             ("SAVE GAME", true),
             ("LOAD GAME", can_load),
+            ("RESTART MISSION", true),
             ("OPTIONS", true),
             ("RETURN TO MAIN MENU", true),
             ("CLOSE TO DESKTOP", true),
         ];
-        let used = column(&mut self.ui, ctx, centre, 216.0, &items);
+        let used = column(&mut self.ui, ctx, centre, 200.0, &items);
         if back {
             self.resume(ctx);
             return;
@@ -232,9 +355,10 @@ impl Game {
             Some(0) => self.resume(ctx),
             Some(1) => self.open_slots(ctx, true),
             Some(2) => self.open_slots(ctx, false),
-            Some(3) => self.open_options(ctx),
-            Some(4) => self.return_to_main_menu(ctx),
-            Some(5) => ctx.quit(),
+            Some(3) => self.restart_mission(ctx),
+            Some(4) => self.open_options(ctx),
+            Some(5) => self.return_to_main_menu(ctx),
+            Some(6) => ctx.quit(),
             _ => {}
         }
     }
@@ -317,13 +441,13 @@ impl Game {
 
     fn end_screen(&mut self, ctx: &mut Context<'_>, w: f32, won: bool) {
         let centre = w / 2.0;
+        let last = self.level + 1 >= LEVELS.len();
         Ui::panel(ctx, Rect::new(centre - 300.0, 90.0, 600.0, 540.0));
-        let (title, colour, line) = if won {
-            (
-                "EXTRACTION COMPLETE",
-                GOOD,
-                "The Warden is dead and the Halcyon Drift is dark.",
-            )
+        let finished = format!("{} {}", mission_label(self.level), self.level().name);
+        let (title, colour, line) = if won && last {
+            ("CAMPAIGN COMPLETE", GOOD, "Every mission is behind you.")
+        } else if won {
+            ("MISSION COMPLETE", GOOD, finished.as_str())
         } else {
             ("SIGNAL LOST", WARN, "The ship keeps what it kills.")
         };
@@ -345,7 +469,7 @@ impl Game {
             ),
             (
                 "Sector reached",
-                format!("{} of {}", self.sector + 1, SECTORS.len()),
+                format!("{} of {}", self.sector + 1, self.level().sectors.len()),
                 false,
             ),
             ("Time", clock_text(self.time), won && tally.best_time),
@@ -386,21 +510,24 @@ impl Game {
 
         let latest = self.latest_slot(ctx);
         if won {
+            // The next mission is the one the player is carried into, so it comes first; and
+            // after the last one there is no next.
             let items = [
-                ("NEW GAME", true),
+                ("NEXT MISSION", !last),
+                ("REPLAY MISSION", true),
                 ("MAIN MENU", true),
-                ("CLOSE TO DESKTOP", true),
             ];
-            match column(&mut self.ui, ctx, centre, 450.0, &items) {
-                Some(0) => self.new_game(ctx),
-                Some(1) => self.return_to_main_menu(ctx),
-                Some(2) => ctx.quit(),
+            let used = column(&mut self.ui, ctx, centre, 450.0, &items);
+            match used {
+                Some(0) => self.next_mission(ctx),
+                Some(1) => self.restart_mission(ctx),
+                Some(2) => self.return_to_main_menu(ctx),
                 _ => {}
             }
         } else {
             let items = [
                 ("LOAD LAST SAVE", latest.is_some()),
-                ("RESTART FROM THE AIRLOCK", true),
+                ("RESTART MISSION", true),
                 ("MAIN MENU", true),
                 ("CLOSE TO DESKTOP", true),
             ];
@@ -410,7 +537,7 @@ impl Game {
                         ctx.load_game(slot);
                     }
                 }
-                Some(1) => self.new_game(ctx),
+                Some(1) => self.restart_mission(ctx),
                 Some(2) => self.return_to_main_menu(ctx),
                 Some(3) => ctx.quit(),
                 _ => {}

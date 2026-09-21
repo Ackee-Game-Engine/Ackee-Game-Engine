@@ -141,7 +141,8 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.12 | 19 (done) | First-person games: raw mouse motion and capturing the mouse, looking inside a save slot without loading it, and quitting |
 | 1.13 | 19 (done) | Games with a front end: player settings, kept between runs apart from any save, and reloading the startup scene (taken by the Breachline sample) |
 | 1.14 | 20 | Characters: animation graph parameters and states, IK, socket and look-at targets, foot placement, socket transforms, blendshape weights, facial performances, character variants (events needed no minor: they arrive through the 1.4 event tables under the component name `animation`) |
-| 1.15 | 21 | Weather and time of day: the weather state and presets, sun and moon, lightning and weather events; looping sounds with handles, volume and fades |
+| 1.15 | 19 (done) | Games with more than one level: `load_scene`, which replaces the scene with one named by path and carries the globals it does not name (taken by the Breachline sample's campaign) |
+| 1.16 | 21 | Weather and time of day: the weather state and presets, sun and moon, lightning and weather events; looping sounds with handles, volume and fades |
 | later | 11 (deferred) | Platform queries, save-store access |
 
 ### Dependencies

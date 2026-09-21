@@ -1,18 +1,32 @@
-//! Breachline: a first-person shooter aboard the freighter *Halcyon Drift*.
+//! Breachline: a first-person shooter, ten missions long, that begins aboard the freighter
+//! *Halcyon Drift*.
 //!
-//! You board at the docking ring and fight the ship's machines sector by sector to the
-//! reactor, where the Warden that runs them lives. Clear a sector and its door console
-//! unlocks; open the door and the game checkpoints. Kill the Warden and leave by the pod.
+//! A mission is sectors in an order. Each sector asks something - clear it, carry off what is
+//! in it, break what is in it, work its consoles, hold it, or kill what runs it - and meeting
+//! that unlocks the door out. Through the last door is the way off, and some missions start a
+//! clock the moment the last objective is met. Finish one and the next is unlocked, and what
+//! is left of the player's health and magazines goes with them into it.
+//!
+//! A level is described once and written twice, by
+//! `cargo run -p ackee_engine --example make_breachline_assets`: as a scene file, which is
+//! what the engine loads, and as a row of `layout.rs`, which is what this code reads to know
+//! where everything starts. Nothing here may disagree with that table, and nothing here should
+//! assume the shape of any one level: which mission is being played is the scene's `level`
+//! global, and everything else follows from `LEVELS[level]`.
 //!
 //! The whole game is this one component, on the `Player` entity (because `move_character`
 //! moves the entity the component is on). Everything else in the scene is plain data, in the
-//! scene from the start and parked below the deck when not in play: see
-//! `scripts/make_breachline_level.py`, which writes the scene and `layout.rs` together.
+//! scene from the start and parked below the deck when not in play.
+//!
+//! Going from one mission to the next is `ctx.load_scene`: the next level's scene file
+//! replaces this one, the component goes with it, and the globals the new file does not name -
+//! `boot` and the `carry_*` set - are what the mission that is leaving tells the one that is
+//! arriving.
 //!
 //! What a save must hold is written into globals just before saving (`store`) and read back
-//! on begin play (`restore`); the engine saves where every entity is. Globals are also what
-//! `save_peek` can read out of a slot without loading it, which is how the slot list shows
-//! what each save is, and how `Continue` finds the newest.
+//! on begin play (`restore`); the engine saves where every entity is, and which scene it was.
+//! Globals are also what `save_peek` can read out of a slot without loading it, which is how
+//! the slot list shows what each save is, and how `Continue` finds the newest.
 //!
 //! Defaults: WASD, mouse to look (arrows too), Space jump, Shift sprint, C or Left Alt dash,
 //! Mouse 1 or Left Ctrl fire, Mouse 2 aim, V melee, R reload, E interact, F flashlight, 1 2 3
@@ -27,10 +41,18 @@ use std::collections::HashMap;
 
 use ackee::prelude::*;
 
+mod campaign;
 mod combat;
 mod hud;
+// Generated, and a table rather than code: it describes every level in full, and the parts of
+// it the game has no use for yet - the shells a mortar will fly, which way a door's wall faces
+// - are there for the tasks that will want them.
+#[allow(dead_code)]
 mod layout;
+mod machines;
 mod menus;
+mod movement;
+mod objectives;
 mod settings;
 mod tuning;
 mod ui;
@@ -38,22 +60,29 @@ mod world;
 
 use combat::{Bolt, Drop, Machine, Target};
 use layout::*;
-use settings::{Action, Settings};
+use machines::Shell;
+use settings::Settings;
 use tuning::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Screen {
     #[default]
     Main,
+    /// The mission list: everything unlocked so far, and what it was worth.
+    Missions,
+    /// What the mission is, before it starts. The game is paused behind it.
+    Briefing,
     Play,
     Pause,
     Options,
     Slots,
     Dead,
+    /// A mission finished: what it was worth, and where to go next.
     Won,
 }
 
-/// What the `boot` global says a fresh scene is for.
+/// What the `boot` global says a fresh scene is for. It is a global no scene file names, so a
+/// reload or a `load_scene` is the one thing that leaves it alone.
 const BOOT_MENU: f64 = 0.0;
 const BOOT_NEW_GAME: f64 = 1.0;
 
@@ -67,9 +96,10 @@ pub(crate) struct Handles {
     pub flashlight: Entity,
     pub muzzle: Entity,
     pub guns: [Entity; 3],
-    pub doors: [Entity; 5],
-    pub door_locked: [Entity; 5],
-    pub door_open: [Entity; 5],
+    /// One a sector: the door out of it.
+    pub doors: Vec<Entity>,
+    pub door_locked: Vec<Entity>,
+    pub door_open: Vec<Entity>,
     pub warden: Entity,
     pub warden_shell: Entity,
     pub nodes: [Entity; 4],
@@ -80,17 +110,20 @@ pub(crate) struct Handles {
     pub pickups: Vec<Entity>,
     pub crates: Vec<Entity>,
     pub barrels: Vec<Entity>,
+    /// What an `Objective::Collect` collects, and what an `Objective::Destroy` destroys.
+    pub items: Vec<Entity>,
+    pub targets: Vec<Entity>,
 }
 
-/// The records a finished run is held up against, for the difficulty it was played on.
+/// The records a finished mission is held up against, for the difficulty it was played on.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Records {
     pub score: u32,
-    /// Seconds; zero if the ship has never been cleared.
+    /// Seconds; zero if the mission has never been finished.
     pub time: f32,
 }
 
-/// What winning added to the score, for the end screen to account for.
+/// What finishing added to the score, for the end screen to account for.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Tally {
     pub health_bonus: u32,
@@ -102,8 +135,10 @@ pub(crate) struct Tally {
 #[derive(Component, Debug, Default)]
 pub struct Game {
     pub(crate) resolved: bool,
+    /// Which of `LEVELS` is being played: the scene's `level` global, clamped.
+    pub(crate) level: usize,
     /// The scene's `dev_mode` global: shots aim themselves and nothing hurts, so that a replay,
-    /// which is keys alone and cannot aim, can play. The scene that ships has it off.
+    /// which is keys alone and cannot aim, can play. The scenes that ship have it off.
     pub(crate) dev: bool,
     pub(crate) handles: Handles,
     /// What a ray hit, from the entity it reports.
@@ -127,9 +162,9 @@ pub struct Game {
     pub(crate) clock: f32,
 
     // ----- The run: all of this is stored in a save. -----
-    /// Whether a game is in progress behind the menus.
+    /// Whether a mission is in progress behind the menus.
     pub(crate) running: bool,
-    /// The sector being fought, 0 to 4.
+    /// The sector being fought.
     pub(crate) sector: usize,
     pub(crate) health: f32,
     pub(crate) shield: f32,
@@ -145,16 +180,33 @@ pub struct Game {
     pub(crate) mag: [i32; 3],
     pub(crate) reserve: [i32; 3],
     pub(crate) flashlight_on: bool,
-    /// Bit per pickup taken, bit per barrel burst.
+    /// Bit per pickup taken, bit per barrel burst, bit per item carried off, bit per console
+    /// worked.
     pub(crate) taken: u32,
     pub(crate) burst: u32,
+    pub(crate) items_taken: u32,
+    pub(crate) consoles_done: u32,
+    /// How far along its objective each sector is - items carried off in it, targets broken in
+    /// it, consoles worked in it - and how many waves of machines it has had.
+    pub(crate) progress: Vec<u32>,
+    pub(crate) waves: Vec<u32>,
+    /// Bit per sector whose objective has been announced, so that it is announced once.
+    pub(crate) announced: u32,
+    /// Seconds a sector that must be held has been held for.
+    pub(crate) hold_timer: f32,
+    /// What is left of each of the level's targets.
+    pub(crate) target_health: Vec<f32>,
+    /// Seconds left to reach the way out, on a level that gives you any, and whether the clock
+    /// is running.
+    pub(crate) escape_left: f32,
+    pub(crate) escaping: bool,
     pub(crate) machines: Vec<Machine>,
     /// 0 asleep, 1 shielded by its nodes, 2 core open, 3 dead.
     pub(crate) warden_phase: u32,
     pub(crate) warden_health: f32,
     pub(crate) warden_timer: f32,
     pub(crate) node_health: [f32; 4],
-    /// How many times the Warden has shut its shell again: each time it calls for more.
+    /// How many times the boss has shut its shell again: each time it calls for more.
     pub(crate) warden_cycles: u32,
     pub(crate) crits: u32,
     pub(crate) best_chain: u32,
@@ -163,6 +215,15 @@ pub struct Game {
     pub(crate) vertical_velocity: f32,
     pub(crate) grounded: bool,
     pub(crate) sprinting: bool,
+    /// What the player is carrying with them: the whole of it where there is no down, and the
+    /// horizontal part of it where the deck has no grip. Nothing, on a deck that has.
+    pub(crate) drift: Vec3,
+    pub(crate) thruster_timer: f32,
+    pub(crate) burn_timer: f32,
+    /// Whether the player is standing in something that hurts, for the HUD to say so.
+    pub(crate) in_hazard: bool,
+    /// Seconds before a jump pad will throw the player again.
+    pub(crate) pad_guard: f32,
     pub(crate) spread: f32,
     pub(crate) kick: f32,
     pub(crate) cooldown: f32,
@@ -171,8 +232,18 @@ pub struct Game {
     pub(crate) flash_timer: f32,
     pub(crate) since_hit: f32,
     pub(crate) sector_time: f32,
-    pub(crate) door_progress: [f32; 5],
+    pub(crate) door_progress: Vec<f32>,
+    /// The console being worked, how far along it is, and when it last ticked.
+    pub(crate) console_near: Option<usize>,
+    pub(crate) console_timer: f32,
+    pub(crate) console_tick: f32,
+    /// The last whole second of the escape clock that was counted out loud.
+    pub(crate) countdown_said: u32,
     pub(crate) bolts: Vec<Bolt>,
+    /// A bombard's shells, in the air: shared by every bombard in the level.
+    pub(crate) shells: Vec<Shell>,
+    /// Seconds before a mite's bite may be heard again, across the whole swarm.
+    pub(crate) mite_voice: f32,
     pub(crate) tracer_timers: Vec<f32>,
     pub(crate) next_tracer: usize,
     pub(crate) next_spark: usize,
@@ -181,10 +252,27 @@ pub struct Game {
     pub(crate) barrel_fuses: Vec<f32>,
     pub(crate) warden_attack: f32,
     pub(crate) warden_ring: f32,
-    /// The second ring of an angry Warden's pair, counting down; zero when none is due.
+    /// The second ring of an angry boss's pair, counting down; zero when none is due.
     pub(crate) warden_echo: f32,
     pub(crate) warden_warned: bool,
     pub(crate) warden_spin: f32,
+    /// The Overmind's beam: seconds to the next sweep, what is left of the warning before one,
+    /// what is left of the sweep itself, and the bearing it started from. None of it is saved -
+    /// like the rest of the boss's clocks it starts again on a load, so that a fight loaded
+    /// into is not swept in the frame it loads.
+    pub(crate) beam_timer: f32,
+    pub(crate) beam_charge: f32,
+    pub(crate) beam_left: f32,
+    pub(crate) beam_from: f32,
+    pub(crate) beam_said: bool,
+    /// Whether the two tracers at the end of the pool are a beam at the moment. They belong to
+    /// the player's shots the rest of the time, and are only put away if a sweep drew them.
+    pub(crate) beam_drawn: bool,
+    /// Whether the Overmind has been worn past the point of holding anything back. It follows
+    /// from what is left of it, so a load works it out again rather than reading it back.
+    pub(crate) enraged: bool,
+    /// Whether the player has been told what an aegis's shield does.
+    pub(crate) said_shield: bool,
     pub(crate) drops: Vec<Drop>,
     /// Seconds left in which a jump still counts after the deck ran out, and in which a press
     /// of the jump key is remembered before it comes back.
@@ -250,7 +338,19 @@ pub(crate) fn wrap(angle: f32) -> f32 {
 }
 
 impl Game {
+    /// The mission being played. Every level's table is static, so this borrows nothing of the
+    /// game and can be held across anything that changes it.
+    pub(crate) fn level(&self) -> &'static Level {
+        &LEVELS[self.level]
+    }
+
+    /// The last sector: the one whose door is the way out.
+    pub(crate) fn last_sector(&self) -> usize {
+        self.level().sectors.len() - 1
+    }
+
     fn resolve(&mut self, ctx: &mut Context<'_>) {
+        let level = self.level();
         let find = |ctx: &Context<'_>, name: &str| {
             ctx.find_entity(name).unwrap_or_else(|| {
                 ctx.warn(format_args!("breachline: the scene has no `{name}`"));
@@ -262,8 +362,10 @@ impl Game {
                 .map(|n| find(ctx, &format!("{prefix}{n:02}")))
                 .collect()
         };
-        let five = |ctx: &Context<'_>, prefix: &str| -> [Entity; 5] {
-            std::array::from_fn(|i| find(ctx, &format!("{prefix}{}", i + 1)))
+        let numbered = |ctx: &Context<'_>, prefix: &str, count: usize| -> Vec<Entity> {
+            (1..=count)
+                .map(|n| find(ctx, &format!("{prefix}{n}")))
+                .collect()
         };
         self.handles = Handles {
             camera: find(ctx, "Camera"),
@@ -274,37 +376,44 @@ impl Game {
                 find(ctx, "GunScatter"),
                 find(ctx, "GunLance"),
             ],
-            doors: five(ctx, "Door"),
-            door_locked: five(ctx, "DoorLocked"),
-            door_open: five(ctx, "DoorOpen"),
+            doors: numbered(ctx, "Door", level.doors.len()),
+            door_locked: numbered(ctx, "DoorLocked", level.doors.len()),
+            door_open: numbered(ctx, "DoorOpen", level.doors.len()),
             warden: find(ctx, "Warden"),
             warden_shell: find(ctx, "WardenShell"),
             nodes: std::array::from_fn(|i| find(ctx, &format!("WardenNode{}", i + 1))),
             tracers: many(ctx, "Tracer", TRACERS),
             sparks: many(ctx, "FxSpark", SPARKS),
             booms: many(ctx, "FxBoom", BOOMS),
-            boom_lights: (1..=BOOM_LIGHTS)
-                .map(|n| find(ctx, &format!("BoomLight{n}")))
-                .collect(),
-            pickups: many(ctx, "Pickup", PICKUPS.len()),
-            crates: many(ctx, "Crate", CRATES.len()),
-            barrels: many(ctx, "Barrel", BARRELS.len()),
+            boom_lights: numbered(ctx, "BoomLight", BOOM_LIGHTS),
+            pickups: many(ctx, "Pickup", level.pickups.len()),
+            crates: many(ctx, "Crate", level.crates.len()),
+            barrels: many(ctx, "Barrel", level.barrels.len()),
+            items: many(ctx, "Item", level.items.len()),
+            targets: many(ctx, "Target", level.targets.len()),
         };
 
         self.targets.clear();
         self.machines.clear();
-        for (kind, count) in POOL.iter().enumerate() {
+        for (kind, count) in level.pool.iter().enumerate() {
             for n in 1..=*count {
                 let name = format!("{}{n:02}", KIND_NAMES[kind]);
                 let root = find(ctx, &name);
                 self.targets
                     .insert(root, Target::Machine(self.machines.len()));
                 let eye = find(ctx, &format!("{name}{}", EYE_NAMES[kind]));
+                // The parts only some kinds have: a head that turns, a body that can be taken
+                // away, a sight that can be drawn out. A kind without one has a null entity
+                // there, and setting a null entity's transform does nothing.
+                let body = ctx.find_entity(&format!("{name}Body")).unwrap_or_default();
                 self.machines.push(Machine {
                     root,
                     head: ctx.find_entity(&format!("{name}Head")).unwrap_or_default(),
                     eye,
                     eye_rest: ctx.local_transform_of(eye).unwrap_or_default(),
+                    body,
+                    body_rest: ctx.local_transform_of(body).unwrap_or_default(),
+                    sight: ctx.find_entity(&format!("{name}Sight")).unwrap_or_default(),
                     kind,
                     ..Machine::default()
                 });
@@ -320,12 +429,28 @@ impl Game {
         for crate_ in &self.handles.crates {
             self.targets.insert(*crate_, Target::Crate);
         }
+        // A level's targets are hostile as far as a shot is concerned: they are on the machines'
+        // layer, they show in the focus bar, and they are what dev mode aims at.
+        for (index, target) in self.handles.targets.iter().enumerate() {
+            self.targets.insert(*target, Target::Objective(index));
+        }
 
         self.bolts = many(ctx, "Bolt", BOLTS)
             .into_iter()
             .map(|entity| Bolt {
                 entity,
                 ..Bolt::default()
+            })
+            .collect();
+        // Shells and the marks that warn of them go together: one pool, shared by whatever
+        // bombards the level fields.
+        self.shells = many(ctx, "Shell", SHELLS)
+            .into_iter()
+            .zip(many(ctx, "ShellMark", SHELLS))
+            .map(|(entity, mark)| Shell {
+                entity,
+                mark,
+                ..Shell::default()
             })
             .collect();
         self.drops = ["DropHealth", "DropAmmo"]
@@ -343,7 +468,7 @@ impl Game {
             .collect();
         self.tracer_timers = vec![0.0; TRACERS];
         self.boom_timers = vec![0.0; BOOM_LIGHTS];
-        self.barrel_fuses = vec![0.0; BARRELS.len()];
+        self.barrel_fuses = vec![0.0; level.barrels.len()];
 
         self.world_mask = ctx.layer_mask(&["default", "debris"]).0;
         self.shot_mask = ctx.layer_mask(&["default", "debris", "enemy"]).0;
@@ -357,7 +482,7 @@ impl Game {
         }
     }
 
-    /// A sound from somewhere in the ship: quieter the further off it is.
+    /// A sound from somewhere in the level: quieter the further off it is.
     pub(crate) fn sound_at(&self, ctx: &mut Context<'_>, name: &str, volume: f32, at: Vec3) {
         let distance = ctx.transform().translation.distance(at);
         self.sound(ctx, name, volume / (1.0 + distance * 0.09));
@@ -389,19 +514,20 @@ impl Game {
 
     // ----- Starting, stopping, saving ------------------------------------------------------
 
-    /// Puts the ship back as it was before anyone boarded, and the player at the airlock.
+    /// Puts the level back as its table has it, and the player where it starts.
     pub(crate) fn reset_world(&mut self, ctx: &mut Context<'_>) {
+        let level = self.level();
         self.park_transients(ctx);
         for index in 0..self.machines.len() {
             self.park_machine(ctx, index);
         }
         for (index, crate_) in self.handles.crates.clone().into_iter().enumerate() {
-            let [x, z] = CRATES[index];
+            let [x, y, z] = level.crates[index];
             ctx.set_transform_of(
                 crate_,
                 &Transform {
                     scale: Vec3::splat(0.8),
-                    ..flat(x, 0.4, z)
+                    ..flat(x, y, z)
                 },
             );
             ctx.set_velocity(crate_, Vec3::ZERO);
@@ -409,21 +535,42 @@ impl Game {
         }
         self.taken = 0;
         self.burst = 0;
+        self.items_taken = 0;
+        self.consoles_done = 0;
+        self.progress = vec![0; level.sectors.len()];
+        self.waves = vec![0; level.sectors.len()];
+        self.announced = 0;
+        self.target_health = vec![level.target_health; level.targets.len()];
+        self.hold_timer = 0.0;
+        self.escape_left = 0.0;
+        self.escaping = false;
+        self.countdown_said = 0;
+        self.console_near = None;
+        self.console_timer = 0.0;
         self.place_barrels(ctx);
         self.place_pickups(ctx);
-        self.door_progress = [0.0; 5];
+        self.place_items(ctx);
+        self.place_targets(ctx);
+        self.door_progress = vec![0.0; level.doors.len()];
         self.sector = 0;
         self.warden_phase = 0;
-        self.warden_health = WARDEN_HEALTH;
+        self.warden_health = level.boss.as_ref().map_or(0.0, |boss| boss.health);
         self.node_health = [0.0; 4];
         self.warden_cycles = 0;
+        self.enraged = false;
+        self.beam_timer = BEAM_INTERVAL;
+        self.beam_charge = 0.0;
+        self.beam_left = 0.0;
+        self.beam_drawn = false;
         self.place_doors(ctx);
         self.place_warden(ctx, 0.0);
 
-        ctx.set_transform(&flat(START[0], START[1], START[2]));
-        self.yaw = 0.0;
+        ctx.set_transform(&flat(level.start[0], level.start[1], level.start[2]));
+        self.yaw = level.start[3].to_radians();
         self.pitch = 0.0;
         self.vertical_velocity = 0.0;
+        self.drift = Vec3::ZERO;
+        self.pad_guard = 0.0;
         self.kick = 0.0;
         self.spread = 0.0;
         self.cooldown = 0.0;
@@ -444,36 +591,6 @@ impl Game {
         self.banner_timer = 0.0;
     }
 
-    /// A new game starts from the ship as its scene file has it: the engine puts the scene
-    /// back, this component with it, and `begin_run` is what the new one does on finding out
-    /// why. Putting the ship back by hand would mean knowing everything a fight can disturb.
-    pub(crate) fn new_game(&mut self, ctx: &mut Context<'_>) {
-        ctx.set_global("boot", BOOT_NEW_GAME);
-        ctx.reload_scene();
-    }
-
-    fn begin_run(&mut self, ctx: &mut Context<'_>) {
-        self.running = true;
-        self.health = MAX_HEALTH;
-        self.shield = MAX_SHIELD;
-        self.score = 0;
-        self.kills = 0;
-        self.shots = 0;
-        self.hits = 0;
-        self.crits = 0;
-        self.best_chain = 0;
-        self.time = 0.0;
-        self.weapon = 0;
-        self.owned = [true, false, false];
-        self.mag = [WEAPONS[0].magazine, 0, 0];
-        self.reserve = [WEAPONS[0].reserve, 0, 0];
-        self.flashlight_on = true;
-        self.since_hit = SHIELD_DELAY;
-        self.enter_sector(ctx, 0);
-        self.resume(ctx);
-        self.announce("BREACHLINE", "Board the Halcyon Drift. Reach the reactor.");
-    }
-
     pub(crate) fn resume(&mut self, ctx: &mut Context<'_>) {
         self.screen = Screen::Play;
         ctx.capture_mouse(true);
@@ -488,14 +605,28 @@ impl Game {
 
     pub(crate) fn return_to_main_menu(&mut self, ctx: &mut Context<'_>) {
         ctx.set_global("boot", BOOT_MENU);
-        ctx.reload_scene();
+        ctx.set_global("carry", 0.0);
+        // The menu is always the first mission's ship: it is what the camera pans across.
+        let first = self.scene_file(0);
+        if self.level == 0 || !ctx.load_scene(&first) {
+            ctx.reload_scene();
+        }
+    }
+
+    /// Whether a slot holds a save this build can load. A save embeds its scene, so one written
+    /// before the campaign names models and entities that are gone: it is an empty slot now,
+    /// and saving over it is how it goes away.
+    pub(crate) fn save_usable(ctx: &Context<'_>, slot: &str) -> bool {
+        ctx.save_exists(slot)
+            && ctx.save_peek(slot, "saved").unwrap_or(0.0) > 0.5
+            && ctx.save_peek(slot, "format").unwrap_or(0.0) == SAVE_FORMAT
     }
 
     /// The slot with the newest save in it, if any holds one.
     pub(crate) fn latest_slot(&self, ctx: &Context<'_>) -> Option<&'static str> {
         SLOTS
             .iter()
-            .filter(|slot| ctx.save_exists(slot))
+            .filter(|slot| Self::save_usable(ctx, slot))
             .map(|slot| (*slot, ctx.save_peek(slot, "stamp").unwrap_or(0.0)))
             .filter(|(_, stamp)| *stamp > 0.0)
             .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -514,7 +645,8 @@ impl Game {
         ctx.save_game(slot);
     }
 
-    /// Writes what a save must hold into globals. Called just before `save_game`.
+    /// Writes what a save must hold into globals. Called just before `save_game`. Which level
+    /// it is needs nothing: the save embeds the scene, and the scene names `level`.
     fn store(&self, ctx: &mut Context<'_>, stamp: f64) {
         let bits = |flags: &[bool]| {
             flags
@@ -524,6 +656,7 @@ impl Game {
         };
         let numbers = [
             ("saved", 1.0),
+            ("format", SAVE_FORMAT),
             ("stamp", stamp),
             ("sector", self.sector as f64),
             ("health", f64::from(self.health)),
@@ -540,6 +673,12 @@ impl Game {
             ("flashlight", f64::from(u8::from(self.flashlight_on))),
             ("taken", f64::from(self.taken)),
             ("burst", f64::from(self.burst)),
+            ("items_taken", f64::from(self.items_taken)),
+            ("consoles_done", f64::from(self.consoles_done)),
+            ("announced", f64::from(self.announced)),
+            ("hold_timer", f64::from(self.hold_timer)),
+            ("escape_left", f64::from(self.escape_left)),
+            ("escaping", f64::from(u8::from(self.escaping))),
             ("warden_phase", f64::from(self.warden_phase)),
             ("warden_health", f64::from(self.warden_health)),
             ("warden_timer", f64::from(self.warden_timer)),
@@ -558,18 +697,30 @@ impl Game {
         for (index, health) in self.node_health.iter().enumerate() {
             ctx.set_global(&format!("node{index}"), f64::from(*health));
         }
+        for (sector, done) in self.progress.iter().enumerate() {
+            ctx.set_global(&format!("progress{sector}"), f64::from(*done));
+            ctx.set_global(&format!("waves{sector}"), f64::from(self.waves[sector]));
+        }
+        for (index, health) in self.target_health.iter().enumerate() {
+            ctx.set_global(&format!("target{index:02}"), f64::from(*health));
+        }
         for (index, machine) in self.machines.iter().enumerate() {
             let health = if machine.alive { machine.health } else { 0.0 };
             ctx.set_global(&format!("machine{index:02}"), f64::from(health));
             ctx.set_global(&format!("machine{index:02}_sector"), machine.sector as f64);
+            ctx.set_global(
+                &format!("machine{index:02}_ground"),
+                f64::from(machine.ground),
+            );
         }
     }
 
     /// Reads a loaded save's globals back. Where things are needs nothing: the engine saved it.
     fn restore(&mut self, ctx: &mut Context<'_>) {
+        let level = self.level();
         let g = |ctx: &Context<'_>, name: &str| ctx.global(name);
         self.running = true;
-        self.sector = (g(ctx, "sector") as usize).min(SECTORS.len() - 1);
+        self.sector = (g(ctx, "sector") as usize).min(self.last_sector());
         self.health = g(ctx, "health") as f32;
         self.shield = g(ctx, "shield") as f32;
         self.score = g(ctx, "score") as u32;
@@ -585,6 +736,13 @@ impl Game {
         self.flashlight_on = g(ctx, "flashlight") > 0.5;
         self.taken = g(ctx, "taken") as u32;
         self.burst = g(ctx, "burst") as u32;
+        self.items_taken = g(ctx, "items_taken") as u32;
+        self.consoles_done = g(ctx, "consoles_done") as u32;
+        self.announced = g(ctx, "announced") as u32;
+        self.hold_timer = g(ctx, "hold_timer") as f32;
+        self.escape_left = g(ctx, "escape_left") as f32;
+        self.escaping = g(ctx, "escaping") > 0.5;
+        self.countdown_said = self.escape_left.ceil().max(0.0) as u32;
         self.warden_phase = g(ctx, "warden_phase") as u32;
         self.warden_health = g(ctx, "warden_health") as f32;
         self.warden_timer = g(ctx, "warden_timer") as f32;
@@ -600,72 +758,70 @@ impl Game {
         for index in 0..4 {
             self.node_health[index] = g(ctx, &format!("node{index}")) as f32;
         }
+        self.progress = (0..level.sectors.len())
+            .map(|sector| g(ctx, &format!("progress{sector}")) as u32)
+            .collect();
+        self.waves = (0..level.sectors.len())
+            .map(|sector| g(ctx, &format!("waves{sector}")) as u32)
+            .collect();
+        self.target_health = (0..level.targets.len())
+            .map(|index| g(ctx, &format!("target{index:02}")) as f32)
+            .collect();
         for index in 0..self.machines.len() {
             let health = g(ctx, &format!("machine{index:02}")) as f32;
             let sector = g(ctx, &format!("machine{index:02}_sector")) as usize;
+            let ground = g(ctx, &format!("machine{index:02}_ground")) as f32;
             let machine = &mut self.machines[index];
             machine.alive = health > 0.0;
             machine.health = health;
-            machine.sector = sector.min(SECTORS.len() - 1);
+            machine.sector = sector.min(level.sectors.len() - 1);
+            machine.ground = ground;
             machine.awake = false;
             machine.cooldown = 1.0 + index as f32 * 0.13 % 1.0;
+            machine.windup = 0.0;
+            machine.retreat = 0.0;
+            machine.unseen = 0.0;
+            // A stalker that was out in the open when the game was saved comes back hidden:
+            // the save keeps where it is, not what it was in the middle of.
+            machine.cloaked = machine.kind == STALKER;
             if let Some(at) = ctx.transform_of(machine.root) {
                 machine.home = at.translation;
             }
         }
         // Doors behind the player are open; nothing was in flight that is worth keeping.
-        for door in 0..5 {
-            self.door_progress[door] = if door < self.sector { 1.0 } else { 0.0 };
-        }
+        self.door_progress = (0..level.doors.len())
+            .map(|door| f32::from(u8::from(door < self.sector || self.escaping)))
+            .collect();
+        self.console_near = None;
+        self.console_timer = 0.0;
+        self.drift = Vec3::ZERO;
         self.since_hit = SHIELD_DELAY;
-        // The Warden's clocks are not saved: a fight that is loaded into starts them again, so
+        // The boss's clocks are not saved: a fight that is loaded into starts them again, so
         // that its first ring is warned of like any other and not fired the moment the game is.
         self.warden_attack = 2.5;
         self.warden_ring = 6.0;
         self.warden_echo = 0.0;
         self.warden_warned = false;
+        self.beam_timer = BEAM_INTERVAL;
+        self.beam_charge = 0.0;
+        self.beam_left = 0.0;
+        self.beam_drawn = false;
+        self.beam_said = false;
+        // Its rage is not a clock but a share of its health, so it is worked out rather than
+        // read back: a boss loaded into at a tenth of its health is as angry as it was.
+        self.enraged = self.overmind() && self.warden_health <= self.boss_health() * ENRAGE_SHARE;
         self.park_transients(ctx);
         self.place_doors(ctx);
-    }
-
-    // ----- Records -------------------------------------------------------------------------
-
-    /// The best score and the best time on a difficulty. They are player settings, like the
-    /// options: they outlive any one save.
-    pub(crate) fn read_records(ctx: &Context<'_>, difficulty: usize) -> Records {
-        let number = |name: &str| ctx.setting(&format!("{name}_{difficulty}")).unwrap_or(0.0);
-        Records {
-            score: number("best_score") as u32,
-            time: number("best_time") as f32,
-        }
-    }
-
-    /// A run has been won: adds what winning is worth, and keeps whatever it beat.
-    pub(crate) fn finish_run(&mut self, ctx: &mut Context<'_>) {
-        let difficulty = self.settings.difficulty;
-        let before = Self::read_records(ctx, difficulty);
-        let health_bonus = (self.health.max(0.0) as u32) * 10;
-        let time_bonus = ((PAR_SECONDS - self.time).max(0.0) * TIME_BONUS) as u32;
-        self.score += health_bonus + time_bonus;
-        // Dev mode aims for the player: what it scores is not a record.
-        let counts = !self.dev;
-        self.tally = Tally {
-            health_bonus,
-            time_bonus,
-            best_score: counts && self.score > before.score,
-            best_time: counts && (before.time <= 0.0 || self.time < before.time),
-        };
-        if self.tally.best_score {
-            ctx.set_setting(&format!("best_score_{difficulty}"), f64::from(self.score));
-        }
-        if self.tally.best_time {
-            ctx.set_setting(&format!("best_time_{difficulty}"), f64::from(self.time));
-        }
+        self.place_items(ctx);
+        self.place_targets(ctx);
     }
 }
 
 impl Behaviour for Game {
     fn on_begin_play(&mut self, ctx: &mut Context<'_>) {
+        // Which mission this is comes before everything: it is what says how many doors to
+        // look for, how many machines are in the pool, and where any of it starts.
+        self.level = (ctx.global("level") as usize).min(LEVELS.len() - 1);
         self.resolve(ctx);
         self.dev = ctx.global("dev_mode") > 0.5;
         // A load brings back the save's own rendering settings with its scene, and makes this
@@ -680,14 +836,15 @@ impl Behaviour for Game {
             self.say("Game loaded");
         } else {
             // A fresh scene, either because the game has just started or because this
-            // component asked for one. `boot` is a global the scene does not name, so it is
-            // the one thing a reload leaves alone: it says what the reload was for.
+            // component asked for one. `boot` is a global no scene names, so it is the one
+            // thing a reload or a load of another level leaves alone: it says what it was for.
             self.reset_world(ctx);
             let boot = ctx.global("boot");
             ctx.set_global("boot", BOOT_MENU);
             if boot == BOOT_NEW_GAME {
                 self.begin_run(ctx);
             } else {
+                ctx.set_global("carry", 0.0);
                 self.open_menu(ctx, Screen::Main);
             }
         }
@@ -736,8 +893,10 @@ impl Game {
         self.run_weapon(ctx, dt);
         self.run_melee(ctx, dt);
         self.run_world(ctx, dt);
+        self.run_objectives(ctx, dt);
         self.run_drops(ctx, dt);
         self.run_machines(ctx, dt);
+        self.run_shells(ctx, dt);
         self.run_warden(ctx, dt);
         self.run_bolts(ctx, dt);
         self.run_effects(ctx, dt);
@@ -764,153 +923,6 @@ impl Game {
         }
     }
 
-    fn look_and_move(&mut self, ctx: &mut Context<'_>, dt: f32) {
-        let weapon = &WEAPONS[self.weapon];
-        // The sights come up while Aim is held, unless the hands are busy with something else.
-        let aiming = self.settings.down(ctx, Action::Aim)
-            && self.reload_timer <= 0.0
-            && self.switch_timer <= 0.0
-            && self.melee_timer <= 0.0
-            && self.dash_timer <= 0.0;
-        self.aim = if aiming {
-            (self.aim + AIM_RATE * dt).min(1.0)
-        } else {
-            (self.aim - AIM_RATE * dt).max(0.0)
-        };
-
-        let mouse = ctx.mouse_delta();
-        // Zoomed in, the same sweep of the mouse would cross more of the picture: the turn
-        // narrows with the view, so that it crosses as much of it as ever.
-        let zoom = 1.0 - self.aim * (1.0 - weapon.zoom);
-        let turn = LOOK_RADIANS * self.settings.sensitivity * zoom;
-        let keys = |ctx: &Context<'_>, negative: Key, positive: Key| {
-            f32::from(u8::from(ctx.key_down(positive)))
-                - f32::from(u8::from(ctx.key_down(negative)))
-        };
-        let key_turn = KEY_LOOK_SPEED * zoom * dt;
-        self.yaw -= mouse.x * turn + keys(ctx, Key::Left, Key::Right) * key_turn;
-        self.yaw = wrap(self.yaw);
-        let up = if self.settings.invert_y { 1.0 } else { -1.0 };
-        self.pitch += mouse.y * turn * up + keys(ctx, Key::Down, Key::Up) * key_turn;
-        self.pitch = self.pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT);
-        // The gun trails a turn of the head, and catches up.
-        let trail = (Vec2::new(-mouse.x, -mouse.y * up) * 0.0009).clamp_length_max(0.035);
-        self.sway += (trail - self.sway) * (dt * 10.0).min(1.0);
-
-        let held = |action: Action| f32::from(u8::from(self.settings.down(ctx, action)));
-        let ahead = held(Action::Forward) - held(Action::Back);
-        let across = held(Action::Right) - held(Action::Left);
-        let forward = Vec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos());
-        let right = Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin());
-        let mut direction = forward * ahead + right * across;
-        if direction.length() > 1.0 {
-            direction = direction.normalize();
-        }
-        self.sprinting = self.settings.down(ctx, Action::Sprint)
-            && ahead > 0.0
-            && self.reload_timer <= 0.0
-            && !aiming;
-        let speed = if self.sprinting {
-            SPRINT_SPEED
-        } else {
-            WALK_SPEED * (1.0 - self.aim * (1.0 - AIM_WALK))
-        };
-
-        // A dash goes the way the player is going, or the way they face if they are going nowhere.
-        self.dash_cooldown = (self.dash_cooldown - dt).max(0.0);
-        if self.settings.pressed(ctx, Action::Dash) && self.dash_cooldown <= 0.0 {
-            self.dash_direction = if direction.length() > 0.1 {
-                direction.normalize()
-            } else {
-                forward
-            };
-            self.dash_timer = DASH_SECONDS;
-            self.dash_cooldown = DASH_COOLDOWN;
-            self.sound(ctx, "dash", 0.55);
-        }
-        let mut planar = direction * speed;
-        self.vertical_velocity -= GRAVITY * dt;
-        if self.dash_timer > 0.0 {
-            self.dash_timer -= dt;
-            planar = self.dash_direction * DASH_SPEED;
-            // Level while it lasts: a dash off a jump carries, and one along the deck stays on it.
-            self.vertical_velocity = self.vertical_velocity.max(0.0);
-        }
-
-        // A jump asked for a moment early, or a moment after the deck ran out, is still a jump.
-        self.jump_buffer = (self.jump_buffer - dt).max(0.0);
-        self.coyote = if self.grounded {
-            COYOTE_TIME
-        } else {
-            (self.coyote - dt).max(0.0)
-        };
-        if self.settings.pressed(ctx, Action::Jump) {
-            self.jump_buffer = JUMP_BUFFER;
-        }
-        if self.jump_buffer > 0.0 && self.coyote > 0.0 {
-            self.vertical_velocity = JUMP_SPEED;
-            self.jump_buffer = 0.0;
-            self.coyote = 0.0;
-        }
-
-        let before = ctx.transform().translation;
-        let (falling, was_grounded) = (self.vertical_velocity, self.grounded);
-        let desired = planar * dt + Vec3::new(0.0, self.vertical_velocity * dt, 0.0);
-        if let Some(movement) = ctx.move_character(desired, dt) {
-            self.grounded = movement.grounded;
-            if self.grounded && self.vertical_velocity < 0.0 {
-                self.vertical_velocity = -1.0;
-            }
-        }
-        if self.grounded && !was_grounded && falling < -4.0 {
-            let weight = ((-falling - 4.0) / 8.0).clamp(0.0, 1.0);
-            self.land_dip = 0.06 + weight * 0.16;
-            self.sound(ctx, "land", 0.3 + weight * 0.4);
-        }
-        ctx.transform_mut().rotation = Quat::from_rotation_y(self.yaw);
-        // Nothing should get a player out of the ship, but a fall must not be forever.
-        if ctx.transform().translation.y < -8.0 {
-            let sector = &SECTORS[self.sector];
-            ctx.set_transform(&flat(0.0, 1.0, sector.z0 - 2.0));
-            self.vertical_velocity = 0.0;
-        }
-        if dt > 0.0 {
-            self.velocity = (ctx.transform().translation - before) / dt;
-        }
-
-        // The walk cycle: half a turn of it is a footfall.
-        let pace = Vec3::new(self.velocity.x, 0.0, self.velocity.z).length();
-        if self.grounded && pace > 0.5 && self.dash_timer <= 0.0 {
-            let footfalls = |stride: f32| (stride / std::f32::consts::PI).floor();
-            let next = self.stride + pace * dt * 2.2;
-            if footfalls(next) != footfalls(self.stride) {
-                let volume = if self.sprinting { 0.32 } else { 0.2 };
-                self.sound(ctx, "step", volume);
-            }
-            self.stride = next % std::f32::consts::TAU;
-        }
-        self.land_dip *= (1.0 - dt * 9.0).max(0.0);
-        self.shake *= (1.0 - dt * 6.0).max(0.0);
-
-        let mut rest = weapon.spread_rest;
-        if !self.grounded {
-            rest += 2.0;
-        } else if self.sprinting {
-            rest += 1.5;
-        } else if direction.length() > 0.1 {
-            rest += 0.4;
-        }
-        // Sights steady the gun, and most of all the ones that were loose to begin with.
-        rest *= 1.0 - self.aim * (1.0 - AIM_SPREAD);
-        self.spread = (self.spread - SPREAD_RECOVERY * dt).max(rest);
-        self.kick = (self.kick - KICK_RECOVERY * dt).max(0.0);
-
-        if self.settings.pressed(ctx, Action::Flashlight) {
-            self.flashlight_on = !self.flashlight_on;
-            self.sound(ctx, "click", 0.4);
-        }
-    }
-
     /// Gives the camera a field of view, if it is not the one it has.
     fn set_fov(&mut self, ctx: &mut Context<'_>, degrees: f32) {
         if (degrees - self.fov_now).abs() > 0.01 {
@@ -931,7 +943,7 @@ impl Game {
     }
 
     /// Puts the camera, the gun in hand, the muzzle flash and the flashlight where they go.
-    /// Behind a menu with no game running, the camera pans across the docking ring instead.
+    /// Behind a menu with no mission running, the camera pans across where the level starts.
     fn place_view(&mut self, ctx: &mut Context<'_>, dt: f32) {
         if !self.running {
             let handles = &self.handles;
@@ -962,14 +974,16 @@ impl Game {
         };
         self.set_fov(ctx, fov);
 
-        // The head rocks with the walk and dips on a landing, unless the player would rather not.
+        // The head rocks with the walk and dips on a landing, unless the player would rather
+        // not - and never where there is no deck to walk on.
         let pace = Vec3::new(self.velocity.x, 0.0, self.velocity.z).length();
-        let rock = if self.settings.view_bob && self.grounded {
+        let footed = self.level().movement != Movement::ZeroG;
+        let rock = if self.settings.view_bob && self.grounded && footed {
             (pace / WALK_SPEED).min(1.5) * (1.0 - self.aim * 0.7)
         } else {
             0.0
         };
-        let dip = if self.settings.view_bob {
+        let dip = if self.settings.view_bob && footed {
             self.land_dip
         } else {
             0.0

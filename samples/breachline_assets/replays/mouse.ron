@@ -1,15 +1,16 @@
-// Scripted input (frames at 60 Hz), all of it but one key from the mouse. Cursor positions are
+// Scripted input (frames at 60 Hz), all of it but two keys from the mouse. Cursor positions are
 // in UI units - 720 tall, (0, 0) at the top left - so this plays in any 16:9 window.
 //
 // Options, the graphics tab, the render resolution one step on (540p), Apply - which stores the
-// player settings - Back, New Game - which reloads the scene - then a turn to the left and a
+// player settings - Back, New Game - which reloads the scene - Enter past the briefing, then a turn to the left and a
 // burst from the carbine, Esc, and Close to Desktop.
 (
     events: [
+        (frame: 150, key: Enter, down: true), (frame: 152, key: Enter, down: false),
         (frame: 300, key: Escape, down: true), (frame: 302, key: Escape, down: false),
     ],
     mouse: [
-        (frame: 20, input: Move(x: 640.0, y: 481.0)),
+        (frame: 20, input: Move(x: 640.0, y: 537.0)),
         (frame: 22, input: Button(button: Left, down: true)), (frame: 24, input: Button(button: Left, down: false)),
         (frame: 40, input: Move(x: 640.0, y: 103.0)),
         (frame: 42, input: Button(button: Left, down: true)), (frame: 44, input: Button(button: Left, down: false)),
@@ -24,7 +25,7 @@
         (frame: 200, input: Motion(dx: -150.0, dy: 20.0)),
         (frame: 201, input: Motion(dx: -150.0, dy: 20.0)),
         (frame: 210, input: Button(button: Left, down: true)), (frame: 260, input: Button(button: Left, down: false)),
-        (frame: 320, input: Move(x: 640.0, y: 519.0)),
+        (frame: 320, input: Move(x: 640.0, y: 559.0)),
         (frame: 322, input: Button(button: Left, down: true)), (frame: 324, input: Button(button: Left, down: false)),
     ],
 )

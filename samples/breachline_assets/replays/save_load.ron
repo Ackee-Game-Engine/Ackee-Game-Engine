@@ -1,26 +1,29 @@
-// Scripted input (frames at 60 Hz), for `level_dev.ron` (see scripts/make_breachline_level.py
-// --dev: a replay is keys alone and cannot aim). New Game, clear the docking ring, open the
+// Scripted input (frames at 60 Hz), for `level_dev.ron` (the generator writes it beside
+// `level.ron`: a replay is keys alone and cannot aim). New Game, clear the docking ring, open the
 // door (which checkpoints), walk into the cargo bay, pause, save to slot 1, return to the main
 // menu, and Continue - which loads slot 1, the newest save.
 (
     events: [
         (frame: 20, key: Enter, down: true), (frame: 22, key: Enter, down: false),
-        (frame: 170, key: ControlLeft, down: true), (frame: 420, key: ControlLeft, down: false),
-        (frame: 430, key: KeyW, down: true), (frame: 620, key: KeyW, down: false),
-        (frame: 640, key: KeyE, down: true), (frame: 642, key: KeyE, down: false),
-        (frame: 720, key: KeyW, down: true), (frame: 800, key: KeyW, down: false),
+        // The briefing: Enter again begins the mission.
+        (frame: 40, key: Enter, down: true), (frame: 42, key: Enter, down: false),
+        (frame: 190, key: ControlLeft, down: true), (frame: 440, key: ControlLeft, down: false),
+        (frame: 450, key: KeyW, down: true), (frame: 640, key: KeyW, down: false),
+        (frame: 660, key: KeyE, down: true), (frame: 662, key: KeyE, down: false),
+        (frame: 740, key: KeyW, down: true), (frame: 820, key: KeyW, down: false),
         // Pause; down one to Save Game; slot 1.
-        (frame: 820, key: Escape, down: true), (frame: 822, key: Escape, down: false),
-        (frame: 840, key: ArrowDown, down: true), (frame: 842, key: ArrowDown, down: false),
-        (frame: 850, key: Enter, down: true), (frame: 852, key: Enter, down: false),
+        (frame: 840, key: Escape, down: true), (frame: 842, key: Escape, down: false),
+        (frame: 860, key: ArrowDown, down: true), (frame: 862, key: ArrowDown, down: false),
         (frame: 870, key: Enter, down: true), (frame: 872, key: Enter, down: false),
-        // Back on the pause menu: down four to Return to Main Menu.
-        (frame: 900, key: ArrowDown, down: true), (frame: 902, key: ArrowDown, down: false),
-        (frame: 910, key: ArrowDown, down: true), (frame: 912, key: ArrowDown, down: false),
+        (frame: 890, key: Enter, down: true), (frame: 892, key: Enter, down: false),
+        // Back on the pause menu: down five to Return to Main Menu.
         (frame: 920, key: ArrowDown, down: true), (frame: 922, key: ArrowDown, down: false),
         (frame: 930, key: ArrowDown, down: true), (frame: 932, key: ArrowDown, down: false),
-        (frame: 940, key: Enter, down: true), (frame: 942, key: Enter, down: false),
+        (frame: 940, key: ArrowDown, down: true), (frame: 942, key: ArrowDown, down: false),
+        (frame: 950, key: ArrowDown, down: true), (frame: 952, key: ArrowDown, down: false),
+        (frame: 955, key: ArrowDown, down: true), (frame: 957, key: ArrowDown, down: false),
+        (frame: 960, key: Enter, down: true), (frame: 962, key: Enter, down: false),
         // The main menu, with Continue lit now: take it.
-        (frame: 1000, key: Enter, down: true), (frame: 1002, key: Enter, down: false),
+        (frame: 1020, key: Enter, down: true), (frame: 1022, key: Enter, down: false),
     ],
 )

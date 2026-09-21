@@ -42,5 +42,8 @@ ackee_bake.workspace = true
 # The `make_human_assets` example generates `content/humans` with the character creator.
 ackee_character.workspace = true
 ackee_project.workspace = true
+# The `make_breachline_assets` example letters Breachline's signs with it. The renderer already
+# depends on the same version, so this adds nothing to the lock file.
+fontdue = "0.9"
 image.workspace = true
 pollster.workspace = true

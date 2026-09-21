@@ -1,9 +1,18 @@
 //! The numbers: what the player, the weapons and the machines can do.
+//!
+//! What a level is - where its rooms are, what it asks of the player, what it fields - is in
+//! `layout.rs`, which is generated. These are the numbers every level shares.
+
+use crate::layout::KINDS;
+
+/// What a save says it is, and what a save has to say to be loaded. It goes up whenever the
+/// scenes change enough that a save written before would bring back a world that is not there:
+/// 2 is the campaign, and a save without the number is from before it.
+pub const SAVE_FORMAT: f64 = 2.0;
 
 pub const WALK_SPEED: f32 = 5.5;
 pub const SPRINT_SPEED: f32 = 8.5;
 pub const JUMP_SPEED: f32 = 5.6;
-pub const GRAVITY: f32 = 15.0;
 pub const EYE_HEIGHT: f32 = 0.7;
 /// Radians of turn per mouse count at sensitivity 1.
 pub const LOOK_RADIANS: f32 = 0.0022;
@@ -19,6 +28,20 @@ pub const JUMP_BUFFER: f32 = 0.12;
 pub const DASH_SPEED: f32 = 21.0;
 pub const DASH_SECONDS: f32 = 0.17;
 pub const DASH_COOLDOWN: f32 = 1.6;
+
+/// Falling free of the ship: thrust along the view, a top speed the thrust cannot pass, and a
+/// share of the speed shed every second, so that a player drifts but can also stop. The dash
+/// is a shove rather than a burst: there is nothing to brace against out here.
+pub const THRUST: f32 = 14.0;
+pub const DRIFT_SPEED: f32 = 9.0;
+pub const DRIFT_DRAG: f32 = 0.6;
+pub const DRIFT_DASH: f32 = 10.0;
+/// Seconds between the thruster being heard while it is being used.
+pub const THRUSTER_INTERVAL: f32 = 0.35;
+/// Ice: how fast the walk reaches the speed it is asking for, and how fast it sheds what it
+/// has when nothing is asked for. Both far below a deck's, which is why it slides.
+pub const ICE_GRIP: f32 = 7.0;
+pub const ICE_SLIDE: f32 = 2.5;
 
 /// Aiming down the sights: how fast the gun comes up, what walking costs, and how much of the
 /// spread is left.
@@ -52,6 +75,21 @@ pub const SWITCH_TIME: f32 = 0.35;
 pub const INTERACT_RANGE: f32 = 3.4;
 pub const PICKUP_RANGE: f32 = 1.4;
 pub const DOOR_SECONDS: f32 = 1.1;
+/// How near a thing to carry off the player has to come, and how near a console to work it.
+pub const ITEM_RANGE: f32 = 1.6;
+pub const CONSOLE_RANGE: f32 = 2.2;
+/// Seconds between the ticks of a console being worked.
+pub const CONSOLE_TICK: f32 = 0.3;
+/// A jump pad throws whoever stands this near it, and will not throw them again at once.
+pub const PAD_RADIUS: f32 = 1.2;
+pub const PAD_HEIGHT: f32 = 0.6;
+pub const PAD_GUARD: f32 = 0.5;
+/// Seconds between a hazard being heard while it is being stood in.
+pub const BURN_INTERVAL: f32 = 0.5;
+/// Seconds of holding a sector that call up another wave.
+pub const HOLD_WAVE_SECONDS: f32 = 20.0;
+/// What destroying one of a level's targets is worth.
+pub const TARGET_SCORE: u32 = 300;
 
 pub struct Weapon {
     pub name: &'static str,
@@ -144,6 +182,13 @@ pub const SCOUT: usize = 0;
 pub const TURRET: usize = 1;
 pub const CRAWLER: usize = 2;
 pub const BULWARK: usize = 3;
+// The kinds the later levels bring. Their stats are below, their models are in the scenes, and
+// the fight each of them puts up is `machines.rs`.
+pub const MITE: usize = 4;
+pub const LANCER: usize = 5;
+pub const BOMBARD: usize = 6;
+pub const STALKER: usize = 7;
+pub const AEGIS: usize = 8;
 
 pub struct Machine {
     pub health: f32,
@@ -157,7 +202,7 @@ pub struct Machine {
     pub score: u32,
 }
 
-pub const MACHINES: [Machine; 4] = [
+pub const MACHINES: [Machine; KINDS] = [
     Machine {
         health: 40.0,
         speed: 3.6,
@@ -194,11 +239,61 @@ pub const MACHINES: [Machine; 4] = [
         bolt_speed: 15.0,
         score: 400,
     },
+    // A mite: quick, tiny and worth little, and never alone.
+    Machine {
+        health: 18.0,
+        speed: 6.5,
+        height: 1.5,
+        interval: 1.2,
+        damage: 5.0,
+        bolt_speed: 16.0,
+        score: 50,
+    },
+    // A lancer: rooted, and its one shot is worth being behind something for.
+    Machine {
+        health: 70.0,
+        speed: 0.0,
+        height: 1.1,
+        interval: 4.0,
+        damage: 40.0,
+        bolt_speed: 60.0,
+        score: 200,
+    },
+    // A bombard: a mortar on legs, which will lob its shells over cover once it has any.
+    Machine {
+        health: 160.0,
+        speed: 1.2,
+        height: 0.9,
+        interval: 5.0,
+        damage: 30.0,
+        bolt_speed: 0.0,
+        score: 250,
+    },
+    // A stalker: fast and silent, and meant to be dealt with before it arrives.
+    Machine {
+        health: 85.0,
+        speed: 6.0,
+        height: 0.8,
+        interval: 1.1,
+        damage: 22.0,
+        bolt_speed: 0.0,
+        score: 225,
+    },
+    // An aegis: a wall that walks, and shelters whatever is behind it.
+    Machine {
+        health: 220.0,
+        speed: 2.0,
+        height: 1.3,
+        interval: 2.2,
+        damage: 9.0,
+        bolt_speed: 16.0,
+        score: 300,
+    },
 ];
 
 /// What a shot to a machine's eye is multiplied by, and how near the eye it has to land.
 pub const CRIT_DAMAGE: f32 = 2.0;
-pub const CRIT_RADIUS: [f32; 4] = [0.27, 0.3, 0.36, 0.4];
+pub const CRIT_RADIUS: [f32; KINDS] = [0.27, 0.3, 0.36, 0.4, 0.2, 0.3, 0.35, 0.3, 0.32];
 /// Seconds a machine's eye swells for before it fires: the warning.
 pub const WINDUP: f32 = 0.4;
 /// Damage worth this much of a machine's health, taken all at once or near enough, staggers
@@ -218,8 +313,7 @@ pub const CHAIN_STEP: f32 = 0.25;
 pub const CHAIN_MAX: u32 = 8;
 /// What a kill through the eye adds to its score.
 pub const CRIT_BONUS: f32 = 0.5;
-/// Points a second under par is worth when the run is won.
-pub const PAR_SECONDS: f32 = 900.0;
+/// Points a second under the mission's par is worth when it is finished.
 pub const TIME_BONUS: f32 = 8.0;
 
 /// What machines leave behind. The chance rises the shorter the player is of the thing.
@@ -234,10 +328,81 @@ pub const DROP_MAGNET: f32 = 3.6;
 pub const CRAWLER_TRIGGER: f32 = 2.3;
 pub const CRAWLER_FUSE: f32 = 0.65;
 pub const CRAWLER_BLAST: f32 = 3.8;
+
+/// A mite: how near it has to come to bite, how far it backs off before it comes again, how
+/// wide and how fast it weaves on the way in, and the least a swarm's bite may be heard apart.
+/// Ten of them arriving at once is one sound, not ten.
+pub const MITE_BITE: f32 = 1.6;
+pub const MITE_BACKOFF: f32 = 3.0;
+pub const MITE_WEAVE: f32 = 1.2;
+pub const MITE_WEAVE_RATE: f32 = 3.4;
+pub const MITE_VOICE: f32 = 0.4;
+
+/// A lancer: how far off it will take a shot, how fast it turns, how long it charges, and how
+/// much of that charge follows the player before the aim is locked and moving out of the way
+/// starts to work. Its thread of light is the warning, and how wide it is drawn is what makes
+/// it readable from the far end of a level.
+pub const LANCER_RANGE: f32 = 90.0;
+pub const LANCER_TURN: f32 = 1.5;
+pub const LANCER_CHARGE: f32 = 1.6;
+pub const LANCER_LOCK: f32 = 0.75;
+pub const LANCER_SIGHT: f32 = 0.05;
+/// Where its barrel ends, in the machine.
+pub const LANCER_MUZZLE: [f32; 3] = [0.0, 0.25, -1.95];
+
+/// A bombard: how near it comes before it stops creeping, how far it will drop a shell, how
+/// long one is in the air, how high the arc goes when there is room for it, how near landing a
+/// shell is heard coming, and the blast at the end of it. No line of sight anywhere in that
+/// list: being behind something is no answer to a mortar, which is the whole of its point.
+pub const BOMBARD_CLOSE: f32 = 30.0;
+pub const BOMBARD_RANGE: f32 = 60.0;
+pub const SHELL_FLIGHT: f32 = 2.2;
+pub const SHELL_PEAK: f32 = 8.0;
+pub const SHELL_WHISTLE: f32 = 0.9;
+pub const SHELL_BLAST: f32 = 3.6;
+/// Where its tube ends, in the machine.
+pub const BOMBARD_MUZZLE: [f32; 3] = [0.0, 1.35, -0.55];
+
+/// A stalker: how near it comes before it drops its cloak, how far off or how long unseen puts
+/// it back under one, how near it slashes from, and how long it circles before closing again.
+/// What is left of its eye while it is cloaked is the one thing that gives it away.
+pub const STALKER_REVEAL: f32 = 9.0;
+pub const STALKER_HIDE: f32 = 16.0;
+pub const STALKER_PATIENCE: f32 = 3.0;
+pub const STALKER_SLASH: f32 = 2.1;
+pub const STALKER_CIRCLE: f32 = 1.0;
+pub const STALKER_GLINT: f32 = 0.8;
+
+/// An aegis: how far it will fire, how fast it turns - slowly, so that it can be got round,
+/// and most of all with a dash - how many bolts a burst is, and how much of the world in front
+/// of it its shield covers, as the cosine of the half-angle.
+pub const AEGIS_RANGE: f32 = 30.0;
+pub const AEGIS_TURN: f32 = 1.2;
+pub const AEGIS_BURST: u32 = 3;
+pub const AEGIS_ARC: f32 = 0.5;
+
+/// The Overmind's beam: seconds between sweeps, the warning before one, how long the sweep
+/// takes, how far round it goes, how far it reaches, how near it the player has to be to be
+/// burned, at what height it is drawn and what it costs a second.
+pub const BEAM_INTERVAL: f32 = 9.0;
+pub const BEAM_CHARGE: f32 = 1.4;
+pub const BEAM_SWEEP: f32 = 3.0;
+pub const BEAM_ARC: f32 = 200.0;
+pub const BEAM_RANGE: f32 = 34.0;
+pub const BEAM_HALF_ANGLE: f32 = 4.0;
+pub const BEAM_HEIGHT: f32 = 1.15;
+/// How far out from the core's axis the beam begins. A core stands in something, and at chest
+/// height that something is solid: the beam has to be out of its own housing before it is a
+/// beam at all.
+pub const BEAM_START: f32 = 3.2;
+pub const BEAM_DAMAGE: f32 = 30.0;
+/// How many of the tracer pool a sweep takes for itself, off the end of it.
+pub const BEAM_TRACERS: usize = 2;
+/// What is left of the Overmind when it stops holding back.
+pub const ENRAGE_SHARE: f32 = 0.35;
 pub const BARREL_BLAST: f32 = 4.8;
 pub const BARREL_DAMAGE: f32 = 95.0;
 
-pub const WARDEN_HEALTH: f32 = 1100.0;
 pub const NODE_HEALTH: f32 = 140.0;
 pub const WARDEN_SCORE: u32 = 5000;
 /// Seconds the core stays open once its nodes are gone, before it grows them back.

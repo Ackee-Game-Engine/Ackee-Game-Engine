@@ -58,7 +58,10 @@ fn hold(key: KeyCode, from: u64, to: u64) -> [KeyEvent; 2] {
 
 // Where the menus put things (menus.rs), in UI units.
 const NEW_GAME: (f32, f32) = (640.0, 369.0);
-const OPTIONS: (f32, f32) = (640.0, 481.0);
+const MISSIONS: (f32, f32) = (640.0, 481.0);
+const OPTIONS: (f32, f32) = (640.0, 537.0);
+/// The second row of the mission list.
+const MISSION_TWO: (f32, f32) = (640.0, 170.0);
 const GRAPHICS_TAB: (f32, f32) = (640.0, 103.0);
 const RENDER_RESOLUTION_NEXT: (f32, f32) = (944.0, 226.0);
 const APPLY: (f32, f32) = (640.0, 683.0);
@@ -77,9 +80,10 @@ fn a_recorded_click_on_new_game_reloads_the_scene_and_starts_the_run() {
 
     // The same, after a click on New Game. The click asks for the scene to be reloaded and
     // leaves `boot` behind to say why; the component that wakes up in the fresh scene reads it
-    // and begins the run, so now W walks.
+    // and begins the run. A mission opens on its briefing, so Enter deploys before W walks.
     let played = InputRecording {
-        events: hold(KeyCode::KeyW, 60, 150).to_vec(),
+        // In frame order: the briefing's Deploy, and then the walk.
+        events: [hold(KeyCode::Enter, 40, 42), hold(KeyCode::KeyW, 60, 150)].concat(),
         mouse: click(20, NEW_GAME.0, NEW_GAME.1).to_vec(),
         ..Default::default()
     };
@@ -103,6 +107,41 @@ fn a_recorded_click_on_new_game_reloads_the_scene_and_starts_the_run() {
     assert_eq!(
         report.globals["saved"], 0.0,
         "the scene's own globals are the file's"
+    );
+}
+
+/// The campaign is more than one scene, and going to another one is `load_scene` (ABI 1.15).
+/// Mission two is started from the mission list, which needs it unlocked: `campaign_unlocked`
+/// is a player setting, so the scratch directory is written with one before the run.
+#[test]
+fn starting_a_mission_from_the_list_loads_that_level() {
+    let dir = support::scratch("breachline", "missions");
+    std::fs::write(
+        dir.join("player_settings.ron"),
+        "{\"campaign_unlocked\": 1.0}",
+    )
+    .expect("the scratch settings can be written");
+
+    let pick = InputRecording {
+        mouse: [
+            click(20, MISSIONS.0, MISSIONS.1),
+            click(50, MISSION_TWO.0, MISSION_TWO.1),
+        ]
+        .concat(),
+        ..Default::default()
+    };
+    let report = simulate(pick, 140, &dir);
+    assert_eq!(
+        report.globals.get("level").copied(),
+        Some(1.0),
+        "the second mission's scene is the one that is loaded: {:?}",
+        report.globals
+    );
+    assert_eq!(
+        report.globals.get("boot").copied(),
+        Some(0.0),
+        "and the run it was loaded for has taken `boot`: {:?}",
+        report.globals
     );
 }
 

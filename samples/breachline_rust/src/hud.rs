@@ -1,11 +1,16 @@
 //! What is on screen while playing: crosshair, health and shield, ammunition, the compass
 //! with hostiles on it, the objective, damage from where it came, the health of whatever was
-//! last shot, the chain of kills and what each was worth, and the Warden's bar.
+//! last shot, the chain of kills and what each was worth, and the boss's bar.
+//!
+//! What a mission asks of the player is the other half of it: the objective line and its
+//! counts, a console's progress while it is being worked, the clock on a sector that has to be
+//! held, the clock on getting out, and a word for a deck that is burning or missing.
 //!
 //! UI units are 720 tall whatever the window is, and as wide as the window's shape makes them.
 
 use ackee::prelude::*;
 
+use crate::campaign::mission_label;
 use crate::combat::Target;
 use crate::layout::*;
 use crate::settings::Action;
@@ -59,13 +64,14 @@ impl Game {
         self.draw_vitals(ctx, h);
         self.draw_weapon(ctx, w, h);
 
-        // Top left: where you are and what to do about it.
-        ctx.ui_rect(Rect::new(20.0, 18.0, 410.0, 62.0), SHADE);
+        // Top left: which mission, where in it you are, and what to do about it.
+        ctx.ui_rect(Rect::new(20.0, 18.0, 460.0, 62.0), SHADE);
         ctx.ui_rect(Rect::new(20.0, 18.0, 3.0, 62.0), ACCENT);
         let sector = format!(
-            "SECTOR {}  {}",
+            "{}  SECTOR {}  {}",
+            mission_label(self.level),
             self.sector + 1,
-            SECTORS[self.sector].name.to_uppercase()
+            self.level().sectors[self.sector].name.to_uppercase()
         );
         ctx.ui_text(Vec2::new(34.0, 24.0), 17.0, &sector, ACCENT, Align::Left);
         let objective = self.objective_text();
@@ -111,38 +117,21 @@ impl Game {
             );
         }
 
-        if self.door_in_reach(ctx) {
-            let key = self.settings.key_name(Action::Interact);
-            let prompt = if self.sector == 4 {
-                format!("[{key}]  Open the pod bay")
-            } else {
-                format!("[{key}]  Open the door")
-            };
-            let width = text_width_of(&prompt, 20.0) + 36.0;
-            ctx.ui_rect(
-                Rect::new(centre.x - width / 2.0, centre.y + 90.0, width, 40.0),
-                SHADE,
-            );
-            ctx.ui_text(
-                Vec2::new(centre.x, centre.y + 100.0),
-                20.0,
-                &prompt,
-                GOOD,
-                Align::Center,
-            );
-        }
+        self.draw_prompts(ctx, centre);
+        self.draw_clocks(ctx, h, centre);
 
         if matches!(self.warden_phase, 1 | 2) {
             let width = 520.0;
             let x = centre.x - width / 2.0;
             let open = self.warden_phase == 2;
+            let name = self.boss_name().to_uppercase();
             let label = if open {
                 format!(
-                    "THE WARDEN  -  core open {:.0}s",
+                    "THE {name}  -  core open {:.0}s",
                     self.warden_timer.max(0.0)
                 )
             } else {
-                "THE WARDEN  -  shielded".to_string()
+                format!("THE {name}  -  shielded")
             };
             ctx.ui_text(
                 Vec2::new(centre.x, h - 118.0),
@@ -154,7 +143,7 @@ impl Game {
             bar(
                 ctx,
                 Rect::new(x, h - 96.0, width, 16.0),
-                self.warden_health / WARDEN_HEALTH,
+                self.warden_health / self.boss_health(),
                 if open {
                     WARN
                 } else {
@@ -202,6 +191,119 @@ impl Game {
                 &self.toast,
                 fade(TEXT, alpha),
                 Align::Center,
+            );
+        }
+    }
+
+    /// What is under the hand, in the middle of the screen: a door to open, or a console to
+    /// hold Interact on and the bar that fills while it is held.
+    fn draw_prompts(&self, ctx: &mut Context<'_>, centre: Vec2) {
+        let key = self.settings.key_name(Action::Interact);
+        let prompt = if self.console_in_reach(ctx).is_some() {
+            Some(format!(
+                "[{key}]  Hold to work the {}",
+                self.level().console_name
+            ))
+        } else if self.door_in_reach(ctx) {
+            Some(if self.sector == self.last_sector() {
+                format!("[{key}]  Open the way out")
+            } else {
+                format!("[{key}]  Open the door")
+            })
+        } else {
+            None
+        };
+        let Some(prompt) = prompt else {
+            return;
+        };
+        let width = text_width_of(&prompt, 20.0) + 36.0;
+        ctx.ui_rect(
+            Rect::new(centre.x - width / 2.0, centre.y + 90.0, width, 40.0),
+            SHADE,
+        );
+        ctx.ui_text(
+            Vec2::new(centre.x, centre.y + 100.0),
+            20.0,
+            &prompt,
+            GOOD,
+            Align::Center,
+        );
+        if self.console_timer > 0.0 {
+            let total = self.level().console_seconds.max(0.01);
+            bar(
+                ctx,
+                Rect::new(centre.x - 110.0, centre.y + 136.0, 220.0, 10.0),
+                self.console_timer / total,
+                ACCENT,
+            );
+        }
+    }
+
+    /// The clocks a mission can put on the player, and the two warnings about what is underfoot.
+    fn draw_clocks(&self, ctx: &mut Context<'_>, h: f32, centre: Vec2) {
+        if let Objective::Hold(seconds) = self.level().sectors[self.sector].objective
+            && !self.objective_done(self.sector)
+        {
+            let left = (seconds - self.hold_timer).max(0.0);
+            ctx.ui_text(
+                Vec2::new(centre.x, 96.0),
+                34.0,
+                &clock_text(left),
+                if left < 10.0 { WARN } else { TEXT },
+                Align::Center,
+            );
+        }
+        if self.escaping {
+            // Nothing else on the screen matters while this is on it.
+            let left = self.escape_left.max(0.0);
+            let urgent = left < 10.0;
+            let flash = if urgent {
+                0.55 + 0.45 * (self.clock * 8.0).sin()
+            } else {
+                1.0
+            };
+            ctx.ui_rect(Rect::new(centre.x - 150.0, 92.0, 300.0, 80.0), SHADE);
+            ctx.ui_text(
+                Vec2::new(centre.x, 98.0),
+                16.0,
+                "GET OUT",
+                fade(WARN, flash),
+                Align::Center,
+            );
+            ctx.ui_text(
+                Vec2::new(centre.x, 120.0),
+                44.0,
+                &format!("{left:04.1}"),
+                fade(if urgent { RED } else { WARN }, flash),
+                Align::Center,
+            );
+        }
+        if self.in_hazard {
+            let flash = 0.5 + 0.5 * (self.clock * 7.0).sin();
+            ctx.ui_text(
+                Vec2::new(centre.x, h - 212.0),
+                24.0,
+                self.level().hazard_name,
+                fade(WARN, flash),
+                Align::Center,
+            );
+        }
+        if self.level().movement == Movement::ZeroG {
+            // No deck, so no pace: what there is instead is how fast the drift is carrying you.
+            ctx.ui_rect(Rect::new(20.0, h - 146.0, 300.0, 26.0), SHADE);
+            ctx.ui_text(
+                Vec2::new(30.0, h - 142.0),
+                14.0,
+                "ZERO-G",
+                ACCENT,
+                Align::Left,
+            );
+            ctx.ui_text(
+                Vec2::new(312.0, h - 142.0),
+                14.0,
+                &format!("DRIFT  {:.1} m/s", self.drift.length()),
+                TEXT,
+                Align::Right,
             );
         }
     }
@@ -390,7 +492,7 @@ impl Game {
                 mark(ctx, at.translation, colour, 9.0);
             }
         }
-        mark(ctx, self.objective_point(), GOOD, 14.0);
+        mark(ctx, self.objective_point(ctx), GOOD, 14.0);
     }
 
     /// The health of whatever was last hurt, under the compass, for a moment after.
@@ -410,6 +512,11 @@ impl Game {
             Some(Target::Node(index)) => (
                 format!("NODE {}", index + 1),
                 self.node_health[index] / NODE_HEALTH,
+            ),
+            Some(Target::Objective(index)) => (
+                self.level().target_name.to_uppercase(),
+                self.target_health.get(index).copied().unwrap_or(0.0)
+                    / self.level().target_health.max(1.0),
             ),
             _ => return,
         };

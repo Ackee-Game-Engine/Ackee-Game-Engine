@@ -15,6 +15,8 @@ pub(crate) enum Target {
     Node(usize),
     Barrel(usize),
     Crate,
+    /// One of the level's own targets: what an `Objective::Destroy` destroys.
+    Objective(usize),
 }
 
 /// How a machine came to be hurt, which decides what hurting it is worth.
@@ -39,12 +41,21 @@ pub(crate) struct Machine {
     /// shot that lands on it counts double.
     pub eye: Entity,
     pub eye_rest: Transform,
+    /// The part of the later kinds that is the machine itself, and where it belongs. A stalker
+    /// under its cloak has nothing there to see, which is what putting this somewhere else is.
+    pub body: Entity,
+    pub body_rest: Transform,
+    /// A lancer's thread of light: parked, until it is aiming down it.
+    pub sight: Entity,
     pub kind: usize,
     pub sector: usize,
     pub alive: bool,
     pub awake: bool,
     pub health: f32,
     pub home: Vec3,
+    /// The height of the ground it stands or hovers over, which is what its own height is
+    /// measured from. Out of doors it is asked of the terrain as the machine moves.
+    pub ground: f32,
     pub cooldown: f32,
     pub burst_left: u32,
     /// Which way a scout circles, and a crawler slides along a wall; and how long it has left.
@@ -65,6 +76,17 @@ pub(crate) struct Machine {
     /// Damage taken lately, draining away, and seconds until it can be staggered again.
     pub recent: f32,
     pub steady: f32,
+    /// What a lancer has its shot lined up on. It follows the player for the first part of the
+    /// charge and is left where it was for the rest, so that moving after the lock works.
+    pub aim: Vec3,
+    /// Whether a stalker is under its cloak, and how long it has gone unseen: three seconds of
+    /// that, or enough distance, and it pulls the cloak back over itself.
+    pub cloaked: bool,
+    pub unseen: f32,
+    /// Seconds a mite or a stalker spends off the player after it has landed a blow: neither
+    /// of them stands there trading, and a player who has backed into a corner still gets the
+    /// moment they need to turn round.
+    pub retreat: f32,
 }
 
 /// Something a destroyed machine left behind: 0 health, 1 ammunition.
@@ -77,6 +99,22 @@ pub(crate) struct Drop {
     pub life: f32,
 }
 
+/// What a machine can tell about the player this frame: eight arguments the kinds in
+/// `machines.rs` would otherwise each have to be handed.
+pub(crate) struct Sense {
+    pub to_player: Vec3,
+    pub flat_to: Vec3,
+    /// What the machines around it are pushing it away with.
+    pub apart: Vec3,
+    pub distance: f32,
+    pub sight: bool,
+    /// What the difficulty multiplies a rate of fire by, and how much of the full lead on a
+    /// moving player it takes.
+    pub pace: f32,
+    pub lead: f32,
+    pub dt: f32,
+}
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Bolt {
     pub entity: Entity,
@@ -87,7 +125,7 @@ pub(crate) struct Bolt {
     pub life: f32,
 }
 
-fn horizontal(v: Vec3) -> Vec3 {
+pub(crate) fn horizontal(v: Vec3) -> Vec3 {
     Vec3::new(v.x, 0.0, v.z)
 }
 
@@ -98,7 +136,7 @@ fn smoothstep(from: f32, to: f32, value: f32) -> f32 {
 }
 
 /// The rotation that points an entity's -Z along `direction`.
-fn facing(direction: Vec3) -> Quat {
+pub(crate) fn facing(direction: Vec3) -> Quat {
     let direction = direction.normalize_or_zero();
     if direction == Vec3::ZERO {
         return Quat::IDENTITY;
@@ -139,6 +177,10 @@ impl Game {
         );
         self.on_target = match ahead.and_then(|hit| self.targets.get(&hit.entity)) {
             Some(Target::Machine(_)) => true,
+            Some(Target::Objective(index)) => self
+                .target_health
+                .get(*index)
+                .is_some_and(|left| *left > 0.0),
             Some(Target::Node(_)) => self.warden_phase == 1,
             Some(Target::Warden) => self.warden_phase == 2,
             _ => false,
@@ -258,6 +300,15 @@ impl Game {
             .filter(|m| m.alive)
             .map(|m| m.root)
             .collect();
+        // What the level asks to be destroyed is worth shooting too, or a replay could never
+        // answer an `Objective::Destroy`.
+        targets.extend(
+            self.target_health
+                .iter()
+                .enumerate()
+                .filter(|(_, left)| **left > 0.0)
+                .map(|(index, _)| self.handles.targets[index]),
+        );
         match self.warden_phase {
             1 => targets.extend(
                 (0..4)
@@ -319,6 +370,12 @@ impl Game {
                         && self.eye_of(ctx, index).is_some_and(|at| {
                             at.distance(hit.point) < CRIT_RADIUS[self.machines[index].kind]
                         });
+                    // An aegis's shield is a wall as far as a shot is concerned: it stops
+                    // there, it does nothing, and it does not count as a hit either.
+                    if self.deflected(ctx, index, eye, crit) {
+                        self.deflect(ctx, hit.point);
+                        break;
+                    }
                     if crit {
                         // Counted and heard once a trigger pull, however many pellets found the
                         // eye: the marker is at its full 0.2 only in the frame it was set.
@@ -332,6 +389,9 @@ impl Game {
                         self.damage_machine(ctx, index, damage, hit.point, Hit::Shot);
                     }
                     landed = true;
+                }
+                Some(Target::Objective(index)) => {
+                    landed |= self.damage_target(ctx, index, damage, hit.point);
                 }
                 Some(Target::Warden) => landed |= self.damage_warden(ctx, damage, hit.point),
                 Some(Target::Node(index)) => {
@@ -354,7 +414,7 @@ impl Game {
             // Only machines let a shot through.
             if !matches!(
                 target,
-                Some(Target::Machine(_) | Target::Node(_) | Target::Warden)
+                Some(Target::Machine(_) | Target::Node(_) | Target::Warden | Target::Objective(_))
             ) {
                 break;
             }
@@ -370,8 +430,11 @@ impl Game {
     }
 
     fn tracer(&mut self, ctx: &mut Context<'_>, from: Vec3, to: Vec3, seconds: f32, thick: bool) {
-        let index = self.next_tracer;
-        self.next_tracer = (index + 1) % self.handles.tracers.len();
+        // A sweep of the Overmind's beam has the end of the pool to itself: a tracer two things
+        // are drawing at once is a tracer that flickers.
+        let pool = self.tracer_pool();
+        let index = self.next_tracer.min(pool - 1);
+        self.next_tracer = (index + 1) % pool;
         let length = from.distance(to).max(0.1);
         let width = if thick { 0.06 } else { 0.018 };
         ctx.set_transform_of(
@@ -665,7 +728,31 @@ impl Game {
             .min_by(|a, b| a.2.total_cmp(&b.2));
         if let Some((index, centre, _)) = struck {
             let point = centre - view * 0.4;
+            // A swing comes from in front by definition, and cannot be aimed at an eye: an
+            // aegis met face on turns the stock away as surely as it turns a shot away.
+            if self.deflected(ctx, index, eye, false) {
+                self.deflect(ctx, point);
+                self.hit_marker = 0.12;
+                return;
+            }
             self.damage_machine(ctx, index, MELEE_DAMAGE, point, Hit::Melee);
+            self.hit_marker = 0.12;
+            self.shake = self.shake.max(0.5);
+            return;
+        }
+        // Nothing hostile: what the level wants broken can be broken by hand as well.
+        let broken = (0..self.target_health.len())
+            .filter(|index| self.target_health[*index] > 0.0)
+            .filter_map(|index| {
+                let centre = ctx.transform_of(self.handles.targets[index])?.translation;
+                let gap = centre - eye;
+                let distance = gap.length();
+                (distance < MELEE_RANGE + 0.6 && gap.normalize_or_zero().dot(view) > MELEE_CONE)
+                    .then_some((index, centre, distance))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        if let Some((index, centre, _)) = broken {
+            self.damage_target(ctx, index, MELEE_DAMAGE, centre - view * 0.4);
             self.hit_marker = 0.12;
             self.shake = self.shake.max(0.5);
             return;
@@ -685,6 +772,43 @@ impl Game {
             self.spark(ctx, hit.point + hit.normal * 0.03, 5);
             self.sound_at(ctx, "hit", 0.6, hit.point);
         }
+    }
+
+    /// One of the level's targets, taking a hit. False if there is nothing left of it: a
+    /// destroyed target is parked, and a shot that finds it should not be scored twice.
+    pub(crate) fn damage_target(
+        &mut self,
+        ctx: &mut Context<'_>,
+        index: usize,
+        amount: f32,
+        at: Vec3,
+    ) -> bool {
+        if self
+            .target_health
+            .get(index)
+            .is_none_or(|left| *left <= 0.0)
+        {
+            return false;
+        }
+        self.target_health[index] -= amount;
+        self.focus = Some(Target::Objective(index));
+        self.focus_timer = 2.5;
+        self.spark(ctx, at, 12);
+        if self.target_health[index] > 0.0 {
+            self.sound_at(ctx, "hit", 0.5, at);
+            return true;
+        }
+        self.target_health[index] = 0.0;
+        let centre = ctx
+            .transform_of(self.handles.targets[index])
+            .map_or(at, |t| t.translation);
+        self.place_targets(ctx);
+        self.progress[self.sector] += 1;
+        self.kill_marker = 0.25;
+        self.score_kill(ctx, TARGET_SCORE, false);
+        self.boom(ctx, centre, 70);
+        self.sound_at(ctx, "kill", 0.9, centre);
+        true
     }
 
     fn damage_node(&mut self, ctx: &mut Context<'_>, index: usize, amount: f32, at: Vec3) {
@@ -708,6 +832,11 @@ impl Game {
             self.warden_phase = 2;
             self.warden_timer = WARDEN_EXPOSED;
             self.sound(ctx, "shield", 0.9);
+            // An Overmind is heard opening and heard shutting: its phases are the fight.
+            if self.overmind() {
+                self.end_beam(ctx);
+                self.sound(ctx, "boss_roar", 0.9);
+            }
             self.announce("CORE EXPOSED", "Its shell is open. Hit it while you can.");
         }
     }
@@ -731,7 +860,8 @@ impl Game {
             self.kills += 1;
             self.score += WARDEN_SCORE;
             self.kill_marker = 0.4;
-            let centre = Vec3::from(CORE);
+            let centre = self.core();
+            let lair = self.boss_sector();
             for offset in [Vec3::ZERO, Vec3::X * 1.5, Vec3::NEG_X * 1.5, Vec3::Y * 1.2] {
                 self.boom(ctx, centre + offset, 60);
             }
@@ -739,7 +869,7 @@ impl Game {
             self.sound(ctx, "win", 0.6);
             // Whatever it had called up dies with it.
             for index in 0..self.machines.len() {
-                if self.machines[index].alive && self.machines[index].sector == 4 {
+                if self.machines[index].alive && self.machines[index].sector == lair {
                     self.damage_machine(ctx, index, 10_000.0, centre, Hit::Own);
                 }
             }
@@ -747,10 +877,36 @@ impl Game {
             for bolt in &mut self.bolts {
                 bolt.life = 0.0;
             }
+            self.end_beam(ctx);
             self.place_warden(ctx, 0.0);
-            self.announce("WARDEN DESTROYED", "The pod bay is open. Get off the ship.");
+            let name = self.boss_name().to_uppercase();
+            self.announce(format!("{name} DESTROYED"), "The way out is open.");
         }
         true
+    }
+
+    /// Standing in something that burns: the same shield and the same health, and none of the
+    /// noise a hit makes. There is no direction to be told about - it is underfoot - and a
+    /// grunt every frame would be unbearable.
+    pub(crate) fn burn_player(&mut self, ctx: &mut Context<'_>, amount: f32) {
+        if self.health <= 0.0 || self.dev {
+            return;
+        }
+        let amount = amount * self.settings.damage_scale();
+        self.since_hit = 0.0;
+        let absorbed = amount.min(self.shield);
+        if absorbed > 0.0 && self.shield - absorbed <= 0.0 {
+            self.sound(ctx, "shield", 0.7);
+            self.shield_flash = 0.5;
+        }
+        self.shield -= absorbed;
+        let through = amount - absorbed;
+        if through > 0.0 {
+            self.health -= through;
+            self.hurt = self.hurt.max(0.35);
+        } else {
+            self.shield_flash = self.shield_flash.max(0.2);
+        }
     }
 
     pub(crate) fn hurt_player(&mut self, ctx: &mut Context<'_>, amount: f32, from: Vec3) {
@@ -821,6 +977,23 @@ impl Game {
                 );
             }
         }
+        for index in 0..self.target_health.len() {
+            if self.target_health[index] <= 0.0 {
+                continue;
+            }
+            let Some(centre) = ctx.transform_of(self.handles.targets[index]) else {
+                continue;
+            };
+            let distance = centre.translation.distance(at);
+            if distance < radius {
+                self.damage_target(
+                    ctx,
+                    index,
+                    damage * 2.0 * falloff(distance),
+                    centre.translation,
+                );
+            }
+        }
         for index in 0..self.handles.barrels.len() {
             if self.burst & (1 << index) != 0 || self.barrel_fuses[index] > 0.0 {
                 continue;
@@ -864,18 +1037,35 @@ impl Game {
         machine.fuse = 0.0;
         machine.windup = 0.0;
         machine.flinch = 0.0;
+        machine.cloaked = false;
+        machine.retreat = 0.0;
+        let (root, body, body_rest, sight) =
+            (machine.root, machine.body, machine.body_rest, machine.sight);
         let slot = index as f32 * 2.0;
-        ctx.set_transform_of(machine.root, &flat(slot, PARK_Y, 0.0));
+        ctx.set_transform_of(root, &flat(slot, PARK_Y, 0.0));
+        // Whatever the kind was doing with its own parts, it is not doing it now: the pool
+        // hands this machine out again, and it should come back whole and unlit.
+        ctx.set_local_transform_of(body, &body_rest);
+        ctx.set_local_transform_of(sight, &flat(0.0, PARK_Y, 0.0));
     }
 
-    /// Puts a machine of `kind` into play, if the pool has one free.
+    /// The height of the ground under a point in a sector: the deck's own, or, out of doors,
+    /// whatever the terrain is doing there, with the spawn's height as the fallback.
+    pub(crate) fn ground_at(&self, ctx: &Context<'_>, sector: usize, at: Vec3) -> f32 {
+        if self.level().sectors[sector].outdoor {
+            ctx.terrain_height_at(at.x, at.z).unwrap_or(at.y)
+        } else {
+            at.y
+        }
+    }
+
+    /// Puts a machine of `kind` into play at a place on the ground, if the pool has one free.
     pub(crate) fn spawn_machine(
         &mut self,
         ctx: &mut Context<'_>,
         sector: usize,
         kind: usize,
-        x: f32,
-        z: f32,
+        at: Vec3,
     ) {
         let Some(index) = self
             .machines
@@ -884,13 +1074,15 @@ impl Game {
         else {
             return;
         };
-        let home = Vec3::new(x, MACHINES[kind].height, z);
+        let ground = self.ground_at(ctx, sector, at);
+        let home = Vec3::new(at.x, ground + MACHINES[kind].height, at.z);
         let machine = &mut self.machines[index];
         machine.alive = true;
         machine.awake = false;
         machine.sector = sector;
         machine.health = MACHINES[kind].health;
         machine.home = home;
+        machine.ground = ground;
         machine.cooldown = 0.8 + (index as f32 * 0.37) % 1.2;
         machine.burst_left = 0;
         machine.side = if index % 2 == 0 { 1.0 } else { -1.0 };
@@ -900,6 +1092,11 @@ impl Game {
         machine.flinch = 0.0;
         machine.recent = 0.0;
         machine.steady = 0.0;
+        machine.aim = Vec3::ZERO;
+        machine.unseen = 0.0;
+        machine.retreat = 0.0;
+        // A stalker arrives hidden. Everything else arrives as it is.
+        machine.cloaked = kind == STALKER;
         // Whatever the eye was last drawn as, it is drawn afresh.
         machine.swell = -1.0;
         machine.yaw = std::f32::consts::PI;
@@ -914,11 +1111,14 @@ impl Game {
         );
     }
 
-    /// Puts every eye back as the scene has it. A save keeps where everything is, and an eye
-    /// caught mid-swell would be what the loaded game took for its resting size.
+    /// Puts every machine's own parts back as the scene has them. A save keeps where everything
+    /// is, and an eye caught mid-swell would be what the loaded game took for its resting size;
+    /// the same goes for a body a stalker had hidden and a sight a lancer had drawn out.
     pub(crate) fn rest_eyes(&mut self, ctx: &mut Context<'_>) {
         for machine in &mut self.machines {
             ctx.set_local_transform_of(machine.eye, &machine.eye_rest);
+            ctx.set_local_transform_of(machine.body, &machine.body_rest);
+            ctx.set_local_transform_of(machine.sight, &flat(0.0, PARK_Y, 0.0));
             machine.swell = -1.0;
         }
     }
@@ -930,7 +1130,7 @@ impl Game {
             .count()
     }
 
-    fn sees(&self, ctx: &Context<'_>, from: Vec3, to: Vec3) -> bool {
+    pub(crate) fn sees(&self, ctx: &Context<'_>, from: Vec3, to: Vec3) -> bool {
         let gap = to - from;
         let distance = gap.length();
         distance < 0.01
@@ -945,7 +1145,7 @@ impl Game {
                 .is_none()
     }
 
-    fn launch(
+    pub(crate) fn launch(
         &mut self,
         ctx: &mut Context<'_>,
         from: Vec3,
@@ -967,7 +1167,7 @@ impl Game {
 
     /// Moves `step` along the deck unless the ship is in the way, staying inside the sector.
     /// Returns whether it moved.
-    fn advance(
+    pub(crate) fn advance(
         &self,
         ctx: &Context<'_>,
         at: &mut Vec3,
@@ -988,13 +1188,13 @@ impl Game {
         {
             return false;
         }
-        let bounds = &SECTORS[sector];
+        let bounds = &self.level().sectors[sector];
         let next = *at + step;
         let margin = reach + 0.2;
-        if next.x < bounds.x0 + margin
-            || next.x > bounds.x1 - margin
-            || next.z > bounds.z0 - margin
-            || next.z < bounds.z1 + margin
+        if next.x < bounds.lo[0] + margin
+            || next.x > bounds.hi[0] - margin
+            || next.z < bounds.lo[2] + margin
+            || next.z > bounds.hi[2] - margin
         {
             return false;
         }
@@ -1031,12 +1231,14 @@ impl Game {
     pub(crate) fn run_machines(&mut self, ctx: &mut Context<'_>, dt: f32) {
         let player = ctx.transform().translation;
         let chest = player + Vec3::new(0.0, 0.35, 0.0);
-        let bounds = &SECTORS[self.sector];
-        let inside = player.z < bounds.z0 - 1.0 || self.sector == 0;
+        let inside = self.inside_sector(ctx, self.sector);
         let grace = if self.sector == 0 { 2.5 } else { 0.4 };
         // Harder is faster as well as harder-hitting, and leads a moving target.
         let pace = DIFFICULTY_PACE[self.settings.difficulty];
         let lead = DIFFICULTY_LEAD[self.settings.difficulty];
+        // A swarm of mites is one voice: whatever is left of the wait before it may be heard
+        // biting again runs down here, once, rather than in each of the ten of them.
+        self.mite_voice = (self.mite_voice - dt).max(0.0);
         let places: Vec<(usize, Vec3)> = (0..self.machines.len())
             .filter(|index| self.machines[*index].alive)
             .filter_map(|index| {
@@ -1063,6 +1265,8 @@ impl Game {
             }
             let sight = self.sees(ctx, at, chest);
             let stats = &MACHINES[m.kind];
+            // Out of doors the ground moves under it as it goes; inside, this is what it was.
+            m.ground = self.ground_at(ctx, m.sector, Vec3::new(at.x, m.ground, at.z));
             let flat_to = horizontal(to_player).normalize_or_zero();
             let apart = Self::apart(&places, index, at);
             m.cooldown -= dt;
@@ -1099,8 +1303,8 @@ impl Game {
                         m.side_timer = 1.2;
                     }
                     m.phase += dt;
-                    let ceiling = SECTORS[m.sector].height - 0.9;
-                    at.y = (stats.height + (m.phase * 1.7).sin() * 0.35).min(ceiling);
+                    let ceiling = self.level().sectors[m.sector].hi[1] - 0.9;
+                    at.y = (m.ground + stats.height + (m.phase * 1.7).sin() * 0.35).min(ceiling);
                     rotation = facing(to_player) * twitch;
                     // It never fires the moment it sees the player: the eye swells first.
                     let engaged = sight && distance < 32.0;
@@ -1199,7 +1403,7 @@ impl Game {
                             }
                         }
                         m.phase += dt * 9.0;
-                        at.y = stats.height + m.phase.sin().abs() * 0.06;
+                        at.y = m.ground + stats.height + m.phase.sin().abs() * 0.06;
                     }
                     m.yaw = (-flat_to.x).atan2(-flat_to.z);
                     // Lit, it shakes, and its charge swells.
@@ -1226,7 +1430,7 @@ impl Game {
                         }
                         m.phase += dt * 4.0;
                     }
-                    at.y = stats.height + m.phase.sin().abs() * 0.05;
+                    at.y = m.ground + stats.height + m.phase.sin().abs() * 0.05;
                     m.yaw = (-flat_to.x).atan2(-flat_to.z);
                     rotation = Quat::from_rotation_y(m.yaw) * twitch;
                     let engaged = sight && distance < 34.0;
@@ -1251,7 +1455,35 @@ impl Game {
                         self.sound_at(ctx, "bolt", 0.8, at);
                     }
                 }
-                _ => continue,
+                // The kinds the later missions bring, each with a fight of its own: the five of
+                // them are `machines.rs`.
+                MITE | LANCER | BOMBARD | STALKER | AEGIS => {
+                    let sense = Sense {
+                        to_player,
+                        flat_to,
+                        apart,
+                        distance,
+                        sight,
+                        pace,
+                        lead,
+                        dt,
+                    };
+                    let (turned, glow) = match m.kind {
+                        MITE => self.run_mite(ctx, &mut m, &mut at, &sense),
+                        LANCER => self.run_lancer(ctx, &mut m, &mut at, &sense),
+                        BOMBARD => self.run_bombard(ctx, &mut m, &mut at, &sense),
+                        STALKER => self.run_stalker(ctx, &mut m, &mut at, &sense),
+                        _ => self.run_aegis(ctx, &mut m, &mut at, &sense),
+                    };
+                    rotation = turned * twitch;
+                    swell = glow;
+                }
+                // A kind is a number rather than an enum, because the pool is a row of counts:
+                // one more of them in the table, and it stands there until it is given a fight.
+                _ => {
+                    rotation = transform.rotation;
+                    swell = 0.0;
+                }
             }
 
             Self::swell_eye(ctx, &mut m, swell);
@@ -1267,12 +1499,40 @@ impl Game {
         }
     }
 
-    // ----- The Warden ------------------------------------------------------------------------
+    // ----- The boss ----------------------------------------------------------------------------
 
-    /// Places the core's shell and its nodes for the phase it is in.
+    /// Where the level's boss sits, and which sector it sits in. A level with no boss has
+    /// neither, and nothing ever asks twice.
+    pub(crate) fn core(&self) -> Vec3 {
+        self.level()
+            .boss
+            .as_ref()
+            .map_or(Vec3::new(0.0, PARK_Y, 0.0), |boss| Vec3::from(boss.core))
+    }
+
+    pub(crate) fn boss_sector(&self) -> usize {
+        self.level()
+            .boss
+            .as_ref()
+            .map_or(usize::MAX, |boss| boss.sector)
+    }
+
+    /// What it started with, which is what its bar is drawn against.
+    pub(crate) fn boss_health(&self) -> f32 {
+        self.level()
+            .boss
+            .as_ref()
+            .map_or(1.0, |boss| boss.health.max(1.0))
+    }
+
+    /// Places the core's shell and its nodes for the phase it is in. A level with no boss
+    /// leaves them where its scene parked them, far below the deck.
     pub(crate) fn place_warden(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        if self.level().boss.is_none() {
+            return;
+        }
         self.warden_spin += dt;
-        let core = Vec3::from(CORE);
+        let core = self.core();
         let dead = self.warden_phase == 3;
         let hover = if dead {
             PARK_Y
@@ -1324,13 +1584,17 @@ impl Game {
         self.warden_ring = 6.0;
         self.warden_echo = 0.0;
         self.warden_warned = false;
+        // A shell that has just shut has a sweep to wind up to, like everything else it does.
+        self.beam_timer = BEAM_INTERVAL;
+        self.beam_charge = 0.0;
         self.sound(ctx, "warden", 0.9);
     }
 
-    /// A ring of bolts at chest height: jump it, or be behind cover.
+    /// A ring of bolts at chest height: jump it, or be behind cover. The Overmind's rings are
+    /// denser, and leave less of a gap to stand in.
     fn launch_ring(&mut self, ctx: &mut Context<'_>, offset: f32) {
-        let core = Vec3::from(CORE);
-        let count = 14;
+        let core = self.core();
+        let count = if self.overmind() { 18 } else { 14 };
         for k in 0..count {
             let angle =
                 (k as f32 + offset) / count as f32 * std::f32::consts::TAU + self.warden_spin;
@@ -1341,17 +1605,33 @@ impl Game {
         self.sound_at(ctx, "bolt", 1.0, core);
     }
 
+    /// Whether the level's boss is the Overmind rather than the Warden. The two are built the
+    /// same way - nodes hold a shell shut, the core is only open for a while, it calls for help
+    /// on every cycle - and what the Overmind has on top of that is in `machines.rs`: a beam it
+    /// sweeps its floor with, a worse class of guard, and a last phase with no restraint in it.
+    pub(crate) fn overmind(&self) -> bool {
+        self.level()
+            .boss
+            .as_ref()
+            .is_some_and(|boss| boss.kind == 1)
+    }
+
     pub(crate) fn run_warden(&mut self, ctx: &mut Context<'_>, dt: f32) {
-        if self.warden_phase == 3 {
+        if self.level().boss.is_none() || self.warden_phase == 3 {
             return;
         }
         self.place_warden(ctx, dt);
         let player = ctx.transform().translation;
+        let lair = self.boss_sector();
         if self.warden_phase == 0 {
             // It wakes when someone walks into its room.
-            if self.sector == 4 && player.z < SECTORS[4].z0 - 3.0 {
+            if self.sector == lair && self.inside_sector(ctx, lair) {
                 self.raise_nodes(ctx);
-                self.announce("THE WARDEN", "Four nodes hold its shell shut. Break them.");
+                let name = self.boss_name().to_uppercase();
+                self.announce(
+                    format!("THE {name}"),
+                    "Four nodes hold its shell shut. Break them.",
+                );
             }
             return;
         }
@@ -1360,32 +1640,50 @@ impl Game {
             if self.warden_timer <= 0.0 {
                 // The shell closes, the nodes come back, and it calls for help: more of it each
                 // time, so that a fight left to drag on gets harder rather than staying put.
+                let core = self.core();
                 self.warden_cycles += 1;
                 self.raise_nodes(ctx);
-                self.spawn_machine(ctx, 4, SCOUT, -10.0, CORE[2] + 6.0);
-                self.spawn_machine(ctx, 4, SCOUT, 10.0, CORE[2] - 6.0);
-                if self.warden_cycles >= 2 {
-                    self.spawn_machine(ctx, 4, CRAWLER, -13.0, CORE[2]);
-                    self.spawn_machine(ctx, 4, CRAWLER, 13.0, CORE[2]);
-                }
-                if self.warden_cycles >= 3 {
-                    self.spawn_machine(ctx, 4, SCOUT, 0.0, CORE[2] + 12.0);
+                if self.overmind() {
+                    self.sound(ctx, "boss_roar", 0.9);
+                    self.summon_guard(ctx, lair, core);
+                } else {
+                    let ground = self.level().sectors[lair].lo[1];
+                    let guard = |x: f32, z: f32| Vec3::new(x, ground, core.z + z);
+                    self.spawn_machine(ctx, lair, SCOUT, guard(core.x - 10.0, 6.0));
+                    self.spawn_machine(ctx, lair, SCOUT, guard(core.x + 10.0, -6.0));
+                    if self.warden_cycles >= 2 {
+                        self.spawn_machine(ctx, lair, CRAWLER, guard(core.x - 13.0, 0.0));
+                        self.spawn_machine(ctx, lair, CRAWLER, guard(core.x + 13.0, 0.0));
+                    }
+                    if self.warden_cycles >= 3 {
+                        self.spawn_machine(ctx, lair, SCOUT, guard(core.x, 12.0));
+                    }
                 }
                 self.say("The shell has closed - it is calling for help");
             }
         }
 
-        let core = Vec3::from(CORE);
+        let core = self.core();
         let chest = player + Vec3::new(0.0, 0.35, 0.0);
         self.warden_attack -= dt;
         self.warden_ring -= dt;
-        // Angrier as it is worn down.
-        let rage = 1.0 + (1.0 - self.warden_health / WARDEN_HEALTH) * 0.8;
+        // Angrier as it is worn down, and the Overmind angrier again once there is little
+        // enough of it left that it has nothing to save itself for.
+        self.check_rage(ctx, core);
+        let mut rage = 1.0 + (1.0 - self.warden_health / self.boss_health()) * 0.8;
+        if self.enraged {
+            rage *= 1.35;
+        }
         if self.warden_attack <= 0.0 && self.sees(ctx, core, chest) {
             self.warden_attack = 1.7 / rage;
             let aim = (chest - core).normalize_or_zero();
-            for fan in -1..=1 {
-                let direction = Quat::from_rotation_y(fan as f32 * 0.09) * aim;
+            // The Overmind throws six where the Warden throws three, across twice the spread.
+            let fan: i32 = if self.overmind() { 3 } else { 1 };
+            for step in -fan..=fan {
+                if fan == 3 && step == 0 {
+                    continue;
+                }
+                let direction = Quat::from_rotation_y(step as f32 * 0.09) * aim;
                 self.launch(ctx, core + direction * 2.2, direction, 19.0, 9.0);
             }
             self.sound_at(ctx, "bolt", 0.9, core);
@@ -1401,9 +1699,11 @@ impl Game {
             self.warden_ring = 6.5 / rage;
             self.warden_warned = false;
             self.launch_ring(ctx, 0.0);
-            // Worn down past half, it sends a second ring through the gaps in the first.
+            // Worn down past half, it sends a second ring through the gaps in the first; and
+            // an enraged Overmind sends it hard on the heels of the first, so that the two are
+            // one wall rather than two things to jump.
             if rage > 1.4 {
-                self.warden_echo = 0.8;
+                self.warden_echo = if self.enraged { 0.45 } else { 0.8 };
             }
         }
         if self.warden_echo > 0.0 {
@@ -1412,6 +1712,11 @@ impl Game {
                 self.warden_echo = 0.0;
                 self.launch_ring(ctx, 0.5);
             }
+        }
+        // Only the Overmind sweeps, and only while its shell is shut: an open core is already
+        // all the fight the player has room for.
+        if self.overmind() {
+            self.run_beam(ctx, dt);
         }
     }
 
@@ -1539,6 +1844,10 @@ impl Game {
         for (index, light) in self.handles.boom_lights.iter().enumerate() {
             ctx.set_transform_of(*light, &flat(0.0, PARK_Y, 0.0));
             self.boom_timers[index] = 0.0;
+        }
+        for index in 0..self.shells.len() {
+            self.shells[index].active = false;
+            self.park_shell(ctx, index);
         }
         self.barrel_fuses.iter_mut().for_each(|fuse| *fuse = 0.0);
         self.flash_timer = 0.0;

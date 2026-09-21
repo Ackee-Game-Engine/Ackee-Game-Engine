@@ -1,0 +1,12 @@
+(
+    version: 1,
+    tiles: (1, 1),
+    layers: [
+        (name: "regolith", size: 5.0, albedo_texture: Some("textures/regolith_color.png"), normal_texture: Some("textures/regolith_normal.png"), orm_texture: Some("textures/regolith_orm.png")),
+        (name: "basalt", size: 7.0, albedo_texture: Some("textures/basalt_color.png"), normal_texture: Some("textures/basalt_normal.png"), orm_texture: Some("textures/basalt_orm.png")),
+        (name: "rock", size: 9.0, albedo_texture: Some("textures/rock_color.png"), normal_texture: Some("textures/rock_normal.png"), orm_texture: Some("textures/rock_orm.png")),
+    ],
+    hashes: [
+        "f4e69cb67b4bb755",
+    ],
+)

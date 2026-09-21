@@ -4,12 +4,26 @@ Everything here was written or generated for this repository. Nothing was downlo
 or adapted from anywhere else, and there is nothing in it that cannot be redistributed under
 the engine's own licence.
 
+All of it but the replays comes out of one program, the `make_breachline_assets` example in
+`crates/ackee_engine/examples/`:
+
+```bash
+cargo run --release -p ackee_engine --example make_breachline_assets
+cargo fmt -p breachline_rust
+```
+
+It is deterministic - the same bytes on every run and every machine - and it also writes
+`samples/breachline_rust/src/layout.rs`, the tables the game's code reads, so that a scene and
+the code that plays it cannot disagree about where things start.
+
 | File | What it is |
 |---|---|
-| `level.ron` | The freighter. Written by `scripts/make_breachline_level.py`, which also writes `samples/breachline_rust/src/layout.rs` so that the scene and the code agree about where things start. The machines, the guns and the pickups are the engine's primitives — cube, sphere, capsule — with a material on them; the ship is the textures and models below. |
-| `textures/*.png` | The ship's surfaces, drawn by `scripts/make_breachline_art.py` with Pillow from seeded noise and shapes: deck, hull, ceiling and container as tiling sets (colour, normal, and occlusion-roughness-metal in one), `kit_*`, the trim sheet everything smaller is mapped onto, and `sign_*`, the sectors' names. No photographs and no scans. The lettering is Aileron, the typeface Pillow carries for `ImageFont.load_default(size=...)`, which is CC0. |
-| `decals/*.png` | Floor chevrons and a stain, from the same script. |
-| `models/*.gltf` | glTF, geometry only, written by the same two scripts out of boxes and cylinders: `door`, `crate` and `barrel`, which the game moves; `slab_*` and `plate_*`, the ship's decks, walls and signs, each made to measure with its UVs in metres; and `built_*`, everything in a sector that stands still and shares a material, merged into one mesh. |
-| `sounds/*.wav` | Twenty-eight effects, synthesized by `scripts/make_breachline_sounds.py` from sine sweeps, filtered noise and envelopes. Seeded, so a rerun writes the same bytes. No recorded audio. |
+| `level.ron`, `level_02.ron` … `level_10.ron` | The campaign's ten scenes. `level.ron` is the tutorial, the scene the game starts in and the backdrop of its main menu. Each also has a `_dev` twin, not checked in, with the `dev_mode` global set: shots aim themselves and nothing hurts, which is what a scripted replay - keys alone, which cannot aim - is played against. |
+| `textures/*.png` | Drawn from seeded noise and shapes; no photographs and no scans. The tiling sets are a colour map, a normal map and one map with occlusion, roughness and metal in its three channels: `deck`, `hull`, `ceiling`, `container`, and the panel family the later levels wear (`wreck`, `foundry`, `biodome`, `spire`, `dread`, `nexus`); the ground family that terrain and caves are made of (`rock`, `regolith`, `basalt`, `snow`, `ice`, `soil`); `lava` and `grate`; `kit_*`, the trim sheet everything smaller is mapped onto; and `sign_*`, one for each door that says what is through it. The lettering is Hanken Grotesk SemiBold, which is in this repository at `crates/ackee_editor/fonts/` under the SIL Open Font Licence (`OFL-HankenGrotesk.txt` beside it); the font is rendered into the images and is not itself shipped here. |
+| `textures/sky_stars.hdr` | An equirectangular sky of stars for the levels that can see out, placed from a seed. It is not a photograph or a star catalogue. |
+| `decals/*.png` | Floor chevrons, a stain and a scorch mark. |
+| `terrain/*` | The ground of the two levels that are out of doors: a heightfield and its painted layers, each a function of place written in the level's own file. |
+| `models/*.glb` | Binary glTF, geometry only, built out of chamfered boxes, cylinders and lumps of noise-displaced rock: what the game moves or places (`door`, `crate`, `barrel`, `item_*`, `target_*`, `machine_*`); `slab_*`, the decks, walls and ceilings, each made to measure with its UVs in metres; `plate_sign`; and `l<level>_*`, everything in a sector that stands still and shares a material, merged into one mesh. |
+| `sounds/*.wav` | Fifty-three effects synthesized from sine sweeps, filtered noise and envelopes. No recorded audio. |
 | `input.ron` | An empty input map. Breachline reads keys and mouse buttons itself, because its bindings are the player's to change. |
 | `replays/*.ron` | Scripted input, written by hand, for checking the game headless. |

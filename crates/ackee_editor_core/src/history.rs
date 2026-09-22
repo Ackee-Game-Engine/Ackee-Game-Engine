@@ -354,6 +354,31 @@ impl History {
                     top_after.clone_from(after);
                     true
                 }
+                // Several entities moved together (one gizmo drag over a multiple
+                // selection): the same entities in the same order.
+                (Edit::Batch(top_edits), Edit::Batch(edits))
+                    if top_edits.len() == edits.len()
+                        && top_edits.iter().zip(edits).all(|pair| {
+                            matches!(
+                                pair,
+                                (Edit::Entity { path: a, .. }, Edit::Entity { path: b, .. })
+                                    if a == b
+                            )
+                        }) =>
+                {
+                    for (top, edit) in top_edits.iter_mut().zip(edits) {
+                        if let (
+                            Edit::Entity {
+                                after: top_after, ..
+                            },
+                            Edit::Entity { after, .. },
+                        ) = (top, edit)
+                        {
+                            top_after.clone_from(after);
+                        }
+                    }
+                    true
+                }
                 _ => false,
             };
             if merged {
@@ -369,6 +394,13 @@ impl History {
         });
         if self.undo.len() > self.limit {
             self.undo.remove(0);
+        }
+    }
+
+    /// Renames the last undo step (for an operation built from a smaller one).
+    pub fn relabel_last(&mut self, label: impl Into<String>) {
+        if let Some(top) = self.undo.last_mut() {
+            top.label = label.into();
         }
     }
 

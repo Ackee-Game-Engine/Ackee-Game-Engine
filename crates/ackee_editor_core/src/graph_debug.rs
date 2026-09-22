@@ -54,6 +54,9 @@ pub struct GraphBreakpoint {
 pub struct UserFile {
     #[serde(default)]
     pub graph_breakpoints: Vec<GraphBreakpoint>,
+    /// What each scene hides and locks in the scene view, by the scene's path in the project.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub scenes: std::collections::BTreeMap<String, crate::level_tools::SceneViewState>,
 }
 
 impl UserFile {

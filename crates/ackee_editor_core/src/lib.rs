@@ -15,6 +15,7 @@ pub mod gizmos;
 pub mod graph_debug;
 pub mod graph_editor;
 pub mod history;
+pub mod level_tools;
 pub mod model_inspector;
 pub mod picking;
 pub mod pie;
@@ -30,4 +31,5 @@ pub use editor::{
     PropertyRow, transform_desc,
 };
 pub use history::{Edit, EntityPath, History};
+pub use level_tools::{Matching, SceneViewState};
 pub use pie::{NetPlayMode, NetPlaySettings, NetPlayStats};

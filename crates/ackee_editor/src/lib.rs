@@ -18,6 +18,7 @@ mod hierarchy;
 mod history;
 pub mod icons;
 mod inspector;
+mod level;
 mod model;
 mod network;
 mod palette;

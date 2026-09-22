@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use ackee_editor_core::assets::{AssetEntry, AssetKind, list_directory};
-use ackee_editor_core::{Editor, Preset};
+use ackee_editor_core::{Editor, Matching, Preset};
 use ackee_engine::ecs::Entity;
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Modifiers, Rect, RichText, Sense, Vec2};
 
@@ -24,7 +24,24 @@ pub enum Command {
     Redo,
     Duplicate,
     Delete,
+    Copy,
+    Cut,
+    Paste,
     FrameSelection,
+    FrameAll,
+    SelectAll,
+    DeselectAll,
+    InvertSelection,
+    SelectChildren,
+    SelectDescendants,
+    SelectParent,
+    SelectMatching(Matching),
+    HideSelection,
+    IsolateSelection,
+    ShowAll,
+    ToggleLock,
+    UnlockAll,
+    SnapToFloor,
     PlayOrStop,
     PauseOrResume,
     StepFrame,
@@ -46,7 +63,7 @@ pub enum Command {
 }
 
 /// Every command: its name as typed, its shortcut as shown, and its icon.
-const COMMANDS: [(Command, &str, &str, Icon); 26] = [
+const COMMANDS: [(Command, &str, &str, Icon); 46] = [
     (Command::Save, "Save Scene", "Ctrl+S", Icon::File),
     (
         Command::SaveAs,
@@ -64,12 +81,72 @@ const COMMANDS: [(Command, &str, &str, Icon); 26] = [
         Icon::Plus,
     ),
     (Command::Delete, "Delete Selection", "Del", Icon::Trash),
+    (Command::Copy, "Copy Selection", "Ctrl+C", Icon::Copy),
+    (Command::Cut, "Cut Selection", "Ctrl+X", Icon::Copy),
+    (Command::Paste, "Paste", "Ctrl+V", Icon::Paste),
     (
         Command::FrameSelection,
         "Frame Selection",
         "F",
         Icon::Search,
     ),
+    (Command::FrameAll, "Frame All", "Home", Icon::Search),
+    (Command::SelectAll, "Select All", "Ctrl+A", Icon::Check),
+    (Command::DeselectAll, "Deselect All", "Esc", Icon::Close),
+    (
+        Command::InvertSelection,
+        "Invert Selection",
+        "Ctrl+I",
+        Icon::Check,
+    ),
+    (Command::SelectChildren, "Select Children", "", Icon::Check),
+    (
+        Command::SelectDescendants,
+        "Select All Descendants",
+        "",
+        Icon::Check,
+    ),
+    (Command::SelectParent, "Select Parent", "", Icon::Check),
+    (
+        Command::SelectMatching(Matching::Kind),
+        "Select Matching: Same Kind",
+        "",
+        Icon::Check,
+    ),
+    (
+        Command::SelectMatching(Matching::Prefab),
+        "Select Matching: Same Prefab",
+        "",
+        Icon::Check,
+    ),
+    (
+        Command::SelectMatching(Matching::Mesh),
+        "Select Matching: Same Mesh",
+        "",
+        Icon::Check,
+    ),
+    (
+        Command::SelectMatching(Matching::Material),
+        "Select Matching: Same Material",
+        "",
+        Icon::Check,
+    ),
+    (Command::HideSelection, "Hide Selected", "H", Icon::EyeOff),
+    (
+        Command::IsolateSelection,
+        "Show Only Selected",
+        "Shift+H",
+        Icon::Eye,
+    ),
+    (Command::ShowAll, "Show All", "Ctrl+H", Icon::Eye),
+    (
+        Command::ToggleLock,
+        "Lock / Unlock Selected",
+        "Ctrl+L",
+        Icon::Lock,
+    ),
+    (Command::UnlockAll, "Unlock All", "", Icon::Unlock),
+    (Command::SnapToFloor, "Snap to Floor", "End", Icon::Floor),
     (Command::PlayOrStop, "Play / Stop", "Ctrl+P", Icon::Play),
     (Command::PauseOrResume, "Pause / Resume", "", Icon::Pause),
     (Command::StepFrame, "Step One Frame", "", Icon::Step),

@@ -1,0 +1,432 @@
+//! The level-editing tools on the demo level: the entity clipboard, selecting by rule and by
+//! rectangle, hiding and locking, snapping to the floor, and moving several entities as one.
+
+use std::path::{Path, PathBuf};
+
+use ackee_editor_core::picking::Ray;
+use ackee_editor_core::{Editor, EditorOptions, Matching, Preset};
+use ackee_engine::core::math::{Vec2, Vec3};
+use ackee_engine::ecs::{Entity, World};
+use ackee_engine::scene::Transform;
+
+fn root() -> PathBuf {
+    ackee_project::normalize(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+}
+
+/// A private copy of the demo assets (and, for the tests that need a project, demo_graph
+/// beside them).
+fn scratch(name: &str) -> PathBuf {
+    let dir = root()
+        .join("target/ackee-test-scratch/level_tools")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(
+        &root().join("samples/demo_assets"),
+        &dir.join("demo_assets"),
+    );
+    dir
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            if entry.file_name() != "saves" {
+                copy_dir(&entry.path(), &target);
+            }
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn open(dir: &Path) -> Editor {
+    Editor::new(
+        World::new(),
+        EditorOptions {
+            scene: Some(dir.join("demo_assets/level.ron")),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn find(editor: &Editor, name: &str) -> Entity {
+    editor
+        .hierarchy()
+        .into_iter()
+        .find(|row| row.label == name)
+        .unwrap_or_else(|| panic!("no entity named {name}"))
+        .entity
+}
+
+fn names(editor: &Editor, entities: &[Entity]) -> Vec<String> {
+    let rows = editor.hierarchy();
+    entities
+        .iter()
+        .map(|e| {
+            rows.iter()
+                .find(|r| r.entity == *e)
+                .map(|r| r.label.clone())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn position(editor: &Editor, name: &str) -> Vec3 {
+    editor
+        .world_transform(find(editor, name))
+        .unwrap()
+        .translation
+}
+
+#[test]
+fn copy_cut_and_paste_entities() {
+    let dir = scratch("clipboard");
+    let mut editor = open(&dir);
+    let count = editor.document().entities.len();
+
+    editor.set_selection(vec![find(&editor, "Crate1"), find(&editor, "Crate4")]);
+    let text = editor.copy_selection().unwrap().expect("something to copy");
+    assert!(Editor::is_entity_clipboard(&text));
+
+    let pasted = editor.paste(&text, None).unwrap();
+    assert_eq!(
+        names(&editor, &pasted),
+        ["Crate1 (2)", "Crate4 (2)"],
+        "copies get names of their own"
+    );
+    assert_eq!(editor.selected(), pasted, "the copies are selected");
+    assert_eq!(editor.document().entities.len(), count + 2);
+    assert!(
+        position(&editor, "Crate1 (2)").abs_diff_eq(position(&editor, "Crate1"), 1e-5),
+        "without a point, copies land where they were copied from"
+    );
+    let ids: Vec<_> = pasted
+        .iter()
+        .map(|&e| editor.saved_scene_id(e).unwrap())
+        .collect();
+    assert!(
+        ids.iter()
+            .all(|id| Some(*id) != editor.saved_scene_id(find(&editor, "Crate1"))),
+        "copies get fresh ids"
+    );
+    editor.undo().unwrap();
+    assert_eq!(
+        editor.document().entities.len(),
+        count,
+        "one undo step takes the whole paste back"
+    );
+
+    // Paste Here: the middle of the pasted entities goes to the point.
+    let at = Vec3::new(10.0, 2.0, -4.0);
+    let pasted = editor.paste(&text, Some(at)).unwrap();
+    let middle = pasted
+        .iter()
+        .map(|&e| editor.world_transform(e).unwrap().translation)
+        .sum::<Vec3>()
+        / 2.0;
+    assert!(middle.abs_diff_eq(at, 1e-4), "{middle} vs {at}");
+    editor.undo().unwrap();
+
+    // Cut is a copy and a delete, undone as one step.
+    editor.set_selection(vec![find(&editor, "Crate2")]);
+    let cut = editor.cut_selection().unwrap().expect("something to cut");
+    assert!(editor.hierarchy().iter().all(|row| row.label != "Crate2"));
+    assert_eq!(editor.history().undo_label(), Some("Cut"));
+    editor.undo().unwrap();
+    assert!(editor.hierarchy().iter().any(|row| row.label == "Crate2"));
+    let pasted = editor.paste(&cut, None).unwrap();
+    assert_eq!(names(&editor, &pasted), ["Crate2 (2)"]);
+
+    assert!(
+        editor.paste("just some words", None).is_err(),
+        "text that isn't entities is refused"
+    );
+}
+
+#[test]
+fn a_copied_child_pastes_where_it_was_in_the_world() {
+    let dir = scratch("clipboard_child");
+    let mut editor = open(&dir);
+    let parent = editor.create(Preset::Empty.entity(), "Create").unwrap();
+    editor
+        .set_transform(
+            parent,
+            Transform::from_translation(Vec3::new(3.0, 0.0, 0.0)),
+            None,
+        )
+        .unwrap();
+    let parent = editor.selection().unwrap();
+    let mut child = Preset::Cube.entity();
+    child.transform.translation = [0.0, 2.0, 0.0];
+    editor.create_in(Some(parent), child, "Create").unwrap();
+    let text = editor.copy_selection().unwrap().unwrap();
+    let pasted = editor.paste(&text, None).unwrap();
+    assert_eq!(editor.parent_of(pasted[0]), None, "pasted at the top level");
+    assert!(
+        editor
+            .world_transform(pasted[0])
+            .unwrap()
+            .translation
+            .abs_diff_eq(Vec3::new(3.0, 2.0, 0.0), 1e-4)
+    );
+}
+
+#[test]
+fn selecting_by_rule() {
+    let dir = scratch("select");
+    let mut editor = open(&dir);
+    let authored = editor
+        .hierarchy()
+        .iter()
+        .filter(|r| r.path.is_some())
+        .count();
+
+    editor.select_all();
+    assert_eq!(editor.selected().len(), authored);
+    editor.invert_selection();
+    assert!(editor.selected().is_empty());
+
+    editor.select(Some(find(&editor, "Crate2")));
+    editor.invert_selection();
+    assert_eq!(editor.selected().len(), authored - 1);
+    assert!(!editor.is_selected(find(&editor, "Crate2")));
+
+    let crate1 = find(&editor, "Crate1");
+    editor.select(Some(crate1));
+    editor.select_matching(Matching::Prefab);
+    assert_eq!(
+        names(&editor, &editor.selected()),
+        ["Crate2", "Crate3", "Crate4", "Crate1"],
+        "every crate, the clicked one still primary"
+    );
+    assert_eq!(editor.selection(), Some(crate1));
+
+    editor.select(Some(find(&editor, "WallNorth")));
+    editor.select_matching(Matching::Mesh);
+    let walls = names(&editor, &editor.selected());
+    assert!(walls.contains(&"WallSouth".to_owned()) && walls.contains(&"Step1".to_owned()));
+    assert!(!walls.contains(&"Crate1".to_owned()), "{walls:?}");
+
+    editor.select(Some(find(&editor, "Sun")));
+    editor.select_matching(Matching::Kind);
+    assert_eq!(names(&editor, &editor.selected()), ["Sun"]);
+
+    // Children: an empty with two cubes.
+    let parent = editor.create(Preset::Empty.entity(), "Create").unwrap();
+    let a = editor
+        .create_in(Some(parent), Preset::Cube.entity(), "Create")
+        .unwrap();
+    let parent = editor.parent_of(a).unwrap();
+    let b = editor
+        .create_in(Some(parent), Preset::Cube.entity(), "Create")
+        .unwrap();
+    let parent = editor.parent_of(b).unwrap();
+    editor.select(Some(parent));
+    editor.select_children(false);
+    assert_eq!(editor.selected().len(), 2);
+    editor.select_parents();
+    assert_eq!(editor.selected(), [parent]);
+}
+
+#[test]
+fn hidden_and_locked_entities() {
+    let dir = scratch("hide");
+    let mut editor = open(&dir);
+    let crate1 = find(&editor, "Crate1");
+    let from_above = |editor: &Editor| Ray {
+        origin: position(editor, "Crate1") + Vec3::Y * 10.0,
+        direction: Vec3::NEG_Y,
+    };
+    let ray = from_above(&editor);
+    assert_eq!(editor.pick(&ray), Some(crate1));
+
+    editor.select(Some(crate1));
+    editor.hide_selection();
+    assert!(editor.is_hidden(crate1));
+    assert!(
+        editor.selected().is_empty(),
+        "hidden entities leave the selection"
+    );
+    assert!(editor.hidden_entities().contains(&crate1));
+    assert_ne!(
+        editor.pick(&ray),
+        Some(crate1),
+        "hidden entities can't be picked"
+    );
+    editor.select_all();
+    assert!(!editor.is_selected(crate1), "or selected all at once");
+    editor.show_all();
+    assert!(!editor.is_hidden(crate1));
+
+    // Show Only Selected.
+    editor.select(Some(find(&editor, "Crate3")));
+    editor.isolate_selection();
+    let crate3 = find(&editor, "Crate3");
+    assert!(!editor.is_hidden(crate3));
+    assert!(editor.is_hidden(find(&editor, "Crate1")));
+    assert!(editor.is_hidden(find(&editor, "Floor")));
+    editor.show_all();
+
+    // Locked: selectable in the hierarchy, not by clicking, and not moved by the tools.
+    editor.select(Some(crate1));
+    editor.toggle_lock_selection();
+    assert!(editor.is_locked(crate1));
+    assert_ne!(editor.pick(&ray), Some(crate1));
+    assert!(editor.movable_selection().is_empty());
+    editor.toggle_lock_selection();
+    assert!(!editor.is_locked(crate1));
+    assert_eq!(editor.movable_selection(), [crate1]);
+}
+
+#[test]
+fn hidden_entities_are_kept_with_the_project() {
+    let dir = scratch("hide_project");
+    copy_dir(&root().join("samples/demo_graph"), &dir.join("demo_graph"));
+    let project = dir.join("demo_graph");
+    let open = || {
+        Editor::new(
+            World::new(),
+            EditorOptions {
+                project: Some(project.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
+    };
+    let mut editor = open();
+    editor.select(Some(find(&editor, "WallNorth")));
+    editor.hide_selection();
+    editor.select(Some(find(&editor, "Crate1")));
+    editor.toggle_lock_selection();
+    let file = ackee_editor_core::graph_debug::UserFile::load(&project);
+    assert_eq!(
+        file.scenes.keys().collect::<Vec<_>>(),
+        ["../demo_assets/level.ron"]
+    );
+    drop(editor);
+
+    let mut editor = open();
+    assert!(editor.is_hidden(find(&editor, "WallNorth")));
+    assert!(editor.is_locked(find(&editor, "Crate1")));
+    editor.show_all();
+    editor.unlock_all();
+    assert!(
+        ackee_editor_core::graph_debug::UserFile::load(&project)
+            .scenes
+            .is_empty(),
+        "nothing hidden or locked leaves nothing behind"
+    );
+}
+
+#[test]
+fn snapping_to_the_floor() {
+    let dir = scratch("floor");
+    let mut editor = open(&dir);
+    // Lift two crates into the air; the one over Crate1 lands on top of it.
+    for (name, at) in [
+        ("Crate4", Vec3::new(-3.0, 6.0, 2.0)),
+        ("Crate3", Vec3::new(4.0, 9.0, 3.0)),
+    ] {
+        let entity = find(&editor, name);
+        let world = editor.world_transform(entity).unwrap();
+        editor
+            .set_world_transform(
+                entity,
+                Transform {
+                    translation: at,
+                    ..world
+                },
+                None,
+            )
+            .unwrap();
+    }
+    editor.set_selection(vec![find(&editor, "Crate4"), find(&editor, "Crate3")]);
+    assert_eq!(editor.snap_selection_to_floor().unwrap(), 2);
+    // The floor plane's pickable box is a couple of centimetres thick.
+    let crate4 = position(&editor, "Crate4");
+    assert!((crate4.y - 0.5).abs() < 0.02, "on the floor: {crate4}");
+    let crate3 = position(&editor, "Crate3");
+    assert!(
+        (crate3.y - 1.5).abs() < 0.02,
+        "on the crate below it: {crate3}"
+    );
+    assert_eq!(editor.history().undo_label(), Some("Snap to Floor"));
+    editor.undo().unwrap();
+    assert!((position(&editor, "Crate4").y - 6.0).abs() < 1e-4);
+    assert!((position(&editor, "Crate3").y - 9.0).abs() < 1e-4);
+}
+
+#[test]
+fn moving_several_entities_as_one() {
+    let dir = scratch("group_move");
+    let mut editor = open(&dir);
+    let (crate1, crate2) = (find(&editor, "Crate1"), find(&editor, "Crate2"));
+    let before = [position(&editor, "Crate1"), position(&editor, "Crate2")];
+    editor.set_selection(vec![crate1, crate2]);
+    assert_eq!(editor.movable_selection(), [crate1, crate2]);
+
+    // Two steps of one drag: the primary (Crate2) moves 1 m, then 1 m more.
+    for _ in 0..2 {
+        let from = editor.world_transform(editor.selection().unwrap()).unwrap();
+        let to = Transform {
+            translation: from.translation + Vec3::X,
+            ..from
+        };
+        editor
+            .transform_selection(&from, &to, Some("gizmo".into()))
+            .unwrap();
+    }
+    editor.end_interaction();
+    assert!(position(&editor, "Crate1").abs_diff_eq(before[0] + Vec3::X * 2.0, 1e-4));
+    assert!(position(&editor, "Crate2").abs_diff_eq(before[1] + Vec3::X * 2.0, 1e-4));
+
+    // Rotating turns the group around the primary entity.
+    let from = editor.world_transform(find(&editor, "Crate2")).unwrap();
+    let to = Transform {
+        rotation: ackee_engine::core::math::Quat::from_rotation_y(std::f32::consts::PI),
+        ..from
+    };
+    editor.transform_selection(&from, &to, None).unwrap();
+    let pivot = position(&editor, "Crate2");
+    let swung = position(&editor, "Crate1");
+    let expected = pivot - (before[0] + Vec3::X * 2.0 - pivot);
+    assert!(
+        Vec2::new(swung.x, swung.z).abs_diff_eq(Vec2::new(expected.x, expected.z), 1e-3),
+        "{swung} vs {expected}"
+    );
+
+    editor.undo().unwrap();
+    editor.undo().unwrap();
+    assert!(
+        position(&editor, "Crate1").abs_diff_eq(before[0], 1e-4),
+        "the drag was one undo step for both crates"
+    );
+    assert!(position(&editor, "Crate2").abs_diff_eq(before[1], 1e-4));
+}
+
+#[test]
+fn selecting_in_a_rectangle() {
+    let dir = scratch("marquee");
+    let mut editor = open(&dir);
+    let aspect = 16.0 / 9.0;
+    let everything = editor.entities_in_rect(aspect, Vec2::ZERO, Vec2::ONE);
+    assert!(everything.contains(&find(&editor, "Crate1")));
+
+    let crate1 = position(&editor, "Crate1");
+    let at = editor.camera.project(crate1, aspect).unwrap();
+    let around = editor.entities_in_rect(aspect, at + Vec2::splat(0.01), at - Vec2::splat(0.01));
+    assert_eq!(names(&editor, &around), ["Crate1"]);
+
+    editor.select(Some(find(&editor, "Crate1")));
+    editor.toggle_lock_selection();
+    assert!(
+        editor
+            .entities_in_rect(aspect, at - Vec2::splat(0.01), at + Vec2::splat(0.01))
+            .is_empty(),
+        "locked entities aren't picked by the rectangle either"
+    );
+}

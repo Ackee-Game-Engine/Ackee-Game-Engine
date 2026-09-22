@@ -227,6 +227,20 @@ pub struct UiState {
     pub gizmo_kind: GizmoKind,
     pub gizmo_local: bool,
     pub snapping: bool,
+    /// How far the transform tools step while snapping.
+    pub snap: crate::level::SnapSettings,
+    /// A gizmo drag is in progress (it started this frame or earlier).
+    pub gizmo_dragging: bool,
+    /// Where a rectangle selection in the scene view started, in points.
+    pub marquee: Option<egui::Pos2>,
+    /// Where the scene view's context menu was opened: the point in the scene under the
+    /// cursor, for Paste Here and creating entities there.
+    pub context_point: Option<ackee_engine::core::math::Vec3>,
+    /// The last entities copied or cut, for the menus' Paste (the keyboard pastes what the
+    /// system clipboard holds).
+    pub clipboard: Option<String>,
+    /// Text for the system clipboard, written at the start of the next frame.
+    pub to_system_clipboard: Option<String>,
     pub view: ViewCamera,
     /// What the view shows: the lit scene or a renderer debug view.
     pub debug_view: ackee_engine::render::DebugView,
@@ -271,6 +285,9 @@ pub struct UiState {
     /// Thumbnails of the textures the content browser has shown.
     pub thumbnails: crate::thumbnails::Thumbnails,
     pub hierarchy_filter: String,
+    /// The primary selection the hierarchy last scrolled to: when the selection changes
+    /// (a click in the scene view), the hierarchy opens the entity's parents and shows it.
+    pub hierarchy_follow: Option<Entity>,
     pub renaming: Option<(Entity, String)>,
     /// Hierarchy rows whose children are hidden.
     pub collapsed: std::collections::HashSet<Entity>,
@@ -433,6 +450,12 @@ impl EditorApp {
                 gizmo_kind: GizmoKind::Translate,
                 gizmo_local: false,
                 snapping: false,
+                snap: Default::default(),
+                gizmo_dragging: false,
+                marquee: None,
+                context_point: None,
+                clipboard: None,
+                to_system_clipboard: None,
                 view: ViewCamera::Scene,
                 debug_view: ackee_engine::render::DebugView::None,
                 physics_debug: false,
@@ -455,6 +478,7 @@ impl EditorApp {
                 content_tree: None,
                 thumbnails: Default::default(),
                 hierarchy_filter: String::new(),
+                hierarchy_follow: None,
                 renaming: None,
                 collapsed: Default::default(),
                 name_buffer: None,
@@ -806,6 +830,9 @@ impl EditorApp {
     /// Draws the whole editor UI.
     pub fn ui(&mut self, ui: &mut egui::Ui, painter_texture: Option<egui::TextureId>) {
         self.ui.viewport_texture = painter_texture;
+        if let Some(text) = self.ui.to_system_clipboard.take() {
+            ui.ctx().copy_text(text);
+        }
         self.sync_client_tabs();
         self.follow_graph_pause();
         self.shortcuts(ui.ctx());
@@ -921,10 +948,18 @@ impl EditorApp {
         }
         let pixels = self.ui.viewport_pixels;
         let debug_view = self.ui.debug_view;
+        // What the scene view hides stays hidden while editing; the game draws everything.
+        let hidden = if editing {
+            self.editor.hidden_entities()
+        } else {
+            Default::default()
+        };
+        let world = self.editor.world_mut();
         let result = world.resource_scope::<Renderer, _>(|world, renderer| {
             if let Some([width, height]) = pixels {
                 renderer.resize(width, height);
             }
+            renderer.set_hidden(hidden);
             renderer.set_debug_view(debug_view);
             if game_view {
                 renderer.render_world(world)
@@ -1237,6 +1272,8 @@ impl EditorApp {
             self.guarded(PendingAction::NewScene);
         }
 
+        // Esc gives the keyboard back from the game first; only then does it deselect.
+        let game_had_focus = self.game_wants_input();
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.ui.game_has_focus = false;
         }
@@ -1250,6 +1287,41 @@ impl EditorApp {
             let result = self.editor.duplicate_selection();
             self.ui.report(result);
         }
+        // The clipboard: egui turns Ctrl+C, Ctrl+X and Ctrl+V into events of their own.
+        let (copied, cut, pasted) = ctx.input(|i| {
+            (
+                i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                i.events.iter().any(|e| matches!(e, egui::Event::Cut)),
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Paste(text) => Some(text.clone()),
+                    _ => None,
+                }),
+            )
+        });
+        if copied || pressed(command(Key::C)) {
+            crate::level::copy(&self.editor, &mut self.ui);
+        }
+        if cut || pressed(command(Key::X)) {
+            crate::level::cut(&mut self.editor, &mut self.ui);
+        }
+        if pasted.is_some() || pressed(command(Key::V)) {
+            crate::level::paste(&mut self.editor, &mut self.ui, pasted, None);
+        }
+        if pressed(command(Key::A)) {
+            self.editor.select_all();
+        }
+        if pressed(command(Key::I)) {
+            self.editor.invert_selection();
+        }
+        if pressed(command(Key::H)) {
+            self.editor.show_all();
+        }
+        if pressed(command(Key::L)) {
+            self.editor.toggle_lock_selection();
+        }
+        if pressed(KeyboardShortcut::new(Modifiers::SHIFT, Key::H)) {
+            self.editor.isolate_selection();
+        }
         let key = |k| ctx.input(|i| i.key_pressed(k) && i.modifiers.is_none());
         if key(Key::Delete) && self.editor.selection().is_some() {
             let result = self.editor.delete_selection();
@@ -1257,6 +1329,31 @@ impl EditorApp {
         }
         if key(Key::F) {
             self.editor.frame_selection();
+        }
+        if key(Key::Home) {
+            self.editor.frame_all();
+        }
+        if key(Key::H) {
+            self.editor.hide_selection();
+        }
+        if key(Key::End) && self.editor.is_editing() && self.editor.selection().is_some() {
+            crate::level::snap_to_floor(&mut self.editor, &mut self.ui);
+        }
+        if key(Key::F2)
+            && self.editor.is_editing()
+            && let Some(entity) = self.editor.selection()
+            && self.editor.path_of(entity).is_some()
+        {
+            let name = self
+                .editor
+                .description(entity)
+                .and_then(|d| d.name)
+                .unwrap_or_default();
+            self.ui.renaming = Some((entity, name));
+            self.show_tab(Tab::Hierarchy);
+        }
+        if key(Key::Escape) && !game_had_focus {
+            self.editor.select(None);
         }
         if key(Key::W) {
             self.ui.gizmo_kind = GizmoKind::Translate;
@@ -1266,6 +1363,14 @@ impl EditorApp {
         }
         if key(Key::R) {
             self.ui.gizmo_kind = GizmoKind::Scale;
+        }
+        // Space goes round the three tools.
+        if key(Key::Space) {
+            self.ui.gizmo_kind = match self.ui.gizmo_kind {
+                GizmoKind::Translate => GizmoKind::Rotate,
+                GizmoKind::Rotate => GizmoKind::Scale,
+                GizmoKind::Scale => GizmoKind::Translate,
+            };
         }
     }
 
@@ -1374,6 +1479,8 @@ impl EditorApp {
                 self.ui.report(result);
             }
             ui.separator();
+            crate::level::clipboard_items(ui, &mut self.editor, &mut self.ui, None);
+            ui.separator();
             let selection = self.editor.selection();
             if ui
                 .add_enabled(
@@ -1404,6 +1511,12 @@ impl EditorApp {
             {
                 self.editor.frame_selection();
             }
+        });
+        ui.menu_button("Select", |ui| {
+            crate::level::select_menu(ui, &mut self.editor);
+        });
+        ui.menu_button("Entity", |ui| {
+            crate::level::entity_menu(ui, &mut self.editor, &mut self.ui);
         });
         ui.menu_button("Create", |ui| {
             for preset in ackee_editor_core::Preset::ALL {
@@ -1563,6 +1676,9 @@ impl EditorApp {
                     | Command::Redo
                     | Command::Duplicate
                     | Command::Delete
+                    | Command::Cut
+                    | Command::Paste
+                    | Command::SnapToFloor
             ),
             _ => false,
         };
@@ -1604,6 +1720,23 @@ impl EditorApp {
                     self.ui.report(result);
                 }
                 Command::FrameSelection => self.editor.frame_selection(),
+                Command::FrameAll => self.editor.frame_all(),
+                Command::Copy => crate::level::copy(&self.editor, &mut self.ui),
+                Command::Cut => crate::level::cut(&mut self.editor, &mut self.ui),
+                Command::Paste => crate::level::paste(&mut self.editor, &mut self.ui, None, None),
+                Command::SelectAll => self.editor.select_all(),
+                Command::DeselectAll => self.editor.select(None),
+                Command::InvertSelection => self.editor.invert_selection(),
+                Command::SelectChildren => self.editor.select_children(false),
+                Command::SelectDescendants => self.editor.select_children(true),
+                Command::SelectParent => self.editor.select_parents(),
+                Command::SelectMatching(rule) => self.editor.select_matching(rule),
+                Command::HideSelection => self.editor.hide_selection(),
+                Command::IsolateSelection => self.editor.isolate_selection(),
+                Command::ShowAll => self.editor.show_all(),
+                Command::ToggleLock => self.editor.toggle_lock_selection(),
+                Command::UnlockAll => self.editor.unlock_all(),
+                Command::SnapToFloor => crate::level::snap_to_floor(&mut self.editor, &mut self.ui),
                 Command::PlayOrStop => self.toggle_play(),
                 Command::PauseOrResume => match self.editor.state() {
                     PlayState::Playing => self.editor.pause(),
@@ -1926,11 +2059,12 @@ impl EditorApp {
                     "Snap",
                     if snapping { ButtonKind::On } else { ButtonKind::Normal },
                 )
-                .on_hover_text("Snap to 0.5 m, 15 degrees and 0.1 scale steps (or hold Ctrl)")
+                .on_hover_text("Snap moves, turns and scales to the steps beside this (or hold Ctrl)")
                 .clicked()
                 {
                     self.ui.snapping = !snapping;
                 }
+                crate::level::snap_sizes(ui, &mut self.ui.snap);
                 let can_simulate = self.editor.is_editing() && self.editor.selection().is_some();
                 if ui
                     .add_enabled_ui(can_simulate, |ui| {

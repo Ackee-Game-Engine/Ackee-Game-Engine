@@ -165,6 +165,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
 
     // Terrain brushes take the primary button over the terrain they edit.
     let brushing = crate::terrain::viewport(ui, editor, state, &painter, rect, hovered);
+    let over_gizmo = state.gizmo.is_focused() && editor.selection().is_some();
     let gizmo_used = !brushing && gizmo(ui, editor, state, rect);
 
     if hovered
@@ -178,19 +179,154 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         let picked = editor.pick(&ray);
         match picked {
             Some(entity) if ui.input(|i| i.modifiers.command) => editor.toggle_selected(entity),
+            // Shift+click adds without taking away.
+            Some(entity) if ui.input(|i| i.modifiers.shift) => {
+                let mut selection = editor.selected();
+                selection.push(entity);
+                editor.set_selection(selection);
+            }
             _ => editor.select(picked),
         }
         if editor.state() == PlayState::Playing {
             state.game_has_focus = false;
         }
     }
+    marquee(
+        ui,
+        editor,
+        state,
+        rect,
+        hovered && !brushing && !gizmo_used && !over_gizmo,
+    );
+    context_menu(ui, editor, state, rect);
 
     handle_drop(ui, editor, state, rect, hovered, aspect);
     overlay_text(
         &painter,
         rect,
-        "RMB fly    MMB pan    Alt+LMB orbit    Wheel zoom    F frame",
+        "RMB fly    MMB pan    Alt+LMB orbit    Wheel zoom    F frame    Drag to select",
     );
+}
+
+/// Selecting by dragging a rectangle over empty space: what is inside replaces the
+/// selection, or joins it with Shift or Ctrl held.
+fn marquee(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect, can_start: bool) {
+    if can_start
+        && state.marquee.is_none()
+        && state.navigation.is_none()
+        && ui.input(|i| i.pointer.primary_pressed() && !i.modifiers.alt)
+    {
+        state.marquee = ui.input(|i| i.pointer.press_origin());
+    }
+    let Some(start) = state.marquee else {
+        return;
+    };
+    let current = ui
+        .input(|i| i.pointer.interact_pos())
+        .unwrap_or(start)
+        .clamp(rect.min, rect.max);
+    let dragged = (current - start).length() > 4.0;
+    if ui.input(|i| i.pointer.primary_down()) {
+        if dragged {
+            let area = Rect::from_two_pos(start, current);
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(area, 0.0, theme::ACCENT.gamma_multiply(0.12));
+            painter.rect_stroke(
+                area,
+                0.0,
+                Stroke::new(1.0, theme::ACCENT),
+                egui::StrokeKind::Inside,
+            );
+        }
+        return;
+    }
+    state.marquee = None;
+    if !dragged {
+        return;
+    }
+    let to_uv = |p: Pos2| {
+        Vec2::new(
+            (p.x - rect.left()) / rect.width().max(1.0),
+            (p.y - rect.top()) / rect.height().max(1.0),
+        )
+    };
+    let aspect = rect.width() / rect.height().max(1.0);
+    let found = editor.entities_in_rect(aspect, to_uv(start), to_uv(current));
+    let modifiers = ui.input(|i| i.modifiers);
+    if modifiers.shift || modifiers.command {
+        let mut selection = editor.selected();
+        selection.extend(found);
+        editor.set_selection(selection);
+    } else {
+        editor.set_selection(found);
+    }
+}
+
+/// Right-clicking the scene (without turning the view) opens a menu for the selection and
+/// for the point under the cursor: create or paste there, the clipboard, hiding and locking,
+/// snapping to the floor.
+fn context_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) {
+    let response = ui.interact(rect, ui.id().with("scene_context"), egui::Sense::click());
+    if response.secondary_clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let ray = viewport_ray(&editor.camera, rect, pos);
+        state.context_point = Some(editor.point_under(&ray));
+        // The entity under the cursor is what the menu is about, as it is in the hierarchy.
+        if let Some(entity) = editor.pick(&ray)
+            && !editor.is_selected(entity)
+        {
+            editor.select(Some(entity));
+        }
+    }
+    response.context_menu(|ui| {
+        let editing = editor.is_editing();
+        let here = state.context_point;
+        ui.add_enabled_ui(editing, |ui| {
+            ui.menu_button("Create Here", |ui| {
+                for preset in ackee_editor_core::Preset::ALL {
+                    if ui.button(preset.label()).clicked() {
+                        let mut desc = preset.entity();
+                        if let Some(here) = here {
+                            let offset = Vec3::from(desc.transform.translation);
+                            desc.transform.translation = (here + offset).to_array();
+                        }
+                        let result = editor.create(desc, &format!("Create {}", preset.label()));
+                        state.report(result);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        ui.separator();
+        crate::level::clipboard_items(ui, editor, state, here);
+        let selected = editor.selection().is_some();
+        if ui
+            .add_enabled(
+                editing && selected,
+                egui::Button::new("Duplicate").shortcut_text("Ctrl+D"),
+            )
+            .clicked()
+        {
+            let result = editor.duplicate_selection();
+            state.report(result);
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                editing && selected,
+                egui::Button::new("Delete").shortcut_text("Del"),
+            )
+            .clicked()
+        {
+            let result = editor.delete_selection();
+            state.report(result);
+            ui.close();
+        }
+        ui.separator();
+        ui.menu_button("Select", |ui| crate::level::select_menu(ui, editor));
+        crate::level::entity_menu(ui, editor, state);
+    });
 }
 
 fn overlay_text(painter: &egui::Painter, rect: Rect, text: &str) {
@@ -233,7 +369,11 @@ fn navigate(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect,
             Some(Navigation::Look)
         } else if pointer.button_pressed(PointerButton::Middle) {
             Some(Navigation::Pan)
-        } else if pointer.button_pressed(PointerButton::Primary) && input.modifiers.alt {
+        } else if pointer.button_pressed(PointerButton::Primary)
+            && input.modifiers.alt
+            // Alt-dragging a gizmo handle copies the selection instead.
+            && !(state.gizmo.is_focused() && editor.selection().is_some())
+        {
             Some(Navigation::Orbit)
         } else {
             None
@@ -279,10 +419,19 @@ fn to_dmat4(matrix: Mat4) -> DMat4 {
 }
 
 /// Shows the transform gizmo on the selection. Returns whether the pointer is using it.
+///
+/// The gizmo sits on the primary entity and moves every selected entity that isn't locked,
+/// as a group around it. Alt-dragging copies the selection first and moves the copies.
 fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) -> bool {
+    if !ui.input(|i| i.pointer.primary_down()) {
+        state.gizmo_dragging = false;
+    }
     let (Some(entity), true) = (editor.selection(), state.navigation.is_none()) else {
         return false;
     };
+    if editor.is_locked(entity) {
+        return false;
+    }
     let Some(transform) = editor.world_transform(entity) else {
         return false;
     };
@@ -311,9 +460,9 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
             GizmoOrientation::Global
         },
         snapping,
-        snap_distance: 0.5,
-        snap_angle: 15f32.to_radians(),
-        snap_scale: 0.1,
+        snap_distance: state.snap.translate,
+        snap_angle: state.snap.rotate.to_radians(),
+        snap_scale: state.snap.scale,
         visuals: GizmoVisuals {
             gizmo_size: 90.0,
             stroke_width: 3.0,
@@ -337,6 +486,15 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
     if let Some((_, updated)) = state.gizmo.interact(ui, &[target])
         && let Some(updated) = updated.first()
     {
+        let starting = !state.gizmo_dragging;
+        state.gizmo_dragging = true;
+        if starting && !collider_handles && editor.is_editing() && ui.input(|i| i.modifiers.alt) {
+            // The copies take the selection and are what the rest of the drag moves.
+            if let Err(error) = editor.duplicate_selection() {
+                state.error(error);
+                return true;
+            }
+        }
         let scale = DVec3::from(updated.scale);
         if collider_handles {
             let ratio = Vec3::new(
@@ -368,7 +526,12 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
             ),
             scale: Vec3::new(scale.x as f32, scale.y as f32, scale.z as f32),
         };
-        let result = editor.set_world_transform(entity, moved, Some("gizmo".into()));
+        let result = if editor.movable_selection().len() > 1 {
+            editor.transform_selection(&transform, &moved, Some("gizmo".into()))
+        } else {
+            let primary = editor.selection().unwrap_or(entity);
+            editor.set_world_transform(primary, moved, Some("gizmo".into()))
+        };
         state.report(result);
         return true;
     }
@@ -440,6 +603,9 @@ fn draw_grid(painter: &egui::Painter, camera: &EditorCamera, rect: Rect) {
 fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {
     let aspect = rect.width() / rect.height().max(1.0);
     for (entity, transform, kind) in editor.markers() {
+        if editor.is_hidden(entity) {
+            continue;
+        }
         let Some(uv) = editor.camera.project(transform.translation, aspect) else {
             continue;
         };
@@ -645,11 +811,9 @@ fn handle_drop(
     let Some(pos) = ui.input(|i| i.pointer.hover_pos()) else {
         return;
     };
+    // On whatever is under the cursor: an entity, a terrain, or the ground plane.
     let ray = viewport_ray(&editor.camera, rect, pos);
-    let point = ray
-        .intersect_plane_y(0.0)
-        .filter(|p| p.distance(ray.origin) < 500.0)
-        .unwrap_or(ray.origin + ray.direction * 10.0);
+    let point = editor.point_under(&ray);
     if let Some(uv) = editor
         .camera
         .project(point, rect.width() / rect.height().max(1.0))

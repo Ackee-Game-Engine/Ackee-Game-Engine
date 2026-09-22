@@ -409,6 +409,8 @@ pub struct Editor {
     pub(crate) terrain_stroke: Option<crate::terrain::TerrainStroke>,
     /// The model the inspector is previewing, on an entity of its own or on a scene one.
     pub(crate) preview: Option<crate::model_inspector::ModelPreview>,
+    /// What the scene view hides and locks in the open scene (see `crate::level_tools`).
+    pub(crate) view_state: crate::level_tools::SceneViewState,
 }
 
 impl std::fmt::Debug for Editor {
@@ -507,6 +509,7 @@ impl Editor {
             terrains: HashMap::new(),
             terrain_stroke: None,
             preview: None,
+            view_state: Default::default(),
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -886,7 +889,7 @@ impl Editor {
 
     /// The document paths of `entities`, sorted, leaving out entities whose ancestor is
     /// among them (moving or deleting the ancestor takes them along).
-    fn topmost_paths(&self, entities: &[Entity]) -> Result<Vec<EntityPath>, String> {
+    pub(crate) fn topmost_paths(&self, entities: &[Entity]) -> Result<Vec<EntityPath>, String> {
         let mut paths = entities
             .iter()
             .map(|&e| self.authored_path(e))
@@ -898,7 +901,7 @@ impl Editor {
         Ok(paths)
     }
 
-    fn authored_path(&self, entity: Entity) -> Result<EntityPath, String> {
+    pub(crate) fn authored_path(&self, entity: Entity) -> Result<EntityPath, String> {
         self.require_editing()?;
         match self.locations.get(&entity) {
             None => Err("the entity is not part of the scene".into()),
@@ -953,6 +956,7 @@ impl Editor {
         self.saved_state = self.history.state_id();
         self.selection.clear();
         self.bounds.clear();
+        self.load_view_state();
         self.install_game_resources();
         self.rebuild();
         self.frame_all();
@@ -1197,6 +1201,8 @@ impl Editor {
         self.document.save(&path).map_err(|e| e.to_string())?;
         self.path = Some(path.clone());
         self.saved_state = self.history.state_id();
+        // Hidden and locked entities follow the scene to its new name.
+        self.save_view_state();
         self.install_game_resources();
         Ok(path)
     }
@@ -1299,7 +1305,7 @@ impl Editor {
 
     /// Applies an edit to the document and the world. Batches apply edit by edit, and a
     /// failure undoes what the batch already applied.
-    fn apply_edit(&mut self, edit: &Edit) -> Result<(), String> {
+    pub(crate) fn apply_edit(&mut self, edit: &Edit) -> Result<(), String> {
         if let Edit::Batch(edits) = edit {
             for (done, part) in edits.iter().enumerate() {
                 if let Err(error) = self.apply_edit(part) {
@@ -1532,7 +1538,7 @@ impl Editor {
     }
 
     /// Applies `edit` as one step of a larger change. On failure, undoes the steps so far.
-    fn apply_step(&mut self, steps: &mut Vec<Edit>, edit: Edit) -> Result<(), String> {
+    pub(crate) fn apply_step(&mut self, steps: &mut Vec<Edit>, edit: Edit) -> Result<(), String> {
         if edit.is_noop() {
             return Ok(());
         }
@@ -1548,7 +1554,7 @@ impl Editor {
     }
 
     /// Records steps applied with [`Self::apply_step`] as one undo step.
-    fn commit(&mut self, mut steps: Vec<Edit>, label: &str) {
+    pub(crate) fn commit(&mut self, mut steps: Vec<Edit>, label: &str) {
         match steps.len() {
             0 => {}
             1 => self
@@ -1822,7 +1828,7 @@ impl Editor {
 
     /// Gives an entity tree about to be added new authored ids, moving references between
     /// its entities along (so a copied door still points at its copied switch).
-    fn give_fresh_ids(&self, desc: &mut EntityDesc) {
+    pub(crate) fn give_fresh_ids(&self, desc: &mut EntityDesc) {
         let mut next = self.document.next_authored_id();
         let mut renamed = HashMap::new();
         desc.visit_mut(&mut |e| {
@@ -1853,16 +1859,16 @@ impl Editor {
 
     /// Deletes an entity with its children.
     pub fn delete(&mut self, entity: Entity) -> Result<(), String> {
-        self.delete_all(&[entity])
+        self.delete_all(&[entity], "Delete")
     }
 
     /// Deletes the selected entities (with their children) as one undo step.
     pub fn delete_selection(&mut self) -> Result<(), String> {
         let selected = self.selected();
-        self.delete_all(&selected)
+        self.delete_all(&selected, "Delete")
     }
 
-    fn delete_all(&mut self, entities: &[Entity]) -> Result<(), String> {
+    pub(crate) fn delete_all(&mut self, entities: &[Entity], label: &str) -> Result<(), String> {
         let paths = self.topmost_paths(entities)?;
         let mut steps = Vec::new();
         for path in paths.into_iter().rev() {
@@ -1871,7 +1877,7 @@ impl Editor {
                 .clone();
             self.apply_step(&mut steps, Edit::Remove { path, entity })?;
         }
-        self.commit(steps, "Delete");
+        self.commit(steps, label);
         self.selection.retain(|e| self.world.is_alive(*e));
         Ok(())
     }
@@ -2449,9 +2455,15 @@ impl Editor {
         self.bounds.shapes(&desc, &transform, &self.asset_root)
     }
 
-    /// The closest entity under a ray from the scene view.
+    /// The closest entity under a ray from the scene view. Hidden and locked entities can't
+    /// be picked.
     pub fn pick(&mut self, ray: &Ray) -> Option<Entity> {
-        let candidates: Vec<Entity> = self.hierarchy().iter().map(|r| r.entity).collect();
+        let candidates: Vec<Entity> = self
+            .hierarchy()
+            .iter()
+            .map(|r| r.entity)
+            .filter(|&e| !self.is_hidden(e) && !self.is_locked(e))
+            .collect();
         let shapes: Vec<_> = candidates
             .into_iter()
             .map(|e| (e, self.shapes(e)))
@@ -2785,9 +2797,9 @@ impl Editor {
             return;
         }
         if let Some(project) = &self.project {
-            let file = crate::graph_debug::UserFile {
-                graph_breakpoints: self.graph_debug.breakpoints.iter().cloned().collect(),
-            };
+            // The file holds more than breakpoints: read it rather than replace it.
+            let mut file = crate::graph_debug::UserFile::load(&project.dir);
+            file.graph_breakpoints = self.graph_debug.breakpoints.iter().cloned().collect();
             if let Err(error) = file.save(&project.dir) {
                 ackee_engine::core::log::error!(%error, "cannot save graph breakpoints");
             }

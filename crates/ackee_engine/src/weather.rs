@@ -1,0 +1,1753 @@
+//! The weather and the time of day: one state, advanced on the fixed step, that everything
+//! else in the frame reads.
+//!
+//! Before this there was a sky image, a hard-coded foliage direction and a `Wind` resource
+//! nobody moved. The problem with that is not that it looks static -- it is that there was
+//! nowhere for "it is raining harder now" to live. Cloud cover belongs to the sky, the clouds,
+//! the shadows and the exposure; wetness belongs to the materials, the terrain and the
+//! friction; the wind belongs to the hair, the cape, the grass and the smoke. A number each of
+//! those owned privately would be five numbers to keep in step. So there is one [`Weather`]
+//! resource, it is the only thing that changes, and the rest of the engine reads it.
+//!
+//! **Everything moves, nothing jumps.** Every continuous field is a [`Transition`]: a current
+//! value, a target and how long the walk between them takes. [`Weather::set_target`] is how
+//! gameplay asks for weather, and asking for a storm over two minutes is one call rather than
+//! a coroutine that nudges ten numbers a frame. The curve is a smoothstep rather than a
+//! straight line, because a linear ramp is a jump at both ends: the moment the wind starts
+//! rising and the moment it stops are both visible, and easing hides them for the cost of one
+//! multiply. [`Weather::snap`] is the way to say "now", which a scene load and a network
+//! correction both need.
+//!
+//! **It repeats.** Gusts and lightning are random, and random in a fixed step means seeded:
+//! every draw comes from a SplitMix64 stream keyed by the scene's seed, a domain constant and
+//! the tick, so nothing depends on the order the systems ran in, on how many threads ran them,
+//! or on how many draws a previous tick happened to take. Two runs of the same scene strike
+//! the same lightning at the same ticks in the same places, which is what the report's weather
+//! hash is able to promise.
+//!
+//! **The sun is arithmetic, not an asset.** [`sun_direction`] puts the sun where the time of
+//! day, the latitude and the date put it, and the lights flagged `sun` and `moon` are turned
+//! to match every frame. The model is the textbook declination-and-hour-angle pair, with the
+//! simplifications written down at [`solar_declination`]: it is a sky, not an almanac.
+
+use std::path::Path;
+
+use ackee_core::FixedTime;
+use ackee_core::math::{Quat, Vec3};
+use ackee_ecs::{SystemAccess, World, WorldView};
+use ackee_reflect::PropertyValue;
+use ackee_render::{Camera, DirectionalLight};
+use ackee_scene::format::{PrecipitationDesc, StormDesc, WeatherDesc, WeatherTransitionDesc};
+use ackee_scene::volume::{BlendedVolume, RenderProfile};
+use ackee_scene::weather::WeatherPreset;
+use ackee_scene::{Transform, format::WindDesc};
+use ackee_script_host::ScriptHost;
+
+/// Rain or snow.
+pub use ackee_scene::format::PrecipitationKindDesc as PrecipitationKind;
+/// Which field of the weather a target is being set on.
+///
+/// The name lives in the scene format because a save has to write it down; this is the same
+/// enum under the name the engine's callers use.
+pub use ackee_scene::format::WeatherFieldDesc as WeatherField;
+
+/// Every transitioned field, in the order they are stored, hashed and written to a save.
+///
+/// The order is the hash's order, so it is not free to change: a run recorded before a
+/// reshuffle would not compare with one after it.
+pub const WEATHER_FIELDS: [WeatherField; 10] = [
+    WeatherField::CloudCover,
+    WeatherField::PrecipitationIntensity,
+    WeatherField::Wetness,
+    WeatherField::SnowCover,
+    WeatherField::FogDensity,
+    WeatherField::WindDirection,
+    WeatherField::WindSpeed,
+    WeatherField::WindGustiness,
+    WeatherField::LightningRate,
+    WeatherField::Temperature,
+];
+
+/// How far from the camera a bolt can come down, in metres.
+pub const STRIKE_RADIUS: f32 = 800.0;
+
+/// Ticks a gust draw lasts before the next one: half a second at the engine's 60 Hz.
+///
+/// A gust drawn afresh every tick is white noise, which reads as a shiver rather than as
+/// weather. Drawing one every half second and easing between the two nearest draws is value
+/// noise, which is the cheapest thing that gusts and lulls at a believable rate. It is counted
+/// in ticks rather than seconds so that the sequence depends on the tick alone.
+const GUST_PERIOD_TICKS: u64 = 30;
+
+/// Domain constants, so that the gust stream and the lightning stream never share a draw even
+/// though they share a seed and a tick.
+const DOMAIN_GUST: u64 = 0x5755_5354; // "GUST"
+const DOMAIN_LIGHTNING: u64 = 0x424f_4c54; // "BOLT"
+
+/// Earth's axial tilt, in degrees: how far the sun swings north and south over a year.
+const AXIAL_TILT_DEGREES: f32 = 23.44;
+
+/// The day of the year the engine's solar model puts the March equinox on, at noon.
+///
+/// The real one wanders between the 19th and the 21st of March with the leap cycle. Pinning it
+/// makes the declination exactly zero at noon on day 80, which is what lets the elevation
+/// there be exactly 90 degrees minus the latitude -- a number a test can hold the model to,
+/// and a fact a level designer can rely on.
+const EQUINOX_DAY: f32 = 79.5;
+
+/// Days from one new moon to the next.
+const SYNODIC_MONTH: f32 = 29.530_588;
+
+/// One field walking from where it is to where it was told to go.
+///
+/// `start` is kept beside `current` because the curve is measured from where the walk began,
+/// not from where it has got to: easing from the current value every tick would flatten into
+/// an exponential and never arrive.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Transition {
+    current: f32,
+    start: f32,
+    target: f32,
+    elapsed: f32,
+    duration: f32,
+}
+
+impl Transition {
+    /// A field sitting still at `value`.
+    pub fn settled(value: f32) -> Self {
+        Self {
+            current: value,
+            start: value,
+            target: value,
+            elapsed: 0.0,
+            duration: 0.0,
+        }
+    }
+
+    /// The value in force this tick.
+    pub fn current(&self) -> f32 {
+        self.current
+    }
+
+    /// Where it is going, which is where it is when nothing is in flight.
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// Seconds left of the walk; zero when it has arrived.
+    pub fn remaining(&self) -> f32 {
+        (self.duration - self.elapsed).max(0.0)
+    }
+
+    /// Seconds the whole walk was given.
+    pub fn duration(&self) -> f32 {
+        self.duration
+    }
+
+    /// Where the walk began, which is what the eased curve is measured from.
+    ///
+    /// Public because the network sends it: a correction that carried only the current value
+    /// and the target would have to solve the smoothstep backwards for the start, which is
+    /// ill-conditioned at both ends of the curve and would make two machines disagree about a
+    /// transition they were told the same thing about.
+    pub fn start(&self) -> f32 {
+        self.start
+    }
+
+    /// Seconds of the walk already taken.
+    pub fn elapsed(&self) -> f32 {
+        self.elapsed
+    }
+
+    /// A transition rebuilt from the five numbers that define it, as the network sends them.
+    ///
+    /// Anything that is not a finite, in-flight walk settles at `current`, which is how a
+    /// message from a peer running a different build, or one whose floats were mangled on the
+    /// wire, still leaves a usable state behind.
+    pub fn restore(current: f32, start: f32, target: f32, elapsed: f32, duration: f32) -> Self {
+        let mut transition = Self {
+            current,
+            start,
+            target,
+            elapsed,
+            duration,
+        };
+        let in_flight = [current, start, target, elapsed, duration]
+            .iter()
+            .all(|value| value.is_finite())
+            && duration > 0.0
+            && elapsed < duration;
+        if !in_flight {
+            transition.snap(if current.is_finite() { current } else { 0.0 });
+        }
+        transition
+    }
+
+    /// How far along the eased curve the walk is, 0 to 1. A settled field is 1: it has
+    /// arrived, whatever it arrived at.
+    pub fn progress(&self) -> f32 {
+        if self.duration <= 0.0 {
+            return 1.0;
+        }
+        smoothstep((self.elapsed / self.duration).clamp(0.0, 1.0))
+    }
+
+    /// Whether a walk is in flight.
+    pub fn moving(&self) -> bool {
+        self.duration > 0.0
+    }
+
+    fn set_target(&mut self, target: f32, seconds: f32) {
+        if !target.is_finite() || !seconds.is_finite() || seconds <= 0.0 {
+            self.snap(target);
+            return;
+        }
+        self.start = self.current;
+        self.target = target;
+        self.elapsed = 0.0;
+        self.duration = seconds;
+    }
+
+    fn snap(&mut self, value: f32) {
+        let value = if value.is_finite() { value } else { 0.0 };
+        self.current = value;
+        self.start = value;
+        self.target = value;
+        self.elapsed = 0.0;
+        self.duration = 0.0;
+    }
+
+    fn advance(&mut self, step: f32) {
+        if self.duration <= 0.0 {
+            return;
+        }
+        self.elapsed += step;
+        if self.elapsed >= self.duration {
+            self.snap(self.target);
+            return;
+        }
+        self.current =
+            self.start + (self.target - self.start) * smoothstep(self.elapsed / self.duration);
+    }
+
+    fn to_desc(self, field: WeatherField) -> Option<WeatherTransitionDesc> {
+        self.moving().then_some(WeatherTransitionDesc {
+            field,
+            start: self.start,
+            target: self.target,
+            elapsed: self.elapsed,
+            duration: self.duration,
+        })
+    }
+
+    fn from_desc(desc: &WeatherTransitionDesc, current: f32) -> Self {
+        let mut transition = Self {
+            current,
+            start: desc.start,
+            target: desc.target,
+            elapsed: desc.elapsed,
+            duration: desc.duration,
+        };
+        let in_flight = desc.duration.is_finite()
+            && desc.duration > 0.0
+            && desc.elapsed.is_finite()
+            && desc.elapsed < desc.duration;
+        if !in_flight {
+            transition.snap(current);
+        }
+        transition
+    }
+}
+
+/// The classic 3t^2 - 2t^3, which is zero-slope at both ends.
+fn smoothstep(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A bolt the weather scheduled this tick.
+///
+/// The seed rather than a mesh: the bolt is a seeded random walk that the renderer draws and
+/// the network replicates in later milestones, and every machine that has the seed draws the
+/// same one without anyone sending geometry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightningStrike {
+    /// The fixed tick it was scheduled on.
+    pub tick: u64,
+    /// Where it comes down, in world space: around the camera within [`STRIKE_RADIUS`].
+    pub position: Vec3,
+    /// The seed the bolt's shape, its branches and its flash are drawn from.
+    pub seed: u64,
+}
+
+/// The whole of the weather as one value: what a server sends and what a client applies.
+///
+/// Every continuous field travels as its whole [`Transition`] rather than as the value in
+/// force, because a client goes on simulating between messages: told only "the wind is at 4
+/// m/s" it would hold there until the next message and then jump, and told "it is at 4 and
+/// walking to 12, 30 seconds in of 90" it walks the rest of the way by itself and the next
+/// message finds it already close. That is what makes a message a second apart enough.
+///
+/// The clock and the place (the time of day, the latitude and the date) snap: they are read
+/// from the same arithmetic on both machines, so they agree to a tick without help and a
+/// transition on them would be a transition on nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeatherState {
+    /// The fixed tick the sender had advanced to.
+    pub tick: u64,
+    pub time_of_day: f32,
+    pub day_length: f32,
+    pub advance_time: bool,
+    pub latitude: f32,
+    pub date: u32,
+    pub precipitation_kind: PrecipitationKind,
+    /// The sender's [`Weather::changes`], so a receiver raises `WeatherChanged` on the same
+    /// edges the sender did.
+    pub changes: u64,
+    /// Every field's transition, in [`WEATHER_FIELDS`] order.
+    pub fields: [Transition; WEATHER_FIELDS.len()],
+    /// The preset in force by name, for the look and for the receiver's own save.
+    pub preset: Option<String>,
+    /// The bolts the sender scheduled since it last sent.
+    pub strikes: Vec<LightningStrike>,
+}
+
+/// A preset in force, and how far into taking effect it is.
+#[derive(Debug, Clone, PartialEq)]
+struct ActivePreset {
+    profile: RenderProfile,
+    elapsed: f32,
+    duration: f32,
+}
+
+impl ActivePreset {
+    fn progress(&self) -> f32 {
+        if self.duration <= 0.0 {
+            return 1.0;
+        }
+        smoothstep((self.elapsed / self.duration).clamp(0.0, 1.0))
+    }
+}
+
+/// The weather and the clock: the whole of what Phase 21 simulates.
+///
+/// A world has one of these only where the scene asked for weather. Its absence is meaningful
+/// and is checked for everywhere: a scene without it runs, renders and reports exactly as it
+/// did before there was any of this.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Weather {
+    /// Local solar time in hours, 0 to 24. There are no time zones: noon is when the sun is
+    /// highest, wherever the latitude puts that.
+    pub time_of_day: f32,
+    /// Real seconds one game day takes. Zero freezes the clock.
+    pub day_length: f32,
+    /// Whether the clock runs.
+    pub advance_time: bool,
+    /// Degrees north of the equator; negative is south.
+    pub latitude: f32,
+    /// Day of the year, 1 to 366.
+    pub date: u32,
+    /// Rain or snow. A switch, not a dial: see [`ackee_scene::format::PrecipitationDesc`].
+    pub precipitation_kind: PrecipitationKind,
+    /// Bolts scheduled this tick, cleared at the start of the next one. The renderer draws
+    /// them, the audio sounds them and [`crate::netplay`] sends them to the clients.
+    pub strikes: Vec<LightningStrike>,
+    fields: [Transition; WEATHER_FIELDS.len()],
+    gust: f32,
+    seed: u64,
+    tick: u64,
+    preset_name: Option<String>,
+    active: Option<ActivePreset>,
+    previous: Option<RenderProfile>,
+    authority: bool,
+    changes: u64,
+    pending_strikes: Vec<LightningStrike>,
+}
+
+impl Default for Weather {
+    fn default() -> Self {
+        Self::from_desc(&WeatherDesc::default(), 1)
+    }
+}
+
+impl Weather {
+    /// The weather a scene's `environment.weather` describes, with the scene's seed.
+    ///
+    /// The seed is the scene's rather than one of the weather's own because it is the same
+    /// determinism: two runs of a scene draw the same foliage, the same particles and now the
+    /// same gusts, and a scene that changed its seed to get different weather should get a
+    /// different everything.
+    pub fn from_desc(desc: &WeatherDesc, seed: u32) -> Self {
+        let mut weather = Self {
+            time_of_day: desc.time_of_day.rem_euclid(24.0),
+            day_length: desc.day_length.max(0.0),
+            advance_time: desc.advance_time,
+            latitude: desc.latitude.clamp(-90.0, 90.0),
+            date: desc.date.clamp(1, 366),
+            precipitation_kind: desc.precipitation.kind,
+            strikes: Vec::new(),
+            fields: [
+                Transition::settled(desc.cloud_cover),
+                Transition::settled(desc.precipitation.intensity),
+                Transition::settled(desc.wetness),
+                Transition::settled(desc.snow_cover),
+                Transition::settled(desc.fog_density),
+                Transition::settled(desc.wind.direction),
+                Transition::settled(desc.wind.speed),
+                Transition::settled(desc.wind.gustiness),
+                Transition::settled(desc.storm.lightning_rate),
+                Transition::settled(desc.temperature),
+            ],
+            gust: 0.0,
+            seed: u64::from(seed),
+            tick: 0,
+            preset_name: desc.preset.clone(),
+            active: None,
+            previous: None,
+            authority: true,
+            changes: 0,
+            pending_strikes: Vec::new(),
+        };
+        // A save writes down what it caught in flight, so a storm that was still rolling in
+        // goes on rolling in rather than arriving on load.
+        for transition in &desc.transitions {
+            let slot = &mut weather.fields[index(transition.field)];
+            *slot = Transition::from_desc(transition, slot.current);
+        }
+        weather
+    }
+
+    /// The state as a scene file writes it: what a save stores and what a load reads back.
+    pub fn to_desc(&self) -> WeatherDesc {
+        WeatherDesc {
+            time_of_day: self.time_of_day,
+            day_length: self.day_length,
+            advance_time: self.advance_time,
+            latitude: self.latitude,
+            date: self.date,
+            cloud_cover: self.cloud_cover(),
+            precipitation: PrecipitationDesc {
+                kind: self.precipitation_kind,
+                intensity: self.precipitation_intensity(),
+            },
+            wetness: self.wetness(),
+            snow_cover: self.snow_cover(),
+            fog_density: self.fog_density(),
+            wind: WindDesc {
+                direction: self.wind_direction(),
+                speed: self.wind_speed(),
+                gustiness: self.wind_gustiness(),
+            },
+            storm: StormDesc {
+                lightning_rate: self.lightning_rate(),
+            },
+            temperature: self.temperature(),
+            preset: self.preset_name.clone(),
+            preset_applied: self.preset_name.is_some(),
+            transitions: WEATHER_FIELDS
+                .iter()
+                .filter_map(|&field| self.fields[index(field)].to_desc(field))
+                .collect(),
+        }
+    }
+
+    /// The fixed tick the state was last advanced on.
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// The seed every draw is keyed by: the scene's.
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// The preset last applied by name, for a save and for the editor.
+    pub fn preset_name(&self) -> Option<&str> {
+        self.preset_name.as_deref()
+    }
+
+    /// Whether this machine decides what the weather does.
+    ///
+    /// A standalone game and a server have authority; a client does not. What the flag turns
+    /// off on a client is exactly one thing — drawing bolts in [`Weather::advance`] — because
+    /// that is the only place the simulation makes a decision rather than carrying one out.
+    /// Everything else (the clock, the transitions, the gust) is the same arithmetic on the
+    /// same numbers, so a client goes on running it between messages and only the strikes
+    /// have to travel.
+    pub fn has_authority(&self) -> bool {
+        self.authority
+    }
+
+    /// Says whether this machine decides. [`crate::netplay::start_server`] and
+    /// [`crate::netplay::start_client`] set it at the start of a session and
+    /// [`crate::netplay::stop`] gives it back.
+    pub fn set_authority(&mut self, authority: bool) {
+        self.authority = authority;
+    }
+
+    /// How many times gameplay has asked for a change: a target set, a field snapped, a preset
+    /// applied, the clock moved.
+    ///
+    /// The number itself means nothing; what matters is that it differs from the one seen
+    /// last. A server sends the whole state whenever it has moved on, and the events system
+    /// raises `WeatherChanged` on the same edge, so neither has to diff ten transitions to
+    /// notice that gameplay asked for a storm.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// Records that something asked for a change.
+    fn changed(&mut self) {
+        self.changes = self.changes.wrapping_add(1);
+    }
+
+    /// One field's transition, whole.
+    pub fn transition(&self, field: WeatherField) -> &Transition {
+        &self.fields[index(field)]
+    }
+
+    /// One field's value this tick.
+    pub fn field(&self, field: WeatherField) -> f32 {
+        self.fields[index(field)].current
+    }
+
+    /// Where a field is heading.
+    pub fn target(&self, field: WeatherField) -> f32 {
+        self.fields[index(field)].target
+    }
+
+    /// Sends a field towards `value` over `seconds`, from wherever it is now.
+    ///
+    /// Zero (or a value that is not finite) snaps, which is what [`Weather::snap`] says more
+    /// plainly. A direction is turned the short way round: asking a northerly to become a
+    /// north-westerly turns it 45 degrees, not 315.
+    pub fn set_target(&mut self, field: WeatherField, value: f32, seconds: f32) {
+        let value = if field == WeatherField::WindDirection {
+            let current = self.fields[index(field)].current;
+            current + shortest_turn(current, value)
+        } else {
+            value
+        };
+        self.fields[index(field)].set_target(value, seconds);
+        self.changed();
+    }
+
+    /// Puts a field at `value` now, cancelling anything in flight on it.
+    pub fn snap(&mut self, field: WeatherField, value: f32) {
+        self.fields[index(field)].snap(value);
+        self.changed();
+    }
+
+    pub fn cloud_cover(&self) -> f32 {
+        self.field(WeatherField::CloudCover)
+    }
+
+    pub fn precipitation_intensity(&self) -> f32 {
+        self.field(WeatherField::PrecipitationIntensity)
+    }
+
+    pub fn wetness(&self) -> f32 {
+        self.field(WeatherField::Wetness)
+    }
+
+    pub fn snow_cover(&self) -> f32 {
+        self.field(WeatherField::SnowCover)
+    }
+
+    pub fn fog_density(&self) -> f32 {
+        self.field(WeatherField::FogDensity)
+    }
+
+    /// Degrees clockwise from north of where the wind blows *towards*, wrapped to 0..360.
+    pub fn wind_direction(&self) -> f32 {
+        self.field(WeatherField::WindDirection).rem_euclid(360.0)
+    }
+
+    /// The steady wind, in metres a second, before the gust.
+    pub fn wind_speed(&self) -> f32 {
+        self.field(WeatherField::WindSpeed)
+    }
+
+    pub fn wind_gustiness(&self) -> f32 {
+        self.field(WeatherField::WindGustiness)
+    }
+
+    pub fn lightning_rate(&self) -> f32 {
+        self.field(WeatherField::LightningRate)
+    }
+
+    pub fn temperature(&self) -> f32 {
+        self.field(WeatherField::Temperature)
+    }
+
+    /// What this tick's gust adds to the speed, in metres a second. Never negative: a gust is
+    /// a push above the mean, and a lull is the absence of one.
+    pub fn gust(&self) -> f32 {
+        self.gust
+    }
+
+    /// The wind every groom, garment, blade of grass and smoke puff feels: the bearing turned
+    /// into a vector, at the steady speed plus this tick's gust.
+    pub fn wind_vector(&self) -> Vec3 {
+        let radians = self.wind_direction().to_radians();
+        // North is -Z and east is +X, so a bearing clockwise from north is (sin, -cos).
+        Vec3::new(radians.sin(), 0.0, -radians.cos()) * (self.wind_speed() + self.gust)
+    }
+
+    /// Sends every field the preset names towards its target over `seconds`, and takes the
+    /// preset's render overrides as the look to blend towards over the same time.
+    ///
+    /// `seconds` rather than the preset's own `transition` so that the caller can say "now" on
+    /// a load and "over two minutes" in play with one preset file; pass `preset.transition`
+    /// where the file should decide.
+    pub fn apply_preset(&mut self, preset: &WeatherPreset, seconds: f32) {
+        if let Some(value) = preset.cloud_cover {
+            self.set_target(WeatherField::CloudCover, value, seconds);
+        }
+        if let Some(precipitation) = preset.precipitation {
+            // The kind switches at once. There is nothing between rain and snow to walk
+            // through, and half of each is neither.
+            self.precipitation_kind = precipitation.kind;
+            self.set_target(
+                WeatherField::PrecipitationIntensity,
+                precipitation.intensity,
+                seconds,
+            );
+        }
+        if let Some(value) = preset.wetness {
+            self.set_target(WeatherField::Wetness, value, seconds);
+        }
+        if let Some(value) = preset.snow_cover {
+            self.set_target(WeatherField::SnowCover, value, seconds);
+        }
+        if let Some(value) = preset.fog_density {
+            self.set_target(WeatherField::FogDensity, value, seconds);
+        }
+        if let Some(wind) = preset.wind {
+            self.set_target(WeatherField::WindDirection, wind.direction, seconds);
+            self.set_target(WeatherField::WindSpeed, wind.speed, seconds);
+            self.set_target(WeatherField::WindGustiness, wind.gustiness, seconds);
+        }
+        if let Some(storm) = preset.storm {
+            self.set_target(WeatherField::LightningRate, storm.lightning_rate, seconds);
+        }
+        if let Some(value) = preset.temperature {
+            self.set_target(WeatherField::Temperature, value, seconds);
+        }
+        self.take_look(preset, seconds);
+    }
+
+    /// The preset's look, in force at once, without moving a single field.
+    ///
+    /// What a load does with a save's preset: the state in the save is already where the
+    /// preset sent it, some time ago, and setting the targets again would wind the weather
+    /// back to the moment it was asked for.
+    pub fn apply_preset_look(&mut self, preset: &WeatherPreset) {
+        self.take_look(preset, 0.0);
+    }
+
+    /// Moves the clock to `hours` (0 to 24), wrapping anything outside the day.
+    ///
+    /// The clock jumps rather than walks: there is no transition on the time of day, because
+    /// "it is now dusk" is a cut, and a scrubber in the editor and a `set_time_of_day` from
+    /// gameplay both mean the same thing by it.
+    pub fn set_time_of_day(&mut self, hours: f32) {
+        let hours = if hours.is_finite() { hours } else { 0.0 };
+        self.time_of_day = hours.rem_euclid(24.0);
+        self.changed();
+    }
+
+    fn take_look(&mut self, preset: &WeatherPreset, seconds: f32) {
+        self.changed();
+        // The look the weather is leaving is whatever was fully in force, which is the last
+        // preset only once its own transition finished; one that was still arriving is dropped
+        // rather than kept as a third layer, because a crossfade of three looks is a mud.
+        self.previous = self
+            .active
+            .as_ref()
+            .filter(|active| active.progress() >= 1.0)
+            .map(|active| active.profile.clone());
+        let duration = if seconds.is_finite() {
+            seconds.max(0.0)
+        } else {
+            0.0
+        };
+        self.active = (!preset.profile.is_empty()).then(|| ActivePreset {
+            profile: preset.profile.clone(),
+            elapsed: 0.0,
+            duration,
+        });
+        if self.active.is_none() {
+            self.previous = None;
+        }
+    }
+
+    /// Names the preset in force, for the save and the editor. Separate from
+    /// [`Weather::apply_preset`] because a preset built in code has no name to write down.
+    pub fn set_preset_name(&mut self, name: Option<String>) {
+        self.preset_name = name;
+    }
+
+    /// The preset's render overrides as [`ackee_scene::volume::blend`] takes them: the look
+    /// being left at full weight, then the look being taken at how far the transition has come.
+    ///
+    /// Applying the old one whole and then lerping to the new one by the progress is a
+    /// straight crossfade between the two, and it is the volume blend doing it rather than a
+    /// second blend written for weather.
+    pub fn profile_volumes(&self) -> Vec<BlendedVolume> {
+        let Some(active) = self.active.as_ref() else {
+            return Vec::new();
+        };
+        let mut volumes = Vec::with_capacity(2);
+        if let Some(previous) = self.previous.as_ref() {
+            volumes.push(BlendedVolume {
+                profile: previous.clone(),
+                weight: 1.0,
+                priority: 0,
+                source: "Weather (fading)".to_owned(),
+            });
+        }
+        volumes.push(BlendedVolume {
+            profile: active.profile.clone(),
+            weight: active.progress(),
+            priority: 1,
+            source: "Weather".to_owned(),
+        });
+        volumes
+    }
+
+    /// One fixed step: the clock, the transitions, the gust, the bolts and the preset's blend.
+    ///
+    /// `camera` is where the bolts come down around. Taking it as an argument rather than
+    /// looking it up keeps the whole tick testable without a world, which is what the
+    /// ten-thousand-tick determinism test runs against.
+    ///
+    /// Without authority ([`Weather::has_authority`]) no bolt is drawn here: a client's bolts
+    /// are the server's, handed to it by [`Weather::receive_strike`], and this tick fires
+    /// whichever of them have arrived.
+    pub fn advance(&mut self, step: f32, tick: u64, camera: Vec3) {
+        self.tick = tick;
+        self.strikes.clear();
+        self.strikes.append(&mut self.pending_strikes);
+        if self.advance_time && self.day_length > 0.0 {
+            self.time_of_day += 24.0 * step / self.day_length;
+            while self.time_of_day >= 24.0 {
+                self.time_of_day -= 24.0;
+                self.date = self.date % 366 + 1;
+            }
+        }
+        for transition in &mut self.fields {
+            transition.advance(step);
+        }
+        // A bearing that has been turned the short way round a few times drifts out of its
+        // range; bringing it back once it has settled keeps the number, and so the hash,
+        // bounded. Only once it has settled: doing it mid-walk would teleport it.
+        let bearing = &mut self.fields[index(WeatherField::WindDirection)];
+        if !bearing.moving() && !(0.0..360.0).contains(&bearing.current) {
+            bearing.snap(bearing.current.rem_euclid(360.0));
+        }
+        if let Some(active) = self.active.as_mut() {
+            active.elapsed = (active.elapsed + step).min(active.duration.max(0.0));
+            if active.progress() >= 1.0 {
+                self.previous = None;
+            }
+        }
+        self.gust = gust_at(self.seed, tick) * self.wind_gustiness() * self.wind_speed();
+        if self.authority {
+            self.schedule_lightning(step, tick, camera);
+        }
+    }
+
+    /// Queues a bolt the server drew, to fire on this machine's next tick.
+    ///
+    /// A strike carries the tick it was scheduled on, and on a lossy link a message for tick T
+    /// routinely arrives after the client has simulated T. The choice here is to fire it late
+    /// rather than to drop it: a bolt that flashes 150 ms after the server's is a bolt both
+    /// players saw, and one that is silently discarded is a difference in what the game did.
+    /// The tick travels with it, so the thunder's delay and the report both still name the
+    /// tick the weather decided on rather than the tick the packet landed on.
+    ///
+    /// A bolt this machine has already fired — the same tick and the same seed — is ignored,
+    /// so a message resent after a transition does not strike twice.
+    pub fn receive_strike(&mut self, strike: LightningStrike) {
+        let known = |list: &[LightningStrike]| {
+            list.iter()
+                .any(|s| s.tick == strike.tick && s.seed == strike.seed)
+        };
+        if known(&self.strikes) || known(&self.pending_strikes) {
+            return;
+        }
+        self.pending_strikes.push(strike);
+    }
+
+    /// Bolts handed over that have not been fired yet.
+    pub fn pending_strikes(&self) -> &[LightningStrike] {
+        &self.pending_strikes
+    }
+
+    /// The whole state, for the network. `strikes` are the ones scheduled this tick; a caller
+    /// that has been collecting them over several ticks replaces the field.
+    pub fn state(&self) -> WeatherState {
+        WeatherState {
+            tick: self.tick,
+            time_of_day: self.time_of_day,
+            day_length: self.day_length,
+            advance_time: self.advance_time,
+            latitude: self.latitude,
+            date: self.date,
+            precipitation_kind: self.precipitation_kind,
+            changes: self.changes,
+            fields: self.fields,
+            preset: self.preset_name.clone(),
+            strikes: self.strikes.clone(),
+        }
+    }
+
+    /// Takes a state from the machine that owns the weather.
+    ///
+    /// The clock and the transitions are replaced outright rather than eased towards: the
+    /// message *is* the truth about them, and a correction that crossfaded would be a second
+    /// transition laid over the one the state already describes. What is not replaced is the
+    /// tick, which is this machine's own clock, and the seed, which both machines got from the
+    /// scene. Bolts go through [`Weather::receive_strike`], so one that arrives late still
+    /// fires.
+    ///
+    /// The look a named preset carries is not here: the name is, and the receiver loads the
+    /// same `*.weather.ron` from its own assets. The alternative would be to send a render
+    /// profile down the wire every second.
+    pub fn apply_state(&mut self, state: &WeatherState) {
+        self.time_of_day = if state.time_of_day.is_finite() {
+            state.time_of_day.rem_euclid(24.0)
+        } else {
+            self.time_of_day
+        };
+        self.day_length = if state.day_length.is_finite() {
+            state.day_length.max(0.0)
+        } else {
+            self.day_length
+        };
+        self.advance_time = state.advance_time;
+        self.latitude = if state.latitude.is_finite() {
+            state.latitude.clamp(-90.0, 90.0)
+        } else {
+            self.latitude
+        };
+        self.date = state.date.clamp(1, 366);
+        self.precipitation_kind = state.precipitation_kind;
+        for (slot, transition) in self.fields.iter_mut().zip(state.fields) {
+            *slot = Transition::restore(
+                transition.current(),
+                transition.start(),
+                transition.target(),
+                transition.elapsed(),
+                transition.duration(),
+            );
+        }
+        self.preset_name = state.preset.clone();
+        for &strike in &state.strikes {
+            self.receive_strike(strike);
+        }
+        // Last, because loading a preset's look bumps the counter and this is the sender's.
+        self.changes = state.changes;
+    }
+
+    /// At most one bolt a tick, drawn from this tick's own stream.
+    ///
+    /// One a tick rather than a proper Poisson draw: at 60 Hz the cap is 3600 strikes a minute
+    /// and the rate a storm asks for is tens, so the two are the same distribution to any
+    /// accuracy that matters, and "did it strike this tick" is one comparison that cannot
+    /// consume a variable number of draws and desynchronise the stream.
+    fn schedule_lightning(&mut self, step: f32, tick: u64, camera: Vec3) {
+        let rate = self.lightning_rate();
+        if !rate.is_finite() || rate <= 0.0 {
+            return;
+        }
+        let mut mix = Mix::new(&[self.seed, DOMAIN_LIGHTNING, tick]);
+        let chance = rate * step / 60.0;
+        if mix.unit() >= chance {
+            return;
+        }
+        let angle = mix.unit() * std::f32::consts::TAU;
+        // The square root spreads the bolts evenly over the disc rather than crowding them
+        // around the camera.
+        let radius = STRIKE_RADIUS * mix.unit().sqrt();
+        self.strikes.push(LightningStrike {
+            tick,
+            position: camera + Vec3::new(radius * angle.cos(), 0.0, radius * angle.sin()),
+            seed: mix.next(),
+        });
+    }
+
+    /// Where the sun is: a unit vector from the ground towards it.
+    pub fn sun_direction(&self) -> Vec3 {
+        sun_direction(self.time_of_day, self.latitude, self.date)
+    }
+
+    /// Where the moon is, under the simple model at [`moon_direction`].
+    pub fn moon_direction(&self) -> Vec3 {
+        moon_direction(self.time_of_day, self.latitude, self.date)
+    }
+
+    /// Degrees the sun is above the horizon; negative below it.
+    pub fn sun_elevation_degrees(&self) -> f32 {
+        self.sun_direction().y.clamp(-1.0, 1.0).asin().to_degrees()
+    }
+
+    /// A hash of the exact bits of every field and of the tick: what the game report carries.
+    ///
+    /// The bits rather than the values, because two runs that agree to a bit are the only ones
+    /// that agree at all -- a weather that differs in the last place of the wind speed is a
+    /// weather that will differ in the first place of it a minute later. FNV-1a over a fixed
+    /// order, with no map anywhere near it.
+    pub fn hash(&self) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |bits: u64| {
+            for byte in bits.to_le_bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        eat(self.tick);
+        eat(u64::from(self.time_of_day.to_bits()));
+        eat(u64::from(self.day_length.to_bits()));
+        eat(u64::from(self.latitude.to_bits()));
+        eat(u64::from(self.date));
+        eat(u64::from(self.advance_time));
+        eat(match self.precipitation_kind {
+            PrecipitationKind::Rain => 0,
+            PrecipitationKind::Snow => 1,
+        });
+        eat(u64::from(self.gust.to_bits()));
+        for transition in &self.fields {
+            for value in [
+                transition.current,
+                transition.start,
+                transition.target,
+                transition.elapsed,
+                transition.duration,
+            ] {
+                eat(u64::from(value.to_bits()));
+            }
+        }
+        // This tick's bolts, so that lightning is part of parity rather than beside it.
+        for strike in &self.strikes {
+            eat(strike.tick);
+            eat(strike.seed);
+            for value in strike.position.to_array() {
+                eat(u64::from(value.to_bits()));
+            }
+        }
+        hash
+    }
+}
+
+/// The index a field is stored, hashed and written at.
+fn index(field: WeatherField) -> usize {
+    match field {
+        WeatherField::CloudCover => 0,
+        WeatherField::PrecipitationIntensity => 1,
+        WeatherField::Wetness => 2,
+        WeatherField::SnowCover => 3,
+        WeatherField::FogDensity => 4,
+        WeatherField::WindDirection => 5,
+        WeatherField::WindSpeed => 6,
+        WeatherField::WindGustiness => 7,
+        WeatherField::LightningRate => 8,
+        WeatherField::Temperature => 9,
+    }
+}
+
+/// The signed turn, at most half a circle, that takes `from` to `to` in degrees.
+fn shortest_turn(from: f32, to: f32) -> f32 {
+    (to - from + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// This tick's gust, 0 to 1: value noise from the seeded stream, eased between draws.
+fn gust_at(seed: u64, tick: u64) -> f32 {
+    let step = tick / GUST_PERIOD_TICKS;
+    let t = (tick % GUST_PERIOD_TICKS) as f32 / GUST_PERIOD_TICKS as f32;
+    let at = |index: u64| Mix::new(&[seed, DOMAIN_GUST, index]).unit();
+    let (a, b) = (at(step), at(step + 1));
+    a + (b - a) * smoothstep(t)
+}
+
+/// SplitMix64: a small, well-mixed generator whose sequence depends only on its seed.
+///
+/// A copy of the one `ackee_terrain::foliage` uses rather than a shared one, and deliberately
+/// so: the two are separate streams whose sequences must never change, and sharing an
+/// implementation would mean a tuning change to one silently reshuffling the other.
+#[derive(Debug, Clone)]
+struct Mix(u64);
+
+impl Mix {
+    fn new(parts: &[u64]) -> Self {
+        let mut state = 0x243f_6a88_85a3_08d3u64;
+        for &part in parts {
+            state = split_mix(state ^ part);
+        }
+        Self(state)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        split_mix(self.0)
+    }
+
+    /// A float in [0, 1).
+    fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+fn split_mix(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// How far north or south of the equator the sun stands, in radians.
+///
+/// The textbook approximation: the sun runs round the ecliptic once a year and its declination
+/// is the arcsine of the tilt's sine times the sine of how far round it has got. What this
+/// model leaves out, on purpose:
+///
+/// - **the orbit is a circle.** The real one is slightly eccentric, which moves the solstices
+///   by a day or so and is invisible in a game.
+/// - **there is no equation of time.** Solar noon is 12:00 every day of the year rather than
+///   wandering by a quarter of an hour, which is what "local solar time" in the field's
+///   documentation means.
+/// - **there are no time zones and no longitude.** A scene is at its own solar time.
+/// - **the equinox is pinned to noon on day 80** ([`EQUINOX_DAY`]), so the declination there is
+///   exactly zero.
+///
+/// The error against an almanac is well under a degree, which is smaller than the sun is wide.
+pub fn solar_declination(date: u32, time_of_day: f32) -> f32 {
+    let day = (date.clamp(1, 366) as f32 - 1.0) + time_of_day / 24.0;
+    let ecliptic = std::f32::consts::TAU * (day - EQUINOX_DAY) / 365.24;
+    (AXIAL_TILT_DEGREES.to_radians().sin() * ecliptic.sin()).asin()
+}
+
+/// The hour angle in radians: how far the sky has turned since solar noon.
+fn hour_angle(time_of_day: f32) -> f32 {
+    (time_of_day - 12.0) * 15.0f32.to_radians()
+}
+
+/// A body at this declination and hour angle, as a unit vector from the ground towards it.
+///
+/// Y is up, +X is east and -Z is north, which is the engine's world and the bearing
+/// [`Weather::wind_direction`] is measured in.
+fn celestial_direction(declination: f32, hour_angle: f32, latitude_degrees: f32) -> Vec3 {
+    let phi = latitude_degrees.to_radians();
+    let (sin_phi, cos_phi) = (phi.sin(), phi.cos());
+    let (sin_dec, cos_dec) = (declination.sin(), declination.cos());
+    let (sin_h, cos_h) = (hour_angle.sin(), hour_angle.cos());
+    let sin_elevation = (sin_phi * sin_dec + cos_phi * cos_dec * cos_h).clamp(-1.0, 1.0);
+    let elevation = sin_elevation.asin();
+    // Azimuth clockwise from north. The `atan2` form rather than the `acos` one because the
+    // latter loses the morning-or-afternoon half of the answer and is ill-conditioned at noon.
+    let azimuth = (-sin_h * cos_dec).atan2(sin_dec * cos_phi - sin_phi * cos_dec * cos_h);
+    let cos_elevation = elevation.cos();
+    Vec3::new(
+        cos_elevation * azimuth.sin(),
+        sin_elevation,
+        -cos_elevation * azimuth.cos(),
+    )
+}
+
+/// Where the sun is, as a unit vector from the ground towards it.
+pub fn sun_direction(time_of_day: f32, latitude_degrees: f32, date: u32) -> Vec3 {
+    celestial_direction(
+        solar_declination(date, time_of_day),
+        hour_angle(time_of_day),
+        latitude_degrees,
+    )
+}
+
+/// Where the moon is, as a unit vector from the ground towards it.
+///
+/// A stand-in rather than an ephemeris, and a deliberately crude one: the moon is put opposite
+/// the sun -- half a turn round the sky, at the sun's declination negated, which is where a
+/// full moon is -- and then walked backwards by the synodic lag, 360 degrees over the 29.53
+/// days of a lunar month, so it rises about fifty minutes later each night and the phase
+/// implied by its angle to the sun is the phase the date should have. The epoch is the start
+/// of day 1, which the model therefore makes a full moon.
+///
+/// What that leaves out is everything else: the 5.1-degree inclination of the lunar orbit, its
+/// eccentricity, libration, parallax, and the fact that a real moon's declination does not
+/// simply mirror the sun's away from full. A night sky wants a moon in a plausible place at a
+/// plausible phase, and this puts one there for ten lines of arithmetic.
+pub fn moon_direction(time_of_day: f32, latitude_degrees: f32, date: u32) -> Vec3 {
+    let day = (date.clamp(1, 366) as f32 - 1.0) + time_of_day / 24.0;
+    let lag = std::f32::consts::TAU * day / SYNODIC_MONTH;
+    let angle = hour_angle(time_of_day) + std::f32::consts::PI - lag;
+    celestial_direction(
+        -solar_declination(date, time_of_day),
+        angle,
+        latitude_degrees,
+    )
+}
+
+/// The rotation a light shining from `direction` wants: it shines along -Z, so its forward is
+/// the way *down* from the body.
+fn light_rotation(direction: Vec3) -> Quat {
+    Transform::default()
+        .looking_to(-direction, Vec3::Y)
+        .rotation
+}
+
+/// What the fixed-step weather system touches.
+///
+/// It is a parallel system because it can say exactly that: three resources and a read of the
+/// active camera's transform, which is everything it needs to advance a state that belongs to
+/// nobody else. Nothing in the fixed step writes [`Weather`] or the wind, so it runs beside
+/// the interpolation and the network input rather than after them.
+pub fn weather_access() -> SystemAccess {
+    SystemAccess::new()
+        .reads::<Transform>()
+        .reads::<Camera>()
+        .resource::<FixedTime>()
+        .resource_mut::<Weather>()
+        .resource_mut::<crate::simulation::Wind>()
+        .resource_mut::<crate::audio::Ambience>()
+}
+
+/// Advances the weather one fixed step and writes the wind every soft body reads.
+///
+/// The wind is pushed rather than pulled so that hair, cloth, foliage and particles go on
+/// reading the one `Wind` resource they always read: a scene with weather has its wind driven
+/// every tick, and a scene without weather has whatever set it last, which is what it had
+/// before there was weather at all.
+pub fn update_weather(view: &mut impl WorldView) {
+    let Some(fixed) = view.resource::<FixedTime>() else {
+        return;
+    };
+    let (step, tick) = (fixed.step_secs(), fixed.tick());
+    if view.resource::<Weather>().is_none() {
+        return;
+    }
+    let camera = view
+        .query::<(&Transform, &Camera)>()
+        .find(|(_, camera)| camera.active)
+        .map_or(Vec3::ZERO, |(transform, _)| transform.translation);
+    let Some(weather) = view.resource_mut::<Weather>() else {
+        return;
+    };
+    weather.advance(step, tick, camera);
+    let wind = weather.wind_vector();
+    let ambience = ambience_inputs(weather);
+    if let Some(current) = view.resource_mut::<crate::simulation::Wind>() {
+        current.0 = wind;
+    }
+    if let Some(current) = view.resource_mut::<crate::audio::Ambience>() {
+        current.inputs = ambience;
+    }
+}
+
+/// How loud the wind, rain and snow beds should be for this state.
+///
+/// A gale is taken to be [`AMBIENCE_FULL_WIND`] metres a second, which is where the wind bed
+/// stops getting louder; the precipitation beds follow the intensity of whichever kind is
+/// falling, so a change from rain to snow crossfades the two rather than playing both.
+pub fn ambience_inputs(weather: &Weather) -> crate::audio::AmbienceInputs {
+    let intensity = weather.precipitation_intensity().clamp(0.0, 1.0);
+    let (rain, snow) = match weather.precipitation_kind {
+        PrecipitationKind::Rain => (intensity, 0.0),
+        PrecipitationKind::Snow => (0.0, intensity),
+    };
+    crate::audio::AmbienceInputs {
+        wind: (weather.wind_speed() / AMBIENCE_FULL_WIND).clamp(0.0, 1.0),
+        rain,
+        snow,
+    }
+}
+
+/// The wind speed, in metres a second, at which the wind's ambience bed is at full volume.
+pub const AMBIENCE_FULL_WIND: f32 = 15.0;
+
+// ----- Events ------------------------------------------------------------------------------
+
+/// The pseudo-component weather events are published under, as physics contacts are published
+/// under [`crate::game::PHYSICS_EVENTS`].
+///
+/// The weather is a resource and has no entity, so there is no component to declare the events
+/// on and nothing for a handler to hang off. A made-up component name is what the event
+/// registry already understands (a graph handler names the component and the event), and it
+/// costs nothing: `weather.WeatherChanged` reads the way `physics.CollisionBegin` does.
+pub const WEATHER_EVENTS: &str = "weather";
+
+/// What happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeatherEventKind {
+    /// Gameplay asked for something different: a target set, a field snapped, a preset
+    /// applied, the clock moved. Raised on the edge, not every tick.
+    Changed,
+    /// A bolt came down.
+    Lightning,
+}
+
+impl WeatherEventKind {
+    /// The name the event registry and the graph nodes know it by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Changed => "WeatherChanged",
+            Self::Lightning => "Lightning",
+        }
+    }
+
+    /// The number the ABI carries it as.
+    pub fn code(self) -> u32 {
+        match self {
+            Self::Changed => 0,
+            Self::Lightning => 1,
+        }
+    }
+}
+
+/// One thing the weather did this tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeatherEvent {
+    pub kind: WeatherEventKind,
+    /// Where a bolt came down; the origin for a change, which happens nowhere in particular.
+    pub position: Vec3,
+    /// Metres from the active camera to `position`, which is where thunder is heard from.
+    /// Zero for a change.
+    pub distance: f32,
+    /// The fixed tick the weather decided on it, which for a bolt replayed late on a client is
+    /// the server's tick rather than the one it fired on.
+    pub tick: u64,
+}
+
+/// This tick's weather events, for native components to poll.
+///
+/// Native components are **not** called back. That is the same choice the animation events
+/// made, for the same reason (see [`ackee_script_api::AckeeApi::animation_event_count`]): a
+/// callback pushed at gameplay would arrive in whatever order the modules happened to be
+/// loaded in, and a count and an index are the same in every language and on every run. So
+/// this list stands for the whole fixed step, whatever reads it, and is rebuilt at the start
+/// of the next one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WeatherEvents {
+    events: Vec<WeatherEvent>,
+}
+
+impl WeatherEvents {
+    pub fn events(&self) -> &[WeatherEvent] {
+        &self.events
+    }
+
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub fn get(&self, index: usize) -> Option<WeatherEvent> {
+        self.events.get(index).copied()
+    }
+}
+
+/// The change counter the events system last raised `WeatherChanged` for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LastChange(u64);
+
+/// Fixed update, straight after [`update_weather`]: works out this tick's events, leaves them
+/// where native components can poll them, and publishes them to the graphs.
+///
+/// Weather has no entity of its own, so a graph event cannot be delivered to "the entity it
+/// happened to". It is delivered instead to every scripted entity whose graph handles it,
+/// which is the only set that can do anything with it; `Lightning`'s distance is measured from
+/// each of those entities in turn, because a bolt a kilometre from the player is the same bolt
+/// at the player's feet for someone standing under it.
+pub fn update_weather_events(world: &mut World) {
+    let Some(weather) = world.resource::<Weather>() else {
+        world.remove_resource::<WeatherEvents>();
+        return;
+    };
+    let tick = weather.tick();
+    let changes = weather.changes();
+    let strikes = weather.strikes.clone();
+    let camera = world
+        .query_ref::<(&Transform, &Camera)>()
+        .find(|(_, camera)| camera.active)
+        .map_or(Vec3::ZERO, |(transform, _)| transform.translation);
+    let last = world.resource::<LastChange>().copied().unwrap_or_default();
+    let mut events = Vec::new();
+    if last.0 != changes {
+        events.push(WeatherEvent {
+            kind: WeatherEventKind::Changed,
+            position: Vec3::ZERO,
+            distance: 0.0,
+            tick,
+        });
+    }
+    for strike in &strikes {
+        events.push(WeatherEvent {
+            kind: WeatherEventKind::Lightning,
+            position: strike.position,
+            distance: camera.distance(strike.position),
+            tick: strike.tick,
+        });
+    }
+    world.insert_resource(LastChange(changes));
+    world.insert_resource(WeatherEvents {
+        events: events.clone(),
+    });
+    if events.is_empty() || world.resource::<ScriptHost>().is_none() {
+        return;
+    }
+    world.resource_scope::<ScriptHost, _>(|world, host| {
+        let mut published = Vec::new();
+        for event in &events {
+            let name = event.kind.name();
+            for entity in host.graph_event_targets(world, WEATHER_EVENTS, name) {
+                let args = match event.kind {
+                    WeatherEventKind::Changed => Vec::new(),
+                    WeatherEventKind::Lightning => {
+                        let here = ackee_scene::hierarchy::world_transform(world, entity)
+                            .map_or(Vec3::ZERO, |t| t.translation);
+                        vec![
+                            PropertyValue::Vec3(event.position.to_array()),
+                            PropertyValue::F32(here.distance(event.position)),
+                        ]
+                    }
+                };
+                published.push(ackee_script_host::ScriptEvent {
+                    entity,
+                    component: WEATHER_EVENTS.to_owned(),
+                    name: name.to_owned(),
+                    args,
+                });
+            }
+        }
+        if !published.is_empty() {
+            host.publish(published);
+        }
+    });
+}
+
+// ----- The ABI 1.15 bridge -----------------------------------------------------------------
+
+/// The engine's weather, clock and looping sounds, as the ABI 1.15 calls reach them.
+///
+/// It holds nothing: everything it needs is in the world, which is what keeps two worlds
+/// running in the same process from sharing anything through the bridge.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EngineWeather;
+
+/// Gives `host` the bridge, unless something has already installed one.
+pub fn install(host: &mut ScriptHost) {
+    if host.weather_api().is_none() {
+        host.set_weather_api(Some(Box::new(EngineWeather)));
+    }
+}
+
+/// Whether this machine may change the weather, and a warning where it may not.
+///
+/// The warning rather than a silent `false`: a client calling `weather_set` is not a mistake
+/// the ABI can distinguish from a game that forgot which machine it was on, and a storm that
+/// silently does not arrive is a bug that takes an afternoon to find.
+fn may_set(world: &World, what: &str) -> bool {
+    match world.resource::<Weather>() {
+        Some(weather) if weather.has_authority() => true,
+        Some(_) => {
+            ackee_core::log::warn!(
+                %what,
+                "only the server or a standalone game sets the weather; ask the server with an RPC"
+            );
+            false
+        }
+        None => false,
+    }
+}
+
+impl ackee_script_host::WeatherApi for EngineWeather {
+    fn weather(&self, world: &World) -> Option<ackee_script_host::WeatherValues> {
+        let weather = world.resource::<Weather>()?;
+        Some(ackee_script_host::WeatherValues {
+            time_of_day: weather.time_of_day,
+            day_length: weather.day_length,
+            latitude: weather.latitude,
+            date: weather.date,
+            rain: weather.precipitation_kind == PrecipitationKind::Rain,
+            fields: WEATHER_FIELDS.map(|field| weather.field(field)),
+        })
+    }
+
+    fn set_weather(
+        &self,
+        world: &mut World,
+        targets: &ackee_script_host::WeatherValues,
+        seconds: f32,
+    ) -> bool {
+        if !may_set(world, "the weather") {
+            return false;
+        }
+        let Some(weather) = world.resource_mut::<Weather>() else {
+            return false;
+        };
+        weather.time_of_day = targets.time_of_day.rem_euclid(24.0);
+        weather.day_length = targets.day_length.max(0.0);
+        weather.latitude = targets.latitude.clamp(-90.0, 90.0);
+        weather.date = targets.date.clamp(1, 366);
+        weather.precipitation_kind = if targets.rain {
+            PrecipitationKind::Rain
+        } else {
+            PrecipitationKind::Snow
+        };
+        for (field, value) in WEATHER_FIELDS.iter().zip(targets.fields) {
+            weather.set_target(*field, value, seconds);
+        }
+        true
+    }
+
+    fn set_preset(&self, world: &mut World, name: &str, seconds: f32) -> bool {
+        if !may_set(world, "a weather preset") {
+            return false;
+        }
+        match apply_preset_named(world, name, seconds) {
+            Ok(()) => true,
+            Err(error) => {
+                ackee_core::log::warn!(%error, %name, "cannot apply that weather preset");
+                false
+            }
+        }
+    }
+
+    fn set_time_of_day(&self, world: &mut World, hours: f32) -> bool {
+        if !may_set(world, "the time of day") {
+            return false;
+        }
+        match world.resource_mut::<Weather>() {
+            Some(weather) => {
+                weather.set_time_of_day(hours);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn sun_direction(&self, world: &World) -> Option<[f32; 3]> {
+        Some(world.resource::<Weather>()?.sun_direction().to_array())
+    }
+
+    fn weather_events(&self, world: &World) -> Vec<ackee_script_host::WeatherEventValues> {
+        world
+            .resource::<WeatherEvents>()
+            .map(|events| {
+                events
+                    .events()
+                    .iter()
+                    .map(|event| ackee_script_host::WeatherEventValues {
+                        kind: event.kind.code(),
+                        position: event.position.to_array(),
+                        distance: event.distance,
+                        tick: event.tick,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn play_loop(&self, world: &mut World, path: &str, volume: f32) -> u32 {
+        crate::audio::play_loop(world, path, volume).0
+    }
+
+    fn set_loop_volume(&self, world: &mut World, handle: u32, volume: f32) {
+        crate::audio::set_volume(world, crate::audio::SoundHandle(handle), volume);
+    }
+
+    fn stop_loop(&self, world: &mut World, handle: u32, seconds: f32) {
+        crate::audio::stop(world, crate::audio::SoundHandle(handle), seconds);
+    }
+}
+
+/// Turns every light flagged `sun` or `moon` to where the clock puts its body.
+///
+/// A post-update system, before the transforms are propagated, so that the rotation written
+/// here is the one the frame draws with and the shadow cascades are fitted to. The rotation is
+/// the entity's own: a sun is expected to be a root entity, and one parented to something else
+/// is turned in its parent's space, which is almost certainly not what was meant.
+///
+/// The colour and the intensity are left exactly as the scene wrote them. What the sun *is*
+/// belongs to the scene; where it is belongs to the clock. Below the horizon the renderer
+/// fades the light out ([`ackee_render::horizon_fade`]) rather than this system zeroing it,
+/// so nothing here has to remember what the intensity was before it set it.
+pub fn update_sun_and_moon(world: &mut World) {
+    let Some(weather) = world.resource::<Weather>() else {
+        return;
+    };
+    let sun = light_rotation(weather.sun_direction());
+    let moon = light_rotation(weather.moon_direction());
+    for (transform, light) in world.query::<(&mut Transform, &DirectionalLight)>() {
+        if light.sun {
+            transform.rotation = sun;
+        } else if light.moon {
+            transform.rotation = moon;
+        }
+    }
+}
+
+/// Loads a `*.weather.ron` preset and applies it, recording its name for the save.
+///
+/// `name` is a bare preset name (`storm`), which is looked for in `content/weather` beside the
+/// assets and above them, or a path relative to the asset directory. Returns what went wrong
+/// rather than logging it, because gameplay asking for a preset that is not there wants an
+/// answer.
+pub fn apply_preset_named(world: &mut World, name: &str, seconds: f32) -> Result<(), String> {
+    let root = world
+        .resource::<crate::game::GameAssets>()
+        .map(|assets| assets.root.clone())
+        .unwrap_or_default();
+    let preset = ackee_scene::weather::load_preset(&root, name)?;
+    let Some(weather) = world.resource_mut::<Weather>() else {
+        return Err("this scene has no weather to set".to_owned());
+    };
+    weather.apply_preset(&preset, seconds);
+    weather.set_preset_name(Some(name.to_owned()));
+    Ok(())
+}
+
+/// Puts the weather a scene described into the world, with the scene's seed and asset root.
+///
+/// Also the wind: the weather owns it from here, and the resource has to exist before the
+/// fixed step runs because a parallel system can declare a resource but not create one.
+pub fn insert_weather(world: &mut World, desc: &WeatherDesc, seed: u32, asset_root: &Path) {
+    let mut weather = Weather::from_desc(desc, seed);
+    if let Some(name) = desc.preset.clone() {
+        match ackee_scene::weather::load_preset(asset_root, &name) {
+            // A save's state is already the preset's, so only the look goes back on; a
+            // hand-written scene takes the whole preset, snapped rather than eased, because a
+            // scene opens in its weather rather than arriving at it.
+            Ok(preset) if desc.preset_applied => weather.apply_preset_look(&preset),
+            Ok(preset) => weather.apply_preset(&preset, 0.0),
+            Err(error) => ackee_core::log::error!(%error, "cannot load the scene's weather preset"),
+        }
+        weather.set_preset_name(Some(name));
+    }
+    let wind = weather.wind_vector();
+    world.insert_resource(weather);
+    crate::simulation::set_wind(world, wind);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_transition_eases_from_where_it_was_to_where_it_is_sent() {
+        let mut weather = Weather::default();
+        weather.snap(WeatherField::CloudCover, 0.0);
+        weather.set_target(WeatherField::CloudCover, 1.0, 1.0);
+        for _ in 0..30 {
+            weather.advance(1.0 / 60.0, 0, Vec3::ZERO);
+        }
+        let half = weather.cloud_cover();
+        assert!(
+            (half - 0.5).abs() < 0.02,
+            "smoothstep is symmetric, so half way through is half way there: {half}"
+        );
+        // One tick past the hour: sixty steps of a sixtieth do not add up to exactly one in
+        // binary, and a transition arrives when the clock says so rather than when the
+        // arithmetic would have liked to.
+        for _ in 0..31 {
+            weather.advance(1.0 / 60.0, 0, Vec3::ZERO);
+        }
+        assert_eq!(weather.cloud_cover(), 1.0, "and it arrives exactly");
+        assert!(!weather.transition(WeatherField::CloudCover).moving());
+    }
+
+    #[test]
+    fn a_zero_second_target_is_a_snap() {
+        let mut weather = Weather::default();
+        weather.set_target(WeatherField::Temperature, -8.0, 0.0);
+        assert_eq!(weather.temperature(), -8.0);
+    }
+
+    #[test]
+    fn a_bearing_turns_the_short_way_round() {
+        assert_eq!(shortest_turn(350.0, 10.0), 20.0);
+        assert_eq!(shortest_turn(10.0, 350.0), -20.0);
+        let mut weather = Weather::default();
+        weather.snap(WeatherField::WindDirection, 350.0);
+        weather.set_target(WeatherField::WindDirection, 10.0, 1.0);
+        assert_eq!(
+            weather.transition(WeatherField::WindDirection).target(),
+            370.0
+        );
+        for _ in 0..61 {
+            weather.advance(1.0 / 60.0, 0, Vec3::ZERO);
+        }
+        assert_eq!(
+            weather.wind_direction(),
+            10.0,
+            "and is wrapped back on arrival"
+        );
+    }
+
+    #[test]
+    fn the_wind_vector_points_the_way_the_bearing_says() {
+        let mut weather = Weather::default();
+        weather.snap(WeatherField::WindSpeed, 10.0);
+        weather.snap(WeatherField::WindDirection, 90.0);
+        let east = weather.wind_vector();
+        assert!((east.x - 10.0).abs() < 1e-4, "{east:?}");
+        assert!(east.z.abs() < 1e-4, "{east:?}");
+        weather.snap(WeatherField::WindDirection, 0.0);
+        let north = weather.wind_vector();
+        assert!((north.z + 10.0).abs() < 1e-4, "{north:?}");
+    }
+
+    #[test]
+    fn the_split_mix_stream_depends_only_on_its_parts() {
+        let draw = |parts: &[u64]| {
+            let mut mix = Mix::new(parts);
+            [mix.next(), mix.next(), mix.next()]
+        };
+        assert_eq!(draw(&[7, 1, 2]), draw(&[7, 1, 2]));
+        assert_ne!(draw(&[7, 1, 2]), draw(&[7, 1, 3]));
+        assert_ne!(
+            draw(&[7, DOMAIN_GUST, 1]),
+            draw(&[7, DOMAIN_LIGHTNING, 1]),
+            "the domains keep the two streams apart"
+        );
+        let mut mix = Mix::new(&[1, 2]);
+        for _ in 0..1000 {
+            let unit = mix.unit();
+            assert!((0.0..1.0).contains(&unit), "{unit}");
+        }
+    }
+
+    #[test]
+    fn the_gust_is_smooth_and_never_below_zero() {
+        let mut weather = Weather::default();
+        weather.snap(WeatherField::WindSpeed, 10.0);
+        weather.snap(WeatherField::WindGustiness, 1.0);
+        let mut previous = 0.0;
+        for tick in 0..600 {
+            weather.advance(1.0 / 60.0, tick, Vec3::ZERO);
+            let gust = weather.gust();
+            assert!(gust >= 0.0, "a gust is a push, not a pull: {gust}");
+            assert!(gust <= 10.0, "and at most the gustiness times the speed");
+            if tick > 0 {
+                assert!(
+                    (gust - previous).abs() < 1.0,
+                    "value noise does not jump: {previous} to {gust}"
+                );
+            }
+            previous = gust;
+        }
+    }
+
+    #[test]
+    fn solar_noon_on_the_equinox_is_ninety_degrees_minus_the_latitude() {
+        for latitude in [0.0, 30.0, 60.0, -45.0] {
+            let direction = sun_direction(12.0, latitude, 80);
+            let elevation = direction.y.clamp(-1.0, 1.0).asin().to_degrees();
+            assert!(
+                (elevation - (90.0 - latitude.abs())).abs() < 0.1,
+                "at {latitude} degrees the sun should reach {}, not {elevation}",
+                90.0 - latitude.abs()
+            );
+        }
+    }
+
+    #[test]
+    fn the_sun_rises_in_the_east_and_sets_in_the_west() {
+        let morning = sun_direction(8.0, 45.0, 80);
+        let evening = sun_direction(16.0, 45.0, 80);
+        assert!(
+            morning.x > 0.0,
+            "the morning sun is to the east: {morning:?}"
+        );
+        assert!(
+            evening.x < 0.0,
+            "and the evening sun to the west: {evening:?}"
+        );
+        assert!(morning.y > 0.0 && evening.y > 0.0, "both are up");
+        let midnight = sun_direction(0.0, 45.0, 80);
+        assert!(midnight.y < 0.0, "and midnight is not: {midnight:?}");
+    }
+
+    #[test]
+    fn a_full_moon_is_up_at_midnight() {
+        // The model's epoch, the start of day 1, is a full moon: the one night the crude model
+        // is meant to be right about.
+        let moon = moon_direction(0.0, 45.0, 1);
+        let sun = sun_direction(0.0, 45.0, 1);
+        assert!(sun.y < 0.0, "midnight: {sun:?}");
+        assert!(moon.y > 0.0, "a full moon is opposite it: {moon:?}");
+        // And a fortnight later, at a new moon, it is down with the sun.
+        let new = moon_direction(0.0, 45.0, 1 + (SYNODIC_MONTH / 2.0) as u32);
+        assert!(new.y < 0.0, "a new moon keeps the sun's hours: {new:?}");
+    }
+
+    #[test]
+    fn a_light_is_turned_to_shine_down_from_the_body() {
+        let up = light_rotation(Vec3::Y);
+        let forward = Transform {
+            rotation: up,
+            ..Default::default()
+        }
+        .forward();
+        assert!(
+            (forward - Vec3::NEG_Y).length() < 1e-5,
+            "a sun overhead shines straight down: {forward:?}"
+        );
+    }
+
+    #[test]
+    fn a_storm_strikes_the_same_ticks_in_two_runs_and_never_twice_a_tick() {
+        let run = || {
+            let mut weather = Weather::default();
+            weather.snap(WeatherField::LightningRate, 60.0);
+            let mut strikes = Vec::new();
+            for tick in 0..10_000 {
+                weather.advance(1.0 / 60.0, tick, Vec3::ZERO);
+                assert!(weather.strikes.len() <= 1);
+                strikes.extend(weather.strikes.iter().copied());
+            }
+            strikes
+        };
+        let first = run();
+        assert!(!first.is_empty(), "a storm at a strike a second strikes");
+        assert_eq!(first.len(), run().len());
+        assert!(
+            first
+                .iter()
+                .zip(run())
+                .all(|(a, b)| a.tick == b.tick && a.seed == b.seed && a.position == b.position)
+        );
+        assert!(
+            first
+                .iter()
+                .all(|strike| strike.position.length() <= STRIKE_RADIUS + 1e-3),
+            "and every bolt lands inside the radius"
+        );
+    }
+
+    /// The whole point of the transitions list in the format: a save catches what was moving.
+    #[test]
+    fn a_state_caught_mid_transition_round_trips_through_the_description() {
+        let mut weather = Weather::default();
+        weather.snap(WeatherField::CloudCover, 0.2);
+        weather.set_target(WeatherField::CloudCover, 0.9, 30.0);
+        weather.set_target(WeatherField::WindSpeed, 14.0, 2.0);
+        for tick in 0..300 {
+            weather.advance(1.0 / 60.0, tick, Vec3::ZERO);
+        }
+        let desc = weather.to_desc();
+        assert_eq!(
+            desc.transitions.len(),
+            1,
+            "the wind arrived, the cloud has not"
+        );
+        let again = Weather::from_desc(&desc, weather.seed() as u32);
+        assert_eq!(again.cloud_cover(), weather.cloud_cover());
+        assert_eq!(
+            again.transition(WeatherField::CloudCover),
+            weather.transition(WeatherField::CloudCover)
+        );
+        assert_eq!(again.wind_speed(), weather.wind_speed());
+    }
+}

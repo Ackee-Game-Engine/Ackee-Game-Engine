@@ -57,6 +57,11 @@ struct Frame {
     fog: vec4<f32>,
     // rgb: what the fog scatters, w: how far the froxels reach in world units (0: no fog)
     fog_albedo: vec4<f32>,
+    // x and y: which way the wind blows (horizontal and unit length), z: how fast, in meters
+    // a second, w: how strong the gust on top of it is now
+    wind: vec4<f32>,
+    // x: this frame's wind time in seconds, y: last frame's (the pre-pass's)
+    wind_time: vec4<f32>,
 };
 
 // A point, spot or area light.

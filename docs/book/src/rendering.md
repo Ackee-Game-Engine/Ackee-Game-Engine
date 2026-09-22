@@ -268,6 +268,32 @@ material: Some((
 `OPAQUE`, `MASK` and `BLEND` to `Lit`, `Masked` and `Transparent`. `normal_scale` and
 `occlusion_strength` (both default 1) scale the normal and occlusion maps.
 
+### Swaying in the wind
+
+`sway: true` leans the surface along the wind, further the higher a vertex is above the
+entity's own origin — flags, banners, bunting, a sapling. Nothing at or below the origin moves,
+so put the entity's origin where the thing is anchored: the foot of the flagpole, the knot in
+the rope:
+
+```ron
+material: Some((asset: Some("materials/banner.material.ron"), sway: true)),
+```
+
+The vertex stage does it, in the forward, shadow and pre-pass paths alike, so the banner waves,
+its shadow waves with it, and the waving shows up as motion (for temporal anti-aliasing and
+motion blur) rather than as a still surface the camera happens to be moving past. It costs
+nothing on a material without the flag: what says how far a surface leans is a number in the
+per-object data, and it is zero everywhere else.
+
+How far it leans is the wind's business, not the material's — the wind's direction turns it and
+its speed and gusts scale it, so every banner in a scene picks up the same storm. What a
+material says is whether the wind moves it at all.
+
+A swaying material stays on the classic vertex path: skinned and morphing meshes do not sway
+(a cloak is already being moved by cloth and a skeleton), and a swaying mesh is not drawn by
+the [GPU-driven path](gpu-driven.md) or as [virtual geometry](virtual-geometry.md). A banner is
+a handful of triangles, so that costs nothing worth measuring. Both tiers sway alike.
+
 ### Material files
 
 Put a material in its own `*.material.ron` file to share it. The file holds the same fields as
@@ -540,6 +566,12 @@ ctx.set_material_parameter("wetness", {1.0f, 1.0f, 1.0f, 1.0f});
 
 A parameter nobody has set reads as ones, so a material that multiplies by one nothing has
 written is a material that has not changed. Thirty-two named slots a scene.
+
+The renderer writes one parameter of its own, `wind`, whenever the world's wind is set: x and z
+of the direction it blows (horizontal and unit length), the speed in metres a second, and how
+hard it is gusting, from 0 to 1. It is an ordinary named parameter, so a material or a graph
+reads it the way it reads any other — and a scene that never sets a wind never spends a slot
+on it.
 
 ## Lights and shadows
 

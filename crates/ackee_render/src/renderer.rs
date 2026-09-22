@@ -277,6 +277,20 @@ pub struct MaterialDesc {
     pub alpha_cutoff: f32,
     /// Draws back faces too, shaded with the normal flipped.
     pub double_sided: bool,
+    /// The surface leans along the wind, further the higher it is above its object's own
+    /// origin: flags, banners, bunting, a sapling. Nothing at or below the origin moves, so a
+    /// mesh meant to sway is one whose origin sits where it is anchored.
+    ///
+    /// The vertex stage does it, in the forward, shadow and pre-pass paths alike, so a banner
+    /// waves, its shadow waves with it and its motion vector is the waving. The amplitude is
+    /// [`SWAY_AMPLITUDE`] scaled by the frame's wind ([`Renderer::set_wind`]); what a scene
+    /// chooses is which surfaces move, not how far.
+    ///
+    /// Only the unskinned, unmorphed paths sway: a character's cloak is already being moved by
+    /// the cloth simulation and a skeleton, and bending it again in the vertex shader would
+    /// fight both. The GPU-driven meshlet and virtual-geometry paths do not sway either, so a
+    /// swaying mesh is drawn the classic way (`MeshRenderer`).
+    pub sway: bool,
     /// Linear RGBA multiplier for the base color texture.
     pub base_color: [f32; 4],
     /// sRGB color.
@@ -367,6 +381,7 @@ impl Default for MaterialDesc {
             template: MaterialTemplate::Lit,
             alpha_cutoff: 0.5,
             double_sided: false,
+            sway: false,
             base_color: [1.0; 4],
             base_color_texture: None,
             metallic: 0.0,
@@ -481,6 +496,81 @@ struct SkinVertex {
     weights1: [f32; 4],
 }
 
+/// The wind speed a sway amplitude is quoted at, in meters a second.
+///
+/// At this speed with no gust a foliage layer's `wind_strength`, and a swaying material's own
+/// amplitude, are exactly the meters per meter of height their tops move -- which is what a
+/// strength meant when the wind was a constant and had no speed to scale it by.
+pub const WIND_REFERENCE_SPEED: f32 = 10.0;
+
+/// How much harder than [`WIND_REFERENCE_SPEED`] the wind is allowed to push. Past twice it,
+/// grass and banners stop bending further: a blade folded double is not more folded.
+pub const WIND_MAX_SCALE: f32 = 2.0;
+
+/// How far a [`MaterialDesc::sway`] surface leans at [`WIND_REFERENCE_SPEED`]: meters along
+/// the wind per meter of height above the object's own origin.
+///
+/// A flag is a flag and not a slider because the amplitude that reads as cloth is narrow --
+/// a tenth of the height at ten meters a second is a banner pulling at its pole, and twice
+/// that is a banner made of rubber. What varies between two flags is the wind they stand in,
+/// not this. It reaches the shaders in the object's own data, not as a shader constant, so a
+/// later milestone that wants a slider has somewhere to put one.
+pub const SWAY_AMPLITUDE: f32 = 0.1;
+
+/// The wind a frame is drawn in: what foliage, swaying materials and particles all follow.
+///
+/// One wind for the whole scene, given to the renderer once a frame with
+/// [`Renderer::set_wind`]. It reaches the shaders twice over: as the frame uniform's `wind`
+/// (and the shadow and pre-pass views' own copies of it), which is what the vertex stages bend
+/// by, and as the global material parameter [`WIND_PARAMETER`](crate::WIND_PARAMETER), which is
+/// what a material or a graph reads by name.
+///
+/// [`WindFrame::default`] is the wind every scene was drawn in before there was weather: the
+/// direction foliage swayed in when that was a constant, at the speed that leaves every
+/// amplitude meaning what it has always meant. A scene that never sets a wind therefore
+/// renders exactly as it did.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindFrame {
+    /// Which way the wind blows. Horizontal and unit length; [`Renderer::set_wind`] makes it
+    /// so, flattening and normalizing whatever it is given.
+    pub direction: Vec3,
+    /// How fast, in meters a second.
+    pub speed: f32,
+    /// How strong the gust on top of it is now, 0 to 1. A gust bends foliage and swaying
+    /// materials further without turning them, which is over and above whatever the gust has
+    /// already added to `speed`.
+    pub gust: f32,
+    /// The time the sway is sampled at, in seconds, rising every frame.
+    pub seconds: f32,
+}
+
+impl Default for WindFrame {
+    fn default() -> Self {
+        Self {
+            // The direction foliage swayed in when that was a constant; already unit length.
+            direction: Vec3::new(0.8, 0.0, 0.6),
+            speed: WIND_REFERENCE_SPEED,
+            gust: 0.0,
+            seconds: 0.0,
+        }
+    }
+}
+
+impl WindFrame {
+    /// How far this wind bends something, as a multiple of the amplitude that thing is quoted
+    /// at: linear in the speed up to [`WIND_MAX_SCALE`], with the gust adding its own share on
+    /// top. One for the default wind, which is what keeps a weatherless scene unchanged.
+    pub fn sway_scale(&self) -> f32 {
+        (self.speed / WIND_REFERENCE_SPEED).clamp(0.0, WIND_MAX_SCALE) * (1.0 + self.gust)
+    }
+
+    /// The four numbers the frame uniform and the `wind` material parameter both carry: the
+    /// direction's x and z (it is horizontal, so y is always zero), the speed and the gust.
+    pub fn packed(&self) -> [f32; 4] {
+        [self.direction.x, self.direction.z, self.speed, self.gust]
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FrameUniform {
@@ -538,6 +628,25 @@ struct FrameUniform {
     fog: [f32; 4],
     /// rgb: what the fog scatters, w: how far the froxels reach in world units (0: no fog)
     fog_albedo: [f32; 4],
+    /// x and y: which way the wind blows (horizontal and unit length), z: how fast, in meters
+    /// a second, w: how strong the gust on top of it is now
+    wind: [f32; 4],
+    /// x: this frame's wind time in seconds, y: last frame's, which is the time the pre-pass
+    /// sways at so that a banner's motion vector is its movement and not the whole frame
+    wind_time: [f32; 4],
+}
+
+/// A shadow view's uniform (`shadow.wgsl`): the light's view-projection, and the wind beside
+/// it, because a caster that sways has to bend in the cascade by exactly as much as it bends
+/// in the forward pass or a banner waves while its shadow stands still.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ShadowViewUniform {
+    view_proj: [[f32; 4]; 4],
+    /// As the frame uniform's.
+    wind: [f32; 4],
+    /// x: this frame's wind time in seconds (the cascade never needs last frame's).
+    wind_time: [f32; 4],
 }
 
 /// What the scene view shows instead of the lit scene, to inspect how a frame is built.
@@ -1102,6 +1211,8 @@ struct Draw {
     /// How much of this draw's dither survives: 1 for everything but a model crossing between
     /// two levels of detail, where the two share the pixels between them.
     fade: f32,
+    /// Whether the material leans in the wind ([`MaterialDesc::sway`]).
+    sway: bool,
 }
 
 /// What forward draws must share to be one instanced draw.
@@ -1376,6 +1487,11 @@ pub struct Renderer {
     shadow_bind_group: wgpu::BindGroup,
     shadow_light_buffer: wgpu::Buffer,
     shadow_view_stride: u64,
+    /// The wind this frame is drawn in ([`Renderer::set_wind`]).
+    wind: WindFrame,
+    /// The wind time of the frame before it, which is what the pre-pass sways at to turn a
+    /// swaying surface's movement into a motion vector.
+    previous_wind_seconds: f32,
     /// The spot and point shadow layers' matrices, for the forward shader.
     local_shadow_matrices: wgpu::Buffer,
     /// Image-based lighting and the skybox.
@@ -1766,7 +1882,7 @@ impl Renderer {
                 entries: &[uniform_entry(0, mesh_stage, true)],
             });
         let shadow_view_stride =
-            64u64.div_ceil(u64::from(
+            (size_of::<ShadowViewUniform>() as u64).div_ceil(u64::from(
                 device.limits().min_uniform_buffer_offset_alignment,
             )) * u64::from(device.limits().min_uniform_buffer_offset_alignment);
         let shadow_light_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1783,7 +1899,7 @@ impl Renderer {
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &shadow_light_buffer,
                     offset: 0,
-                    size: wgpu::BufferSize::new(64),
+                    size: wgpu::BufferSize::new(size_of::<ShadowViewUniform>() as u64),
                 }),
             }],
         });
@@ -2202,6 +2318,8 @@ impl Renderer {
             shadow_bind_group,
             shadow_light_buffer,
             shadow_view_stride,
+            wind: WindFrame::default(),
+            previous_wind_seconds: 0.0,
             local_shadow_matrices,
             environment,
             light_probes,
@@ -3373,16 +3491,14 @@ impl Renderer {
             .is_some_and(|set| crate::foliage::remove_patch(set, key))
     }
 
-    /// Sets the time a foliage set sways at (in seconds, once per frame) and the wind's
-    /// direction.
-    pub fn set_foliage_wind(
-        &mut self,
-        foliage: Handle<crate::GpuFoliage>,
-        seconds: f32,
-        direction: Vec3,
-    ) {
+    /// Sets the time a foliage set sways at, in seconds, once per frame.
+    ///
+    /// Which way it sways and how far is the frame's own wind ([`Renderer::set_wind`]), which
+    /// every set shares; a layer's `wind_strength` is what scales it per layer.
+    pub fn set_foliage_wind(&mut self, foliage: Handle<crate::GpuFoliage>, seconds: f32) {
+        let wind = self.wind;
         if let Some(set) = self.foliage_sets.get_mut(foliage) {
-            crate::foliage::set_wind(set, seconds, direction);
+            crate::foliage::set_wind(set, seconds, wind);
         }
     }
 
@@ -3583,6 +3699,46 @@ impl Renderer {
             .iter()
             .map(|(name, value)| (name.to_owned(), value))
             .collect()
+    }
+
+    /// Sets the wind this frame and every frame after it is drawn in.
+    ///
+    /// The direction is flattened onto the horizontal plane and normalized (a wind straight
+    /// down is nothing to bend a blade of grass with), the speed is clamped at zero and the
+    /// gust to 0..1, and a value that is not finite is refused rather than passed on: an
+    /// infinity here would reach every vertex of every swaying surface in one frame.
+    ///
+    /// It lands in two places at once, which is what lets a vertex shader and a material graph
+    /// read the same wind: the frame uniform (and the shadow and pre-pass views beside it),
+    /// and the global material parameter [`WIND_PARAMETER`](crate::WIND_PARAMETER), whose four
+    /// components are [`WindFrame::packed`].
+    ///
+    /// The renderer never sets it itself: a world with no weather in it never calls this, and
+    /// keeps [`WindFrame::default`] -- the wind foliage swayed in before this existed.
+    pub fn set_wind(&mut self, wind: WindFrame) {
+        let finite = wind.direction.is_finite()
+            && wind.speed.is_finite()
+            && wind.gust.is_finite()
+            && wind.seconds.is_finite();
+        if !finite {
+            ackee_core::log::warn!(?wind, "the wind has to be finite; it is unchanged");
+            return;
+        }
+        let wind = WindFrame {
+            direction: Vec3::new(wind.direction.x, 0.0, wind.direction.z)
+                .normalize_or(self.wind.direction),
+            speed: wind.speed.max(0.0),
+            gust: wind.gust.clamp(0.0, 1.0),
+            seconds: wind.seconds,
+        };
+        self.previous_wind_seconds = self.wind.seconds;
+        self.wind = wind;
+        self.parameters.set(crate::WIND_PARAMETER, wind.packed());
+    }
+
+    /// The wind the next frame will be drawn in.
+    pub fn wind(&self) -> WindFrame {
+        self.wind
     }
 
     /// Bloom and exposure settings.
@@ -5332,9 +5488,28 @@ impl Renderer {
                 Option<&Interpolated>,
                 &DirectionalLight,
             )>()
-            .map(|(t, g, i, l)| (render_transform(t, g, i, alpha), *l))
+            .map(|(t, g, i, l)| {
+                let transform = render_transform(t, g, i, alpha);
+                let mut light = *l;
+                // A sun below the horizon is a light shining upwards, which the shading would
+                // take at face value and use to light every ceiling in the scene. Fading it
+                // here rather than in the shader keeps the authored intensity where the scene
+                // wrote it and needs no uniform to say which light is which.
+                if light.sun || light.moon {
+                    light.intensity *= crate::horizon_fade(transform.forward());
+                }
+                (transform, light)
+            })
             .collect();
-        let main = directional.iter().position(|(_, l)| l.shadows).unwrap_or(0);
+        // A light the scene called the sun is the main light, whatever order it spawned in:
+        // it casts the shadows and it is the disc the atmosphere draws. Only where nothing
+        // claims to be the sun does the old rule -- the first with shadows, else the first --
+        // decide, which is every scene written before there was weather.
+        let main = directional
+            .iter()
+            .position(|(_, l)| l.sun)
+            .or_else(|| directional.iter().position(|(_, l)| l.shadows))
+            .unwrap_or(0);
         let (light_transform, light) = if directional.is_empty() {
             (
                 Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.6), Vec3::Y),
@@ -6161,10 +6336,15 @@ impl Renderer {
             .collect();
         if !shadow_views.is_empty() {
             let stride = self.shadow_view_stride as usize;
+            let entry = size_of::<ShadowViewUniform>();
             let mut bytes = vec![0u8; shadow_views.len() * stride];
             for (i, view_proj) in shadow_views.iter().enumerate() {
-                bytes[i * stride..i * stride + 64]
-                    .copy_from_slice(bytemuck::bytes_of(&view_proj.to_cols_array()));
+                let view = ShadowViewUniform {
+                    view_proj: view_proj.to_cols_array_2d(),
+                    wind: self.wind.packed(),
+                    wind_time: [self.wind.seconds, 0.0, 0.0, 0.0],
+                };
+                bytes[i * stride..i * stride + entry].copy_from_slice(bytemuck::bytes_of(&view));
             }
             self.queue
                 .write_buffer(&self.shadow_light_buffer, 0, &bytes);
@@ -6420,6 +6600,8 @@ impl Renderer {
                     false => 0.0,
                 },
             ],
+            wind: self.wind.packed(),
+            wind_time: [self.wind.seconds, self.previous_wind_seconds, 0.0, 0.0],
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -6446,12 +6628,19 @@ impl Renderer {
             );
         }
         if let Some(settings) = atmosphere {
-            // The second directional light, where a scene has one, is the moon: the same disc
-            // in the same sky, and the scene says which by spawning it second.
+            // The moon is the light that says it is the moon. Where none does -- every scene
+            // written before the flag existed -- the old guess stands: the second directional
+            // light, because a scene that wanted a moon said so by spawning one second.
             let moon = content
                 .extra_directional
                 .iter()
-                .find(|(_, light)| light.intensity > 0.0)
+                .find(|(_, light)| light.moon)
+                .or_else(|| {
+                    content
+                        .extra_directional
+                        .iter()
+                        .find(|(_, light)| light.intensity > 0.0)
+                })
                 .map(|(transform, light)| {
                     let colour = tinted(light.color, light.temperature);
                     (-transform.forward(), colour.map(|c| c * light.intensity))
@@ -6646,10 +6835,16 @@ impl Renderer {
         // What the GPU culls and draws for itself: every static opaque or masked mesh whose
         // model carries meshlets. The same test picks the forward pass's draws below and the
         // casters each cascade leaves to it.
+        //
+        // A material that sways is not one of them, whatever its mesh carries: the sway is a
+        // per-object displacement the classic vertex paths apply, and the GPU-driven path emits
+        // its vertices somewhere else entirely. A banner is a handful of triangles, so what it
+        // costs to draw the old way is nothing.
         let driven_path = self.gpu_driven();
         let meshlet_path =
-            move |key: PipelineKey, mesh: Handle<GpuMesh>, meshes: &Pool<GpuMesh>| {
+            move |sway: bool, key: PipelineKey, mesh: Handle<GpuMesh>, meshes: &Pool<GpuMesh>| {
                 driven_path
+                    && !sway
                     && key.takes_meshlets()
                     && meshes.get(mesh).is_some_and(|m| m.meshlets().is_some())
             };
@@ -6875,6 +7070,7 @@ impl Renderer {
                 morph: morph_index.map(|index| self.morph_pairs.offset(index)),
                 slot,
                 fade,
+                sway: desc.sway,
             };
             let transparent_template = desc.template == MaterialTemplate::Transparent;
             // Skinned meshes stand still in the clipmap: the voxelizer reads a mesh's vertices
@@ -6936,7 +7132,8 @@ impl Renderer {
             // A posed copy never goes to the GPU-driven path, whatever its material says: the
             // meshlets in the arena describe the mesh as it was uploaded, and the copy is the
             // same mesh somewhere else in a different shape.
-            let driven = draw.posed.is_none() && meshlet_path(draw.key, mesh, &self.meshes);
+            let driven =
+                draw.posed.is_none() && meshlet_path(draw.sway, draw.key, mesh, &self.meshes);
             if driven || camera_frustum.intersects(model, &bounds) {
                 if let (Some(key), Some(pass)) = (posed_key, self.skinning.as_mut()) {
                     pass.request(key);
@@ -6985,7 +7182,9 @@ impl Renderer {
                 let mut casters: Vec<Draw> = shadow_candidates
                     .iter()
                     .filter(|(d, _)| {
-                        !(driven && d.posed.is_none() && meshlet_path(d.key, d.mesh, &self.meshes))
+                        !(driven
+                            && d.posed.is_none()
+                            && meshlet_path(d.sway, d.key, d.mesh, &self.meshes))
                     })
                     .filter(|(d, bounds)| d.key.skinned || frustum.intersects(&d.model, bounds))
                     .map(|(d, _)| *d)
@@ -7075,7 +7274,7 @@ impl Renderer {
         // of which a bucket is a prefix — so a bucket's draws come out as a contiguous run
         // and its block of the visible list is a prefix sum.
         let (driven, on_foot): (Vec<Draw>, Vec<Draw>) = opaque.into_iter().partition(|draw| {
-            draw.posed.is_none() && meshlet_path(draw.key, draw.mesh, &self.meshes)
+            draw.posed.is_none() && meshlet_path(draw.sway, draw.key, draw.mesh, &self.meshes)
         });
         let meshlet_count = driven.len();
         let mut meshlet_buckets: Vec<(PipelineKey, Handle<Material>)> = Vec::new();
@@ -7269,10 +7468,18 @@ impl Renderer {
 
         // Objects: the forward draws, then each shadow view's casters, then the coloured
         // shadow layer's, then the virtual models.
+        //
+        // A draw's material says whether it sways, and the object carries the answer: the
+        // vertex stages of all three passes read the object, and only the forward one is sure
+        // of a material (see `ObjectUniform::faded`).
+        let sway = |d: &Draw| match d.sway {
+            true => SWAY_AMPLITUDE,
+            false => 0.0,
+        };
         let objects: Vec<ObjectUniform> = forward
             .iter()
             .chain(shadow_casters.iter().flatten())
-            .map(|d| ObjectUniform::faded(&d.model, d.fade))
+            .map(|d| ObjectUniform::faded(&d.model, d.fade, sway(d)))
             .chain(tint_models.iter().map(ObjectUniform::new))
             .chain(virtual_models.iter().map(ObjectUniform::new))
             .collect();
@@ -7325,6 +7532,8 @@ impl Renderer {
                     view_proj: draw_view_proj.to_cols_array_2d(),
                     current: view_proj.to_cols_array_2d(),
                     previous: previous_view_proj.to_cols_array_2d(),
+                    wind: self.wind.packed(),
+                    wind_time: [self.wind.seconds, self.previous_wind_seconds, 0.0, 0.0],
                 },
                 &self.objects,
                 &previous_models,

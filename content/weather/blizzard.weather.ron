@@ -1,0 +1,22 @@
+// Blizzard: snow driven sideways, deep cover on the ground and nothing visible past it.
+//
+// Wetness low and snow cover high: below freezing the water stays on the surface as snow
+// rather than soaking in, and a shiny wet road in a blizzard is the giveaway of a weather
+// system whose two surface states are one dial.
+(
+    transition: 120.0,
+    cloud_cover: Some(1.0),
+    precipitation: Some((kind: Snow, intensity: 0.85)),
+    wetness: Some(0.15),
+    snow_cover: Some(0.9),
+    fog_density: Some(0.05),
+    wind: Some((direction: 20.0, speed: 18.0, gustiness: 0.9)),
+    storm: Some((lightning_rate: 0.0)),
+    temperature: Some(-9.0),
+    profile: (
+        sky_intensity: Some(0.5),
+        exposure: Some(0.85),
+        bloom_intensity: Some(0.3),
+        fog: Some((density: 0.055, height: 10.0, falloff: 0.06, albedo: (0.9, 0.92, 0.96), anisotropy: 0.2)),
+    ),
+)

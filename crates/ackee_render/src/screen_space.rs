@@ -81,6 +81,12 @@ pub(crate) struct MotionView {
     pub view_proj: [[f32; 4]; 4],
     pub current: [[f32; 4]; 4],
     pub previous: [[f32; 4]; 4],
+    /// The frame's wind, as the frame uniform carries it: xy the direction, z the speed,
+    /// w the gust.
+    pub wind: [f32; 4],
+    /// x: this frame's wind time in seconds, y: last frame's. A swaying surface's motion
+    /// vector is the difference the two make, which is the only place last frame's is read.
+    pub wind_time: [f32; 4],
 }
 
 #[repr(C)]

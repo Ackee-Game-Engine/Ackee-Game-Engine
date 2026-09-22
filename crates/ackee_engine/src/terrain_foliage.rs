@@ -11,6 +11,10 @@
 //! - the wind's time advances.
 //!
 //! Tree colliders come with the tile's height field (see `terrain_physics`).
+//!
+//! This is also where the frame's wind reaches the renderer ([`feed_wind`]), terrain or no
+//! terrain: it is the one system that runs every frame with the renderer in hand and a clock
+//! beside it, and the wind it feeds is the same wind the foliage sways in.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -34,8 +38,6 @@ use crate::terrain_streaming::TerrainStream;
 pub const MAX_PATCHES_PER_FRAME: usize = 8;
 /// How much farther than its cull distance a patch stays uploaded.
 pub const PATCH_HYSTERESIS: f32 = 16.0;
-/// The direction foliage sways in.
-pub const WIND_DIRECTION: Vec3 = Vec3::new(0.8, 0.0, 0.6);
 
 /// A terrain's foliage layers: what the manifest names, and what the GPU holds.
 #[derive(Debug, Default)]
@@ -162,6 +164,64 @@ fn square_distance(min: [f32; 2], size: f32, point: Vec3) -> f32 {
     (dx * dx + dz * dz).sqrt()
 }
 
+/// Gives the renderer the frame's wind: what foliage, swaying materials and wind-following
+/// particles all bend and drift by.
+///
+/// The [`Wind`](crate::simulation::Wind) resource is the world's one wind, in meters a second;
+/// its horizontal part is the direction and its length the speed. A world where nothing has
+/// set a wind -- no weather, no script -- is fed
+/// [`WindFrame::default`](ackee_render::WindFrame::default)'s direction and speed rather than
+/// still air, because still air would stop the grass of every scene written before there was
+/// weather. Setting the wind to anything, including zero, takes that default away, which is
+/// what a scene asking for a calm day means.
+///
+/// The time always advances, wind or no wind: it is what the sway is sampled at, and a banner
+/// in a scene that never mentions weather should still move in the wind the renderer's default
+/// stands for.
+pub fn feed_wind(world: &mut World, seconds: f32) {
+    let blowing = world.resource::<crate::simulation::Wind>().copied();
+    let gust = gust_of(world);
+    world.resource_scope::<Renderer, _>(|_, renderer| {
+        let calm = ackee_render::WindFrame::default();
+        let (direction, speed) = match blowing {
+            Some(wind) => {
+                let horizontal = Vec3::new(wind.0.x, 0.0, wind.0.z);
+                (
+                    // A wind blowing straight down turns nothing; keep the direction the
+                    // renderer had and let the speed say there is no wind.
+                    horizontal.normalize_or(renderer.wind().direction),
+                    horizontal.length(),
+                )
+            }
+            None => (calm.direction, calm.speed),
+        };
+        renderer.set_wind(ackee_render::WindFrame {
+            direction,
+            speed,
+            gust,
+            seconds,
+        });
+    });
+}
+
+/// How hard the wind is gusting right now, as a fraction of the steady wind, 0 to 1.
+///
+/// The [`Wind`](crate::simulation::Wind) resource is one vector and already has the gust in its
+/// length, which is what carries a gust through hair, cloth and particles. Foliage and swaying
+/// materials want to know how much of that length is gust, because a gust bends them further
+/// than the same steady wind would -- so it is read from the weather itself, the one place that
+/// knows. A world with no weather never gusts.
+fn gust_of(world: &World) -> f32 {
+    let Some(weather) = world.resource::<crate::weather::Weather>() else {
+        return 0.0;
+    };
+    let steady = weather.wind_speed();
+    match steady > 1e-3 {
+        true => (weather.gust() / steady).clamp(0.0, 1.0),
+        false => 0.0,
+    }
+}
+
 /// Grows foliage around cameras (see the module docs).
 pub fn update_terrain_foliage(world: &mut World) {
     update_terrain_foliage_with_views(world, &[]);
@@ -175,6 +235,7 @@ pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
     let seconds = world
         .resource::<ackee_core::time::Time>()
         .map_or(0.0, |time| time.elapsed_secs());
+    feed_wind(world, seconds);
     let mut view_positions: Vec<Vec3> = views.to_vec();
     view_positions.extend(
         streaming_sources(world)
@@ -197,7 +258,7 @@ pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
             continue;
         };
         world.resource_scope::<Renderer, _>(|world, renderer| {
-            renderer.set_foliage_wind(handle, seconds, WIND_DIRECTION);
+            renderer.set_foliage_wind(handle, seconds);
             if let (Some(stream), Some(terrain)) = (
                 world.get::<TerrainStream>(entity),
                 world.get::<Terrain>(entity),

@@ -20,6 +20,14 @@ use bytemuck::{Pod, Zeroable};
 /// sit in every material bind group, large enough that no scene has wanted more.
 pub const MAX_MATERIAL_PARAMETERS: usize = 32;
 
+/// The parameter [`Renderer::set_wind`](crate::Renderer::set_wind) writes the frame's wind
+/// into: x and z of the direction, the speed in meters a second, and the gust.
+///
+/// It is an ordinary named parameter and not a reserved slot, so a material or a graph names
+/// it the way it names any other, and a scene that never sets a wind never spends a slot on
+/// one. Its four numbers are [`WindFrame::packed`](crate::WindFrame::packed).
+pub const WIND_PARAMETER: &str = "wind";
+
 /// The uniform the shaders read (`common/parameters.wgsl`).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

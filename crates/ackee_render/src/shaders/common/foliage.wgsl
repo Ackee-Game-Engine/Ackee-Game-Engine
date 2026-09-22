@@ -2,10 +2,11 @@
 // layer's wind (group 2) and where an instance's vertices land.
 
 struct FoliageLayer {
-    // x: sway in meters per meter of height, y: sways per second, z: this frame's time and
-    // w: last frame's time, in seconds
+    // x: sway in meters per meter of height -- the layer's own strength, already scaled by how
+    // hard the frame's wind is blowing and how it is gusting (foliage.rs) -- y: sways per
+    // second, z: this frame's time and w: last frame's time, in seconds
     wind: vec4<f32>,
-    // xz: the direction the wind blows (unit length)
+    // xz: the direction the wind blows (unit length), which is the frame's wind
     direction: vec4<f32>,
 };
 

@@ -93,7 +93,21 @@ pub fn blended_settings_at(world: &World, viewpoint: Option<Vec3>) -> Option<Act
             }
         })
         .collect();
-    let (mut settings, sources) = blend(&base, &volumes);
+    let (mut settings, mut sources) = blend(&base, &volumes);
+    // The weather goes on top of the volumes rather than among them. A volume says what it is
+    // like *here*; the weather says what it is like *now*, and now applies inside the tunnel
+    // as much as outside it -- so a storm darkens the exposure the interior volume chose
+    // rather than losing to it on priority. It is the same blend either way: the preset being
+    // left is laid down whole and the one arriving is mixed in by how far its transition has
+    // come, which is a straight crossfade between the two looks.
+    if let Some(weather) = world.resource::<crate::weather::Weather>() {
+        let presets = weather.profile_volumes();
+        if !presets.is_empty() {
+            let (blended, weather_sources) = blend(&settings, &presets);
+            settings = blended;
+            sources.extend(weather_sources);
+        }
+    }
     if let Some(overrides) = world.resource::<ackee_scene::GraphicsOverrides>() {
         apply_overrides(&mut settings, &base, overrides);
     }

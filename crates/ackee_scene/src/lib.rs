@@ -11,6 +11,7 @@ pub mod ids;
 pub mod reflected;
 pub mod ui;
 pub mod volume;
+pub mod weather;
 
 use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::Component;
@@ -71,6 +72,49 @@ pub struct EngineRequests {
     /// Put the startup scene back as it was (ABI 1.13). A load, if one was asked for in the
     /// same frame, comes after it and wins.
     pub reload: bool,
+    /// Loops, fades and bus volumes, in the order they were asked for.
+    ///
+    /// One-shots stay in `sounds`, which is older than this and is what the game report's
+    /// sound lines are made of; these are applied after them.
+    pub audio: Vec<AudioRequest>,
+}
+
+/// A change to what is playing, asked for by gameplay and applied by the engine at the end of
+/// the frame (Phase 21).
+///
+/// The handle is `ackee_audio::SoundHandle`'s number and the bus is `ackee_audio::Bus`'s index,
+/// rather than the types themselves, so that asking for a sound does not put the audio crate
+/// (and with it kira and cpal) behind everything that builds a scene. The engine turns them
+/// back into the real types when it applies the request.
+///
+/// The handle is allocated when the request is made, not when it is applied, so gameplay has
+/// the id to change the loop with in the same call it started the loop in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AudioRequest {
+    /// Start a sound looping over its whole length. The path is relative to the asset
+    /// directory, as `sounds`' are.
+    Loop {
+        handle: u32,
+        bus: u8,
+        path: String,
+        volume: f32,
+    },
+    /// Fire a one-shot on a bus other than the default.
+    OneShot { bus: u8, path: String, volume: f32 },
+    /// Set a loop's volume at once.
+    Volume { handle: u32, volume: f32 },
+    /// Set a loop's playback rate (1.0 is the file's own pitch).
+    Pitch { handle: u32, rate: f32 },
+    /// Send a loop's volume towards a target over a time in seconds.
+    Fade {
+        handle: u32,
+        volume: f32,
+        seconds: f32,
+    },
+    /// Stop a loop, fading out over `seconds` first (0 for at once).
+    Stop { handle: u32, seconds: f32 },
+    /// Set a bus's volume.
+    BusVolume { bus: u8, volume: f32 },
 }
 
 /// Numbers a game keeps between runs, apart from any save (ABI 1.13): its options.

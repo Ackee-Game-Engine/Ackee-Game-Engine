@@ -7,6 +7,12 @@
 
 struct Light {
     view_proj: mat4x4<f32>,
+    // The frame's wind, as the frame uniform carries it (ShadowViewUniform in renderer.rs): a
+    // caster that sways has to bend here by exactly what it bends by in the forward pass, or a
+    // banner waves while its shadow stands still.
+    wind: vec4<f32>,
+    // x: this frame's wind time in seconds.
+    wind_time: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> light: Light;
@@ -31,7 +37,9 @@ fn vs_shadow(
     @builtin(instance_index) instance: u32,
 ) -> @builtin(position) vec4<f32> {
     let object = objects[instance];
-    return light.view_proj * object.model * vec4<f32>(position, 1.0);
+    let placed = object.model * vec4<f32>(position, 1.0);
+    let world = wind_sway(object, placed.xyz, light.wind, light.wind_time.x);
+    return light.view_proj * vec4<f32>(world, placed.w);
 }
 
 struct MaskedOut {
@@ -48,8 +56,10 @@ fn vs_shadow_masked(
     @builtin(instance_index) instance: u32,
 ) -> MaskedOut {
     let object = objects[instance];
+    let placed = object.model * vec4<f32>(position, 1.0);
+    let world = wind_sway(object, placed.xyz, light.wind, light.wind_time.x);
     var out: MaskedOut;
-    out.clip_position = light.view_proj * object.model * vec4<f32>(position, 1.0);
+    out.clip_position = light.view_proj * vec4<f32>(world, placed.w);
     out.uv = uv;
     out.uv1 = uv1;
     return out;

@@ -21,6 +21,11 @@ pub struct Particle {
     pub position: Vec3,
     /// How fast it left, before gravity and drag.
     pub velocity: Vec3,
+    /// The velocity the wind adds to it for the whole of its life: the wind at the emitter
+    /// when it was born, times how much this emitter's particles follow the wind
+    /// ([`ParticlesDesc::wind`]). Read at birth and never again, so a gust that arrives after
+    /// a puff of smoke has left does not overtake it.
+    pub wind: Vec3,
     pub age: f32,
     pub lifetime: f32,
 }
@@ -36,6 +41,8 @@ pub struct ParticleEmitter {
     pub emitting: bool,
     /// Seconds since the emitter started.
     pub elapsed: f32,
+    /// The wind at this emitter, in meters a second ([`ParticleEmitter::set_wind`]).
+    wind: Vec3,
     spawn_debt: f32,
     pending_burst: u32,
     rng: Rng,
@@ -50,11 +57,27 @@ impl ParticleEmitter {
             pending_burst: desc.burst,
             particles: Vec::new(),
             elapsed: 0.0,
+            wind: Vec3::ZERO,
             spawn_debt: 0.0,
             rng: Rng::new(seed),
             texture,
             desc,
         }
+    }
+
+    /// Sets the wind at this emitter, in meters a second, world space.
+    ///
+    /// Particles read it when they are born and carry it for the rest of their lives, so this
+    /// changes where the next ones drift and leaves the ones already in the air alone. Still
+    /// air -- the default -- is what every emitter had before there was weather, and an
+    /// emitter whose [`ParticlesDesc::wind`] is zero ignores it either way.
+    pub fn set_wind(&mut self, wind: Vec3) {
+        self.wind = wind;
+    }
+
+    /// The wind at this emitter.
+    pub fn wind(&self) -> Vec3 {
+        self.wind
     }
 
     /// Emits `count` particles on the next update.
@@ -69,13 +92,18 @@ impl ParticleEmitter {
 
     /// Where a particle born with `velocity` has moved to after `age` seconds, and how fast it
     /// is going: gravity accelerates it, and drag slows it exponentially (`v' = g - drag * v`).
-    pub fn motion(&self, velocity: Vec3, age: f32) -> (Vec3, Vec3) {
+    ///
+    /// `wind` is the constant velocity the wind gives it ([`Particle::wind`]), which the
+    /// closed form adds as `wind * age`: a drift downwind that neither gravity nor drag bends,
+    /// so an emitter with [`ParticlesDesc::wind`] of 1 in a five-meter-a-second wind has moved
+    /// its smoke five meters downwind a second later.
+    pub fn motion(&self, velocity: Vec3, wind: Vec3, age: f32) -> (Vec3, Vec3) {
         let gravity = Vec3::from(self.desc.gravity);
         let drag = self.desc.drag.max(0.0);
         if drag <= 1e-4 {
             return (
-                velocity * age + gravity * (0.5 * age * age),
-                velocity + gravity * age,
+                velocity * age + gravity * (0.5 * age * age) + wind * age,
+                velocity + gravity * age + wind,
             );
         }
         // The speed drag alone would settle at, and how much of the difference is left.
@@ -83,19 +111,23 @@ impl ParticleEmitter {
         let decay = (-drag * age).exp();
         let difference = velocity - terminal;
         (
-            terminal * age + difference * ((1.0 - decay) / drag),
-            terminal + difference * decay,
+            terminal * age + difference * ((1.0 - decay) / drag) + wind * age,
+            terminal + difference * decay + wind,
         )
     }
 
     /// Where a particle is now.
     pub fn position_of(&self, particle: &Particle) -> Vec3 {
-        particle.position + self.motion(particle.velocity, particle.age).0
+        particle.position
+            + self
+                .motion(particle.velocity, particle.wind, particle.age)
+                .0
     }
 
     /// How fast a particle is going now.
     pub fn velocity_of(&self, particle: &Particle) -> Vec3 {
-        self.motion(particle.velocity, particle.age).1
+        self.motion(particle.velocity, particle.wind, particle.age)
+            .1
     }
 
     /// Ages the particles, drops the dead ones and emits new ones, with the emitter at
@@ -157,6 +189,9 @@ impl ParticleEmitter {
         Particle {
             position: transform.translation + transform.rotation * offset,
             velocity: heading * self.rng.range(min_speed, max_speed),
+            // Folded here rather than at every step: how much a particle follows the wind is
+            // decided once, at birth, so what it carries is a velocity and not two numbers.
+            wind: self.wind * self.desc.wind,
             age: 0.0,
             lifetime: self.rng.range(min_life, max_life).max(0.01),
         }
@@ -185,6 +220,7 @@ impl ParticleEmitter {
         self.particles.iter().map(move |p| ParticleState {
             position_age: p.position.extend(p.age).to_array(),
             velocity_lifetime: p.velocity.extend(p.lifetime).to_array(),
+            wind: p.wind.extend(0.0).to_array(),
             emitter: [emitter, 0, 0, 0],
         })
     }
@@ -209,6 +245,8 @@ impl ParticleEmitter {
 pub(crate) struct ParticleState {
     pub position_age: [f32; 4],
     pub velocity_lifetime: [f32; 4],
+    /// xyz: the velocity the wind gives it, for the whole of its life.
+    pub wind: [f32; 4],
     pub emitter: [u32; 4],
 }
 
@@ -543,13 +581,26 @@ mod tests {
         );
         let start = Vec3::new(4.0, 0.0, 0.0);
         // Terminal speed is gravity / drag, reached from any start.
-        let (_, late) = emitter.motion(start, 10.0);
+        let (_, late) = emitter.motion(start, Vec3::ZERO, 10.0);
         assert!((late - Vec3::new(0.0, -5.0, 0.0)).length() < 1e-3, "{late}");
         // Over a short step the motion matches a small Euler integration closely.
-        let (offset, _) = emitter.motion(start, 0.01);
+        let (offset, _) = emitter.motion(start, Vec3::ZERO, 0.01);
         assert!((offset - start * 0.01).length() < 1e-3, "{offset}");
         let no_drag = ParticleEmitter::new(desc(), None, 1);
-        assert_eq!(no_drag.motion(Vec3::Y, 0.0), (Vec3::ZERO, Vec3::Y));
+        assert_eq!(
+            no_drag.motion(Vec3::Y, Vec3::ZERO, 0.0),
+            (Vec3::ZERO, Vec3::Y)
+        );
+        // The wind is a constant velocity on top of all of it, in both halves of the answer:
+        // a drift of its own, and a speed neither gravity nor drag bends.
+        let breeze = Vec3::new(3.0, 0.0, -1.0);
+        let (drifted, blown) = emitter.motion(start, breeze, 2.0);
+        let (plain, calm) = emitter.motion(start, Vec3::ZERO, 2.0);
+        assert!(
+            (drifted - plain - breeze * 2.0).length() < 1e-5,
+            "{drifted}"
+        );
+        assert!((blown - calm - breeze).length() < 1e-5, "{blown}");
     }
 
     fn emitter_duration_stops() {

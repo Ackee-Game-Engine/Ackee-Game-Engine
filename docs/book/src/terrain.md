@@ -190,7 +190,11 @@ Grass and trees are *foliage layers*, each described by a `*.foliage.ron` file:
   ground): how instances vary.
 - `slope` (degrees) and `height` (meters above the terrain's base): where they may grow.
 - `cull_distance`: nothing farther from the camera is drawn.
-- `wind`: how far tops sway per meter of height, and how often.
+- `wind`: how far tops sway per meter of height, and how often. Which way they lean is the
+  world's one wind, which the weather drives; `strength` is what this layer scales it by, so
+  a birch bends where a fir barely moves. The metres are quoted at ten metres a second with
+  no gust — the wind a scene with no weather in it has — and a harder wind or a gust bends
+  the layer further.
 - `shadows`: whether the layer casts shadows (costly for dense grass; good for trees).
 - `collider`: an upright capsule (`radius`, `height`) per painted instance, scaled with it.
 

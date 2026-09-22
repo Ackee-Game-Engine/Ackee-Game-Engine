@@ -135,6 +135,15 @@ pub struct EnvironmentDesc {
     /// Left out is still air, which is what every scene written before there was weather gets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wind: Option<[f32; 3]>,
+    /// The weather the scene starts in, and whether its clock runs.
+    ///
+    /// Left out is no weather at all: no state, no sun moved by the time of day and no
+    /// `weather` in the report -- which is what every scene written before there was weather
+    /// is, and has to go on being. Where a scene has both this and `wind` above, the weather
+    /// wins from the first tick: its own wind is written to the same resource every tick and
+    /// `wind` is only ever the value the scene loaded with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weather: Option<WeatherDesc>,
     /// Global material parameters the scene starts with: named `vec4`s that materials,
     /// terrain and gameplay share (see [`crate::volume`] for overriding them per volume).
     /// A parameter nobody sets reads one, so naming a parameter changes nothing by itself.
@@ -350,6 +359,191 @@ pub enum SimulationModeDesc {
     Cpu,
 }
 
+/// What falls out of the sky, when anything does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum PrecipitationKindDesc {
+    #[default]
+    Rain,
+    Snow,
+}
+
+/// How hard it is raining or snowing.
+///
+/// The kind is a switch and the intensity is a dial, which is why they are one section rather
+/// than two fields: turning the snow into rain is a different act from turning it up, and a
+/// state that only carried a number could not tell them apart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct PrecipitationDesc {
+    pub kind: PrecipitationKindDesc,
+    /// 0 is dry, 1 is as hard as this weather goes.
+    #[reflect(range(0.0, 1.0), step = 0.05)]
+    pub intensity: f32,
+}
+
+/// The wind the weather blows, as a bearing and two speeds rather than a vector.
+///
+/// A bearing because that is how wind is talked about and how a preset wants to say it --
+/// "northerly, twelve metres a second, gusting" -- and because an angle is one number to move
+/// smoothly where a vector is three that have to stay normalized while they move. The engine
+/// turns it into the metres a second every groom, garment and blade of grass reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct WindDesc {
+    /// Degrees clockwise from north, of the direction the wind blows *towards*. North is
+    /// -Z and east is +X, so 0 blows towards -Z and 90 towards +X.
+    #[reflect(range(0.0, 360.0), step = 1.0)]
+    pub direction: f32,
+    /// Metres a second, before the gusts.
+    #[reflect(range(0.0, 40.0), step = 0.5)]
+    pub speed: f32,
+    /// How much of the speed the gusts add on top, at most: 0 is a steady wind, 1 doubles it
+    /// at the peak of a gust.
+    #[reflect(range(0.0, 1.0), step = 0.05)]
+    pub gustiness: f32,
+}
+
+/// The storm: for now, how often it strikes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct StormDesc {
+    /// Lightning strikes a minute, around the camera. Zero is no storm.
+    #[reflect(label = "Lightning rate", range(0.0, 120.0), step = 1.0)]
+    pub lightning_rate: f32,
+}
+
+/// A field of the weather that moves towards a target over a transition, named so that a save
+/// can say which one it caught part way.
+///
+/// Only the continuous fields are here. The clock's own settings -- the time of day, the day
+/// length, the latitude and the date -- are not transitioned: a scene does not *ease* into
+/// being at a different latitude, it is at one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Reflect)]
+pub enum WeatherFieldDesc {
+    CloudCover,
+    PrecipitationIntensity,
+    Wetness,
+    SnowCover,
+    FogDensity,
+    WindDirection,
+    WindSpeed,
+    WindGustiness,
+    LightningRate,
+    Temperature,
+}
+
+/// One field caught part way through a change, as a save writes it down.
+///
+/// A save is a scene file, so a storm that was still rolling in when the player saved has to
+/// be written somewhere or it would arrive instantly on load. Hand-written scenes never carry
+/// these -- a scene starts settled -- which is why the list is skipped when it is empty and
+/// hidden from the editor's grid.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WeatherTransitionDesc {
+    pub field: WeatherFieldDesc,
+    /// Where the move started, which is what the eased curve is measured from.
+    pub start: f32,
+    pub target: f32,
+    /// Seconds of the move already spent.
+    pub elapsed: f32,
+    /// Seconds the whole move takes.
+    pub duration: f32,
+}
+
+/// The weather a scene starts in: `environment.weather`.
+///
+/// Every value here is the state at load, not a target -- a scene opens in its weather rather
+/// than easing into it. `preset` is the exception in spirit only: the preset is applied with a
+/// transition of zero, so its render overrides are in force on the first frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct WeatherDesc {
+    /// Local solar time in hours, 0 at midnight and 12 at solar noon. No time zones: the sun
+    /// is overhead at 12 wherever the latitude puts it.
+    #[reflect(label = "Time of day", range(0.0, 24.0), step = 0.25)]
+    pub time_of_day: f32,
+    /// Real seconds one game day takes. Zero freezes the clock, which is what a scene lit for
+    /// one hour of the day wants and is the default.
+    #[reflect(label = "Day length (s)", range(0.0, 86400.0))]
+    pub day_length: f32,
+    /// Whether the clock runs at all. Off with a day length set is a clock that is paused
+    /// rather than one that was never wound.
+    #[reflect(label = "Advance time")]
+    pub advance_time: bool,
+    /// Degrees north of the equator; negative is south. It decides how high the sun climbs
+    /// and how long the day is.
+    #[reflect(range(-90.0, 90.0), step = 0.5)]
+    pub latitude: f32,
+    /// Day of the year, 1 to 366. 80 is the March equinox in the engine's solar model.
+    #[reflect(range(1, 366))]
+    pub date: u32,
+    /// How much of the sky is cloud, 0 to 1.
+    #[reflect(label = "Cloud cover", range(0.0, 1.0), step = 0.05)]
+    pub cloud_cover: f32,
+    pub precipitation: PrecipitationDesc,
+    /// How wet surfaces are, 0 to 1. Rain raises it and it dries off; a scene can start in
+    /// the puddles an hour of rain left.
+    #[reflect(range(0.0, 1.0), step = 0.05)]
+    pub wetness: f32,
+    /// How deep the snow lies, 0 to 1.
+    #[reflect(label = "Snow cover", range(0.0, 1.0), step = 0.05)]
+    pub snow_cover: f32,
+    /// Fog the weather adds, over whatever the `fog` section and the volumes already say.
+    #[reflect(label = "Fog density", range(0.0, 0.5), step = 0.005)]
+    pub fog_density: f32,
+    pub wind: WindDesc,
+    pub storm: StormDesc,
+    /// Degrees Celsius. Snow settles below zero and melts above it.
+    #[reflect(range(-50.0, 60.0), step = 0.5)]
+    pub temperature: f32,
+    /// A `*.weather.ron` preset applied at load, by name (`storm`) or by a path relative to
+    /// the asset directory. Its targets are snapped rather than eased, and its render
+    /// overrides are in force on the first frame.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// Whether the state below is already the preset's, rather than waiting for it.
+    ///
+    /// A hand-written scene says nothing and gets the preset applied at load: naming one is
+    /// how it says what the weather is. A save sets this, because what it wrote down *is* the
+    /// preset's weather carried on for however long the game ran, and applying the preset
+    /// again would wind it back to the moment it was asked for. The preset's render overrides
+    /// are put back either way -- those are a look, not a state.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preset_applied: bool,
+    /// Fields a save caught part way through a change. Empty in every hand-written scene.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<WeatherTransitionDesc>,
+}
+
+impl Default for WeatherDesc {
+    /// Noon on the March equinox at 45 degrees north, clear, still and frozen: a sky that
+    /// looks like the static one a scene had before there was weather, so adding the section
+    /// and changing nothing else changes nothing else.
+    fn default() -> Self {
+        Self {
+            time_of_day: 12.0,
+            day_length: 0.0,
+            advance_time: false,
+            latitude: 45.0,
+            date: 80,
+            cloud_cover: 0.0,
+            precipitation: PrecipitationDesc::default(),
+            wetness: 0.0,
+            snow_cover: 0.0,
+            fog_density: 0.0,
+            wind: WindDesc::default(),
+            storm: StormDesc::default(),
+            temperature: 15.0,
+            preset: None,
+            preset_applied: false,
+            transitions: Vec::new(),
+        }
+    }
+}
+
 /// What [`SimulationModeDesc`] was called while it only governed hair.
 ///
 /// Kept because the name is in the engine's and the tools' signatures, and renaming a public
@@ -380,6 +574,7 @@ impl Default for EnvironmentDesc {
             hair: SimulationModeDesc::default(),
             cloth: SimulationModeDesc::default(),
             wind: None,
+            weather: None,
             parameters: BTreeMap::new(),
             seed: 1,
         }
@@ -872,6 +1067,17 @@ pub struct MaterialDesc {
     /// Draws back faces too (with flipped normals).
     #[serde(skip_serializing_if = "is_default")]
     pub double_sided: bool,
+    /// The surface leans along the wind, further the higher it is above its entity's own
+    /// origin: flags, banners, bunting, a sapling. Nothing at or below the origin moves, so a
+    /// mesh meant to sway is one whose origin sits where it is anchored.
+    ///
+    /// The vertex stage does it, in the forward, shadow and pre-pass paths alike, so a banner
+    /// waves, its shadow waves with it and it leaves a motion vector. How far it leans is the
+    /// wind's business (`environment.weather`, or whatever gameplay sets); what a material
+    /// says is whether the wind moves it at all. A skinned or morphing mesh does not sway: a
+    /// cloak is already being moved by cloth and a skeleton.
+    #[serde(skip_serializing_if = "is_default")]
+    pub sway: bool,
     /// A global material parameter (`environment.parameters`, or set from gameplay) whose
     /// rgba multiplies `base_color`. One value can then tint or darken every material that
     /// names it, in the frame it changes.
@@ -1414,6 +1620,7 @@ impl Default for MaterialDesc {
             occlusion_strength: 1.0,
             alpha_cutoff: 0.5,
             double_sided: false,
+            sway: false,
             base_color_parameter: None,
             roughness_parameter: None,
             emissive_parameter: None,
@@ -1929,6 +2136,16 @@ pub struct LightDesc {
     /// is what makes a shadow soften with distance from what casts it.
     #[reflect(label = "Angular diameter", step = 0.05, range(0.0, 20.0))]
     pub angular_diameter: f32,
+    /// This light *is* the sun: the weather turns it to where the time of day, the latitude
+    /// and the date put the sun, and fades it out below the horizon. Its colour and its
+    /// intensity stay the scene's -- the weather says where the sun is, not how bright the
+    /// scene wants it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sun: bool,
+    /// This light is the moon, turned the same way from the same clock. Serialized only when
+    /// set, so a scene with neither flag writes exactly the bytes it always did.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub moon: bool,
 }
 
 impl Default for LightDesc {
@@ -1940,6 +2157,8 @@ impl Default for LightDesc {
             shadows: true,
             temperature: 6500.0,
             angular_diameter: 0.5,
+            sun: false,
+            moon: false,
         }
     }
 }
@@ -2022,6 +2241,14 @@ pub struct TerrainDesc {
     pub layer: String,
     #[reflect(step = 0.05, range(0.0, 2.0))]
     pub friction: f32,
+    /// Friction per painted layer, in the manifest's layer order: sand grips less than rock,
+    /// and a tile takes the friction of whichever layer has the most weight at its centre.
+    /// Layers past the end of the list, and an empty list, fall back to `friction`.
+    ///
+    /// The weather lowers whatever this comes to by the wetness of the ground there, so these
+    /// are the frictions of a dry day (see the terrain chapter's "Surface state").
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layer_friction: Vec<f32>,
     /// Around cameras, tiles within this many meters stream in.
     #[reflect(step = 10.0, range(0.0, 100000.0))]
     pub load_radius: f32,
@@ -2038,6 +2265,7 @@ impl Default for TerrainDesc {
             height_scale: 64.0,
             layer: DEFAULT_LAYER.to_owned(),
             friction: 0.7,
+            layer_friction: Vec::new(),
             load_radius: 500.0,
             tile_budget: 36,
         }
@@ -2354,6 +2582,16 @@ pub struct ParticlesDesc {
     /// (smoke and dust, rather than sparks).
     #[serde(skip_serializing_if = "is_default")]
     pub lit: bool,
+    /// How much of the wind these particles follow, from 0 (nothing; the default, and what
+    /// every emitter did before there was weather) to 1 (they drift downwind at the wind's own
+    /// speed). Smoke and dust want 1, a spark or a splash of blood wants 0.
+    ///
+    /// The wind is read when a particle is born and carried for the whole of its life, as a
+    /// constant velocity added to the closed form -- so a puff already in the air keeps the
+    /// wind it left in, and a gust moves the next puff rather than teleporting this one.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    #[reflect(range(0.0, 1.0))]
+    pub wind: f32,
     pub emitting: bool,
     /// Stop emitting after this many seconds.
     pub duration: Option<f32>,
@@ -2381,6 +2619,7 @@ impl Default for ParticlesDesc {
             texture: None,
             additive: true,
             lit: false,
+            wind: 0.0,
             emitting: true,
             duration: None,
             despawn_when_done: false,
@@ -3804,6 +4043,7 @@ mod tests {
                 "hair",
                 "cloth",
                 "wind",
+                "weather",
                 "seed",
             ],
         );

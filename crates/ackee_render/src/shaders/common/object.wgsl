@@ -19,6 +19,44 @@ fn object_fade(object: Object) -> f32 {
     return object.normal_matrix[3].x;
 }
 
+// How far this object's material leans in the wind, in meters per meter of height, at the
+// reference wind speed. Zero for everything that does not sway, which is almost everything
+// (ObjectUniform::faded in gpu_scene.rs).
+fn object_sway(object: Object) -> f32 {
+    return object.normal_matrix[3].y;
+}
+
+// The wind speed a sway amplitude is quoted at, and how far past it the wind can push
+// (WIND_REFERENCE_SPEED and WIND_MAX_SCALE in renderer.rs).
+const WIND_REFERENCE_SPEED: f32 = 10.0;
+const WIND_MAX_SCALE: f32 = 2.0;
+// How many times a second a banner waves. Slower than grass: cloth hung on a pole is heavier
+// than a blade of grass and turns over more slowly.
+const SWAY_HZ: f32 = 0.6;
+
+// Where a vertex of a swaying material really lands, in world space: everything above the
+// object's own origin leans along the wind, further the higher it is, and each object's phase
+// comes from where it stands so that two banners on one wall don't wave in lockstep.
+//
+// The height is measured in world space (the vertex's height above the object's origin), so a
+// banner scaled to twice the size leans twice as far, which is what scaling a banner means.
+//
+// `wind` is the frame's: xy the direction, z the speed, w the gust. `seconds` is the time to
+// sway at -- this frame's in the forward and shadow passes, and last frame's for the previous
+// position the pre-pass subtracts, so that the waving shows up as motion and the frame doesn't.
+fn wind_sway(object: Object, world: vec3<f32>, wind: vec4<f32>, seconds: f32) -> vec3<f32> {
+    let amplitude = object_sway(object);
+    if amplitude <= 0.0 {
+        return world;
+    }
+    let scale = clamp(wind.z / WIND_REFERENCE_SPEED, 0.0, WIND_MAX_SCALE) * (1.0 + wind.w);
+    let origin = object.model[3];
+    let height = max(world.y - origin.y, 0.0);
+    let phase = dot(origin.xz, vec2<f32>(0.37, 0.23));
+    let bend = sin(seconds * SWAY_HZ * 6.2831855 + phase) * amplitude * scale * height;
+    return world + vec3<f32>(wind.x, 0.0, wind.y) * bend;
+}
+
 
 #ifdef TIER_FULL
 // Every object of the frame.

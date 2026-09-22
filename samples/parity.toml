@@ -132,3 +132,22 @@ frames = 500
 replay = "portrait_assets/replays/portrait.ron"
 simulate_frames = 1200
 package = true
+
+[[sample]]
+# The seasons island. The day runs at sixty times and the forecast walks through clear, rain,
+# storm, clearing and snow, so which frame is compared is the whole question. At 405 -- six and
+# three quarter seconds in, a quarter to one in the afternoon -- the storm is three quarters of a
+# second old and arriving: the sky is down, the rain is streaking hard, the wind is nine metres a
+# second with the reeds and the hut's banner laid over in it, the ground is two thirds wet, and
+# Isla is out on the pier.
+#
+# It is the storm arriving rather than the storm settled, and that is the renderer's doing rather
+# than the sample's: the precipitation field stretches each drop along its velocity, and at the
+# storm's settled twenty-two metres a second the streaks are long enough to cover the frame in a
+# grey sheet with nothing readable behind it. Move this later -- 660 is five seconds into the
+# settled storm, with a bolt likely -- once that stretch is capped.
+name = "seasons"
+frames = 405
+replay = "seasons_assets/replays/day.ron"
+simulate_frames = 1800
+package = true

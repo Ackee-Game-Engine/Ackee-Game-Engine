@@ -1,0 +1,19 @@
+(
+    version: 1,
+    tiles: (2, 2),
+    layers: [
+        (name: "sand", albedo: (1.0, 0.98, 0.92), size: 6.0, albedo_texture: Some("textures/sand.png")),
+        (name: "grass", albedo: (0.92, 1.0, 0.9), size: 5.0, albedo_texture: Some("textures/grass.png")),
+        (name: "rock", albedo: (0.95, 0.96, 1.0), roughness: 0.85, size: 8.0, albedo_texture: Some("textures/rock.png")),
+    ],
+    grass: [
+        (foliage: "foliage/grass.foliage.ron", layer: Some("grass")),
+        (foliage: "foliage/reeds.foliage.ron", layer: Some("sand")),
+    ],
+    hashes: [
+        "a19f93e4452e411a",
+        "50feb34be360ea9b",
+        "01965b885e355d7b",
+        "d7d8d07575fe467d",
+    ],
+)

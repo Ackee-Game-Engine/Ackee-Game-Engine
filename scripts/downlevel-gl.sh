@@ -23,10 +23,14 @@ target=${CARGO_TARGET_DIR:-target}
 # Every sample this script can run, with the frames it renders and the replay it plays.
 # The villa is here for the tier split Phase 19 made: it is the sample whose analytic fog, PCF
 # and wrapped lighting stand in for a froxel volume, PCSS and a screen-space blur, and it has
-# no replay because it drives itself from the elapsed time.
-SAMPLES=(lights terrain villa)
-declare -A FRAMES=([lights]=60 [terrain]=45 [villa]=60)
-declare -A REPLAYS=([terrain]=samples/terrain_assets/replays/walk.ron)
+# no replay because it drives itself from the elapsed time. The seasons island is here for
+# Phase 21's: Downlevel draws the precipitation on the CPU emitter path, the clouds as a 2D
+# layer and the surface state at the occlusion map's lower resolution, and the two tiers have
+# to agree on the state under all three. Its 120 frames are two seconds, which at sixty times
+# is two hours of the day -- enough for the sun to move and for the first preset change.
+SAMPLES=(lights terrain villa seasons)
+declare -A FRAMES=([lights]=60 [terrain]=45 [villa]=60 [seasons]=120)
+declare -A REPLAYS=([terrain]=samples/terrain_assets/replays/walk.ron [seasons]=samples/seasons_assets/replays/day.ron)
 
 samples=("$@")
 if [[ ${#samples[@]} -eq 0 ]]; then

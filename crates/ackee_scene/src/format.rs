@@ -1151,6 +1151,26 @@ pub struct MaterialDesc {
     /// Draws back faces too (with flipped normals).
     #[serde(skip_serializing_if = "is_default")]
     pub double_sided: bool,
+    /// Whether the weather touches this surface: rain wets it and darkens it, water pools in
+    /// its hollows and snow settles on its up-facing parts (the surface state, see the
+    /// rendering chapter).
+    ///
+    /// True by default, because most of a scene is outdoors and a scene with no weather has no
+    /// surface state for this to read. False is what an interior sets — a floor under a roof
+    /// the sky-exposure cook did not see, a prop in a cellar — and it is what every template
+    /// but `Lit` gets whatever it says here: skin, an eye, teeth and hair are shaded as what
+    /// they are and not as a wet pavement.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub weather: bool,
+    /// How much darker this surface goes when it is wet, 0 to 1: the light that gets into the
+    /// pores and does not come back out.
+    ///
+    /// Half — the default — is stone, brick, concrete, soil and cloth. Zero is glass, polished
+    /// stone and painted metal, which take the gloss of a wet surface without the darkening,
+    /// because the water has nowhere to go. Ignored where `weather` is false.
+    #[serde(skip_serializing_if = "is_half")]
+    #[reflect(range(0.0, 1.0))]
+    pub porosity: f32,
     /// The surface leans along the wind, further the higher it is above its entity's own
     /// origin: flags, banners, bunting, a sapling. Nothing at or below the origin moves, so a
     /// mesh meant to sway is one whose origin sits where it is anchored.
@@ -1538,6 +1558,15 @@ fn is_half(value: &f32) -> bool {
     *value == 0.5
 }
 
+/// The default of a flag that is on unless a material turns it off.
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(value: &bool) -> bool {
+    *value
+}
+
 impl MaterialDesc {
     /// Loads a material file. Material files can't name another material file.
     pub fn load(path: &Path) -> Result<Self, SceneError> {
@@ -1704,6 +1733,8 @@ impl Default for MaterialDesc {
             occlusion_strength: 1.0,
             alpha_cutoff: 0.5,
             double_sided: false,
+            weather: true,
+            porosity: 0.5,
             sway: false,
             base_color_parameter: None,
             roughness_parameter: None,
@@ -4870,7 +4901,17 @@ mod tests {
                     "cloth:",
                     worn(&scene, |e| e.cloth.is_some()) || !is_default(&scene.environment.cloth),
                 ),
-                ("wind:", scene.environment.wind.is_some()),
+                // Three sections spell a field `wind`: the environment's own, a `wind_zone`'s
+                // local vector, and the weather's (which is not an `Option`, so a scene with
+                // any weather at all writes one). The check is still worth making -- a scene
+                // that writes `wind:` with none of the three has invented one -- but it has to
+                // ask about all three rather than only the first.
+                (
+                    "wind:",
+                    scene.environment.wind.is_some()
+                        || scene.environment.weather.is_some()
+                        || worn(&scene, |e| e.wind_zone.is_some()),
+                ),
             ] {
                 assert_eq!(
                     written.contains(field),

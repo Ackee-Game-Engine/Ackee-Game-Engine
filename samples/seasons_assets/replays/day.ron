@@ -1,0 +1,14 @@
+// The seasons island drives itself: the clock runs at sixty times, the forecast steps through
+// clear, rain, storm, clearing and snow at the seconds `Forecast` names, and Isla walks a loop
+// she is given rather than one anybody steers. There is nothing to press, so the replay is empty
+// and its job is to say how long a run is.
+//
+// `ackee parity` takes its screenshot at frame 405 -- six and three quarter seconds in, a
+// quarter to one in the afternoon, with the storm three quarters of a second old and arriving:
+// the rain is streaking, the wind has the reeds and the banner over, the ground is two thirds
+// wet and Isla is out on the pier. samples/parity.toml says why it is the storm arriving rather
+// than the storm settled. The engine's test simulates 1800, which is thirty seconds: the whole
+// day, the night that clears, and the snow into the next morning.
+(
+    events: [],
+)

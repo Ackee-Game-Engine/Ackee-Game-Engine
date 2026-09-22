@@ -1,0 +1,18 @@
+[project]
+name = "seasons_rust"
+language = "rust"
+
+[game]
+scene = "../seasons_assets/level.ron"
+input = "../seasons_assets/input.ron"
+
+[window]
+title = "Ackee Seasons (Rust)"
+
+[cook]
+# The packaged run has to render exactly like the loose files for the parity check, and block
+# compression is lossy -- and so are quantized vertices and compressed curves, which would move
+# Isla's skinned mesh and her clips by a fraction of a millimetre.
+compress_textures = false
+quantize_meshes = false
+compress_animations = false

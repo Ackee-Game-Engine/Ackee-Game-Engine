@@ -1,0 +1,7 @@
+(
+    base_color: (0.42, 0.14, 0.13, 1.0),
+    texture: None,
+    metallic: 0.0,
+    roughness: 0.32,
+    emissive: (0.0, 0.0, 0.0),
+)

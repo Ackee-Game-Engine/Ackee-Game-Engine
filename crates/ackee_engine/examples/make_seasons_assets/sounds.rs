@@ -96,41 +96,58 @@ fn thunder() -> Vec<f32> {
         .collect()
 }
 
-/// A seamless bed: `seconds` of filtered noise, cross-faded with itself half a loop out of
-/// phase so the last sample meets the first.
+/// How much past the loop a bed is rendered, in seconds, to fold back over its opening.
+const FOLD_SECONDS: f32 = 0.75;
+
+/// A seamless bed: `seconds` of filtered noise, rendered three quarters of a second long and
+/// the overhang folded over the opening, so the last sample runs on into the first.
+///
+/// The fold is weighted by the cosine law -- sine up for the opening, cosine down for the
+/// overhang -- rather than summing to one: the two stretches are uncorrelated noise, and half
+/// and half would be three decibels down through the middle of the fade, a dip the loop would
+/// come round to every pass.
+///
+/// It used to cross-fade the render against *itself* half a loop out of phase, which looks
+/// right and is not: the weights at `i` and at `i + half` are each other's, so the two terms
+/// swap and the second half of the result comes out sample for sample identical to the first
+/// -- a two-second loop in a four-second file, which the ear finds in about two passes. The
+/// breath, applied afterwards, hid it on the wind and the snow and not on the rain.
 ///
 /// `brightness` is the low-pass again -- rain passes most of the spectrum, wind almost none --
 /// `breath` is how much a slow sine swells and lulls it, which is the difference between wind
 /// and a hiss, and `gain` is the level the whole bed is held at once it has been normalized,
-/// which is how the snow sits under the other two rather than beside them.
+/// which is how the snow sits under the other two rather than beside them. The breath is
+/// periodic in the loop, so it is laid over the folded noise and leaves the seam as it was.
 fn bed(seconds: f32, brightness: f32, breath: f32, gain: f32, seed: u64) -> Vec<f32> {
     let count = (seconds * RATE as f32) as usize;
+    let fold = (FOLD_SECONDS * RATE as f32) as usize;
     let mut noise = Noise::new(seed);
     let mut state = 0.0f32;
-    // The gain each filter settles at differs by two orders of magnitude between rain and
-    // wind, so normalize by what came out rather than by what went in.
-    let raw: Vec<f32> = (0..count)
+    let raw: Vec<f32> = (0..count + fold)
         .map(|_| {
             state += (noise.next() - state) * brightness;
             state
         })
         .collect();
-    let peak = raw.iter().fold(1e-6f32, |a, &b| a.max(b.abs()));
-    let half = count / 2;
-    (0..count)
+    let folded: Vec<f32> = (0..count)
         .map(|i| {
-            // A linear cross-fade with the copy half a loop along: at the seam the two swap
-            // weights, so the wave is continuous across it.
+            if i >= fold {
+                return raw[i];
+            }
+            let angle = i as f32 / fold as f32 * std::f32::consts::FRAC_PI_2;
+            raw[i] * angle.sin() + raw[count + i] * angle.cos()
+        })
+        .collect();
+    // The gain each filter settles at differs by two orders of magnitude between rain and
+    // wind, so normalize by what came out rather than by what went in.
+    let peak = folded.iter().fold(1e-6f32, |a, &b| a.max(b.abs()));
+    folded
+        .iter()
+        .enumerate()
+        .map(|(i, &sample)| {
             let t = i as f32 / count as f32;
-            let fade = if i < half {
-                i as f32 / half as f32
-            } else {
-                (count - i) as f32 / half as f32
-            };
-            let a = raw[i] * fade;
-            let b = raw[(i + half) % count] * (1.0 - fade);
             let swell = 1.0 - breath * 0.5 * (1.0 - (t * std::f32::consts::TAU * 3.0).sin());
-            (a + b) / peak * 0.5 * swell * gain
+            sample / peak * 0.5 * swell * gain
         })
         .collect()
 }

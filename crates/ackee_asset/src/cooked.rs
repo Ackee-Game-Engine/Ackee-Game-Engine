@@ -134,6 +134,84 @@ pub fn decode_light_probes(bytes: &[u8]) -> Result<crate::probes::ProbeVolumeDat
     })
 }
 
+pub const SKY_EXPOSURE_MAGIC: &[u8; 8] = b"ACKEXPO\0";
+pub const SKY_EXPOSURE_VERSION: u32 = 1;
+
+/// The file a terrain's baked sky exposure goes in: the manifest's name with `.terrain.ron`
+/// replaced by `.expo`, so `terrain/island.terrain.ron` gets `terrain/island.expo`.
+///
+/// Here rather than in `ackee_terrain` because the format is this crate's, and the suffix is
+/// the only thing either crate needs to agree on.
+pub const SKY_EXPOSURE_EXTENSION: &str = "expo";
+
+/// The sky-exposure side-car of a terrain manifest, by pack name or path (see
+/// [`SKY_EXPOSURE_EXTENSION`]). A name that is not a manifest simply gains the extension.
+pub fn sky_exposure_name(manifest: &str) -> String {
+    let stem = manifest.strip_suffix(".terrain.ron").unwrap_or(manifest);
+    format!("{stem}.{SKY_EXPOSURE_EXTENSION}")
+}
+
+pub fn is_sky_exposure(bytes: &[u8]) -> bool {
+    bytes.starts_with(SKY_EXPOSURE_MAGIC)
+}
+
+/// Serializes a baked sky-exposure map.
+///
+/// The header is the magic, the version, the world-space corner of cell (0, 0), the cell size
+/// in metres and the cell counts along X and Z; then the exposure bytes row by row from −Z,
+/// then the puddle bytes in the same order. Two planes rather than interleaved pairs because
+/// the pack compresses each of them far better on its own, and because a reader that wants
+/// only the exposure reads one contiguous run.
+pub fn encode_sky_exposure(map: &crate::sky_exposure::SkyExposure) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.0.extend_from_slice(SKY_EXPOSURE_MAGIC);
+    w.u32(SKY_EXPOSURE_VERSION);
+    w.f32s(&map.origin);
+    w.f32(map.cell_size);
+    w.u32(map.size.0);
+    w.u32(map.size.1);
+    w.0.extend_from_slice(&map.exposure);
+    w.0.extend_from_slice(&map.puddle);
+    w.0
+}
+
+/// Deserializes a sky-exposure map written by [`encode_sky_exposure`].
+pub fn decode_sky_exposure(bytes: &[u8]) -> Result<crate::sky_exposure::SkyExposure, String> {
+    use crate::sky_exposure::{MAX_SKY_EXPOSURE_CELLS, SkyExposure};
+    let mut r = Reader(bytes);
+    if r.take(8)? != SKY_EXPOSURE_MAGIC {
+        return Err("not a sky-exposure map".into());
+    }
+    let version = r.u32()?;
+    if version != SKY_EXPOSURE_VERSION {
+        return Err(format!(
+            "sky-exposure version {version} is not supported (expected {SKY_EXPOSURE_VERSION}); cook the game again"
+        ));
+    }
+    let origin = r.f32s()?;
+    let cell_size = r.f32()?;
+    let size = (r.u32()?, r.u32()?);
+    if size.0 > MAX_SKY_EXPOSURE_CELLS || size.1 > MAX_SKY_EXPOSURE_CELLS {
+        return Err(format!(
+            "a sky-exposure map is at most {MAX_SKY_EXPOSURE_CELLS} cells a side, not {} × {}",
+            size.0, size.1
+        ));
+    }
+    let cells = size.0 as usize * size.1 as usize;
+    if r.0.len() != cells * 2 {
+        return Err("sky-exposure map is truncated or has trailing bytes".into());
+    }
+    let map = SkyExposure {
+        origin,
+        cell_size,
+        size,
+        exposure: r.take(cells)?.to_vec(),
+        puddle: r.take(cells)?.to_vec(),
+    };
+    map.validate()?;
+    Ok(map)
+}
+
 pub const ENVIRONMENT_MAGIC: &[u8; 8] = b"ACKENVMP";
 pub const ENVIRONMENT_VERSION: u32 = 1;
 
@@ -1631,6 +1709,34 @@ mod tests {
         let mut wrong_counts = bytes;
         wrong_counts[36..40].copy_from_slice(&1u32.to_le_bytes());
         assert!(decode_light_probes(&wrong_counts).is_err());
+    }
+
+    #[test]
+    fn sky_exposure_maps_round_trip() {
+        use crate::sky_exposure::SkyExposure;
+        let map = SkyExposure {
+            origin: [-128.0, -64.0],
+            cell_size: 2.0,
+            size: (5, 3),
+            exposure: (0..15).map(|i| i as u8 * 17).collect(),
+            puddle: (0..15).map(|i| 255 - i as u8 * 17).collect(),
+        };
+        let bytes = encode_sky_exposure(&map);
+        assert!(is_sky_exposure(&bytes));
+        assert_eq!(decode_sky_exposure(&bytes).unwrap(), map);
+        for cut in [0, 7, 12, 24, bytes.len() - 1] {
+            assert!(decode_sky_exposure(&bytes[..cut]).is_err(), "cut at {cut}");
+        }
+        let mut extra = bytes.clone();
+        extra.push(0);
+        assert!(decode_sky_exposure(&extra).is_err());
+        let mut huge = bytes;
+        huge[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_sky_exposure(&huge).is_err());
+        assert_eq!(
+            sky_exposure_name("terrain/island.terrain.ron"),
+            "terrain/island.expo"
+        );
     }
 
     #[test]

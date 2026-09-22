@@ -839,11 +839,39 @@ fn graphs_drive_characters_through_the_character_nodes() {
         "set_character_variant",
         "set_wind",
         "wind",
+        // ABI 1.15: the weather, the clock and looping sounds.
+        "weather_field",
+        "weather_set_field",
+        "weather_set_preset",
+        "time_of_day",
+        "set_time_of_day",
+        "sun_direction",
+        "sound_play_loop",
+        "sound_set_volume",
+        "sound_stop",
     ] {
         assert!(
             host.native_functions().iter().any(|f| f.name == name),
             "`native.{name}` is missing from the node catalogue",
         );
+    }
+
+    // The weather-field pin is an enum rather than a string, so the editor offers the ten
+    // names rather than asking anyone to spell one. It is built from the ABI's own list, not
+    // looked up in the registry: a scene that loads no modules at all still has ten fields.
+    let field = host
+        .native_functions()
+        .into_iter()
+        .find(|f| f.name == "weather_field")
+        .expect("the node is there");
+    match &field.params.first().expect("a field pin").ty {
+        ackee_reflect::TypeDesc::Enum(desc) => {
+            assert_eq!(desc.name, "WeatherField");
+            assert_eq!(desc.values.len(), 10, "{:?}", desc.values);
+            assert_eq!(desc.values[0], ("CloudCover".to_owned(), 0));
+            assert_eq!(desc.values[9], ("Temperature".to_owned(), 9));
+        }
+        other => panic!("the field pin is {other:?}, not an enum"),
     }
 }
 
@@ -958,5 +986,106 @@ fn a_graph_hears_a_clip_notify_exactly_once() {
         property(&host, &world, entity, WALKER, "steps"),
         PropertyValue::I32(1),
         "a notify of another name is another notify",
+    );
+}
+
+/// A graph that flinches at thunder: it counts the bolts it hears and records how far off the
+/// last one was, and separately counts the times the weather was asked for something new.
+const STORMWATCH_GRAPH: &str = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "bolts", type: "i32"),
+        (name: "distance", type: "f32"),
+        (name: "changes", type: "i32"),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Lightning"),
+                (id: 2, key: "self.get.bolts"),
+                (id: 3, key: "math.Add.i32", pins: {"B": 1.0}),
+                (id: 4, key: "self.set.bolts"),
+                (id: 5, key: "self.set.distance"),
+                (id: 6, key: "event.WeatherChanged"),
+                (id: 7, key: "self.get.changes"),
+                (id: 8, key: "math.Add.i32", pins: {"B": 1.0}),
+                (id: 9, key: "self.set.changes"),
+            ],
+            links: [
+                (from: (1, "then"), to: (4, "exec")),
+                (from: (2, "Value"), to: (3, "A")),
+                (from: (3, "Result"), to: (4, "Value")),
+                (from: (4, "then"), to: (5, "exec")),
+                (from: (1, "Distance"), to: (5, "Value")),
+                (from: (6, "then"), to: (9, "exec")),
+                (from: (7, "Value"), to: (8, "A")),
+                (from: (8, "Result"), to: (9, "Value")),
+            ],
+        ),
+    ],
+)"#;
+
+/// The weather's events reach a graph through the same registry physics contacts do.
+///
+/// The weather happens to the world rather than to an entity, so the engine publishes each
+/// event to every scripted entity and the dispatch runs only the handlers that exist; what is
+/// checked here is the other half of that — that `event.Lightning` and `event.WeatherChanged`
+/// are nodes, that they are matched by the `weather` pseudo-component, and that the bolt's
+/// distance comes out of the pin.
+#[test]
+fn a_graph_hears_the_weathers_events() {
+    const WATCH: &str = "graphs.Stormwatch";
+    let (mut world, mut host, _dir) = setup("weather_events", &[("Stormwatch", STORMWATCH_GRAPH)]);
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, WATCH).unwrap();
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, WATCH, "bolts"),
+        PropertyValue::I32(0),
+        "a quiet day",
+    );
+
+    let event = |name: &str, args: Vec<PropertyValue>| ackee_script_host::ScriptEvent {
+        entity,
+        component: "weather".to_owned(),
+        name: name.to_owned(),
+        args,
+    };
+    host.publish(vec![
+        event("WeatherChanged", Vec::new()),
+        event(
+            "Lightning",
+            vec![
+                PropertyValue::Vec3([300.0, 0.0, -400.0]),
+                PropertyValue::F32(500.0),
+            ],
+        ),
+    ]);
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, WATCH, "bolts"),
+        PropertyValue::I32(1)
+    );
+    assert_eq!(
+        property(&host, &world, entity, WATCH, "distance"),
+        PropertyValue::F32(500.0),
+        "the distance pin carries how far off the bolt was",
+    );
+    assert_eq!(
+        property(&host, &world, entity, WATCH, "changes"),
+        PropertyValue::I32(1)
+    );
+
+    // Nothing published, nothing heard: the handlers run on the event, not on the tick.
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, WATCH, "bolts"),
+        PropertyValue::I32(1)
+    );
+    assert_eq!(
+        property(&host, &world, entity, WATCH, "changes"),
+        PropertyValue::I32(1)
     );
 }

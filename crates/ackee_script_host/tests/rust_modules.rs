@@ -44,7 +44,8 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Puppet",
             "probe_rust.Rig",
             "probe_rust.Surveyor",
-            "probe_rust.Thruster"
+            "probe_rust.Thruster",
+            "probe_rust.Weatherman"
         ]
     );
 
@@ -175,6 +176,19 @@ fn characters_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_character(&mut host, &mut world, "probe_rust.Actor");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.15: the weather, the clock, the sun, this step's events and looping sounds, from Rust
+/// gameplay code. The C++ half is `cpp_weather_from_gameplay_code`, and both go through
+/// `common::check_weather`, so the two languages are held to exactly the same numbers.
+#[test]
+fn weather_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_weather(&mut host, &mut world, "probe_rust.Weatherman");
     host.unload_all(&mut world);
 }
 
@@ -334,7 +348,8 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Puppet",
             "probe_rust.Rig",
             "probe_rust.Surveyor",
-            "probe_rust.Thruster"
+            "probe_rust.Thruster",
+            "probe_rust.Weatherman"
         ]
     );
     assert!(

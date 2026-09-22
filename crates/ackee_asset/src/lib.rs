@@ -19,6 +19,7 @@ pub mod lut;
 mod mesh;
 pub mod meshlets;
 pub mod probes;
+pub mod sky_exposure;
 mod tangents;
 pub mod test_human;
 mod texture;
@@ -52,6 +53,21 @@ pub fn load_light_probes(
         source,
     })?;
     cooked::decode_light_probes(&bytes).map_err(|reason| AssetError::Unsupported {
+        path: path.to_owned(),
+        reason,
+    })
+}
+
+/// Loads a baked sky-exposure map (written by `ackee cook` beside its terrain manifest).
+pub fn load_sky_exposure(
+    path: impl AsRef<std::path::Path>,
+) -> Result<sky_exposure::SkyExposure, AssetError> {
+    let path = path.as_ref();
+    let bytes = ackee_vfs::read(path).map_err(|source| AssetError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    cooked::decode_sky_exposure(&bytes).map_err(|reason| AssetError::Unsupported {
         path: path.to_owned(),
         reason,
     })

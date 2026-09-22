@@ -1,0 +1,20 @@
+// Drizzle: steady, unremarkable rain. Wet ground, soft light, no drama.
+//
+// Wetness well ahead of the intensity: light rain still soaks everything given a few minutes,
+// and it is the wet road rather than the drops that says it is raining.
+(
+    transition: 60.0,
+    cloud_cover: Some(0.95),
+    precipitation: Some((kind: Rain, intensity: 0.25)),
+    wetness: Some(0.6),
+    fog_density: Some(0.01),
+    wind: Some((direction: 240.0, speed: 6.0, gustiness: 0.35)),
+    storm: Some((lightning_rate: 0.0)),
+    temperature: Some(9.0),
+    profile: (
+        sky_intensity: Some(0.55),
+        exposure: Some(0.9),
+        bloom_intensity: Some(0.2),
+        fog: Some((density: 0.012, height: 15.0, falloff: 0.1, albedo: (0.62, 0.64, 0.68), anisotropy: 0.4)),
+    ),
+)

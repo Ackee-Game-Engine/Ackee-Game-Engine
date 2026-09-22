@@ -57,6 +57,10 @@ impl Behaviour for Spinner {
 - **2D rendering:** sprites, sprite sheets and animations, and an orthographic camera.
 - **Terrain:** streamed heightfield tiles with splat layers, grass and trees, and ground
   queries for gameplay code.
+- **[Weather and time of day](weather.md):** one deterministic, replicated state — a clock that
+  turns the sun and the moon, presets that are render overrides, wind and wind zones, rain and
+  snow in the air, wet ground, puddles, settling snow and footprints in it, storms with seeded
+  lightning and thunder delayed by distance.
 - **Particles**, **in-game UI** (text, rectangles, images), **physics** (rapier) with joints,
   motors and **ragdolls**, **audio** (kira), **input action maps**, and recording and replaying
   input.

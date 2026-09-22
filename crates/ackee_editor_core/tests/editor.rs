@@ -1472,3 +1472,90 @@ fn render_volumes_draw_their_shape_and_their_blend() {
     // A global volume has no bounds to draw.
     assert!(editor.gizmo_lines(find(&editor, "Everywhere")).is_empty());
 }
+
+/// The weather the editor's panel and the assistant's tools drive: the presets it can offer,
+/// the scene's state, and the running state that play mode edits instead of the file.
+#[test]
+fn the_weather_is_edited_in_the_scene_and_in_the_running_game() {
+    use ackee_engine::scene::format::WeatherDesc;
+    use ackee_engine::weather::WeatherField;
+
+    let assets = demo_copy("weather");
+    let mut editor = open(&assets, Vec::new());
+
+    // The engine's six are found from a project inside the repository, by their bare names.
+    let presets = editor.weather_presets();
+    for name in ["blizzard", "clear", "drizzle", "fog", "overcast", "storm"] {
+        assert!(presets.iter().any(|p| p == name), "{presets:?}");
+    }
+
+    // A scene without the section has no weather at all, which is what every scene written
+    // before Phase 21 is.
+    assert!(editor.weather().is_none());
+    assert!(editor.environment().weather.is_none());
+
+    let mut environment = editor.environment();
+    environment.weather = Some(WeatherDesc {
+        time_of_day: 9.0,
+        cloud_cover: 0.25,
+        ..Default::default()
+    });
+    editor.set_environment(environment, None).unwrap();
+    // Editing, the document owns it and the world is rebuilt from it, so the sun follows the
+    // panel without anyone pressing Play.
+    let weather = editor
+        .weather()
+        .expect("the scene's weather reaches the world");
+    assert_eq!(weather.time_of_day, 9.0);
+    assert_eq!(weather.cloud_cover(), 0.25);
+
+    editor.play();
+    assert_eq!(editor.state(), PlayState::Playing);
+    let mut live = editor.live_weather().expect("the played copy has it too");
+    live.cloud_cover = 1.0;
+    live.time_of_day = 21.0;
+    editor.set_live_weather(&live, 4.0).unwrap();
+
+    let weather = editor.weather().expect("still playing");
+    // The dial is a target walked to over the transition; the clock is a cut.
+    assert_eq!(weather.time_of_day, 21.0);
+    assert_eq!(weather.cloud_cover(), 0.25, "it has not arrived yet");
+    assert_eq!(weather.target(WeatherField::CloudCover), 1.0);
+    assert_eq!(
+        weather.transition(WeatherField::CloudCover).remaining(),
+        4.0
+    );
+    // And none of it reached the scene.
+    assert_eq!(
+        editor
+            .document()
+            .environment
+            .weather
+            .as_ref()
+            .unwrap()
+            .cloud_cover,
+        0.25
+    );
+
+    // A preset applied live moves the targets and leaves the file alone.
+    editor.apply_weather_preset("storm", 10.0).unwrap();
+    let weather = editor.weather().expect("still playing");
+    assert_eq!(weather.preset_name(), Some("storm"));
+    assert!(weather.target(WeatherField::LightningRate) > 0.0);
+    assert!(
+        editor
+            .document()
+            .environment
+            .weather
+            .as_ref()
+            .unwrap()
+            .preset
+            .is_none()
+    );
+
+    // Stopping puts the scene's own weather back.
+    editor.stop();
+    let weather = editor.weather().expect("the scene's weather is back");
+    assert_eq!(weather.time_of_day, 9.0);
+    assert_eq!(weather.preset_name(), None);
+}

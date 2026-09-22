@@ -1,0 +1,29 @@
+// Storm: heavy rain, a hard wind and lightning. The preset the determinism test runs on,
+// because it is the one that exercises both seeded streams at once.
+//
+// Six strikes a minute is a storm overhead rather than one on the horizon; the gustiness is
+// high enough that the wind nearly doubles at the peak of a gust, which is what makes a cape
+// and a stand of grass look like they are in weather rather than in a fan. Each of those
+// strikes adds a downdraught of 6 m/s and a fifth more rain for a couple of seconds on top of
+// what is written here, so the numbers below are the storm between the bolts.
+//
+// What a bolt looks like is not here: the cloud base it comes down from, how many frames it
+// and its flash are drawn for, and which sound the thunder is are `environment.weather`
+// settings on the scene. A preset is a set of targets the weather *walks* towards, and there
+// is nothing to walk in a number that is only read at the instant a bolt is built.
+(
+    transition: 90.0,
+    cloud_cover: Some(1.0),
+    precipitation: Some((kind: Rain, intensity: 0.9)),
+    wetness: Some(1.0),
+    fog_density: Some(0.02),
+    wind: Some((direction: 215.0, speed: 22.0, gustiness: 0.85)),
+    storm: Some((lightning_rate: 6.0)),
+    temperature: Some(11.0),
+    profile: (
+        sky_intensity: Some(0.3),
+        exposure: Some(0.7),
+        bloom_intensity: Some(0.5),
+        fog: Some((density: 0.025, height: 12.0, falloff: 0.12, albedo: (0.42, 0.45, 0.5), anisotropy: 0.45)),
+    ),
+)

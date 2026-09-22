@@ -14,12 +14,12 @@ use ackee_script_api::{
     ACKEE_OK, ACKEE_PROPERTY_BOOL, ACKEE_PROPERTY_F32, ACKEE_PROPERTY_I32, ACKEE_PROPERTY_STRING,
     ACKEE_PROPERTY_VEC2, ACKEE_PROPERTY_VEC3, AckeeCharacterMove, AckeeColor, AckeeEntity,
     AckeeQuat, AckeeRect, AckeeStatus, AckeeStr, AckeeTransform, AckeeValue, AckeeValueData,
-    AckeeVec2, AckeeVec3,
+    AckeeVec2, AckeeVec3, AckeeWeather,
 };
 
 use crate::api::HOST_API;
 use crate::natives::{Native, NativeCall, describe};
-use crate::{from_abi_entity, to_abi_entity};
+use crate::{WeatherField, from_abi_entity, to_abi_entity};
 
 /// # Safety
 /// `host` must be the host pointer of a running callback; `entity` is its component's entity.
@@ -905,6 +905,225 @@ fn character_natives() -> Vec<Native> {
     natives
 }
 
+/// The weather's fields, as the ten floats an [`AckeeWeather`] carries them in, in the order
+/// the enum pin numbers them.
+fn weather_fields(weather: &mut AckeeWeather) -> [&mut f32; 10] {
+    [
+        &mut weather.cloud_cover,
+        &mut weather.precipitation_intensity,
+        &mut weather.wetness,
+        &mut weather.snow_cover,
+        &mut weather.fog_density,
+        &mut weather.wind_direction,
+        &mut weather.wind_speed,
+        &mut weather.wind_gustiness,
+        &mut weather.lightning_rate,
+        &mut weather.temperature,
+    ]
+}
+
+/// The field an enum pin names.
+fn weather_field(value: &PropertyValue) -> Result<usize, String> {
+    let index = match value {
+        PropertyValue::Enum(v) | PropertyValue::I32(v) => *v,
+        _ => return Err("that is not a weather field".into()),
+    };
+    usize::try_from(index)
+        .ok()
+        .filter(|index| *index < WeatherField::ALL.len())
+        .ok_or_else(|| format!("there is no weather field {index}"))
+}
+
+/// The weather in force, or the reason there is none.
+///
+/// # Safety
+/// As for [`ContextFn`].
+unsafe fn read_weather(host: *mut c_void) -> Result<AckeeWeather, String> {
+    let mut out = AckeeWeather::default();
+    // SAFETY: the output is writable.
+    if unsafe { (HOST_API.weather_get)(host, &mut out) } {
+        Ok(out)
+    } else {
+        Err("this scene has no weather".into())
+    }
+}
+
+/// The weather nodes, in a stable order.
+///
+/// None of them takes an entity. The weather is one thing for the world, so a `Target` pin
+/// would offer a choice that does not exist — the same reason `set_wind` has none.
+fn weather_natives() -> Vec<Native> {
+    let pure = FunctionFlags::PURE;
+    let impure = FunctionFlags::default();
+    let field = || {
+        (
+            "field",
+            TypeDesc::Enum(crate::api_weather::weather_field_enum()),
+        )
+    };
+    vec![
+        context(
+            "weather_field",
+            pure,
+            &[field()],
+            Some(TypeDesc::F32),
+            |host, _me, args| {
+                let index = weather_field(&args[0])?;
+                // SAFETY: context function contract.
+                let mut weather = unsafe { read_weather(host) }?;
+                let value = *weather_fields(&mut weather)[index];
+                Ok(Some(PropertyValue::F32(value)))
+            },
+        ),
+        context(
+            "weather_set_field",
+            impure,
+            &[
+                field(),
+                ("value", TypeDesc::F32),
+                ("seconds", TypeDesc::F32),
+            ],
+            None,
+            |host, _me, args| {
+                let index = weather_field(&args[0])?;
+                // SAFETY: context function contract.
+                let mut weather = unsafe { read_weather(host) }?;
+                *weather_fields(&mut weather)[index] = float(&args[1]);
+                // Every other field asks for what it already has, which is what the one
+                // `weather_set` call the ABI has does: a walk in flight on another field ends
+                // where it has got to. A graph that wants a storm rolling in sets the whole
+                // thing with a preset rather than a field at a time.
+                // SAFETY: the pointer is to a local that outlives the call.
+                let ok = unsafe { (HOST_API.weather_set)(host, &weather, float(&args[2])) };
+                if ok {
+                    Ok(None)
+                } else {
+                    Err("only the server or a standalone game sets the weather".into())
+                }
+            },
+        ),
+        context(
+            "weather_set_preset",
+            impure,
+            &[("preset", TypeDesc::String), ("seconds", TypeDesc::F32)],
+            None,
+            |host, _me, args| {
+                let name = text(&args[0]);
+                // SAFETY: the name is valid for the call.
+                let ok = unsafe {
+                    (HOST_API.weather_set_preset)(
+                        host,
+                        name.as_ptr().cast(),
+                        name.len(),
+                        float(&args[1]),
+                    )
+                };
+                if ok {
+                    Ok(None)
+                } else {
+                    Err(format!(
+                        "the weather preset `{name}` cannot be applied here"
+                    ))
+                }
+            },
+        ),
+        context(
+            "time_of_day",
+            pure,
+            &[],
+            Some(TypeDesc::F32),
+            |host, _me, _args| {
+                // SAFETY: context function contract.
+                let hours = unsafe { (HOST_API.time_of_day_get)(host) };
+                Ok(Some(PropertyValue::F32(hours)))
+            },
+        ),
+        context(
+            "set_time_of_day",
+            impure,
+            &[("hours", TypeDesc::F32)],
+            None,
+            |host, _me, args| {
+                // SAFETY: context function contract.
+                let ok = unsafe { (HOST_API.time_of_day_set)(host, float(&args[0])) };
+                if ok {
+                    Ok(None)
+                } else {
+                    Err("only the server or a standalone game moves the clock".into())
+                }
+            },
+        ),
+        context(
+            "sun_direction",
+            pure,
+            &[],
+            Some(TypeDesc::Vec3),
+            |host, _me, _args| {
+                let mut out = AckeeVec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                };
+                // SAFETY: the output is writable.
+                unsafe { (HOST_API.sun_direction)(host, &mut out) };
+                Ok(Some(PropertyValue::Vec3([out.x, out.y, out.z])))
+            },
+        ),
+        context(
+            "sound_play_loop",
+            impure,
+            &[("sound", TypeDesc::Asset), ("volume", TypeDesc::F32)],
+            Some(TypeDesc::I32),
+            |host, _me, args| {
+                let path = text(&args[0]);
+                // SAFETY: the path is valid for the call.
+                let handle = unsafe {
+                    (HOST_API.sound_play_loop)(
+                        host,
+                        path.as_ptr().cast(),
+                        path.len(),
+                        float(&args[1]),
+                    )
+                };
+                // An i32 rather than a u32 because a graph's integer is an i32; the host
+                // hands out handles from one, so it would take two billion loops to notice.
+                Ok(Some(PropertyValue::I32(handle as i32)))
+            },
+        ),
+        context(
+            "sound_set_volume",
+            impure,
+            &[("sound", TypeDesc::I32), ("volume", TypeDesc::F32)],
+            None,
+            |host, _me, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.sound_set_volume)(host, handle(&args[0]), float(&args[1])) };
+                Ok(None)
+            },
+        ),
+        context(
+            "sound_stop",
+            impure,
+            &[("sound", TypeDesc::I32), ("seconds", TypeDesc::F32)],
+            None,
+            |host, _me, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.sound_stop)(host, handle(&args[0]), float(&args[1])) };
+                Ok(None)
+            },
+        ),
+    ]
+}
+
+/// A sound handle from an integer pin. A negative one names no loop, which the host ignores.
+fn handle(value: &PropertyValue) -> u32 {
+    match value {
+        PropertyValue::I32(v) => u32::try_from(*v).unwrap_or(0),
+        PropertyValue::U32(v) => *v,
+        _ => 0,
+    }
+}
+
 /// One socket's world transform, or the reason there is none.
 ///
 /// # Safety
@@ -1257,5 +1476,6 @@ pub(crate) fn natives() -> Vec<Native> {
         ),
     ];
     natives.extend(character_natives());
+    natives.extend(weather_natives());
     natives
 }

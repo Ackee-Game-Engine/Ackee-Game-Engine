@@ -19,6 +19,11 @@ const SHADER_LAYERS: u32 = 8u;
 const SHADER_LAYERS: u32 = 4u;
 #endif
 
+// How much darker ground goes when it is wet. Terrain is soil, stone, sand and grass, all of
+// which soak; a material says its own (`MaterialDesc::porosity`) and a terrain layer does not,
+// because there is nothing on a terrain that a shower does not darken.
+const TERRAIN_POROSITY: f32 = 0.5;
+
 // Layers and projections weighing less than this are not sampled.
 const MIN_LAYER_WEIGHT: f32 = 0.002;
 const MIN_PROJECTION_WEIGHT: f32 = 0.05;
@@ -246,25 +251,51 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     }
     let macro_noise = value_noise(position.xz / 47.0) * 0.6 + value_noise(position.xz / 173.0 + 31.7) * 0.4;
     albedo *= mix(1.0, 0.7 + 0.6 * macro_noise, terrain.material.y);
-    let n = normalize(geometry_normal + offset);
+    let painted_normal = normalize(geometry_normal + offset);
+
+    // The weather over the painted layers: a virtual layer, and not one of the eight a terrain
+    // paints. Wet darkens the ground by its porosity and polishes it, the cooked hollows fill
+    // with water as the wetness rises, and the snow lies on top of whatever that left --
+    // shaped by the up-facing normal, so a cliff stays bare while the flat ground goes white.
+    // The vertex stage has already pressed the tracks into it (`common/terrain.wgsl`); here
+    // they only tilt the normal at their edges.
+    let v = normalize(frame.camera_position.xyz - position);
+    let l = normalize(-frame.light_direction.xyz);
+    let weather = weather_surface(
+        position,
+        geometry_normal,
+        painted_normal,
+        albedo,
+        max(orm.g, 0.04),
+        orm.b,
+        v,
+        l,
+        TERRAIN_POROSITY,
+    );
+    albedo = weather.albedo;
+    let n = weather.normal;
 
     switch frame.debug.x {
         case 0u: {}
         case 2u: {
             return vec4<f32>(n * 0.5 + 0.5, 1.0);
         }
+        case 21u: {
+            return vec4<f32>(surface_exposure_debug(position), 1.0);
+        }
+        case 22u: {
+            return vec4<f32>(surface_wetness_debug(position), 1.0);
+        }
         default: {
             return vec4<f32>(albedo, 1.0);
         }
     }
     let occlusion = orm.r * screen_occlusion(in.clip_position);
-    let roughness = max(orm.g, 0.04);
-    let metallic = orm.b;
-    let v = normalize(frame.camera_position.xyz - position);
-    let l = normalize(-frame.light_direction.xyz);
+    let roughness = weather.roughness;
+    let metallic = weather.metallic;
     let n_dot_l = max(dot(geometry_normal, l), 0.0);
     let view_depth = dot(position - frame.camera_position.xyz, frame.camera_forward.xyz);
-    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    let f0 = weathered_f0(mix(vec3<f32>(0.04), albedo, metallic), weather);
     var direct = light_contribution(n, v, l, frame.light_color.rgb, albedo, metallic, roughness, f0)
         * shadow_factor(position, geometry_normal, n_dot_l, view_depth);
     for (var i = 0u; i < frame.light_counts.x; i++) {
@@ -292,6 +323,11 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     // The air in front of the ground: the fog near to hand, and the atmosphere's haze over
     // the kilometres beyond it. A distant ridge is made of these two and nothing else.
     var colour = direct * PI + ambient;
+    if weather.snow > 0.0 {
+        colour += snow_wrap(n, l, frame.light_color.rgb, weather.snow)
+            * shadow_factor(position, geometry_normal, n_dot_l, view_depth);
+        colour += frame.light_color.rgb * weather.sparkle;
+    }
     let haze = aerial_haze(in.clip_position, view_depth);
     colour = colour * haze.a + haze.rgb;
     let fog = fog_at(in.clip_position, position, view_depth);

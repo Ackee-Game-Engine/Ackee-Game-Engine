@@ -46,6 +46,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/terrain.wgsl"),
     ),
     (
+        "common/surface_state.wgsl",
+        include_str!("shaders/common/surface_state.wgsl"),
+    ),
+    (
         "common/forward_shading.wgsl",
         include_str!("shaders/common/forward_shading.wgsl"),
     ),
@@ -222,6 +226,33 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "probe_rays_traced.wgsl",
         include_str!("shaders/probe_rays_traced.wgsl"),
     ),
+    (
+        "common/precipitation.wgsl",
+        include_str!("shaders/common/precipitation.wgsl"),
+    ),
+    (
+        "precipitation_sim.wgsl",
+        include_str!("shaders/precipitation_sim.wgsl"),
+    ),
+    (
+        "precipitation.wgsl",
+        include_str!("shaders/precipitation.wgsl"),
+    ),
+    (
+        "precipitation_debug.wgsl",
+        include_str!("shaders/precipitation_debug.wgsl"),
+    ),
+    (
+        "common/clouds.wgsl",
+        include_str!("shaders/common/clouds.wgsl"),
+    ),
+    ("cloud_noise.wgsl", include_str!("shaders/cloud_noise.wgsl")),
+    ("clouds.wgsl", include_str!("shaders/clouds.wgsl")),
+    (
+        "cloud_shadow.wgsl",
+        include_str!("shaders/cloud_shadow.wgsl"),
+    ),
+    ("cloud_debug.wgsl", include_str!("shaders/cloud_debug.wgsl")),
 ];
 
 /// A preprocessing error, with the file and line it happened at.

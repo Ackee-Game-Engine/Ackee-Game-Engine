@@ -1,0 +1,566 @@
+//! Audio from gameplay: loops and buses through the request queue, sounds delayed by a
+//! distance, and the ambience beds the weather drives.
+//!
+//! # Why everything goes through the request queue
+//!
+//! [`ackee_audio::Audio`] can be reached straight from a `&mut World`, and one-shots always
+//! could be. Loops do not take that road. A loop is a piece of state that outlives the frame
+//! that started it, and a run has to be able to say, afterwards, exactly which loops it
+//! started and what it did to them — that is what the game report's sound lines are and what
+//! parity compares. So every change is posted as an [`AudioRequest`] into
+//! [`EngineRequests::audio`] and applied in one place, [`apply_requests`], in the order it was
+//! asked for, whether it came from a script, from the ambience controller or from the editor.
+//!
+//! # Handles
+//!
+//! The one thing that cannot wait for the end of the frame is the id: gameplay that starts a
+//! loop wants to fade it in the next line it writes. So the handle is allocated when the
+//! request is made, from the counter inside [`ackee_audio::Audio`] — the one place that hands
+//! out ids, so that ids stay a single run of numbers whether the loop was started through the
+//! queue or directly — and travels in the request.
+
+use std::path::Path;
+
+/// The audio crate itself: [`Audio`], [`Bus`], [`SoundHandle`], `write_wav`. Re-exported here
+/// so that this module is the whole of the engine's audio from the outside.
+pub use ackee_audio::*;
+
+use ackee_core::FixedTime;
+use ackee_ecs::World;
+use ackee_scene::{AudioRequest, EngineRequests};
+
+/// The speed of sound in dry air at 20 °C, in metres a second: what a strike's distance is
+/// turned into a delay with.
+pub const SPEED_OF_SOUND: f32 = 343.0;
+
+/// The fixed step assumed when a world has no [`FixedTime`] yet, so that a delay asked for
+/// before the first frame still lands on a sensible tick.
+const FALLBACK_STEP: f32 = 1.0 / 60.0;
+
+// ----- Asking for sounds ------------------------------------------------------------------
+
+/// Posts a request for the engine to apply at the end of the frame.
+fn request(world: &mut World, request: AudioRequest) {
+    if let Some(requests) = world.resource_mut::<EngineRequests>() {
+        requests.audio.push(request);
+    }
+}
+
+/// The next loop id, from the counter [`ackee_audio::Audio`] keeps.
+///
+/// A world with no audio resource at all (a tool that spawned a scene without the game plugin)
+/// gets handle 0, which no loop will ever answer to; the requests it names are dropped where
+/// they are applied.
+fn allocate(world: &mut World) -> SoundHandle {
+    world
+        .resource_mut::<Audio>()
+        .map_or(SoundHandle(0), Audio::next_handle)
+}
+
+/// Starts a looping sound on [`Bus::Sfx`] and returns the handle to change it with.
+///
+/// `path` is relative to the asset directory, as one-shots' paths are.
+pub fn play_loop(world: &mut World, path: &str, volume: f32) -> SoundHandle {
+    play_loop_on(world, Bus::Sfx, path, volume)
+}
+
+/// [`play_loop`] on a chosen bus.
+pub fn play_loop_on(world: &mut World, bus: Bus, path: &str, volume: f32) -> SoundHandle {
+    let handle = allocate(world);
+    request(
+        world,
+        AudioRequest::Loop {
+            handle: handle.0,
+            bus: bus.index(),
+            path: path.to_owned(),
+            volume,
+        },
+    );
+    handle
+}
+
+/// Fires a one-shot on a chosen bus. A one-shot on the default bus is `EngineRequests::sounds`,
+/// which is older than this and is what the report prints.
+pub fn play_on(world: &mut World, bus: Bus, path: &str, volume: f32) {
+    if bus == Bus::Sfx {
+        if let Some(requests) = world.resource_mut::<EngineRequests>() {
+            requests.sounds.push((path.to_owned(), volume));
+        }
+        return;
+    }
+    request(
+        world,
+        AudioRequest::OneShot {
+            bus: bus.index(),
+            path: path.to_owned(),
+            volume,
+        },
+    );
+}
+
+/// Sets a loop's volume at once.
+pub fn set_volume(world: &mut World, handle: SoundHandle, volume: f32) {
+    request(
+        world,
+        AudioRequest::Volume {
+            handle: handle.0,
+            volume,
+        },
+    );
+}
+
+/// Sets a loop's playback rate: 1.0 is the file's own pitch.
+pub fn set_pitch(world: &mut World, handle: SoundHandle, rate: f32) {
+    request(
+        world,
+        AudioRequest::Pitch {
+            handle: handle.0,
+            rate,
+        },
+    );
+}
+
+/// Sends a loop's volume towards `volume` over `seconds`.
+pub fn fade_to(world: &mut World, handle: SoundHandle, volume: f32, seconds: f32) {
+    request(
+        world,
+        AudioRequest::Fade {
+            handle: handle.0,
+            volume,
+            seconds,
+        },
+    );
+}
+
+/// Stops a loop, fading out over `seconds` first (0 to stop at once).
+pub fn stop(world: &mut World, handle: SoundHandle, seconds: f32) {
+    request(
+        world,
+        AudioRequest::Stop {
+            handle: handle.0,
+            seconds,
+        },
+    );
+}
+
+/// Sets a bus's volume. It multiplies everything playing on that bus.
+pub fn set_bus_volume(world: &mut World, bus: Bus, volume: f32) {
+    request(
+        world,
+        AudioRequest::BusVolume {
+            bus: bus.index(),
+            volume,
+        },
+    );
+}
+
+/// Applies a frame's audio requests, in order. Called by `process_requests` after the
+/// one-shots, so that a loop started in the same frame as a one-shot is recorded after it.
+pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest>) {
+    if requests.is_empty() {
+        return;
+    }
+    let Some(audio) = world.resource_mut::<Audio>() else {
+        return;
+    };
+    for request in requests {
+        match request {
+            AudioRequest::Loop {
+                handle,
+                bus,
+                path,
+                volume,
+            } => audio.play_loop_with_handle(
+                SoundHandle(handle),
+                Bus::from_index(bus),
+                root.join(path),
+                volume,
+            ),
+            AudioRequest::OneShot { bus, path, volume } => {
+                audio.play_on(Bus::from_index(bus), root.join(path), volume);
+            }
+            AudioRequest::Volume { handle, volume } => {
+                audio.set_volume(SoundHandle(handle), volume)
+            }
+            AudioRequest::Pitch { handle, rate } => audio.set_pitch(SoundHandle(handle), rate),
+            AudioRequest::Fade {
+                handle,
+                volume,
+                seconds,
+            } => audio.fade_to(SoundHandle(handle), volume, seconds),
+            AudioRequest::Stop { handle, seconds } => audio.stop(SoundHandle(handle), seconds),
+            AudioRequest::BusVolume { bus, volume } => {
+                audio.set_bus_volume(Bus::from_index(bus), volume);
+            }
+        }
+    }
+}
+
+// ----- Sounds that arrive late ------------------------------------------------------------
+
+/// A one-shot waiting for its tick.
+#[derive(Debug, Clone, PartialEq)]
+struct DelayedSound {
+    /// The fixed tick this is due on. Ticks, not seconds, because a replay counts ticks and
+    /// two runs of it must play the sound on the same one.
+    due: u64,
+    path: String,
+    volume: f32,
+}
+
+/// One-shots waiting to be played, in the order they were asked for.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DelayedSounds {
+    pending: Vec<DelayedSound>,
+}
+
+impl DelayedSounds {
+    /// How many sounds are still waiting.
+    pub fn pending(&self) -> usize {
+        self.pending.len()
+    }
+}
+
+/// The tick a delay of `seconds` lands on, counted from the tick the world is on now.
+///
+/// Rounded up: a sound is never early. A delay shorter than a step is one step, so that
+/// `play_delayed` always goes through the same path and a report reads the same whatever the
+/// caller asked for.
+fn due_tick(world: &World, seconds: f32) -> u64 {
+    let fixed = world.resource::<FixedTime>();
+    let step = fixed.map_or(FALLBACK_STEP, FixedTime::step_secs);
+    let now = fixed.map_or(0, FixedTime::tick);
+    let steps = (seconds.max(0.0) / step).ceil();
+    now + steps as u64
+}
+
+/// Plays a one-shot `seconds` from now, on the first fixed tick at or after it.
+///
+/// A delay of zero or less plays this frame.
+pub fn play_delayed(world: &mut World, path: &str, volume: f32, seconds: f32) {
+    if seconds <= 0.0 {
+        if let Some(requests) = world.resource_mut::<EngineRequests>() {
+            requests.sounds.push((path.to_owned(), volume));
+        }
+        return;
+    }
+    let due = due_tick(world, seconds);
+    let sound = DelayedSound {
+        due,
+        path: path.to_owned(),
+        volume,
+    };
+    match world.resource_mut::<DelayedSounds>() {
+        Some(delayed) => delayed.pending.push(sound),
+        None => {
+            world.insert_resource(DelayedSounds {
+                pending: vec![sound],
+            });
+        }
+    }
+}
+
+/// Plays a sound delayed by how long it takes to travel `distance_m`: thunder, an explosion
+/// across a valley, a distant shot.
+pub fn play_thunder(world: &mut World, path: &str, volume: f32, distance_m: f32) {
+    play_delayed(world, path, volume, distance_m / SPEED_OF_SOUND);
+}
+
+/// Fixed update: plays the delayed sounds whose tick has come.
+pub fn update_delayed_sounds(world: &mut World) {
+    let Some(delayed) = world.resource::<DelayedSounds>() else {
+        return;
+    };
+    if delayed.pending.is_empty() {
+        return;
+    }
+    let tick = world.resource::<FixedTime>().map_or(0, FixedTime::tick);
+    let mut due = Vec::new();
+    if let Some(delayed) = world.resource_mut::<DelayedSounds>() {
+        delayed.pending.retain(|sound| {
+            let ready = sound.due <= tick;
+            if ready {
+                due.push((sound.path.clone(), sound.volume));
+            }
+            !ready
+        });
+    }
+    if let Some(requests) = world.resource_mut::<EngineRequests>() {
+        requests.sounds.extend(due);
+    }
+}
+
+// ----- Ambience -----------------------------------------------------------------------------
+
+/// One of the beds the weather drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmbienceLayer {
+    Wind,
+    Rain,
+    Snow,
+}
+
+impl AmbienceLayer {
+    pub const ALL: [AmbienceLayer; 3] = [
+        AmbienceLayer::Wind,
+        AmbienceLayer::Rain,
+        AmbienceLayer::Snow,
+    ];
+
+    fn index(self) -> usize {
+        match self {
+            AmbienceLayer::Wind => 0,
+            AmbienceLayer::Rain => 1,
+            AmbienceLayer::Snow => 2,
+        }
+    }
+}
+
+/// How loud each bed should be, from 0 (silent) to 1 (full).
+///
+/// Anyone may write this; the weather writes it from its wind speed and precipitation.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AmbienceInputs {
+    pub wind: f32,
+    pub rain: f32,
+    pub snow: f32,
+}
+
+impl AmbienceInputs {
+    /// One layer's level, clamped to 0..1.
+    pub fn get(&self, layer: AmbienceLayer) -> f32 {
+        match layer {
+            AmbienceLayer::Wind => self.wind,
+            AmbienceLayer::Rain => self.rain,
+            AmbienceLayer::Snow => self.snow,
+        }
+        .clamp(0.0, 1.0)
+    }
+}
+
+/// The file each bed plays, relative to the asset directory. A bed with no file is never
+/// started.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AmbienceLoops {
+    pub wind: Option<String>,
+    pub rain: Option<String>,
+    pub snow: Option<String>,
+}
+
+impl AmbienceLoops {
+    pub fn path(&self, layer: AmbienceLayer) -> Option<&str> {
+        match layer {
+            AmbienceLayer::Wind => self.wind.as_deref(),
+            AmbienceLayer::Rain => self.rain.as_deref(),
+            AmbienceLayer::Snow => self.snow.as_deref(),
+        }
+    }
+}
+
+/// A bed that is playing, and the volume it was last told to go to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Bed {
+    handle: SoundHandle,
+    volume: f32,
+}
+
+/// The ambience beds and what drives them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Ambience {
+    /// How loud each bed should be. Written by the weather (or by gameplay, or by a test).
+    pub inputs: AmbienceInputs,
+    /// What each bed plays.
+    pub loops: AmbienceLoops,
+    /// What is playing, by [`AmbienceLayer::index`].
+    playing: [Option<Bed>; 3],
+}
+
+impl Ambience {
+    /// The loop playing a layer, if it is playing.
+    pub fn handle(&self, layer: AmbienceLayer) -> Option<SoundHandle> {
+        self.playing[layer.index()].map(|bed| bed.handle)
+    }
+}
+
+/// A bed starts once its level is over this. Above the floor, so that a trace of wind in an
+/// otherwise still scene does not start a loop nobody can hear.
+const AMBIENCE_START: f32 = 0.05;
+/// And stops once it is back under this. Lower than the start, so that a level hovering around
+/// the threshold does not start and stop the loop every tick.
+const AMBIENCE_STOP: f32 = 0.02;
+/// The smallest change worth a fade, for the same reason: a level that drifts by a thousandth
+/// a tick should not post a request a tick.
+const AMBIENCE_STEP: f32 = 0.05;
+/// How long a bed takes to reach a new level, and to fade out when it stops.
+const AMBIENCE_FADE: f32 = 1.5;
+
+/// Fixed update, after the delayed sounds: starts, fades and stops the ambience beds as their
+/// levels change.
+///
+/// Every change goes through the request queue, so an ambience that came up in a storm is in
+/// the report and replays.
+pub fn update_ambience(world: &mut World) {
+    if world.resource::<Ambience>().is_none() {
+        return;
+    }
+    world.resource_scope::<Ambience, _>(|world, ambience| {
+        for layer in AmbienceLayer::ALL {
+            let target = ambience.inputs.get(layer);
+            let slot = layer.index();
+            match ambience.playing[slot] {
+                Some(bed) if target <= AMBIENCE_STOP => {
+                    stop(world, bed.handle, AMBIENCE_FADE);
+                    ambience.playing[slot] = None;
+                }
+                Some(bed) if (target - bed.volume).abs() >= AMBIENCE_STEP => {
+                    fade_to(world, bed.handle, target, AMBIENCE_FADE);
+                    ambience.playing[slot] = Some(Bed {
+                        volume: target,
+                        ..bed
+                    });
+                }
+                Some(_) => {}
+                None if target >= AMBIENCE_START => {
+                    let Some(path) = ambience.loops.path(layer).map(str::to_owned) else {
+                        continue;
+                    };
+                    let handle = play_loop_on(world, Bus::Ambience, &path, target);
+                    ambience.playing[slot] = Some(Bed {
+                        handle,
+                        volume: target,
+                    });
+                }
+                None => {}
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn world_with_requests() -> World {
+        let mut world = World::new();
+        world.insert_resource(EngineRequests::default());
+        world.insert_resource(Audio::silent());
+        world.insert_resource(FixedTime::default());
+        world
+    }
+
+    #[test]
+    fn a_thunder_a_kilometre_away_is_due_three_seconds_later() {
+        let mut world = world_with_requests();
+        play_thunder(&mut world, "sounds/thunder.wav", 1.0, 1000.0);
+        let delayed = world.resource::<DelayedSounds>().unwrap();
+        // 1000 / 343 = 2.915 s, which is 174.9 steps of a sixtieth, rounded up.
+        assert_eq!(delayed.pending[0].due, 175);
+    }
+
+    #[test]
+    fn a_delay_of_nothing_plays_this_frame() {
+        let mut world = world_with_requests();
+        play_delayed(&mut world, "sounds/crack.wav", 1.0, 0.0);
+        assert!(world.resource::<DelayedSounds>().is_none());
+        let requests = world.resource::<EngineRequests>().unwrap();
+        assert_eq!(requests.sounds, [("sounds/crack.wav".to_owned(), 1.0)]);
+    }
+
+    #[test]
+    fn a_loop_gets_its_handle_before_the_engine_applies_it() {
+        let mut world = world_with_requests();
+        let first = play_loop(&mut world, "sounds/fire.wav", 1.0);
+        let second = play_loop_on(&mut world, Bus::Ambience, "sounds/rain.ogg", 0.5);
+        assert_eq!((first, second), (SoundHandle(1), SoundHandle(2)));
+        set_volume(&mut world, first, 0.2);
+        let requests = std::mem::take(world.resource_mut::<EngineRequests>().unwrap());
+        assert_eq!(requests.audio.len(), 3);
+        apply_requests(&mut world, Path::new("assets"), requests.audio);
+        let audio = world.resource::<Audio>().unwrap();
+        assert_eq!(
+            audio.event_lines(Path::new("assets")),
+            [
+                "loop 1 start sfx sounds/fire.wav 1",
+                "loop 2 start ambience sounds/rain.ogg 0.5",
+                "loop 1 volume 0.2",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_ambience_bed_starts_when_its_level_rises_and_stops_when_it_falls() {
+        let mut world = world_with_requests();
+        world.insert_resource(Ambience {
+            loops: AmbienceLoops {
+                rain: Some("sounds/rain.ogg".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+        // Nothing at rest.
+        update_ambience(&mut world);
+        assert!(world.resource::<EngineRequests>().unwrap().audio.is_empty());
+
+        // A trace of rain is not worth a loop.
+        world.resource_mut::<Ambience>().unwrap().inputs.rain = 0.01;
+        update_ambience(&mut world);
+        assert!(world.resource::<EngineRequests>().unwrap().audio.is_empty());
+
+        // Real rain starts one.
+        world.resource_mut::<Ambience>().unwrap().inputs.rain = 0.4;
+        update_ambience(&mut world);
+        world
+            .resource::<Ambience>()
+            .unwrap()
+            .handle(AmbienceLayer::Rain)
+            .expect("the rain bed is playing");
+
+        // A drift too small to hear does not post anything; a real change fades.
+        world.resource_mut::<Ambience>().unwrap().inputs.rain = 0.41;
+        update_ambience(&mut world);
+        assert_eq!(world.resource::<EngineRequests>().unwrap().audio.len(), 1);
+        world.resource_mut::<Ambience>().unwrap().inputs.rain = 0.8;
+        update_ambience(&mut world);
+
+        // And it stops when the rain does.
+        world.resource_mut::<Ambience>().unwrap().inputs.rain = 0.0;
+        update_ambience(&mut world);
+        assert!(
+            world
+                .resource::<Ambience>()
+                .unwrap()
+                .handle(AmbienceLayer::Rain)
+                .is_none()
+        );
+        let requests = std::mem::take(world.resource_mut::<EngineRequests>().unwrap());
+        apply_requests(&mut world, Path::new("assets"), requests.audio);
+        assert_eq!(
+            world
+                .resource::<Audio>()
+                .unwrap()
+                .event_lines(Path::new("assets")),
+            [
+                "loop 1 start ambience sounds/rain.ogg 0.4",
+                "loop 1 fade 0.8 1.5",
+                "loop 1 stop 1.5",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bed_with_no_file_never_starts() {
+        let mut world = world_with_requests();
+        world.insert_resource(Ambience::default());
+        world.resource_mut::<Ambience>().unwrap().inputs.wind = 1.0;
+        update_ambience(&mut world);
+        assert!(world.resource::<EngineRequests>().unwrap().audio.is_empty());
+        assert!(
+            world
+                .resource::<Ambience>()
+                .unwrap()
+                .handle(AmbienceLayer::Wind)
+                .is_none()
+        );
+    }
+}

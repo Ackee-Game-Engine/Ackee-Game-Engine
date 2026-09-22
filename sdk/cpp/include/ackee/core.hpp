@@ -325,6 +325,132 @@ struct SocketTransform {
     Quat rotation;
 };
 
+/// Rain or snow. A switch, not a dial: there is nothing between the two to walk through.
+enum class Precipitation : std::uint32_t {
+    Rain = ACKEE_PRECIPITATION_RAIN,
+    Snow = ACKEE_PRECIPITATION_SNOW,
+};
+
+/// The whole weather: the ten fields that move, and the clock and place that do not.
+///
+/// One value rather than a call per field, because the weather moves together: a storm is
+/// cloud, rain, wind and lightning arriving over the same two minutes. The way to change it is
+/// to read it, change what the game cares about and set it back, so that the fields the game
+/// said nothing about ask for what they already have:
+///
+/// ```
+/// ackee::Weather weather = *this->weather();
+/// weather.cloud_cover = 1.0f;
+/// weather.wind_speed = 18.0f;
+/// set_weather(weather, 120.0f);
+/// ```
+struct Weather {
+    /// Local solar time in hours, 0 to 24. Snaps rather than easing.
+    float time_of_day = 12.0f;
+    /// Real seconds one game day takes; zero freezes the clock. Snaps.
+    float day_length = 0.0f;
+    /// Degrees north of the equator, negative south. Snaps.
+    float latitude = 0.0f;
+    /// Day of the year, 1 to 366. Snaps.
+    std::uint32_t date = 1;
+    float cloud_cover = 0.0f;
+    /// Which of the two falls. Snaps.
+    Precipitation precipitation = Precipitation::Rain;
+    float precipitation_intensity = 0.0f;
+    float wetness = 0.0f;
+    float snow_cover = 0.0f;
+    float fog_density = 0.0f;
+    /// Degrees clockwise from north of where the wind blows *towards*.
+    float wind_direction = 0.0f;
+    /// The steady wind in metres a second, before the gust.
+    float wind_speed = 0.0f;
+    float wind_gustiness = 0.0f;
+    /// Strikes a minute a storm is aiming for.
+    float lightning_rate = 0.0f;
+    /// Degrees Celsius, which is what decides whether snow settles or melts.
+    float temperature = 15.0f;
+
+    friend bool operator==(const Weather&, const Weather&) = default;
+
+    /// The ABI struct this makes. `_reserved` is zero: a later minor may name some of it.
+    [[nodiscard]] AckeeWeather to_abi() const {
+        return AckeeWeather{
+            .time_of_day = time_of_day,
+            .day_length = day_length,
+            .latitude = latitude,
+            .date = date,
+            .cloud_cover = cloud_cover,
+            .precipitation_kind = static_cast<std::uint32_t>(precipitation),
+            .precipitation_intensity = precipitation_intensity,
+            .wetness = wetness,
+            .snow_cover = snow_cover,
+            .fog_density = fog_density,
+            .wind_direction = wind_direction,
+            .wind_speed = wind_speed,
+            .wind_gustiness = wind_gustiness,
+            .lightning_rate = lightning_rate,
+            .temperature = temperature,
+            ._reserved = {},
+        };
+    }
+
+    static Weather from_abi(const AckeeWeather& raw) {
+        return Weather{
+            .time_of_day = raw.time_of_day,
+            .day_length = raw.day_length,
+            .latitude = raw.latitude,
+            .date = raw.date,
+            .cloud_cover = raw.cloud_cover,
+            .precipitation = raw.precipitation_kind == ACKEE_PRECIPITATION_SNOW ? Precipitation::Snow
+                                                                                : Precipitation::Rain,
+            .precipitation_intensity = raw.precipitation_intensity,
+            .wetness = raw.wetness,
+            .snow_cover = raw.snow_cover,
+            .fog_density = raw.fog_density,
+            .wind_direction = raw.wind_direction,
+            .wind_speed = raw.wind_speed,
+            .wind_gustiness = raw.wind_gustiness,
+            .lightning_rate = raw.lightning_rate,
+            .temperature = raw.temperature,
+        };
+    }
+};
+
+/// What a weather event was.
+enum class WeatherEventKind : std::uint32_t {
+    /// What the weather is being asked for changed - a target set, a preset applied, the clock
+    /// moved. Raised on the edge, not every tick.
+    Changed = ACKEE_WEATHER_EVENT_CHANGED,
+    /// A bolt came down.
+    Lightning = ACKEE_WEATHER_EVENT_LIGHTNING,
+};
+
+/// One thing the weather did this fixed step, from `Component::weather_events`.
+struct WeatherEvent {
+    WeatherEventKind kind = WeatherEventKind::Changed;
+    /// Where a bolt struck, in world space; the origin for a change, which happens nowhere in
+    /// particular.
+    Vec3 position;
+    /// Metres from the active camera, which is where the thunder is heard from. A component
+    /// that wants the distance from its own entity works it out from `position`.
+    float distance = 0.0f;
+    /// The fixed tick the weather decided on it, which on a client replaying a bolt late is
+    /// the server's tick rather than the one it flashed on.
+    std::uint64_t tick = 0;
+
+    friend bool operator==(const WeatherEvent&, const WeatherEvent&) = default;
+};
+
+/// A loop started with `Component::play_loop`. Zero means it was not started, and is a handle
+/// nothing will ever answer to, so passing it on is harmless.
+struct Sound {
+    std::uint32_t handle = 0;
+
+    [[nodiscard]] bool is_valid() const { return handle != 0; }
+
+    friend bool operator==(const Sound&, const Sound&) = default;
+};
+
 /// A named moment a clip passed over: the clip it belongs to and the moment's own name.
 ///
 /// A character file names where they are (`events: {"Walk": [(time: 0.15, name: "Footstep")]}`),
@@ -1042,6 +1168,164 @@ protected:
             return Vec3{};
         }
         return Vec3{out.x, out.y, out.z};
+    }
+
+    // ----- ABI 1.15: the weather, the clock and looping sounds ---------------------------------
+    //
+    // All of it is simulation rather than drawing, so a `--simulate` run does what a windowed one
+    // does, and every one of these has the same name and behaviour in the Rust SDK. A host older
+    // than ABI 1.15 has none of these calls in its table, and reading a function pointer that is
+    // not there would be undefined: each one asks `has_weather()` first and answers false, zero
+    // or nothing.
+
+    /// Whether the host is new enough for the calls below.
+    [[nodiscard]] bool has_weather() const { return api().abi_minor >= ACKEE_WEATHER_MINOR; }
+
+    /// The weather in force: the values this tick, not the targets. Nothing in a scene with no
+    /// weather (`environment.weather` absent), which is the same answer a game should act on
+    /// either way - nothing is raining.
+    [[nodiscard]] std::optional<Weather> weather() const {
+        if (!has_weather()) {
+            return std::nullopt;
+        }
+        AckeeWeather out{};
+        if (!api().weather_get(context().host, &out)) {
+            return std::nullopt;
+        }
+        return Weather::from_abi(out);
+    }
+    /// Sends the weather towards `targets` over `seconds`, every field at once; zero snaps. The
+    /// clock, the latitude and the date are not weather but where and when the scene is, so they
+    /// snap whatever `seconds` says.
+    ///
+    /// Authority only. A client gets false and a warning in the log: the server owns the weather,
+    /// and a client that set its own would be corrected by the next message a second later.
+    /// Gameplay that wants weather from a client asks the server through an RPC. Also false in a
+    /// scene with no weather and for any field that is not finite, in which case nothing at all is
+    /// set rather than half of it.
+    bool set_weather(const Weather& targets, float seconds) {
+        if (!has_weather()) {
+            return false;
+        }
+        const AckeeWeather raw = targets.to_abi();
+        return api().weather_set(context().host, &raw, seconds);
+    }
+    /// Applies a `*.weather.ron` preset by name (`"storm"`, `"blizzard"`) over `seconds`, which
+    /// sends the fields it names towards its values and blends its look in over the same time.
+    /// Fields the preset does not name are left alone. Authority only, on the same terms as
+    /// `set_weather`; also false for a preset that will not load, which is logged.
+    bool set_weather_preset(std::string_view name, float seconds) {
+        if (!has_weather()) {
+            return false;
+        }
+        return api().weather_set_preset(context().host, name.data(), name.size(), seconds);
+    }
+    /// Local solar time in hours, 0 to 24; zero in a scene with no weather.
+    [[nodiscard]] float time_of_day() const {
+        if (!has_weather()) {
+            return 0.0f;
+        }
+        return api().time_of_day_get(context().host);
+    }
+    /// Moves the clock, wrapping anything outside the day. The time of day cuts rather than eases.
+    /// Authority only, on the same terms as `set_weather`.
+    bool set_time_of_day(float hours) {
+        if (!has_weather()) {
+            return false;
+        }
+        return api().time_of_day_set(context().host, hours);
+    }
+    /// A unit vector from the ground towards the sun, where the clock, the latitude and the date
+    /// put it. Its `y` is negative below the horizon, which is how to tell night from day without
+    /// a second call. Zero in a scene with no weather.
+    [[nodiscard]] Vec3 sun_direction() const {
+        if (!has_weather()) {
+            return Vec3{};
+        }
+        AckeeVec3 out{};
+        if (!api().sun_direction(context().host, &out)) {
+            return Vec3{};
+        }
+        return Vec3{out.x, out.y, out.z};
+    }
+    /// This fixed step's weather events, in the order they were raised.
+    ///
+    /// They are polled rather than delivered to a callback, for the reasons the clip events are
+    /// and for one more: the weather happens to the world rather than to an entity, so there is no
+    /// entity to call a callback on. Reading takes nothing away - the list stands for the whole
+    /// fixed step, whatever reads it - so every component that polls sees the same events.
+    /// Gameplay's fixed tick runs before the weather of that same step, so `on_fixed_tick` sees
+    /// the step before's events.
+    [[nodiscard]] std::vector<WeatherEvent> weather_events() const {
+        std::vector<WeatherEvent> events;
+        if (!has_weather()) {
+            return events;
+        }
+        const std::uint32_t count = api().weather_event_count(context().host);
+        events.reserve(count);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            AckeeWeatherEvent out{};
+            if (!api().weather_event(context().host, index, &out)) {
+                continue;
+            }
+            events.push_back(WeatherEvent{
+                .kind = out.kind == ACKEE_WEATHER_EVENT_LIGHTNING ? WeatherEventKind::Lightning
+                                                                  : WeatherEventKind::Changed,
+                .position = Vec3{out.position.x, out.position.y, out.position.z},
+                .distance = out.distance,
+                .tick = out.tick,
+            });
+        }
+        return events;
+    }
+    /// How far away the nearest bolt of this step was, if one came down - what a component that
+    /// only wants to flinch asks, rather than walking the list itself.
+    [[nodiscard]] std::optional<float> lightning_struck() const {
+        std::optional<float> nearest;
+        for (const WeatherEvent& event : weather_events()) {
+            if (event.kind == WeatherEventKind::Lightning &&
+                (!nearest || event.distance < *nearest)) {
+                nearest = event.distance;
+            }
+        }
+        return nearest;
+    }
+    /// Whether the weather was asked for something different this step - what a HUD that shows the
+    /// forecast redraws on.
+    [[nodiscard]] bool weather_changed() const {
+        for (const WeatherEvent& event : weather_events()) {
+            if (event.kind == WeatherEventKind::Changed) {
+                return true;
+            }
+        }
+        return false;
+    }
+    /// Starts a looping sound on the effects bus at `volume`, and hands back the handle to change
+    /// it with. `path` is relative to the asset directory, as a one-shot's is.
+    ///
+    /// The loop starts at the end of the frame, with every other audio change and in the order
+    /// they were asked for; the handle comes back at once, so the next line can fade what this one
+    /// started. Loops, their volumes and their stops are all recorded in the game report.
+    Sound play_loop(std::string_view path, float volume = 1.0f) {
+        if (!has_weather()) {
+            return Sound{};
+        }
+        return Sound{api().sound_play_loop(context().host, path.data(), path.size(), volume)};
+    }
+    /// Sets a loop's volume at once. A handle that names no loop is ignored.
+    void set_loop_volume(Sound sound, float volume) {
+        if (!has_weather()) {
+            return;
+        }
+        api().sound_set_volume(context().host, sound.handle, volume);
+    }
+    /// Stops a loop, fading out over `seconds` first (zero stops at once). A handle that names no
+    /// loop is ignored, so stopping twice is safe.
+    void stop_loop(Sound sound, float seconds = 0.0f) {
+        if (!has_weather()) {
+            return;
+        }
+        api().sound_stop(context().host, sound.handle, seconds);
     }
 
     /// Screen size in UI units (the height is always 720).

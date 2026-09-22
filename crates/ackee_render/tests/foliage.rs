@@ -234,7 +234,11 @@ fn foliage_casts_shadows_and_sways_in_the_wind() {
     let render = |renderer: &mut Renderer, shadows: bool, wind: f32, seconds: f32| {
         let foliage = tall_layer(renderer, shadows, wind);
         renderer.set_foliage_patch(foliage, 0, 0, &posts);
-        renderer.set_foliage_wind(foliage, seconds, Vec3::X);
+        renderer.set_wind(ackee_render::WindFrame {
+            direction: Vec3::X,
+            ..Default::default()
+        });
+        renderer.set_foliage_wind(foliage, seconds);
         let mut world = world_with(camera, foliage, true);
         world.spawn_bundle((
             Transform::default(),
@@ -305,7 +309,11 @@ fn foliage_draws_with_the_pre_pass_and_across_tier_switches() {
         .collect();
     for (frame, tier) in switches.into_iter().enumerate() {
         renderer.set_tier(tier).unwrap();
-        renderer.set_foliage_wind(foliage, frame as f32 * 0.1, Vec3::Z);
+        renderer.set_wind(ackee_render::WindFrame {
+            direction: Vec3::Z,
+            ..Default::default()
+        });
+        renderer.set_foliage_wind(foliage, frame as f32 * 0.1);
         for _ in 0..3 {
             renderer.render_world(&world).unwrap();
         }

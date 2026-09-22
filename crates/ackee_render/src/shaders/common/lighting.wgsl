@@ -57,6 +57,26 @@ struct Frame {
     fog: vec4<f32>,
     // rgb: what the fog scatters, w: how far the froxels reach in world units (0: no fog)
     fog_albedo: vec4<f32>,
+    // x and y: which way the wind blows (horizontal and unit length), z: how fast, in meters
+    // a second, w: how strong the gust on top of it is now
+    wind: vec4<f32>,
+    // x: this frame's wind time in seconds, y: last frame's (the pre-pass's)
+    wind_time: vec4<f32>,
+    // The surface-state window (surface_state.rs): x and y the (-X, -Z) corner in world
+    // space, z metres a texel, w texels across. All zero when the scene has no surface state,
+    // and w is what every shader tests before it reads a texel of it.
+    surface: vec4<f32>,
+    // x: the seconds the puddles ripple at, y: how hard it is raining, 0 to 1 (0: not),
+    // z: 1 while snow is falling
+    surface_weather: vec4<f32>,
+    // The cloud deck (clouds.rs), as `common/clouds.wgsl` unpacks it. All zero with no
+    // clouds, and `cloud_slab.w` is the switch every cloud term tests.
+    cloud_slab: vec4<f32>,
+    cloud_weather: vec4<f32>,
+    cloud_detail: vec4<f32>,
+    // The cloud shadow map's window: x and y the (-X, -Z) corner in world space, z how wide
+    // it is in metres, w 1 while the deck throws a shadow at all.
+    cloud_shadow: vec4<f32>,
 };
 
 // A point, spot or area light.
@@ -114,21 +134,35 @@ struct LocalLights {
 };
 
 @group(0) @binding(3) var<uniform> local_lights: LocalLights;
-// One texel per cluster (144 per row): offset and count.
-@group(0) @binding(4) var cluster_ranges: texture_2d<u32>;
-// Light indices, 4096 per row.
-@group(0) @binding(5) var cluster_indices: texture_2d<u32>;
+// The cluster lists, 4096 per row: DOWNLEVEL_LIGHTS_PER_CLUSTER slots a cluster, one after
+// another, so a cluster's offset is its index times the stride and needs no table of its own.
+// The first slot of each run carries the run's length in its high sixteen bits, which is how
+// the count that used to be a second texture rides along in this one: a light index is at most
+// DOWNLEVEL_LIGHTS, which is well inside sixteen bits.
+//
+// One texture rather than two, because the Downlevel forward pass is allowed sixteen sampled
+// textures a stage and spends every one of them; the surface state is what the freed slot went
+// to (see crates/ackee_render/tests/binding_budget.rs).
+@group(0) @binding(4) var cluster_indices: texture_2d<u32>;
+
+const CLUSTER_STRIDE: u32 = 32u;
+const CLUSTER_ROW: u32 = 4096u;
 
 fn local_light(i: u32) -> LocalLight {
     return local_lights.lights[i];
 }
 
+fn cluster_slot(i: u32) -> u32 {
+    return textureLoad(cluster_indices, vec2<i32>(i32(i % CLUSTER_ROW), i32(i / CLUSTER_ROW)), 0).r;
+}
+
 fn cluster_range(cluster: u32) -> vec2<u32> {
-    return textureLoad(cluster_ranges, vec2<i32>(i32(cluster % 144u), i32(cluster / 144u)), 0).rg;
+    let base = cluster * CLUSTER_STRIDE;
+    return vec2<u32>(base, cluster_slot(base) >> 16u);
 }
 
 fn cluster_light(i: u32) -> u32 {
-    return textureLoad(cluster_indices, vec2<i32>(i32(i % 4096u), i32(i / 4096u)), 0).r;
+    return cluster_slot(i) & 0xffffu;
 }
 #endif
 
@@ -227,6 +261,22 @@ fn cluster_of(frag_coord: vec4<f32>, world_position: vec3<f32>) -> u32 {
 // black where a scene has no atmosphere, which reads as no sky and no haze.
 @group(0) @binding(24) var sky_view_table: texture_2d<f32>;
 @group(0) @binding(26) var sky_sampler: sampler;
+
+// The cloud deck as a field: the weather map and the sun's way down through it. Pure
+// functions of the frame uniform above, which is what lets a tier with no binding left for
+// the cloud shadow map work the same answer out for itself.
+#include "common/clouds.wgsl"
+#ifdef TIER_FULL
+// What the deck leaves of the sun over each square of ground around the camera (clouds.rs).
+// The Full tier's alone -- the Downlevel tier's sixteen sampled textures a stage are spent
+// (`tests/binding_budget.rs`) and it evaluates the field instead.
+@group(0) @binding(32) var cloud_shadow_map: texture_2d<f32>;
+#endif
+
+// The surface state around the camera and what wet, puddled and snowy do to a surface. It
+// needs the frame uniform above it and the environment sampler it is read with, so it is
+// pasted here rather than at the top.
+#include "common/surface_state.wgsl"
 #ifdef TIER_FULL
 @group(0) @binding(25) var aerial_perspective: texture_3d<f32>;
 #endif
@@ -718,9 +768,43 @@ fn cascade_index(depth: f32) -> u32 {
     return cascade;
 }
 
-// The main light's shadow at `depth` along the view: the cascade that depth falls in, blended
-// into the next over the last tenth of it, fading out past the last one.
+// What the cloud deck leaves of the sun here: 1 in open sun, towards 0 under a cloud.
+//
+// The Full tier reads the cloud shadow map, which is a column of the weather map integrated
+// up the sun ray and filtered to eight metres a texel. Past the map's window -- and on the
+// Downlevel tier, which has no sampled texture left to bind it with -- the same function the
+// map was made of is evaluated here, which costs six taps of a 2D gradient noise and no
+// binding at all. The two agree to within the map's own filtering, which is what makes the
+// tier split a matter of where the answer comes from rather than of what the answer is.
+fn cloud_shadow(world_position: vec3<f32>) -> f32 {
+    if frame.cloud_shadow.w <= 0.0 || !has_clouds(frame.cloud_slab) {
+        return 1.0;
+    }
+#ifdef TIER_FULL
+    let uv = (world_position.xz - frame.cloud_shadow.xy) / max(frame.cloud_shadow.z, 1.0);
+    if uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 {
+        return textureSampleLevel(cloud_shadow_map, sky_sampler, uv, 0.0).r;
+    }
+#endif
+    let field = cloud_field(frame.cloud_slab, frame.cloud_weather, frame.cloud_detail);
+    return cloud_sun_transmittance(field, world_position, normalize(-frame.light_direction.xyz));
+}
+
+// The main light's shadow at `depth` along the view: whatever the cascades left of it, times
+// whatever the clouds left of it.
+//
+// The cloud term is here rather than in `main_light_shadow` because it belongs to every
+// surface the sun reaches and not only to the ones the forward shader draws: the terrain and
+// the lit particles call this directly, and a valley whose ground was in open sun while the
+// hut on it was under a cloud would be worse than no cloud shadow at all.
 fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, depth: f32) -> f32 {
+    return cascade_factor(world_position, normal, n_dot_l, depth) * cloud_shadow(world_position);
+}
+
+// What the main light's shadow cascades leave of it at `depth` along the view: the cascade
+// that depth falls in, blended into the next over the last tenth of it, fading out past the
+// last one.
+fn cascade_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, depth: f32) -> f32 {
     let count = u32(frame.shadow_params.y);
     if frame.shadow_params.x < 0.5 || count == 0u {
         return 1.0;

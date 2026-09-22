@@ -241,14 +241,57 @@ and from engine code, which is the same resource:
 ackee_engine::simulation::set_wind(world, Vec3::new(12.0, 0.0, 0.0));
 ```
 
-Neither call takes an entity, because there is one wind: a fan pointed at a character is gameplay
-setting the wind while the fan is on and easing it back to nothing when it is off, and wind that
-should fall off with distance is a falloff gameplay works out before it calls. It takes effect on
-the next fixed tick, and a vector that is not finite is refused rather than handed to every
+Neither call takes an entity, because this is the world's wind: it takes effect on the next fixed
+tick, everywhere at once, and a vector that is not finite is refused rather than handed to every
 particle in the world.
 
 A scene that says nothing about wind leaves whatever is already blowing, which is how a storm
 survives a load into the next level.
+
+### Wind zones
+
+A world is not one wind, though. A `wind_zone` section puts a patch of local wind on an entity —
+a fan, a vent, an alley, the calm behind a barn — so that the draught is placed, turned and moved
+the way everything else in a scene is:
+
+```ron
+(
+    name: Some("Vent"),
+    transform: (translation: (4.0, 0.0, -2.0), rotation: (0.0, 90.0, 0.0)),
+    wind_zone: Some((
+        shape: Box,               // or Sphere
+        size: (1.0, 2.0, 4.0),    // half-extents, metres, local (a Box)
+        radius: 3.0,              // metres (a Sphere)
+        wind: (0.0, 0.0, -14.0),  // metres a second, in the entity's own frame
+        falloff: 0.5,             // metres of blend at the edge
+        additive: false,          // true adds to the wind already blowing
+    )),
+)
+```
+
+The wind is written in the entity's **local** frame and turned into the world by the entity's
+rotation, so a vent that blows along its own −Z goes on blowing along its own −Z however the level
+is laid out; the extents are local too, so an entity's scale scales its zone. A zone's weight is 1
+well inside it, falls to 0 across `falloff` metres of its edge and is 0 outside.
+
+`ackee_engine::wind::wind_at(world, position)` is the answer at a point, and it is the global wind
+blended with the zones that reach it:
+
+1. every **replacing** zone (`additive: false`) containing the point competes and the **strongest
+   weight wins** — two overlapping shelters are still one shelter, not two — and the global wind is
+   mixed towards the winner's wind by that weight;
+2. every **additive** zone then adds its own wind scaled by its weight, which is what a fan in a
+   gale does.
+
+Ties go to the lower entity and the zones are kept in entity order, so the answer never depends on
+which order a query happened to walk the world in.
+
+The `wind field` system rebuilds a `WindField` snapshot once a fixed tick, after `weather` and
+before the hair and the cloth, holding the global wind and every zone's placement; sampling it is
+arithmetic with no world access, which is what lets the particle walk ask what the wind is where
+each emitter stands. **Hair and cloth sample it once per groom and per garment**, at the root,
+not per particle: a head of hair is tens of centimetres across and a cape is a metre, and a wind
+gradient inside a hairstyle is a cost with nothing to show for it.
 
 What a groom or a garment does with it is theirs: `physics: (wind: ...)` on a groom and
 `params.wind` on cloth scale the world's, and zero ignores it. A strand is dragged towards the

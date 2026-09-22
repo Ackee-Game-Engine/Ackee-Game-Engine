@@ -40,6 +40,7 @@ exhaust, sparks, dust, magic, explosions and star fields, in 2D and 3D alike.
 | `texture` | soft round dot | Image file |
 | `additive` | `true` | Add light (fire, sparks) instead of blending (smoke, dust) |
 | `lit` | `false` | Shade particles with the scene's lights (smoke, dust, snow) instead of drawing their color as it is |
+| `wind` | `0.0` | How much of the wind these particles follow, 0 to 1 |
 | `emitting` | `true` | |
 | `duration` | none | Stop emitting after this many seconds |
 | `despawn_when_done` | `false` | Remove the entity once emission stopped and every particle died |
@@ -49,6 +50,27 @@ Particles live in world space: moving the emitter leaves a trail.
 On Full-tier GPUs a compute shader places, sizes and fades the particles, so emitters with tens of
 thousands of particles stay cheap for the CPU; WebGL2-class GPUs do the same work on the CPU. Both
 draw the same image.
+
+## Wind
+
+`wind` is how much of the world's wind a particle follows, from `0` (nothing, the default) to
+`1` (it drifts downwind at the wind's own speed). Smoke, dust and falling leaves want `1`; a
+spark or a splash wants `0`, because a spark is heavy and fast and the air barely touches it.
+
+The wind is read once, when a particle is born, and carried for the rest of its life as a
+constant velocity added to the closed form — so a particle that is `wind: 1.0` and two seconds
+old in a five-metre-a-second wind is ten metres downwind of where still air would have left it.
+A gust that arrives after a puff of smoke has left moves the next puff, not that one.
+
+```ron
+particles: Some((rate: 20.0, speed: (0.1, 0.4), size: (0.8, 2.0), additive: false, lit: true, wind: 1.0)),
+```
+
+The wind itself is the world's one wind, which the weather drives; a world where nothing sets
+one is still air, and an emitter whose `wind` is zero never looks at it either way. An emitter
+standing inside a [wind zone](weather.md#wind-zones) — a fan, a vent, the lee of a wall — is born
+into that zone's wind instead: the field is sampled once per emitter, at where the emitter stands.
+[Weather and time of day](weather.md#wind) is where the wind comes from.
 
 ## Lit particles
 

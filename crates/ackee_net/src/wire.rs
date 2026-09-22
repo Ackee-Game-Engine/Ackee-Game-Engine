@@ -26,6 +26,8 @@ pub const OWNER: u8 = 10;
 pub const RPC: u8 = 11;
 /// Something gameplay did to a cosmetic ragdoll, for clients to repeat (reliable ordered).
 pub const RAGDOLL: u8 = 12;
+/// The weather and the clock, whole, with the bolts scheduled this tick (reliable ordered).
+pub const WEATHER: u8 = 13;
 
 /// The kind of a message, if it has one.
 pub fn kind(bytes: &[u8]) -> Option<u8> {
@@ -53,7 +55,9 @@ pub fn max_from_client(kind: u8) -> Option<usize> {
 ///
 /// Spawns carry every replicated field of an entity and a snapshot may exceed its budget
 /// for one large entity, so both may use the transport's whole
-/// [`MAX_MESSAGE_BYTES`](crate::MAX_MESSAGE_BYTES); the rest are small.
+/// [`MAX_MESSAGE_BYTES`](crate::MAX_MESSAGE_BYTES); the rest are small. A weather message is
+/// the whole state — ten transitions of five floats, the clock and a preset name — plus the
+/// bolts of one tick, which comes to a few hundred bytes at most.
 pub fn max_from_server(kind: u8) -> Option<usize> {
     match kind {
         WELCOME | REFUSED => Some(64),
@@ -61,6 +65,7 @@ pub fn max_from_server(kind: u8) -> Option<usize> {
         DESPAWN | OWNER | INPUT_ACK => Some(64),
         RPC => Some(crate::rpc::MAX_RPC_BYTES),
         RAGDOLL => Some(4096),
+        WEATHER => Some(2048),
         _ => None,
     }
 }
@@ -89,11 +94,13 @@ mod tests {
             assert!(max_from_client(kind).is_some(), "clients send {kind}");
         }
         for kind in [
-            WELCOME, REFUSED, SPAWN, DESPAWN, SNAPSHOT, INPUT_ACK, OWNER, RPC, RAGDOLL,
+            WELCOME, REFUSED, SPAWN, DESPAWN, SNAPSHOT, INPUT_ACK, OWNER, RPC, RAGDOLL, WEATHER,
         ] {
             assert!(max_from_server(kind).is_some(), "servers send {kind}");
         }
-        for kind in [0, 13, 200, 255, WELCOME, SPAWN, SNAPSHOT, OWNER, RAGDOLL] {
+        for kind in [
+            0, 14, 200, 255, WELCOME, SPAWN, SNAPSHOT, OWNER, RAGDOLL, WEATHER,
+        ] {
             assert!(
                 max_from_client(kind).is_none(),
                 "clients do not send {kind}"

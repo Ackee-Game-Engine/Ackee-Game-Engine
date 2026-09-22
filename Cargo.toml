@@ -47,6 +47,7 @@ members = [
     "samples/gallery_rust",
     "samples/villa_rust",
     "samples/portrait_rust",
+    "samples/seasons_rust",
     "samples/breachline_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
@@ -109,7 +110,15 @@ gltf = { version = "1.4", features = [
     "KHR_materials_volume",
     "KHR_texture_transform",
 ] }
-kira = { version = "0.12", default-features = false, features = ["cpal", "wav", "pcm"] }
+# `ogg` is the container and `vorbis` the codec inside it; a long ambience bed is an .ogg, so
+# both are needed to decode one.
+kira = { version = "0.12", default-features = false, features = [
+    "cpal",
+    "wav",
+    "pcm",
+    "ogg",
+    "vorbis",
+] }
 libloading = "0.8.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
 # MakeHuman ships its morph target library gzipped, and the character importer reads it.

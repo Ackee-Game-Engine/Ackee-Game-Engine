@@ -1,0 +1,20 @@
+// Fog: still air, damp ground and a horizon a hundred metres away.
+//
+// The wind is nearly nothing on purpose. Fog does not survive a breeze, and a fog bank with a
+// cape streaming in it reads as a mistake even to someone who could not say why.
+(
+    transition: 90.0,
+    cloud_cover: Some(0.6),
+    precipitation: Some((kind: Rain, intensity: 0.0)),
+    wetness: Some(0.35),
+    fog_density: Some(0.08),
+    wind: Some((direction: 0.0, speed: 1.0, gustiness: 0.05)),
+    storm: Some((lightning_rate: 0.0)),
+    temperature: Some(7.0),
+    profile: (
+        sky_intensity: Some(0.6),
+        exposure: Some(0.95),
+        bloom_intensity: Some(0.2),
+        fog: Some((density: 0.085, height: 8.0, falloff: 0.14, albedo: (0.82, 0.83, 0.85), anisotropy: 0.15)),
+    ),
+)

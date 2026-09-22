@@ -17,6 +17,7 @@ mod camera_effects;
 mod caps;
 pub mod cloth;
 mod cloth_pass;
+pub mod clouds;
 pub mod clustered;
 mod components;
 pub mod ddgi;
@@ -42,6 +43,7 @@ mod parameters;
 pub mod particles;
 mod pipeline_cache;
 mod post;
+pub mod precipitation;
 mod probes;
 mod ray_reflections;
 mod ray_scene;
@@ -52,6 +54,7 @@ pub mod shader;
 pub mod shadows;
 mod skinning;
 mod subsurface;
+pub mod surface_state;
 pub mod terrain;
 pub mod testing;
 pub mod ui;
@@ -68,11 +71,17 @@ pub use cloth::{
     ClothCapsule, ClothConstraint, ClothParams, ClothRenderer, ClothStats, ClothTopology,
     MAX_CLOTH_CAPSULES, MAX_DOWNLEVEL_CLOTH_VERTICES, build_cloth,
 };
+pub use clouds::{
+    CloudSettings, CloudsFrame, DEFAULT_BOTTOM as CLOUD_DEFAULT_BOTTOM,
+    DEFAULT_DENSITY as CLOUD_DEFAULT_DENSITY, DEFAULT_TOP as CLOUD_DEFAULT_TOP,
+    SHADOW_EXTENT as CLOUD_SHADOW_EXTENT, SHADOW_SIZE as CLOUD_SHADOW_SIZE,
+};
 pub use components::{
-    Camera, Camera2d, Decal, DirectionalLight, DiscLight, FogVolume, LodLevel,
-    MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MAX_JOINTS_DOWNLEVEL, MaterialParameter, MeshLods,
-    MeshPart, MeshParts, MeshRenderer, MorphWeights, PointLight, RectLight, ReflectionProbe,
-    RenderVolume, SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
+    Camera, Camera2d, Decal, DirectionalLight, DiscLight, FogVolume, HORIZON_FADE_DEGREES,
+    LodLevel, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MAX_JOINTS_DOWNLEVEL, MaterialParameter,
+    MeshLods, MeshPart, MeshParts, MeshRenderer, MorphWeights, PointLight, RectLight,
+    ReflectionProbe, RenderVolume, SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
+    horizon_fade,
 };
 pub use debug_lines::DebugLine;
 pub use error::RenderError;
@@ -95,21 +104,34 @@ pub use hair::{
     HairCardVertex, HairMaterial, HairPhysics, HairRenderer, HairRoot, HairSettings, HairStats,
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
-pub use parameters::MAX_MATERIAL_PARAMETERS;
-pub use particles::ParticleEmitter;
+pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
+pub use particles::{Particle, ParticleEmitter};
 pub use pipeline_cache::set_pipeline_cache_directory;
 pub use post::{
     AmbientOcclusion, AntiAliasing, PostSettings, RAY_TRACED_MAX_ROUGHNESS, ReflectionMode,
     ReflectionResolution, Reflections,
 };
+pub use precipitation::{
+    DOWNLEVEL_DROPS, OCCLUSION_CELL, OCCLUSION_EXTENT, OCCLUSION_PERIOD, OCCLUSION_SIZE_DOWNLEVEL,
+    OCCLUSION_SIZE_FULL, PrecipitationCounters, PrecipitationDropGpu, PrecipitationFrame,
+    PrecipitationHit, PrecipitationKind, RAIN_DROPS, RAIN_EXTENT, RAIN_FALL_SPEED, SNOW_EXTENT,
+    SNOW_FALL_SPEED, SNOW_FLAKES, SPLASH_SLOTS,
+};
 pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLECTION_PROBE_SIZE};
-pub use renderer::{DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate};
+pub use renderer::{
+    DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, WIND_MAX_SCALE, WIND_REFERENCE_SPEED,
+    WindFrame,
+};
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
     TextureOptions, read_texture, read_texture_async,
 };
 pub use skinning::{MORPH_WEIGHT_SLOTS, SkinningMode};
 pub use subsurface::{DiffusionProfile, MAX_DIFFUSION_PROFILES};
+pub use surface_state::{
+    DOWNLEVEL_SURFACE_STEP, SURFACE_LAYERS, SURFACE_RESOLUTION, SURFACE_UPLOAD_PERIOD,
+    SurfaceStateFrame,
+};
 pub use terrain::{
     GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
     TerrainTextureMisfit,

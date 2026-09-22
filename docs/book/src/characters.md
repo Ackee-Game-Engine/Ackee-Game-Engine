@@ -392,7 +392,9 @@ numbers and the same capsules, so a groom looks the same under either; what diff
 for it and whether two runs can be compared.
 
 [Hair and cloth](hair-and-cloth.md) is the chapter on authoring both, the wind that blows on them
-and what they cost.
+and what they cost. The wind itself is the weather's: a groom and a garment each sample the wind
+field once, where they stand, so a character who walks into the lee of a wall has her hair and her
+skirt drop while she is in it. See [Weather and time of day](weather.md#wind).
 
 ## Cloth
 

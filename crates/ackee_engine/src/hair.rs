@@ -58,10 +58,12 @@ use ackee_scene::{Name, SceneId, Transform};
 use crate::characters::{Character, world_matrix};
 use crate::simulation::{BoneCapsule, RendererStepped, bone_capsules, model_scale};
 
-/// The wind every groom and every garment feels: [`crate::simulation::Wind`].
+/// The world's one wind: [`crate::simulation::Wind`].
 ///
-/// Re-exported here because this is where it was introduced and where the engine's own code
-/// still reaches for it. Cloth feels the same resource.
+/// Re-exported here because this is where it was introduced. It is no longer what a groom
+/// feels, though: since the wind zones of 21d a groom feels
+/// [`wind_at`](crate::wind::wind_at) its root, which is this resource everywhere no zone
+/// reaches. Cloth is sampled the same way.
 pub use crate::simulation::Wind;
 
 /// How far a root may move in one fixed tick before it counts as a teleport rather than a walk.
@@ -606,7 +608,11 @@ pub fn update_hair(world: &mut World) {
     let step = world
         .resource::<FixedTime>()
         .map_or(0.0, FixedTime::step_secs);
-    let wind = world.resource::<Wind>().map_or(Vec3::ZERO, |w| w.0);
+    // The wind, per groom rather than per strand: a groom is a head of hair a few tens of
+    // centimetres across and the field does not change over it, so it is sampled once at the
+    // root and every guide of that groom feels the same vector. Sampling per particle would be
+    // a wind gradient inside a hairstyle, which is a cost with nothing to show for it.
+    let field = crate::wind::field(world);
 
     for &entity in &entities {
         bind(world, entity);
@@ -682,6 +688,7 @@ pub fn update_hair(world: &mut World) {
             continue;
         };
         let root = input.owner_world * input.root_model;
+        let wind = field.at(root.w_axis.truncate());
         let points = step_one(hair, root, &input.world_capsules, wind, step);
         if points.is_some() {
             counters.cpu_grooms += 1;

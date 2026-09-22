@@ -423,6 +423,34 @@ Permission: `edit`
 
 Returns: the environment as it now stands.
 
+### `scene.weather_get`
+
+The scene's weather and time of day, or the running game's while it plays.
+
+`live` says which: attached to a game that is playing, the state is the running simulation's and includes every field's target and how long it has left to get there; otherwise it is what the scene file says. A scene without an `environment.weather` section has no weather at all, and says so rather than reporting a default one.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: whether the scene has weather, whether the state is live, the preset in force, the whole state as the scene format writes it, and, while playing, each field's current value, target and seconds remaining.
+
+### `scene.weather_set`
+
+Applies a weather preset, changes fields of the weather, or both.
+
+`weather` holds only the fields to change and the rest are kept, as `scene.set_environment` does: `time_of_day`, `cloud_cover`, `precipitation`, `wetness`, `snow_cover`, `fog_density`, `wind`, `storm`, `temperature`, `latitude`, `date`, `day_length` and `advance_time`. While a game is playing this sets targets on the running weather over `transition` seconds and does not touch the scene file; while editing it changes `environment.weather` as one undo step and `transition` is ignored, because a scene opens in its weather rather than easing into it. A preset is named the way the engine names one: `storm`, or a path to a `*.weather.ron` under the asset root.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `preset` | string | optional | A preset to apply, such as `storm` |
+| `weather` | any | optional | The fields to change, as an object |
+| `transition` | number | optional | Seconds the change takes while playing; 0 is at once |
+
+Returns: the weather afterwards, in `scene.weather_get`'s shape.
+
 ### `scene.set_globals`
 
 Replaces the scene's named numbers, which gameplay and graphs read.

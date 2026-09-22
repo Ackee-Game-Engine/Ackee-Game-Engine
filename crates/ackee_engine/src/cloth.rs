@@ -904,7 +904,11 @@ pub fn update_cloth(world: &mut World) {
     let step = world
         .resource::<FixedTime>()
         .map_or(0.0, FixedTime::step_secs);
-    let wind = crate::simulation::wind(world);
+    // The wind, per garment rather than per particle: a cape is a metre of cloth and the field
+    // does not change across it, so it is sampled once at the wearer's root and every particle
+    // of that garment feels the same vector. The alternative -- a sample a particle -- would be
+    // a wind gradient inside a skirt, which nobody can see and everybody pays for.
+    let field = crate::wind::field(world);
 
     // Read the world first and step afterwards: a garment needs its owner's pose, its owner's
     // place in the world and its own component at once, and a component borrow reaches one.
@@ -969,6 +973,7 @@ pub fn update_cloth(world: &mut World) {
         if cloth.sim.is_some() {
             cloth.skin(&input.palette, input.owner_world);
         }
+        let wind = field.at(input.owner_world.w_axis.truncate());
         let stepped = cloth.step_one(&input.world_capsules, wind, step, input.owner_world);
         if stepped {
             counters.cpu_cloths += 1;

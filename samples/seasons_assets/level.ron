@@ -1,0 +1,314 @@
+// The seasons island, shared by samples/seasons_rust and samples/seasons_cpp.
+//
+// A hut, a pier and a walk between them, through a scripted day that runs at sixty times: one
+// game day takes twenty-four seconds, so the sun comes up, crosses, sets and comes up again
+// inside a single run. Over the same run the `Forecast` walks the weather through five states --
+// clear, rain, storm, clearing, snow -- and everything in the frame follows: the sky, the sun
+// and the moon, the fog, the wind in the reeds and in Isla's hair and skirt, the wet and then
+// the snow on the ground, the bolts, the thunder, the beds under it and what her feet sound
+// like.
+//
+// Everything here is generated. The island, the hut, the pier, the banner, the plants, the
+// ground textures, Isla herself, her animation graph and every wav are written by
+//
+//     cargo run --release -p ackee_engine --example make_seasons_assets
+//
+// and samples/seasons_assets/LICENSES.md says where each file came from, which is: here.
+//
+// Three settings the scene could not do without:
+//
+// * `hair: Cpu` and `cloth: Cpu` put Isla's strands and her skirt on the fixed step instead of
+//   on the GPU, which costs a few hundred microseconds and buys two numbers the report can
+//   carry -- so two runs of this scene can be held to the same hair, and C++ and Rust to each
+//   other's. That is what makes "the cape drops in the lee" a thing parity checks rather than a
+//   thing the docs claim.
+// * The exposure is **manual**, not physical, and that is the weather's doing rather than a
+//   preference: a `*.weather.ron` preset carries an `exposure` override in its render profile
+//   (the storm's is 0.7, the blizzard's 0.85), and setting one turns a physical camera's
+//   metering off. A scene whose whole point is the presets is a scene that lets them have the
+//   exposure.
+// * The baked light probes are **keyframed**. The lighting here moves all day, and a volume
+//   baked at one hour is wrong at every other, so the volume over the hut is baked at midnight,
+//   six, noon and six again (`light_probes.times`) and the runtime blends the two nearest as the
+//   clock runs. Four hours is the coarsest set that has a night frame in it and one either side
+//   of noon.
+(
+    environment: (
+        exposure: 1.0,
+        bloom_threshold: 1.25,
+        bloom_intensity: 0.28,
+        ambient_occlusion: Some((radius: 0.6, intensity: 0.9)),
+        anti_aliasing: Taa,
+        // Everything the frame cares about is inside forty metres of the camera, so the
+        // shadow map is spent on that rather than spread over the whole island: at 120 m the
+        // hut's own shadow came back as a blocky smear across its front wall.
+        shadows: (distance: 55.0, soft: true, contact: true),
+        grading: (
+            tonemapper: AgX,
+            temperature: 6600.0,
+            contrast: 1.03,
+            saturation: 1.04,
+        ),
+        // A little haze over the water on a clear morning. Every preset overrides it: the
+        // storm's is thicker and grey, the blizzard's thicker still and white.
+        fog: (density: 0.006, height: 8.0, falloff: 0.09, albedo: (0.86, 0.9, 0.96), anisotropy: 0.4),
+        // The strands and the skirt on the fixed step, hashed into the report.
+        hair: Cpu,
+        cloth: Cpu,
+        // The weather's gusts and its bolts are drawn from this seed and the tick, so two runs
+        // of this scene get the same storm.
+        seed: 21,
+        weather: Some((
+            // Six in the morning, a day of twenty-four seconds (1440 s of game time at sixty
+            // times), and the clock running.
+            time_of_day: 6.0,
+            day_length: 24.0,
+            advance_time: true,
+            // A subtropical island near the June solstice: a high sun at noon and a long day,
+            // which is what makes the arc worth watching at this speed.
+            latitude: 18.0,
+            date: 172,
+            // A storm cell sitting low over the water. A bolt is built from the ground up to
+            // this, so a lower base is a shorter bolt with more of it in frame.
+            cloud_base: 900.0,
+            bolt_frames: 6,
+            flash_frames: 3,
+            thunder: Some("sounds/thunder.wav"),
+            // The day opens clear. `Forecast` takes it from here.
+            preset: Some("clear"),
+        )),
+        // The deck overhead. What it is made of is set once, here; how much of it there is at
+        // any moment is the weather's `cloud_cover`, which the presets walk -- so the clear
+        // morning, the overcast storm and the blizzard are all this one deck at a different
+        // coverage. The base sits at the weather's `cloud_base` rather than at the default
+        // fifteen hundred metres, because a bolt is drawn from the ground up to `cloud_base`
+        // and a bolt that stops six hundred metres short of the cloud it came out of is the
+        // one thing in this sky that reads as wrong. The rest are the defaults.
+        volumetric_clouds: Some((
+            bottom: 900.0,
+            top: 4000.0,
+            density: 0.012,
+            detail: 1.0,
+            wind_scale: 0.35,
+            shadow: true,
+        )),
+    ),
+    globals: {
+        "hour": 6.0,
+        "forecast": 0.0,
+        "surface": 0.0,
+        "steps": 0.0,
+        "strikes": 0.0,
+        "wetness": 0.0,
+        "snow": 0.0,
+        "wind": 0.0,
+        // How high the sun is, as the y of the unit vector towards it: negative is night, which
+        // is how the HUD knows to say so without a second call.
+        "sun": 0.0,
+        "flinch": 0.0,
+    },
+    entities: [
+        // ----- Sky, sun and moon ---------------------------------------------------------------
+        (
+            name: Some("Sky"),
+            sky_atmosphere: Some((
+                mie: 4.0e-3,
+                mie_anisotropy: 0.74,
+                sun_angular_diameter: 0.545,
+            )),
+        ),
+        (
+            name: Some("Sun"),
+            // The rotation here is only what the sun has before the first fixed step: the
+            // weather turns it to wherever the clock, the latitude and the date put it, every
+            // frame, and fades it out under the horizon. What stays the scene's is the colour
+            // and the brightness.
+            transform: (rotation: (-30.0, 150.0, 0.0)),
+            directional_light: Some((
+                color: (1.0, 0.98, 0.94),
+                intensity: 1.25,
+                // The sky is the ambient light here, so this is only what is left where the sky
+                // cannot see: nothing.
+                ambient: (0.0, 0.0, 0.0),
+                shadows: true,
+                temperature: 5700.0,
+                angular_diameter: 0.545,
+                sun: true,
+            )),
+        ),
+        (
+            name: Some("Moon"),
+            // Turned from the same clock, half a day behind the sun. It casts nothing: a second
+            // shadow map for a light this dim is a shadow map nobody will see.
+            transform: (rotation: (-40.0, -20.0, 0.0)),
+            directional_light: Some((
+                color: (0.72, 0.80, 1.0),
+                intensity: 0.022,
+                ambient: (0.004, 0.006, 0.011),
+                shadows: false,
+                temperature: 8200.0,
+                angular_diameter: 0.52,
+                moon: true,
+            )),
+        ),
+
+        // ----- The camera ------------------------------------------------------------------------
+        //
+        // Fixed, and off to the west over the water, so that the hut is a quarter of the way in
+        // from the left with the pier running away to the right and the walk crossing between
+        // them. Nothing moves it: the replay is empty and everything in the frame is the day
+        // doing its work, which is also what makes the parity screenshot a screenshot of the
+        // weather rather than of a camera path.
+        (
+            name: Some("Camera"),
+            transform: (translation: (-18.0, 11.0, 150.0), look_at: Some((2.0, 7.0, 170.0))),
+            camera: Some((
+                fov_degrees: 52.0,
+                near: 0.1,
+                far: 2400.0,
+                clear_color: (0.0, 0.0, 0.0, 1.0),
+            )),
+        ),
+
+        // ----- The day ---------------------------------------------------------------------------
+        (
+            name: Some("Day"),
+            components: [
+                // The clock, the ambience beds and what the HUD reads.
+                (type: "DayCycle"),
+                // Clear, rain, storm, clearing, snow, at the seconds the component names.
+                (type: "Forecast"),
+            ],
+        ),
+        (
+            name: Some("Hud"),
+            components: [(type: "SeasonsHud")],
+        ),
+        (
+            name: Some("Probes"),
+            // Indirect light over the beach and the pier, baked four times over the day and
+            // blended between as the clock runs. The sun is where the hour, the latitude and the
+            // date put it in each bake, so the midnight volume is the moon's and the noon one is
+            // overhead.
+            //
+            //     target/debug/ackee bake samples/seasons_rust
+            //
+            // The box stops short of the hut on purpose. A probe that lands inside a building
+            // sees the inside of it, and at three metres apart several of them landed in the
+            // hut's one room: the light they leaked back out came through the walls as a
+            // staircase of dark blocks about a probe wide. Open ground is where a volume this
+            // coarse belongs, and the hut takes its indirect light from the atmosphere.
+            transform: (translation: (5.0, 8.0, 174.0)),
+            light_probes: Some((
+                size: (12.0, 6.0, 22.0),
+                spacing: 3.0,
+                samples: 128,
+                bounces: 2,
+                times: [0.0, 6.0, 12.0, 18.0],
+                file: "lighting/island.probes",
+            )),
+        ),
+
+        // ----- The island --------------------------------------------------------------------
+        (
+            name: Some("Island"),
+            terrain: Some((
+                asset: "terrain/island.terrain.ron",
+                world_size: 512.0,
+                height_scale: 40.0,
+                friction: 0.85,
+                // Sand, grass, rock, in the manifest's own order: sand grips least and rock
+                // most. The weather lowers each of them by how wet that patch of ground is, so
+                // these are the frictions of a dry day.
+                layer_friction: [0.62, 0.85, 1.0],
+                load_radius: 260.0,
+                tile_budget: 8,
+            )),
+        ),
+        (
+            name: Some("Sea"),
+            // The water the beaches meet, five metres above the terrain's base.
+            // Far larger than the camera's far plane, so the frame never finds the edge of it:
+            // at 900 m across, the far side of the water was a hard dark line across the sky.
+            transform: (translation: (0.0, 5.0, 0.0), scale: (8000.0, 1.0, 8000.0)),
+            mesh: Some(Plane(uv_repeat: 1.0)),
+            material: Some((template: Transparent, base_color: (0.05, 0.25, 0.38, 0.82), roughness: 0.07, metallic: 0.1)),
+        ),
+
+        // ----- The hut, its banner and the lee behind it ------------------------------------------
+        (
+            name: Some("Hut"),
+            // On the grass above the beach; the ground here is 7.00 m, from the generator's
+            // survey (cargo run --release -p ackee_engine --example make_seasons_assets --
+            // --survey).
+            transform: (translation: (0.0, 7.0, 158.0)),
+            mesh: Some(Gltf("models/hut.gltf")),
+        ),
+        (
+            name: Some("Banner"),
+            // A pennant on a short pole at the gable end. Its material sways, and a swaying
+            // mesh bends by how far a vertex stands above its entity's own origin -- which is
+            // why the banner is a mesh of its own with its origin on the pole's foot rather
+            // than a cube in the middle of the cloth.
+            // On the end of the ridge (the roof runs up to 10.5 m and its gables face along X),
+            // so the cloth flies out past the eaves rather than through the thatch.
+            transform: (translation: (2.40, 10.50, 158.0)),
+            mesh: Some(Gltf("models/banner.gltf")),
+            material: Some((
+                base_color: (0.62, 0.12, 0.09, 1.0),
+                roughness: 0.85,
+                double_sided: true,
+                // The wind moves it: the weather's, in the forward, shadow and motion passes.
+                sway: true,
+            )),
+        ),
+        (
+            name: Some("Lee"),
+            // The shelter of the hut's downwind wall. Every preset here but the blizzard blows
+            // towards the south-west (215 to 250 degrees), so the calm is off the hut's -X, +Z
+            // corner; a `wind_zone` that replaces rather than adds is what a wall does to the
+            // wind, and its two metres of falloff are what an edge does.
+            //
+            // The walk comes back through it, and that is the point: Isla's skirt and her hair
+            // are streaming in the storm until she crosses this box, and they drop while she is
+            // in it.
+            transform: (translation: (-2.6, 8.0, 162.0)),
+            wind_zone: Some((
+                shape: Box,
+                size: (3.2, 2.4, 2.4),
+                wind: (0.0, 0.0, 0.0),
+                falloff: 2.0,
+                additive: false,
+            )),
+        ),
+
+        // ----- The pier ---------------------------------------------------------------------------
+        (
+            name: Some("Pier"),
+            // The deck starts a third of a metre above the beach at the waterline (5.79 m there)
+            // and runs twenty metres out over water that is two and a half metres deep at the
+            // end. `Walker` stands on this deck rather than on the ground under it, which is
+            // what makes the pier a surface of its own to walk on.
+            transform: (translation: (5.2, 6.1, 166.0)),
+            mesh: Some(Gltf("models/pier.gltf")),
+        ),
+
+        // ----- Isla -------------------------------------------------------------------------------
+        (
+            name: Some("Isla"),
+            // On the grass by the hut's door, where the walk starts; the ground here is 6.57 m,
+            // from the generator's survey.
+            transform: (translation: (0.5, 6.57, 161.0)),
+            // The whole person in one line: her model, her skin and eye materials, her rig, her
+            // bob, the dress's cloth region, the three shapes she keeps and the animation graph
+            // she plays.
+            character: Some((asset: "Isla.character.ron")),
+            components: [
+                // The loop of the island, with a footstep in the voice of whatever is underfoot.
+                (type: "Walker", properties: { "speed": 1.9 }),
+                // What she does when a bolt comes down close by.
+                (type: "Lightning", properties: { "near": 300.0 }),
+            ],
+        ),
+    ],
+)

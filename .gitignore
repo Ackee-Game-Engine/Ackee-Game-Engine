@@ -27,3 +27,9 @@ samples/*/build-static/
 # The editor's per-user project file (graph breakpoints).
 .ackee/
 samples/breachline_assets/level_dev.ron
+
+# Sky-exposure maps the cook writes beside a terrain manifest. The seasons sample tracks its own
+# because its loose and packaged runs must read the same bytes; these two scenes have no weather,
+# so nothing reads theirs and an 8 MB generated file has no business in the history.
+samples/terrain_assets/terrain/island.expo
+samples/portrait_assets/terrain/portrait.expo

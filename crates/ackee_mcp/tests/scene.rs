@@ -271,6 +271,64 @@ fn prefabs_and_materials_are_placed_and_assigned() {
     assert!(message.contains("stay inside it"), "{message}");
 }
 
+/// The weather tools: a scene without weather says so, setting a field gives it one, and a
+/// preset is *named* in the scene rather than copied into it.
+#[test]
+fn the_weather_is_read_and_set_through_the_scene() {
+    let (_dir, _session, mut harness) = harness("weather");
+    let empty = ok(&harness.call("scene.weather_get", json!({}))).clone();
+    assert_eq!(empty["weather"], false, "the demo level has no weather");
+
+    // A call with nothing to do changes nothing, as `scene.set_environment` does.
+    let nothing = ok(&harness.call("scene.weather_set", json!({}))).clone();
+    assert_eq!(nothing["weather"], false);
+
+    let set = ok(&harness.call(
+        "scene.weather_set",
+        json!({ "weather": { "time_of_day": 6.5, "cloud_cover": 0.75 } }),
+    ))
+    .clone();
+    assert_eq!(set["weather"], true, "setting a field gives the scene one");
+    assert_eq!(
+        set["live"], false,
+        "nothing is playing, so this is the file"
+    );
+    assert_eq!(set["state"]["time_of_day"], 6.5);
+    assert_eq!(set["state"]["cloud_cover"], 0.75);
+    // Fields left out keep the defaults the section starts with.
+    assert_eq!(set["state"]["latitude"], 45.0);
+    // No `fields` block: a scene file's weather is settled, so a target per field would be
+    // ten rows saying nothing.
+    assert!(set.get("fields").is_none(), "{set}");
+
+    let storm = ok(&harness.call("scene.weather_set", json!({ "preset": "storm" }))).clone();
+    assert_eq!(storm["preset"], "storm");
+    assert_eq!(storm["state"]["time_of_day"], 6.5, "the clock is kept");
+    assert!(
+        storm["state"].get("preset_applied").is_none(),
+        "the scene names the preset and the load applies it, which is what an absent          `preset_applied` means: {storm}"
+    );
+    let read = ok(&harness.call("scene.weather_get", json!({}))).clone();
+    assert_eq!(read, storm, "reading it back says the same thing");
+
+    let message =
+        failed(&harness.call("scene.weather_set", json!({ "weather": { "humidity": 1 } })));
+    assert!(message.contains("has no `humidity`"), "{message}");
+    assert!(message.contains("cloud_cover"), "{message}");
+    let message = failed(&harness.call(
+        "scene.weather_set",
+        json!({ "weather": { "time_of_day": "dusk" } }),
+    ));
+    assert!(message.contains("invalid weather"), "{message}");
+
+    // Every change was one undo step, so the scene can be put back.
+    for _ in 0..2 {
+        ok(&harness.call("scene.undo", json!({})));
+    }
+    let undone = ok(&harness.call("scene.weather_get", json!({}))).clone();
+    assert_eq!(undone["weather"], false, "undone back to no weather");
+}
+
 #[test]
 fn the_scenes_environment_and_globals_are_changed_in_place() {
     let (_dir, _session, mut harness) = harness("environment");

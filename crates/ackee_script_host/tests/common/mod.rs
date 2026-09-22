@@ -4,11 +4,14 @@
 
 mod characters;
 mod inventory;
+mod weather;
 
 #[allow(unused_imports)]
 pub use characters::check_character;
 #[allow(unused_imports)]
 pub use inventory::inventory_transcript;
+#[allow(unused_imports)]
+pub use weather::check_weather;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -820,6 +823,7 @@ pub fn check_terrain(
         height_scale: 30.0,
         layer: "default".into(),
         friction: 0.7,
+        layer_friction: Vec::new(),
         load_radius: 500.0,
         tile_budget: 8,
     };

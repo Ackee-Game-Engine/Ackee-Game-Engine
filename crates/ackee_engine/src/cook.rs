@@ -17,7 +17,9 @@
 //!   prefiltered specular mips and the irradiance, so a packaged game doesn't filter them at
 //!   load time (see [`ackee_asset::environment`]).
 //! - Baked light probe volumes (`.probes`, from `ackee bake`) are checked and stored; the
-//!   scene's volumes must have been baked.
+//!   scene's volumes must have been baked. A volume with `light_probes.times` is asked for its
+//!   keyframe files (`<file>.06.00.probes`) rather than for `file`, which a keyframed bake
+//!   never writes.
 //! - Physics material files (`*.physmat.ron`) are parsed. Models that `ConvexHull` colliders
 //!   use get their hull computed once and stored next to them as `<model>.hull`.
 //! - Terrain manifests (`*.terrain.ron`) are loaded with every tile, which checks each tile
@@ -25,6 +27,12 @@
 //!   neighbouring tiles share their edges. Tiles (`.tile`) are checked and stored. The
 //!   foliage files the manifest names must exist.
 //! - Foliage layers (`*.foliage.ron`) are parsed, and the meshes they name must exist.
+//! - Every terrain the startup scene places gets its **sky-exposure map** baked (`<terrain>.expo`,
+//!   `ACKEXPO`): sky visibility and a puddle mask per metre of ground, traced with
+//!   `ackee_bake`'s BVH against the scene's static meshes and the terrain itself. The map goes
+//!   into the pack *and* is written beside the manifest, so a loose run and a packaged run
+//!   read the same bytes and their reports compare. The bake is cached under
+//!   [`CookOptions::cache`] by what it depends on, like the virtual geometry DAG.
 //! - A character's side-cars go in with it: grooms of strand hair (`*.ackhair`) are copied as
 //!   they are once their header and length have been checked, and the `*.shapes.ron`,
 //!   `*.lods.ron` and `*.cloth.ron` files are parsed. A `*.creator.ron` recipe is **not**
@@ -44,6 +52,7 @@
 //! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
 //! paths are relative to, and every load reads from it.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -137,6 +146,9 @@ pub enum CookKind {
     Foliage,
     Terrain,
     TerrainTile,
+    /// A terrain's baked sky-exposure and puddle map (`<terrain>.expo`), built by the cook
+    /// rather than found on disk.
+    SkyExposure,
     Lut,
     InputMap,
     Font,
@@ -173,6 +185,7 @@ impl CookKind {
             Self::Foliage => "foliage",
             Self::Terrain => "terrain",
             Self::TerrainTile => "terrain tile",
+            Self::SkyExposure => "sky exposure",
             Self::InputMap => "input map",
             Self::Font => "font",
             Self::Data => "data",
@@ -276,6 +289,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
     let usages = texture_usages(&entities, &names, root);
     let hulls = hull_models(&entities, root);
     let geometry = virtual_models(&entities, &names, root)?;
+    let exposure = sky_exposure_maps(options, &names);
     let context = CookContext {
         options,
         root,
@@ -283,6 +297,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
         usages: &usages,
         hulls: &hulls,
         geometry: &geometry,
+        exposure: &exposure,
         scene_name: &scene_name,
         input_name: &input_name,
     };
@@ -326,13 +341,16 @@ struct CookContext<'a> {
     hulls: &'a HashSet<String>,
     /// Models cooked as virtual geometry, by pack name.
     geometry: &'a HashSet<String>,
+    /// Baked sky-exposure maps, by the pack name of the terrain manifest they belong to.
+    exposure: &'a [(String, Vec<u8>)],
     scene_name: &'a Option<String>,
     input_name: &'a Option<String>,
 }
 
 impl CookContext<'_> {
-    fn check_references(&self, file: &str, references: Vec<&str>) -> Result<(), String> {
+    fn check_references(&self, file: &str, references: Vec<impl AsRef<str>>) -> Result<(), String> {
         for reference in references {
+            let reference = reference.as_ref();
             let inside = pack_name(self.root, Path::new(reference)).map_err(|_| {
                 format!(
                     "`{file}` uses `{reference}`, which is outside the asset directory `{}`",
@@ -495,8 +513,8 @@ fn cook_one(
                     .entities
                     .iter()
                     .flat_map(asset_references)
-                    .chain(scene.environment.skybox.as_deref())
-                    .chain(scene.environment.grading.lut.as_deref())
+                    .chain(scene.environment.skybox.as_deref().map(Cow::Borrowed))
+                    .chain(scene.environment.grading.lut.as_deref().map(Cow::Borrowed))
                     .collect(),
             )?;
             check_inline_materials(name, &scene.entities)?;
@@ -591,6 +609,18 @@ fn cook_one(
                     .chain(terrain.manifest.trees.iter().map(String::as_str))
                     .collect(),
             )?;
+            if let Some((_, map)) = context.exposure.iter().find(|(terrain, _)| terrain == name) {
+                // Before the manifest, as the hull goes before its model.
+                out.push(CookedEntry {
+                    name: ackee_asset::cooked::sky_exposure_name(name),
+                    kind: CookKind::SkyExposure,
+                    source_size: 0,
+                    data: map.clone(),
+                    compress: true,
+                    meshlets: (0, 0),
+                    clusters: (0, 0),
+                });
+            }
             (CookKind::Terrain, bytes, true)
         }
         "ron" if name.ends_with(ackee_scene::character::SHAPES_SUFFIX) => {
@@ -804,6 +834,180 @@ fn store_geometry(cache: &Path, key: &str, entries: &[CookedEntry]) {
         };
         let _ = std::fs::write(cache.join(file), &entry.data);
     }
+}
+
+/// Where a terrain the startup scene places stands, and how big it is.
+struct TerrainPlacement {
+    /// The manifest's pack name.
+    name: String,
+    origin: ackee_core::math::Vec3,
+    world_size: f32,
+    height_scale: f32,
+}
+
+/// Bakes each terrain's sky-exposure map and returns the cooked bytes by manifest pack name.
+///
+/// Also writes each map beside its manifest in the asset directory. That is a side effect of a
+/// cook, and a deliberate one: a loose-file run has no pack to read the map out of, and a run
+/// that thought the sky was open where the packaged run knew it was not would surface
+/// differently and fail parity. The same reasoning put `ackee bake`'s `.probes` on disk.
+///
+/// Nothing here is fatal. A terrain that will not load, a scene that will not resolve and a
+/// map that cannot be written are all reported where they belong -- the terrain's own cook
+/// fails on a bad manifest -- and a missing map simply means open sky at run time.
+fn sky_exposure_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Vec<u8>)> {
+    use ackee_bake::sky_exposure::{
+        SkyExposureSettings, TerrainTarget, bake_over, terrain_occluders,
+    };
+
+    let root = &options.root;
+    let Some(scene) = options.scene.as_deref() else {
+        return Vec::new();
+    };
+    let Ok(scene) = std::fs::read_to_string(scene)
+        .map_err(|e| e.to_string())
+        .and_then(|text| SceneFile::parse(&text, scene).map_err(|e| e.to_string()))
+        .and_then(|scene| scene.resolve_prefabs(root).map_err(|e| e.to_string()))
+    else {
+        return Vec::new();
+    };
+    let placements = terrain_placements(&scene.entities, root);
+    if placements.is_empty() {
+        return Vec::new();
+    }
+    let settings = SkyExposureSettings::default();
+    // What the answer depends on, beside the terrain: the geometry that can shade it. The
+    // model files' bytes rather than their triangles, so the key can be computed without
+    // loading a single glTF and a cache hit costs nothing.
+    let mut meshes: Vec<String> = scene
+        .entities
+        .iter()
+        .flat_map(asset_references)
+        .filter(|name| name.ends_with(".gltf") || name.ends_with(".glb"))
+        .map(Cow::into_owned)
+        .collect();
+    meshes.sort();
+    meshes.dedup();
+    let mut scene_key = Vec::new();
+    for mesh in &meshes {
+        scene_key.extend_from_slice(mesh.as_bytes());
+        let hash =
+            std::fs::read(root.join(mesh)).map_or(0, |bytes| ackee_vfs::content_hash(&bytes));
+        scene_key.extend_from_slice(&hash.to_le_bytes());
+    }
+
+    let mut triangles: Option<Vec<ackee_bake::bvh::Triangle>> = None;
+    let mut out = Vec::new();
+    for placement in placements {
+        if !names.contains(&placement.name) {
+            continue;
+        }
+        let Ok(asset) = ackee_terrain::TerrainAsset::load(&root.join(&placement.name)) else {
+            continue;
+        };
+        let layout = ackee_terrain::TerrainLayout {
+            tiles: asset.manifest.tiles,
+            world_size: placement.world_size,
+            height_scale: placement.height_scale,
+        };
+        let mut key = scene_key.clone();
+        key.extend_from_slice(&asset.manifest.content_hash().to_le_bytes());
+        for value in [
+            placement.origin.x,
+            placement.origin.y,
+            placement.origin.z,
+            placement.world_size,
+            placement.height_scale,
+            settings.cell_size,
+            settings.max_distance,
+            settings.eye_height,
+            settings.puddle_margin,
+            settings.puddle_slope_degrees,
+        ] {
+            key.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [settings.rays, settings.puddle_ring] {
+            key.extend_from_slice(&value.to_le_bytes());
+        }
+        key.extend_from_slice(&settings.seed.to_le_bytes());
+        let key = format!(
+            "{:016x}-expo{}",
+            ackee_vfs::content_hash(&key),
+            ackee_asset::cooked::SKY_EXPOSURE_VERSION
+        );
+        let cached = options
+            .cache
+            .as_deref()
+            .and_then(|cache| std::fs::read(cache.join(&key)).ok())
+            .filter(|bytes| ackee_asset::cooked::decode_sky_exposure(bytes).is_ok());
+        let data = match cached {
+            Some(bytes) => bytes,
+            None => {
+                // The scene's meshes are loaded once, and only when something actually misses.
+                let scene_triangles = triangles.get_or_insert_with(|| {
+                    ackee_bake::scene::gather_triangles(&scene, root).unwrap_or_else(|error| {
+                        ackee_core::log::warn!(
+                            %error,
+                            "the sky-exposure bake cannot read the scene's meshes; \
+                             baking against the terrain alone"
+                        );
+                        Vec::new()
+                    })
+                });
+                let target = TerrainTarget {
+                    origin: placement.origin,
+                    layout,
+                    source: &asset,
+                };
+                let mut occluders = scene_triangles.clone();
+                terrain_occluders(&target, &mut occluders);
+                let map = bake_over(&ackee_bake::bvh::Bvh::new(occluders), &target, &settings);
+                let bytes = ackee_asset::cooked::encode_sky_exposure(&map);
+                if let Some(cache) = options.cache.as_deref()
+                    && std::fs::create_dir_all(cache).is_ok()
+                {
+                    let _ = std::fs::write(cache.join(&key), &bytes);
+                }
+                bytes
+            }
+        };
+        let file = ackee_asset::cooked::sky_exposure_name(&placement.name);
+        if let Err(error) = std::fs::write(root.join(&file), &data) {
+            ackee_core::log::warn!(%error, file, "cannot write a terrain's sky-exposure map");
+        }
+        out.push((placement.name, data));
+    }
+    out
+}
+
+/// Every terrain in a resolved scene, with its world position.
+fn terrain_placements(entities: &[EntityDesc], root: &Path) -> Vec<TerrainPlacement> {
+    fn walk(
+        entity: &EntityDesc,
+        parent: &ackee_scene::Transform,
+        root: &Path,
+        out: &mut Vec<TerrainPlacement>,
+    ) {
+        let transform = parent.mul_transform(&entity.transform.to_transform());
+        if let Some(terrain) = &entity.terrain
+            && let Ok(name) = pack_name(root, Path::new(&terrain.asset))
+        {
+            out.push(TerrainPlacement {
+                name,
+                origin: transform.translation,
+                world_size: terrain.world_size,
+                height_scale: terrain.height_scale,
+            });
+        }
+        for child in &entity.children {
+            walk(child, &transform, root, out);
+        }
+    }
+    let mut out = Vec::new();
+    for entity in entities {
+        walk(entity, &ackee_scene::Transform::default(), root, &mut out);
+    }
+    out
 }
 
 /// The startup scene's and the prefabs' entities, with prefabs resolved. Files that don't parse
@@ -1030,7 +1234,10 @@ fn check_terrain_texture_sizes(
 /// A character's own list (the model, the levels of detail, the clip libraries, the materials
 /// and the rest) is checked where the character file itself is cooked; what the entity pulls
 /// in is the character file, which then has to exist.
-fn asset_references(entity: &EntityDesc) -> Vec<&str> {
+///
+/// Mostly borrowed from the entity; a probe volume baked by the hour is the one reference that
+/// is spelled rather than stored, which is what the `Cow` is for.
+fn asset_references(entity: &EntityDesc) -> Vec<Cow<'_, str>> {
     let mesh = entity.mesh.as_ref().and_then(MeshDesc::model);
     let character = entity.character.as_ref().map(|c| c.asset.as_str());
     let material = entity.material.as_ref().map_or([None; 13], |m| {
@@ -1049,7 +1256,6 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
     let textures = [
         entity.sprite.as_ref().and_then(|s| s.texture.as_deref()),
         entity.particles.as_ref().and_then(|p| p.texture.as_deref()),
-        entity.light_probes.as_ref().map(|p| p.file.as_str()),
         entity.collider.as_ref().and_then(|c| c.material.as_deref()),
         entity.collider.as_ref().and_then(|c| c.shape.mesh()),
         entity.ragdoll.as_ref().and_then(|r| r.asset.as_deref()),
@@ -1064,11 +1270,27 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
         // are references of the character file and are checked where that is cooked.
         entity.hair.as_ref().map(|hair| hair.groom.as_str()),
     ];
+    // The baked light probes: one file, or one per hour of the day for a volume with
+    // keyframes, in which case the `file` the scene names is never written and must not be
+    // asked for.
+    let probes = entity.light_probes.as_ref().map_or(Vec::new(), |probes| {
+        let hours = probes.keyframe_hours();
+        if hours.is_empty() {
+            vec![Cow::Borrowed(probes.file.as_str())]
+        } else {
+            hours
+                .into_iter()
+                .map(|hour| Cow::Owned(probes.keyframe_file(hour)))
+                .collect()
+        }
+    });
     std::iter::once(mesh)
         .chain(std::iter::once(character))
         .chain(material)
         .chain(textures)
         .flatten()
+        .map(Cow::Borrowed)
+        .chain(probes)
         .collect()
 }
 
@@ -1145,6 +1367,8 @@ fn collect(
                 .unwrap_or_default();
             if PACKED_EXTENSIONS.contains(&extension.as_str()) {
                 files.push((name, path));
+            } else if extension == ackee_asset::cooked::SKY_EXPOSURE_EXTENSION {
+                skipped.push((name, "sky exposure is baked by the cook"));
             } else if extension == "bin" {
                 skipped.push((name, "glTF buffers are part of the cooked models"));
             } else {

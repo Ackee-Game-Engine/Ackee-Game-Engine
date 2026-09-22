@@ -626,3 +626,100 @@ public:
                     ACKEE_FUNCTION(speak, ackee::params("path")), ACKEE_FUNCTION(blow))
 };
 ACKEE_REGISTER(CppActor);
+
+// Every ABI 1.15 weather, clock and looping-sound call from gameplay code. `Weatherman` in the
+// Rust probe does exactly the same, in the same order, so the two report the same numbers about
+// the same weather.
+class CppWeather : public ackee::Component {
+    ACKEE_COMPONENT(CppWeather)
+public:
+    // What `read` saw of the state in force.
+    ACKEE_PROPERTY(float, cloud) = 0.0f;
+    ACKEE_PROPERTY(float, wind_speed) = 0.0f;
+    ACKEE_PROPERTY(float, temperature) = 0.0f;
+    ACKEE_PROPERTY(float, hours) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, date) = 0;
+    ACKEE_PROPERTY(bool, snowing) = false;
+    // The sun's direction.
+    ACKEE_PROPERTY(float, sun_x) = 0.0f;
+    ACKEE_PROPERTY(float, sun_y) = 0.0f;
+    ACKEE_PROPERTY(float, sun_z) = 0.0f;
+    // What the setters answered.
+    ACKEE_PROPERTY(bool, set_ok) = false;
+    ACKEE_PROPERTY(bool, preset_ok) = false;
+    ACKEE_PROPERTY(bool, clock_ok) = false;
+    // Whether a field that is not a number was refused, and a preset that is not there.
+    ACKEE_PROPERTY(bool, refused) = false;
+    // The loop `listen` started.
+    ACKEE_PROPERTY(bool, loop_started) = false;
+    ACKEE_PROPERTY(std::int32_t, loop_handle) = 0;
+    // This step's events, as a component that flinches at thunder counts them.
+    ACKEE_PROPERTY(std::int32_t, changes) = 0;
+    ACKEE_PROPERTY(std::int32_t, strikes) = 0;
+    ACKEE_PROPERTY(float, nearest_strike) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, strike_tick) = 0;
+
+    // Reads the state, the clock and the sun. Every machine may do this, client or not.
+    void read() {
+        const ackee::Weather weather = this->weather().value_or(ackee::Weather{});
+        cloud = weather.cloud_cover;
+        wind_speed = weather.wind_speed;
+        temperature = weather.temperature;
+        date = static_cast<std::int32_t>(weather.date);
+        snowing = weather.precipitation == ackee::Precipitation::Snow;
+        hours = time_of_day();
+        const ackee::Vec3 sun = sun_direction();
+        sun_x = sun.x;
+        sun_y = sun.y;
+        sun_z = sun.z;
+    }
+
+    // Asks for a storm: reads the state, changes the four fields a storm is, and sets it back
+    // over `seconds`. The fields it says nothing about ask for what they already have.
+    void brew(float seconds) {
+        ackee::Weather storm = this->weather().value_or(ackee::Weather{});
+        storm.cloud_cover = 1.0f;
+        storm.precipitation_intensity = 0.8f;
+        storm.wind_speed = 18.0f;
+        storm.lightning_rate = 240.0f;
+        set_ok = set_weather(storm, seconds);
+        // A field that is not a number sets nothing at all, rather than half of it.
+        storm.temperature = std::numeric_limits<float>::quiet_NaN();
+        const bool nan_refused = !set_weather(storm, seconds);
+        const bool nonesuch_refused = !set_weather_preset("nonesuch", 1.0f);
+        refused = nan_refused && nonesuch_refused;
+    }
+
+    // Applies a preset by name and moves the clock.
+    void settle(std::string_view preset, float hours_of_day) {
+        preset_ok = set_weather_preset(preset, 0.0f);
+        clock_ok = set_time_of_day(hours_of_day);
+    }
+
+    // Polls this step's weather events the way a component that flinches at thunder does.
+    void watch_sky() {
+        for (const ackee::WeatherEvent& event : weather_events()) {
+            if (event.kind == ackee::WeatherEventKind::Lightning) {
+                strikes = strikes + 1;
+                nearest_strike = event.distance;
+                strike_tick = static_cast<std::int32_t>(event.tick);
+            } else {
+                changes = changes + 1;
+            }
+        }
+    }
+
+    // Starts an ambience loop, turns it down and stops it with a fade.
+    void listen() {
+        const ackee::Sound bed = play_loop("wind.wav", 0.4f);
+        loop_started = bed.is_valid();
+        loop_handle = static_cast<std::int32_t>(bed.handle);
+        set_loop_volume(bed, 0.9f);
+        stop_loop(bed, 1.5f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(read), ACKEE_FUNCTION(brew, ackee::params("seconds")),
+                    ACKEE_FUNCTION(settle, ackee::params("preset", "hours_of_day")),
+                    ACKEE_FUNCTION(watch_sky), ACKEE_FUNCTION(listen))
+};
+ACKEE_REGISTER(CppWeather);

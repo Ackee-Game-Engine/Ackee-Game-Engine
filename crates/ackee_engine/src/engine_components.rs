@@ -271,6 +271,15 @@ struct LightFields {
     #[reflect(color)]
     ambient: [f32; 3],
     shadows: bool,
+    /// This light is the sun, which the weather turns from the time of day. Reflected so that
+    /// a script or a graph can ask which light it is holding, and so that a game with two
+    /// suns in two scenes can move the flag rather than the light.
+    ///
+    /// Writing it is enough on its own: nothing caches which light is the sun, so the next
+    /// frame's `update_sun_and_moon` turns whichever one now says it is.
+    sun: bool,
+    /// This light is the moon, on the same terms.
+    moon: bool,
 }
 
 impl Mirror<DirectionalLight> for LightFields {
@@ -280,6 +289,8 @@ impl Mirror<DirectionalLight> for LightFields {
             intensity: l.intensity,
             ambient: l.ambient,
             shadows: l.shadows,
+            sun: l.sun,
+            moon: l.moon,
         }
     }
 }
@@ -290,6 +301,8 @@ impl WritableMirror<DirectionalLight> for LightFields {
         l.intensity = self.intensity;
         l.ambient = self.ambient;
         l.shadows = self.shadows;
+        l.sun = self.sun;
+        l.moon = self.moon;
     }
 }
 

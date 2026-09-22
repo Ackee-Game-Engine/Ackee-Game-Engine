@@ -267,6 +267,19 @@ pub struct DirectionalLight {
     /// How wide the sun is in the sky, in degrees. The real one is about half a degree, which
     /// is what makes a shadow soften with distance from what casts it.
     pub angular_diameter: f32,
+    /// This light is the sun: `ackee_engine::weather` turns it from the time of day, and the
+    /// renderer picks it as the main light and as the atmosphere's sun however late in the
+    /// scene it was spawned.
+    ///
+    /// The renderer also fades it out below the horizon. It has to: a directional light is a
+    /// direction and nothing else, so one pointing up is not "the sun has set" but "the sun
+    /// is shining from under the floor", and every downward-facing surface would be lit by
+    /// it. See [`horizon_fade`](crate::horizon_fade).
+    pub sun: bool,
+    /// This light is the moon: turned from the same clock, faded at the same horizon, and
+    /// preferred over the renderer's old guess at which light the atmosphere should draw a
+    /// moon disc for.
+    pub moon: bool,
 }
 
 impl Component for DirectionalLight {}
@@ -280,8 +293,29 @@ impl Default for DirectionalLight {
             shadows: true,
             temperature: crate::grading::NEUTRAL_TEMPERATURE,
             angular_diameter: 0.5,
+            sun: false,
+            moon: false,
         }
     }
+}
+
+/// Degrees above the horizon at which a sun or moon light reaches its full intensity.
+///
+/// Narrow on purpose: the point is to stop the light coming through the floor, not to invent
+/// a dusk. The atmosphere reddens and dims the last few degrees on its own, and a scene that
+/// wants a longer golden hour says so with its own curve on the light's intensity.
+pub const HORIZON_FADE_DEGREES: f32 = 4.0;
+
+/// How much of a sun or moon light survives at this elevation: 0 at and below the horizon,
+/// smoothly to 1 by [`HORIZON_FADE_DEGREES`] above it.
+///
+/// `forward` is the direction the light shines *along*, so the body it comes from is at
+/// `-forward` and its elevation is `-forward.y`.
+pub fn horizon_fade(forward: ackee_core::math::Vec3) -> f32 {
+    let elevation = -forward.normalize_or_zero().y;
+    let full = HORIZON_FADE_DEGREES.to_radians().sin();
+    let t = (elevation / full).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Directional lights shading a frame; more are ignored.

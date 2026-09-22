@@ -188,7 +188,7 @@ fn uniform_sphere(u: f32, v: f32) -> Vec3 {
     Vec3::new(r * phi.cos(), r * phi.sin(), z)
 }
 
-fn cosine_hemisphere(normal: Vec3, u: f32, v: f32) -> Vec3 {
+pub(crate) fn cosine_hemisphere(normal: Vec3, u: f32, v: f32) -> Vec3 {
     let r = u.sqrt();
     let phi = 2.0 * PI * v;
     let (tangent, bitangent) = normal.any_orthonormal_pair();
@@ -198,14 +198,14 @@ fn cosine_hemisphere(normal: Vec3, u: f32, v: f32) -> Vec3 {
 
 /// SplitMix64.
 #[derive(Debug, Clone)]
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         Self(seed)
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -214,7 +214,7 @@ impl Rng {
     }
 
     /// Uniform in [0, 1).
-    fn next_f32(&mut self) -> f32 {
+    pub(crate) fn next_f32(&mut self) -> f32 {
         (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32
     }
 }

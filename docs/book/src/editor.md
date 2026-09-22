@@ -95,8 +95,8 @@ as it is everywhere else.
     instance are saved on the instance.
 - **Inspector:** edits every engine component (transform, mesh, material, camera, directional,
   point and spot light, light probes, terrain, streaming source, rigid body, collider, joint,
-  character controller, replicated, sprite, 2D camera, particles, animator, ragdoll, character,
-  socket) and gameplay
+  character controller, replicated, sprite, 2D camera, particles, wind zone, animator, ragdoll,
+  character, socket) and gameplay
   component properties. Each component is a card that folds away, with its icon, a language
   tag on gameplay components (Rust in the mark's orange, C++ in its blue) and a menu at its
   right end that removes it; a component that comes from a prefab is tagged **PREFAB** and
@@ -110,7 +110,8 @@ as it is everywhere else.
   - To set an entity property, drag an entity from the hierarchy onto the field. Copies made with
     Duplicate point at each other's copies.
 - **Scene Settings:** the environment (sky and sky intensity, exposure, bloom, anti-aliasing,
-  ambient occlusion, gravity) and globals.
+  ambient occlusion, gravity), the weather and the time of day (see [Weather](#weather) below)
+  and globals.
 - **Content:** the asset directory: its folders as a tree down the left, and the open folder
   as tiles colored by kind, with the path above them and chips that narrow the folder to
   models, textures, materials, prefabs, scenes, graphs or sounds (folders always show). A
@@ -140,6 +141,41 @@ as it is everywhere else.
   [Visual scripting](visual-scripting.md#the-graph-editor). An animation graph
   (`*.animgraph.ron`) opens in the same editor, with pose pins and state machines; see
   [Animation graphs](animation-graphs.md).
+
+## Weather
+
+The **Weather** card in Scene Settings is the scene's `environment.weather` section: the
+clock, the sky, the ground and the storm in one place. A scene that has no weather says so and
+offers to add it; the card's menu takes it away again.
+
+- **Preset:** the `*.weather.ron` presets the project can name — the engine's six (clear,
+  overcast, drizzle, storm, blizzard, fog) and any others in a `content/weather` directory
+  beside the assets or above them — plus every loose `*.weather.ron` under the asset root,
+  named by its path. Choosing one names it in the scene, which applies it on load.
+- **Time of day** is a scrubber over the whole day with the time beside it, and **Advance
+  time** is the clock's switch and how many real seconds a game day takes.
+- Then a slider per field, out of the format's own limits: latitude and date, cloud cover, fog,
+  wetness, snow cover and temperature, the precipitation's kind and how hard it falls, the
+  wind's bearing, speed and gustiness, and, under **Storm**, the strikes a minute, the cloud
+  base, how long a bolt and a flash last, and the thunder to play.
+
+**While the game is playing** the card is tagged `live` and edits the running world instead of
+the scene file: each slider sets a *target* the weather walks to over the **Transition**
+seconds beside the clock (two by default), the scrubber snaps the time of day, and a preset
+rolls in over the same transition. Nothing of this reaches the scene — stopping play puts back
+what the file says. An attached [assistant](assistants.md) reads and writes the same two states
+through `scene.weather_get` and `scene.weather_set`.
+
+**The day's arc** is drawn in the viewport whenever the card is on screen, and whenever a light
+flagged `sun` or `moon` is selected: the sun's path over twenty-four hours at the scene's
+latitude and date, sampled every half hour, the moon's fainter behind it, a marker with a plumb
+line on each at the current time, and the horizon circle they rise over. It is centred on the
+selected light, or on the scene's origin, and sized to the camera's distance. Half of each arc
+is below the horizon, which is the half of the day that body is down.
+
+**Wind zones** are an entity section (**Add component > Wind Zone**): a box or a sphere of
+local wind, written in the entity's own frame, that adds to the weather's wind or replaces it
+inside its edge falloff — a fan, a vent, or the shelter of a barn.
 
 ## Characters
 

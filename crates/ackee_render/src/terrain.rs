@@ -246,6 +246,11 @@ struct TerrainUniform {
     params: [f32; 4],
     camera: [f32; 4],
     material: [f32; 4],
+    /// The surface-state window, the same four numbers the frame uniform carries
+    /// ([`crate::surface_state`]). The terrain keeps its own copy because its shadow and
+    /// motion passes bind a light's or a view's uniform at group 0 rather than the frame's,
+    /// and all three have to put a vertex in the same place.
+    surface: [f32; 4],
     layers: [TerrainLayerUniform; MAX_LAYERS],
 }
 
@@ -335,6 +340,12 @@ pub(crate) struct TerrainGpu {
     pub layout: wgpu::BindGroupLayout,
     /// The global material parameters, bound into every terrain's group.
     parameters: wgpu::Buffer,
+    /// The surface state ([`crate::surface_state`]), bound into every terrain's group for the
+    /// vertex stage. The renderer's, and the same view for its whole life, which is what lets
+    /// a terrain's bind group be built once and a tier be switched under it.
+    surface_state: wgpu::TextureView,
+    /// Where that texture's window sits, copied into every terrain's uniform.
+    surface_window: [f32; 4],
     sampler: wgpu::Sampler,
     layer_sampler: wgpu::Sampler,
     pipelines: Option<TerrainPipelines>,
@@ -374,7 +385,12 @@ impl TerrainGpu {
     /// `compute` makes the terrain bind group visible to compute shaders as well, for the
     /// voxel clipmap's ground pass (the Full tier; the Downlevel tier has no compute at all,
     /// and its GL backend rejects the flag).
-    pub fn new(device: &wgpu::Device, compute: bool, parameters: &wgpu::Buffer) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        compute: bool,
+        parameters: &wgpu::Buffer,
+        surface_state: &wgpu::TextureView,
+    ) -> Self {
         use wgpu::util::DeviceExt;
         let with_compute = |stages: wgpu::ShaderStages| {
             if compute {
@@ -459,6 +475,22 @@ impl TerrainGpu {
                     },
                     count: None,
                 },
+                // The surface state ([`crate::surface_state`]), for the **vertex** stage
+                // alone: what has been trodden into the snow, which is what lowers a vertex.
+                // The fragment stage reads the same texture through the frame group, so
+                // declaring it here to the vertex stage costs the Downlevel tier's sixteen
+                // fragment textures nothing -- and the vertex stage, which until the
+                // blendshape path had none at all, has the room.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -493,6 +525,8 @@ impl TerrainGpu {
         Self {
             layout,
             parameters: parameters.clone(),
+            surface_state: surface_state.clone(),
+            surface_window: [0.0; 4],
             sampler,
             layer_sampler,
             pipelines: None,
@@ -505,6 +539,11 @@ impl TerrainGpu {
     }
 
     /// Uses pipelines from [`Self::build_pipelines`].
+    /// Where the surface-state window sits, for the uniforms the next frame writes.
+    pub fn set_surface_window(&mut self, window: [f32; 4]) {
+        self.surface_window = window;
+    }
+
     pub fn set_pipelines(&mut self, pipelines: TerrainPipelines) {
         self.pipelines = Some(pipelines);
     }
@@ -797,6 +836,10 @@ impl TerrainGpu {
                     binding: 9,
                     resource: self.parameters.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(&self.surface_state),
+                },
             ],
         })
     }
@@ -888,6 +931,7 @@ impl TerrainGpu {
                     ranges.ranges[0],
                     0.0,
                 ],
+                surface: self.surface_window,
                 layers,
             };
             queue.write_buffer(&terrain.uniform, 0, bytemuck::bytes_of(&uniform));
@@ -1477,7 +1521,9 @@ mod tests {
     fn instances_match_their_attributes() {
         assert_eq!(size_of::<TerrainInstance>(), 56);
         assert_eq!(size_of::<GridVertex>(), 12);
-        assert_eq!(size_of::<TerrainUniform>(), 4 * 16 + 8 * 32);
+        // Five vec4s -- origin, params, camera, material and the surface-state window -- and
+        // then two a layer.
+        assert_eq!(size_of::<TerrainUniform>(), 5 * 16 + 8 * 32);
     }
 
     fn image(size: u32, texel: [u8; 4]) -> ImageData {

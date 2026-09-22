@@ -49,21 +49,24 @@ A frame runs the stages of the app's schedule, then renders:
    input replay; terrain tiles stream in around cameras and the bodies that need ground.
 2. **Fixed update**, once per fixed step (60 per second by default, so zero, one or several times
    a frame): networked input, then every gameplay component's `on_fixed_tick`, then the
-   animators that sample on fixed steps and the ragdolls they drive, then terrain colliders,
-   then a rapier physics step, then the ragdolls are read back and a server sends its
-   network tick.
+   [weather](../weather.md) — the clock, the transitions, this tick's gust and bolts, the wind
+   field and the surface state of the ground — then the animators that sample on fixed steps and
+   the ragdolls they drive, then terrain colliders, then a rapier physics step, then the ragdolls
+   are read back, hair and cloth follow the final pose, delayed sounds and ambience are played,
+   and a server sends its network tick.
 3. **Update:** every gameplay component's `on_tick`, grouped by type, in module order; then
    engine requests (sounds, prefab spawns, save/load, status text, particle bursts); then
    skeletal poses, sprite frames and particle simulation.
-4. **Post-update:** world transforms of parented entities are recomputed; then replicated
-   entities are smoothed and snapshots are sent.
+4. **Post-update:** the lights flagged `sun` and `moon` are turned to where the clock puts their
+   bodies and the hour's baked light probes are handed over; world transforms of parented
+   entities are recomputed; then replicated entities are smoothed and snapshots are sent.
 5. **Render:** the world is extracted into a frame packet and drawn from it. The render volumes
    around the camera are blended into the frame's settings; then GPU culling of meshlets and
    virtual-geometry clusters, light culling, shadow cascades and spot and point shadows, the
    voxel clipmap and probes of dynamic GI, the fog volume and the atmosphere's tables, a depth
    and motion pre-pass with reflections, ambient occlusion and contact shadows traced from it
    when something needs them, then the forward pass (meshes, skinned meshes, terrain and
-   foliage, decals, sky, sprites, particles) into an HDR target, then TAA, subsurface
+   foliage, decals, sky, sprites, particles, rain or snow) into an HDR target, then TAA, subsurface
    scattering, motion blur and depth of field, then bloom, exposure, tonemapping, grading and
    FXAA, then the UI. Passes whose feature is off are not in the frame at all.
 

@@ -33,6 +33,7 @@ use crate::meshlets::{MeshletDraw, MeshletFrame, MeshletMesh, MeshletRenderer, M
 use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
 use crate::particles::{ParticleCompute, ParticleEmitter};
 use crate::post::AntiAliasing;
+use crate::precipitation::PrecipitationFrame;
 use crate::ray_scene::{MAX_BINDLESS_TEXTURES, RayInstance, RayScene};
 use crate::reflection_probes::{PlacedProbe, ReflectionProbes, ReflectionShaders};
 use crate::screen_space::{MotionVertexLayouts, MotionView, ScreenShaders, ScreenSpace};
@@ -52,7 +53,7 @@ use crate::voxel::{
 };
 pub use ackee_scene::format::MaterialTemplate;
 
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// How much coarser a shadow cascade's cluster cut is than the camera's. A shadow edge is a
 /// few texels of blur wide, so detail finer than that is triangles nothing can see.
@@ -277,6 +278,35 @@ pub struct MaterialDesc {
     pub alpha_cutoff: f32,
     /// Draws back faces too, shaded with the normal flipped.
     pub double_sided: bool,
+    /// Whether this material goes into the shadow views: the main light's cascades, the rain
+    /// occlusion map and the coloured-shadow layer.
+    ///
+    /// True for everything, which is what every material was before the flag existed and is
+    /// why a scene that says nothing renders byte for byte what it rendered. False is for a
+    /// surface that is a *light source* rather than a thing light falls on -- a lightning
+    /// bolt, a neon tube, a muzzle flash: an emissive mesh in a cascade is a hole in the
+    /// daylight the shape of the lamp, which is the opposite of what it is there for.
+    ///
+    /// A material that turns it off takes the classic vertex path even where its mesh carries
+    /// meshlets, for the same reason [`MaterialDesc::sway`] does: the GPU-driven cull picks
+    /// its casters from the arena and has no material to ask. Virtual geometry has no such
+    /// escape and casts whatever this says, which is a limit worth knowing rather than a bug
+    /// -- nothing anyone has wanted a shadowless emissive out of is a cluster DAG.
+    pub cast_shadows: bool,
+    /// The surface leans along the wind, further the higher it is above its object's own
+    /// origin: flags, banners, bunting, a sapling. Nothing at or below the origin moves, so a
+    /// mesh meant to sway is one whose origin sits where it is anchored.
+    ///
+    /// The vertex stage does it, in the forward, shadow and pre-pass paths alike, so a banner
+    /// waves, its shadow waves with it and its motion vector is the waving. The amplitude is
+    /// [`SWAY_AMPLITUDE`] scaled by the frame's wind ([`Renderer::set_wind`]); what a scene
+    /// chooses is which surfaces move, not how far.
+    ///
+    /// Only the unskinned, unmorphed paths sway: a character's cloak is already being moved by
+    /// the cloth simulation and a skeleton, and bending it again in the vertex shader would
+    /// fight both. The GPU-driven meshlet and virtual-geometry paths do not sway either, so a
+    /// swaying mesh is drawn the classic way (`MeshRenderer`).
+    pub sway: bool,
     /// Linear RGBA multiplier for the base color texture.
     pub base_color: [f32; 4],
     /// sRGB color.
@@ -307,6 +337,23 @@ pub struct MaterialDesc {
     /// How many times the detail normal tiles across the base UVs, and how strongly it counts.
     pub detail_scale: f32,
     pub detail_strength: f32,
+    /// Whether the weather touches this surface at all ([`Renderer::set_surface_state`]): rain
+    /// wets it, water pools on it and snow settles on it.
+    ///
+    /// True by default, because most of a scene is outdoors and the surface grid is zero
+    /// wherever there is no weather. False is what an interior sets — a floor under a roof the
+    /// cook did not see, a prop in a cellar — and it is also what every material that is not
+    /// `Lit` gets whatever it says: skin, an eye, teeth and hair are shaded as what they are
+    /// and not as a wet pavement.
+    pub weather: bool,
+    /// How much darker this surface goes when it is wet, 0 to 1: the light that gets into the
+    /// pores and does not come back out.
+    ///
+    /// Half — the default — is stone, brick, concrete, soil and cloth. Zero is glass, a
+    /// polished stone and painted metal, which take the gloss of a wet surface without the
+    /// darkening, because there is nowhere for the water to go. Ignored where `weather` is
+    /// false.
+    pub porosity: f32,
     /// 0 ignores the occlusion map, 1 applies it fully.
     pub occlusion_strength: f32,
     /// Linear RGB light emitted by the surface.
@@ -367,6 +414,8 @@ impl Default for MaterialDesc {
             template: MaterialTemplate::Lit,
             alpha_cutoff: 0.5,
             double_sided: false,
+            cast_shadows: true,
+            sway: false,
             base_color: [1.0; 4],
             base_color_texture: None,
             metallic: 0.0,
@@ -381,6 +430,8 @@ impl Default for MaterialDesc {
             detail_normal_texture: None,
             detail_scale: 8.0,
             detail_strength: 0.0,
+            weather: true,
+            porosity: 0.5,
             emissive: [0.0; 3],
             emissive_texture: None,
             base_color_parameter: None,
@@ -481,6 +532,81 @@ struct SkinVertex {
     weights1: [f32; 4],
 }
 
+/// The wind speed a sway amplitude is quoted at, in meters a second.
+///
+/// At this speed with no gust a foliage layer's `wind_strength`, and a swaying material's own
+/// amplitude, are exactly the meters per meter of height their tops move -- which is what a
+/// strength meant when the wind was a constant and had no speed to scale it by.
+pub const WIND_REFERENCE_SPEED: f32 = 10.0;
+
+/// How much harder than [`WIND_REFERENCE_SPEED`] the wind is allowed to push. Past twice it,
+/// grass and banners stop bending further: a blade folded double is not more folded.
+pub const WIND_MAX_SCALE: f32 = 2.0;
+
+/// How far a [`MaterialDesc::sway`] surface leans at [`WIND_REFERENCE_SPEED`]: meters along
+/// the wind per meter of height above the object's own origin.
+///
+/// A flag is a flag and not a slider because the amplitude that reads as cloth is narrow --
+/// a tenth of the height at ten meters a second is a banner pulling at its pole, and twice
+/// that is a banner made of rubber. What varies between two flags is the wind they stand in,
+/// not this. It reaches the shaders in the object's own data, not as a shader constant, so a
+/// later milestone that wants a slider has somewhere to put one.
+pub const SWAY_AMPLITUDE: f32 = 0.1;
+
+/// The wind a frame is drawn in: what foliage, swaying materials and particles all follow.
+///
+/// One wind for the whole scene, given to the renderer once a frame with
+/// [`Renderer::set_wind`]. It reaches the shaders twice over: as the frame uniform's `wind`
+/// (and the shadow and pre-pass views' own copies of it), which is what the vertex stages bend
+/// by, and as the global material parameter [`WIND_PARAMETER`](crate::WIND_PARAMETER), which is
+/// what a material or a graph reads by name.
+///
+/// [`WindFrame::default`] is the wind every scene was drawn in before there was weather: the
+/// direction foliage swayed in when that was a constant, at the speed that leaves every
+/// amplitude meaning what it has always meant. A scene that never sets a wind therefore
+/// renders exactly as it did.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindFrame {
+    /// Which way the wind blows. Horizontal and unit length; [`Renderer::set_wind`] makes it
+    /// so, flattening and normalizing whatever it is given.
+    pub direction: Vec3,
+    /// How fast, in meters a second.
+    pub speed: f32,
+    /// How strong the gust on top of it is now, 0 to 1. A gust bends foliage and swaying
+    /// materials further without turning them, which is over and above whatever the gust has
+    /// already added to `speed`.
+    pub gust: f32,
+    /// The time the sway is sampled at, in seconds, rising every frame.
+    pub seconds: f32,
+}
+
+impl Default for WindFrame {
+    fn default() -> Self {
+        Self {
+            // The direction foliage swayed in when that was a constant; already unit length.
+            direction: Vec3::new(0.8, 0.0, 0.6),
+            speed: WIND_REFERENCE_SPEED,
+            gust: 0.0,
+            seconds: 0.0,
+        }
+    }
+}
+
+impl WindFrame {
+    /// How far this wind bends something, as a multiple of the amplitude that thing is quoted
+    /// at: linear in the speed up to [`WIND_MAX_SCALE`], with the gust adding its own share on
+    /// top. One for the default wind, which is what keeps a weatherless scene unchanged.
+    pub fn sway_scale(&self) -> f32 {
+        (self.speed / WIND_REFERENCE_SPEED).clamp(0.0, WIND_MAX_SCALE) * (1.0 + self.gust)
+    }
+
+    /// The four numbers the frame uniform and the `wind` material parameter both carry: the
+    /// direction's x and z (it is horizontal, so y is always zero), the speed and the gust.
+    pub fn packed(&self) -> [f32; 4] {
+        [self.direction.x, self.direction.z, self.speed, self.gust]
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FrameUniform {
@@ -538,6 +664,54 @@ struct FrameUniform {
     fog: [f32; 4],
     /// rgb: what the fog scatters, w: how far the froxels reach in world units (0: no fog)
     fog_albedo: [f32; 4],
+    /// x and y: which way the wind blows (horizontal and unit length), z: how fast, in meters
+    /// a second, w: how strong the gust on top of it is now
+    wind: [f32; 4],
+    /// x: this frame's wind time in seconds, y: last frame's, which is the time the pre-pass
+    /// sways at so that a banner's motion vector is its movement and not the whole frame
+    wind_time: [f32; 4],
+    /// The surface-state window ([`crate::surface_state`]): x and y the (-X, -Z) corner in
+    /// world space, z metres a texel, w texels across. All zero with no surface state, and w
+    /// is what every shader tests before it reads a texel.
+    surface: [f32; 4],
+    /// x: the seconds the puddles ripple at, y: how hard it is raining, 0 to 1, z: 1 while
+    /// snow is falling
+    surface_weather: [f32; 4],
+    /// The cloud deck ([`crate::clouds`]), as `common/clouds.wgsl` unpacks it: the slab, the
+    /// weather map and the detail frequencies. All zero with no clouds, and the fourth
+    /// component of the first is the switch every shader that reads them tests.
+    cloud_slab: [f32; 4],
+    cloud_weather: [f32; 4],
+    cloud_detail: [f32; 4],
+    /// The cloud shadow map's window: x and y the (-X, -Z) corner in world space, z how wide
+    /// it is in metres, w 1 while the deck throws a shadow at all.
+    cloud_shadow: [f32; 4],
+}
+
+/// A shadow view's uniform (`shadow.wgsl`): the light's view-projection, and the wind beside
+/// it, because a caster that sways has to bend in the cascade by exactly as much as it bends
+/// in the forward pass or a banner waves while its shadow stands still.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ShadowViewUniform {
+    view_proj: [[f32; 4]; 4],
+    /// As the frame uniform's.
+    wind: [f32; 4],
+    /// x: this frame's wind time in seconds (the cascade never needs last frame's).
+    wind_time: [f32; 4],
+}
+
+/// How bright the star field is at its brightest, in the same units the sky-view table is in.
+///
+/// Small: a star is a point of light against a sky that is not quite black, and the exposure
+/// the rest of the frame is metered at is what decides how many of them a player sees.
+const STAR_INTENSITY: f32 = 0.06;
+
+/// How much of the night a sun pointing this way is: 1 once it is properly down, 0 once it is
+/// properly up, and a smooth ramp over the couple of degrees between, which is twilight.
+fn night(to_sun: Vec3) -> f32 {
+    let t = ((to_sun.y + 0.14) / 0.16).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
 }
 
 /// What the scene view shows instead of the lit scene, to inspect how a frame is built.
@@ -608,10 +782,32 @@ pub enum DebugView {
     /// everything, white where there is no fog. This is the froxel grid, so its slices and its
     /// jitter show here if they show anywhere.
     Froxels,
+    /// The rain occlusion map: the world around the camera seen from straight above, white
+    /// high and black low, deep blue where the map found nothing to land on. What the
+    /// precipitation pass reads to keep drops out from under a roof, and nothing else, so a
+    /// roof missing from here is a roof rain will fall through. Blank without precipitation,
+    /// which is when the map is not drawn at all.
+    RainOcclusion,
+    /// The cooked sky-exposure map the surface grid is using: white under open sky, black
+    /// under a solid roof, and deep blue outside the grid's window, where nothing is known and
+    /// open sky is assumed. What decides where the rain wets the ground and the snow settles,
+    /// so a barn floor that goes wet is a barn missing from here.
+    SkyExposure,
+    /// The surface state: wetness in red, the snow lying over it in green and white, and the
+    /// standing water the hollows have filled to in blue — with the same noise on them that
+    /// the shading uses, so what is shown is what is shaded. Deep blue outside the window,
+    /// black in a scene with no surface grid.
+    Wetness,
+    /// The cloud shadow map: what the deck overhead leaves of the sun over each square of
+    /// ground around the camera, white in open sun and black under a cloud, north up and east
+    /// right. Four kilometres across at eight metres a texel, which is wider than any shadow
+    /// cascade. Deep blue in a scene with no clouds, which is not the same picture as a sky
+    /// that lets everything through.
+    CloudShadow,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 24] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -632,6 +828,10 @@ impl DebugView {
         Self::Velocity,
         Self::Fog,
         Self::Froxels,
+        Self::RainOcclusion,
+        Self::SkyExposure,
+        Self::Wetness,
+        Self::CloudShadow,
     ];
 
     pub fn label(self) -> &'static str {
@@ -656,6 +856,10 @@ impl DebugView {
             Self::Velocity => "Velocity",
             Self::Fog => "Fog",
             Self::Froxels => "Fog froxels",
+            Self::RainOcclusion => "Rain occlusion",
+            Self::SkyExposure => "Sky exposure",
+            Self::Wetness => "Wetness",
+            Self::CloudShadow => "Cloud shadow",
         }
     }
 
@@ -669,7 +873,9 @@ impl DebugView {
             | Self::Probes
             | Self::Exposure
             | Self::CircleOfConfusion
-            | Self::Velocity => 0,
+            | Self::Velocity
+            | Self::RainOcclusion
+            | Self::CloudShadow => 0,
             other => other as u32,
         }
     }
@@ -1102,6 +1308,10 @@ struct Draw {
     /// How much of this draw's dither survives: 1 for everything but a model crossing between
     /// two levels of detail, where the two share the pixels between them.
     fade: f32,
+    /// Whether the material leans in the wind ([`MaterialDesc::sway`]).
+    sway: bool,
+    /// Whether this draw goes into the shadow views at all ([`MaterialDesc::cast_shadows`]).
+    cast_shadows: bool,
 }
 
 /// What forward draws must share to be one instanced draw.
@@ -1376,6 +1586,11 @@ pub struct Renderer {
     shadow_bind_group: wgpu::BindGroup,
     shadow_light_buffer: wgpu::Buffer,
     shadow_view_stride: u64,
+    /// The wind this frame is drawn in ([`Renderer::set_wind`]).
+    wind: WindFrame,
+    /// The wind time of the frame before it, which is what the pre-pass sways at to turn a
+    /// swaying surface's movement into a motion vector.
+    previous_wind_seconds: f32,
     /// The spot and point shadow layers' matrices, for the forward shader.
     local_shadow_matrices: wgpu::Buffer,
     /// Image-based lighting and the skybox.
@@ -1415,6 +1630,10 @@ pub struct Renderer {
     overlay: Overlay,
     /// The Full tier's particle simulation.
     particle_compute: Option<ParticleCompute>,
+    /// Rain and snow, and the occlusion map that keeps them out from under a roof.
+    precipitation: crate::precipitation::Precipitation,
+    /// The cloud deck overhead, and the shadow it throws on the ground.
+    clouds: crate::clouds::Clouds,
     /// Timestamp queries per graph pass, where the device supports them.
     gpu_timer: Option<crate::gpu_timing::GpuTimer>,
     /// Compiled pipelines kept between runs (Vulkan, when a directory is set).
@@ -1426,6 +1645,10 @@ pub struct Renderer {
     queued_debug_lines: Vec<crate::DebugLine>,
     soft_dot: Handle<GpuTexture>,
     terrain: crate::terrain::TerrainGpu,
+    /// The surface state around the camera: how wet the ground is, how deep the snow lies on
+    /// it and what has walked through it. Allocated with the renderer and zero until a scene
+    /// feeds it ([`Renderer::set_surface_state`]).
+    surface_state: crate::surface_state::SurfaceStateGpu,
     terrains: Pool<crate::terrain::GpuTerrain>,
     foliage: crate::foliage::FoliageGpu,
     foliage_sets: Pool<crate::foliage::GpuFoliage>,
@@ -1766,7 +1989,7 @@ impl Renderer {
                 entries: &[uniform_entry(0, mesh_stage, true)],
             });
         let shadow_view_stride =
-            64u64.div_ceil(u64::from(
+            (size_of::<ShadowViewUniform>() as u64).div_ceil(u64::from(
                 device.limits().min_uniform_buffer_offset_alignment,
             )) * u64::from(device.limits().min_uniform_buffer_offset_alignment);
         let shadow_light_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1783,7 +2006,7 @@ impl Renderer {
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &shadow_light_buffer,
                     offset: 0,
-                    size: wgpu::BufferSize::new(64),
+                    size: wgpu::BufferSize::new(size_of::<ShadowViewUniform>() as u64),
                 }),
             }],
         });
@@ -1819,10 +2042,15 @@ impl Renderer {
             Some(fog) => fog.view(),
             None => &empty_fog,
         };
+        // Before the sky, which composites it: the noise volumes are generated here, once, and
+        // waited for -- eight megabytes of Perlin-Worley on the GPU at startup rather than a
+        // cooked file on disk.
+        let clouds = crate::clouds::Clouds::new(&device, &queue, &caps, &shaders.clouds(), cache);
         let atmosphere = crate::atmosphere::AtmosphereGpu::new(
             &device,
             &queue,
             fog_view,
+            clouds.targets(),
             &shaders.atmosphere(),
             cache,
         );
@@ -1944,6 +2172,17 @@ impl Renderer {
         let particle_compute = caps
             .compute_shaders
             .then(|| ParticleCompute::new(&device, &shaders.particles, cache));
+        let precipitation = crate::precipitation::Precipitation::new(
+            &device,
+            &caps,
+            &crate::precipitation::PrecipitationShaders {
+                simulate: shaders.precipitation_sim.as_deref(),
+                draw: shaders.precipitation.as_deref(),
+                debug: &shaders.precipitation_debug,
+            },
+            frame_layout,
+            cache,
+        );
         // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
         // and back doesn't have to rebuild it (or the mesh buffers it reads).
         let mesh_storage = caps.compute_shaders && caps.storage_buffers;
@@ -1985,8 +2224,13 @@ impl Renderer {
             caps.mesh_shaders,
             cache,
         );
-        let mut terrain =
-            crate::terrain::TerrainGpu::new(&device, mesh_storage, parameters.buffer());
+        let surface_state = crate::surface_state::SurfaceStateGpu::new(&device, &queue);
+        let mut terrain = crate::terrain::TerrainGpu::new(
+            &device,
+            mesh_storage,
+            parameters.buffer(),
+            surface_state.view(),
+        );
         // The ray scene follows the device, not the tier, like the clipmap below it: forcing
         // the Downlevel tier and back must not have to refill the arena. It is built before the
         // probes, which trace it wherever they can.
@@ -2135,6 +2379,8 @@ impl Renderer {
                 decals: decals
                     .as_ref()
                     .map(|decals| (decals.buffer(), decals.albedo(), decals.normal())),
+                surface_state: surface_state.view(),
+                cloud_shadow: (caps.tier == Tier::Full).then(|| clouds.shadow_map()),
             },
         );
 
@@ -2202,6 +2448,8 @@ impl Renderer {
             shadow_bind_group,
             shadow_light_buffer,
             shadow_view_stride,
+            wind: WindFrame::default(),
+            previous_wind_seconds: 0.0,
             local_shadow_matrices,
             environment,
             light_probes,
@@ -2259,6 +2507,8 @@ impl Renderer {
             morph_groups: std::collections::HashMap::new(),
             overlay,
             particle_compute,
+            precipitation,
+            clouds,
             gpu_timer,
             pipeline_cache,
             gpu_driven: caps.gpu_driven,
@@ -2268,6 +2518,7 @@ impl Renderer {
             queued_debug_lines: Vec::new(),
             soft_dot: Handle::from_raw_parts(u32::MAX, 0),
             terrain,
+            surface_state,
             terrains: Pool::new(),
             foliage,
             foliage_sets: Pool::new(),
@@ -2453,6 +2704,29 @@ impl Renderer {
         self.rebuild_frame_bind_group();
     }
 
+    /// The same, for a scene whose baked light follows the clock: two keyframes of one volume
+    /// and how far the day has got from the first to the second.
+    ///
+    /// The two are mixed per probe on the CPU on the way into the one volume the GPU holds
+    /// (`crate::probes`), which is what closes ADR 0018's "several volumes with blending". A
+    /// weight of exactly zero uploads `a`'s own texels, so it is
+    /// [`set_light_probes(a)`](Self::set_light_probes) said the long way; a weight of one
+    /// uploads `b`'s. Where the two volumes are not the same shape, `b` is ignored.
+    ///
+    /// It uploads a volume every time it is called, so call it when the weight has moved
+    /// rather than once a frame. `ackee_engine::probe_keyframes` calls it on a
+    /// sixty-fourth of a segment, which for a six-keyframe day is a few times a second.
+    pub fn set_light_probes_blend(
+        &mut self,
+        a: &ackee_asset::probes::ProbeVolumeData,
+        b: &ackee_asset::probes::ProbeVolumeData,
+        t: f32,
+    ) {
+        self.light_probes
+            .set_blend(&self.device, &self.queue, Some(a), Some(b), t);
+        self.rebuild_frame_bind_group();
+    }
+
     /// Whether a light probe volume lights the scene.
     pub fn has_light_probes(&self) -> bool {
         self.light_probes.present()
@@ -2502,8 +2776,15 @@ impl Renderer {
                 sky_sampler: self.atmosphere.sampler(),
                 fog: self.fog_view(),
                 decals: self.decal_resources(),
+                surface_state: self.surface_state.view(),
+                cloud_shadow: full.then(|| self.clouds.shadow_map()),
             },
         );
+        // The deck's own march reads the sky-view table for its ambient light, and this is
+        // where the table can have been swapped out from under it: a scene that turns its
+        // atmosphere off binds a 1x1 black in its place.
+        let sky_view = self.atmosphere.sky_view().clone();
+        self.clouds.set_sky_view(&self.device, &sky_view);
     }
 
     /// The volumetric fog's froxels, or a 1x1x1 that adds nothing and takes nothing away.
@@ -2930,6 +3211,32 @@ impl Renderer {
             )),
             (_, false) => None,
         };
+        // Precipitation is remade rather than rebuilt: the tier decides how big its occlusion
+        // map is and whether it has a compute path at all, so the pipelines and the textures
+        // move together. What is lost is one frame of the map and whatever had just landed,
+        // which the next frame draws again.
+        let precipitation = crate::precipitation::Precipitation::new(
+            &self.device,
+            &self.caps,
+            &crate::precipitation::PrecipitationShaders {
+                simulate: shaders.precipitation_sim.as_deref(),
+                draw: shaders.precipitation.as_deref(),
+                debug: &shaders.precipitation_debug,
+            },
+            frame_layout,
+            cache,
+        );
+        // The clouds are remade for the same reason the precipitation is: the tier decides how
+        // big the shape volume is and which of the two entry points draws the deck, so the
+        // pipelines and the textures move together. What is lost is the march's history, which
+        // the next frame fills again.
+        let clouds = crate::clouds::Clouds::new(
+            &self.device,
+            &self.queue,
+            &self.caps,
+            &shaders.clouds(),
+            cache,
+        );
         if let (Some(probes), Some(frame_layout)) = (
             &mut self.probes,
             self.frame_layout_full.as_ref().filter(|_| full),
@@ -3157,6 +3464,8 @@ impl Renderer {
                     sky_sampler: self.atmosphere.sampler(),
                     fog: self.fog_view(),
                     decals: self.decal_resources(),
+                    surface_state: self.surface_state.view(),
+                    cloud_shadow: full.then(|| self.clouds.shadow_map()),
                 },
             );
             self.clusters = clusters;
@@ -3216,6 +3525,14 @@ impl Renderer {
         } else if !self.caps.compute_shaders {
             self.particle_compute = None;
         }
+        let falling = self.precipitation.frame();
+        let overhead = self.clouds.frame();
+        self.precipitation = precipitation;
+        self.clouds = clouds;
+        self.precipitation.set_frame(&self.queue, falling);
+        self.clouds.set(overhead);
+        // The frame group names the cloud shadow map, and the map is a new texture now.
+        self.rebuild_frame_bind_group();
         tracing::info!("shaders reloaded");
         Ok(())
     }
@@ -3373,16 +3690,14 @@ impl Renderer {
             .is_some_and(|set| crate::foliage::remove_patch(set, key))
     }
 
-    /// Sets the time a foliage set sways at (in seconds, once per frame) and the wind's
-    /// direction.
-    pub fn set_foliage_wind(
-        &mut self,
-        foliage: Handle<crate::GpuFoliage>,
-        seconds: f32,
-        direction: Vec3,
-    ) {
+    /// Sets the time a foliage set sways at, in seconds, once per frame.
+    ///
+    /// Which way it sways and how far is the frame's own wind ([`Renderer::set_wind`]), which
+    /// every set shares; a layer's `wind_strength` is what scales it per layer.
+    pub fn set_foliage_wind(&mut self, foliage: Handle<crate::GpuFoliage>, seconds: f32) {
+        let wind = self.wind;
         if let Some(set) = self.foliage_sets.get_mut(foliage) {
-            crate::foliage::set_wind(set, seconds, direction);
+            crate::foliage::set_wind(set, seconds, wind);
         }
     }
 
@@ -3583,6 +3898,209 @@ impl Renderer {
             .iter()
             .map(|(name, value)| (name.to_owned(), value))
             .collect()
+    }
+
+    /// Sets the wind this frame and every frame after it is drawn in.
+    ///
+    /// The direction is flattened onto the horizontal plane and normalized (a wind straight
+    /// down is nothing to bend a blade of grass with), the speed is clamped at zero and the
+    /// gust to 0..1, and a value that is not finite is refused rather than passed on: an
+    /// infinity here would reach every vertex of every swaying surface in one frame.
+    ///
+    /// It lands in two places at once, which is what lets a vertex shader and a material graph
+    /// read the same wind: the frame uniform (and the shadow and pre-pass views beside it),
+    /// and the global material parameter [`WIND_PARAMETER`](crate::WIND_PARAMETER), whose four
+    /// components are [`WindFrame::packed`].
+    ///
+    /// The renderer never sets it itself: a world with no weather in it never calls this, and
+    /// keeps [`WindFrame::default`] -- the wind foliage swayed in before this existed.
+    pub fn set_wind(&mut self, wind: WindFrame) {
+        let finite = wind.direction.is_finite()
+            && wind.speed.is_finite()
+            && wind.gust.is_finite()
+            && wind.seconds.is_finite();
+        if !finite {
+            ackee_core::log::warn!(?wind, "the wind has to be finite; it is unchanged");
+            return;
+        }
+        let wind = WindFrame {
+            direction: Vec3::new(wind.direction.x, 0.0, wind.direction.z)
+                .normalize_or(self.wind.direction),
+            speed: wind.speed.max(0.0),
+            gust: wind.gust.clamp(0.0, 1.0),
+            seconds: wind.seconds,
+        };
+        self.previous_wind_seconds = self.wind.seconds;
+        self.wind = wind;
+        self.parameters.set(crate::WIND_PARAMETER, wind.packed());
+    }
+
+    /// The wind the next frame will be drawn in.
+    pub fn wind(&self) -> WindFrame {
+        self.wind
+    }
+
+    /// Sets what falls on this frame and every frame after it: rain, snow, or nothing.
+    ///
+    /// `None`, or a [`PrecipitationFrame`] whose intensity is zero or not a number, turns the
+    /// whole feature off -- no occlusion map, no compute pass, no draw, no buffers written --
+    /// and a frame drawn with it off is byte for byte the frame the same scene drew before
+    /// precipitation existed. That is the contract a weatherless scene rests on, and
+    /// `crates/ackee_render/tests/precipitation.rs` is where it is checked.
+    ///
+    /// The renderer never sets it itself. A world with weather in it feeds this from
+    /// `Weather` each frame beside the wind; a world without one never calls it.
+    pub fn set_precipitation(&mut self, precipitation: Option<PrecipitationFrame>) {
+        let sane = precipitation.filter(|p| {
+            let finite = p.intensity.is_finite() && p.wind.is_finite() && p.gust.is_finite();
+            if !finite {
+                ackee_core::log::warn!(?p, "precipitation has to be finite; it is switched off");
+            }
+            finite
+        });
+        self.precipitation.set_frame(&self.queue, sane);
+    }
+
+    /// What is falling, or `None` for nothing.
+    pub fn precipitation(&self) -> Option<PrecipitationFrame> {
+        self.precipitation.frame()
+    }
+
+    /// Sets the cloud deck this frame and every frame after it is drawn under.
+    ///
+    /// `None`, or a [`CloudsFrame`](crate::CloudsFrame) whose coverage is zero or not a
+    /// number, turns the whole feature off: no march, no shadow map, no cloud term in any
+    /// shader, and a frame drawn with it off is byte for byte the frame the same scene drew
+    /// before there were clouds (`crates/ackee_render/tests/clouds.rs`). So is a frame in a
+    /// scene with no procedural sky, whatever is set here: a deck hangs in an atmosphere and
+    /// reads its sky-view table for the light that falls on it, and a cube-map sky has
+    /// neither.
+    ///
+    /// The renderer never sets it itself. A world with weather in it feeds this from `Weather`
+    /// and the scene's `volumetric_clouds` section each frame beside the wind and the rain;
+    /// a world without one never calls it.
+    pub fn set_clouds(&mut self, clouds: Option<crate::clouds::CloudsFrame>) {
+        let sane = clouds.filter(|c| {
+            let finite = c.coverage.is_finite()
+                && c.precipitation.is_finite()
+                && c.wind.is_finite()
+                && c.seconds.is_finite()
+                && c.settings.bottom.is_finite()
+                && c.settings.top.is_finite()
+                && c.settings.density.is_finite();
+            if !finite {
+                ackee_core::log::warn!(?c, "the clouds have to be finite; they are switched off");
+            }
+            finite
+        });
+        self.clouds.set(sane);
+    }
+
+    /// The deck overhead, or `None` for a clear sky.
+    pub fn clouds(&self) -> Option<crate::clouds::CloudsFrame> {
+        self.clouds.frame()
+    }
+
+    /// The cloud shadow map as the last frame left it: one byte a texel, row-major from the
+    /// map's (-X, -Z) corner, [`CLOUD_SHADOW_SIZE`](crate::CLOUD_SHADOW_SIZE) on a side. 255
+    /// is open sun and 0 is under a cloud.
+    ///
+    /// Copies the map and waits for it, which is a thing to do in a test and not in a frame.
+    /// Empty in a frame that drew no deck.
+    pub fn read_cloud_shadow(&self) -> Vec<u8> {
+        match self.clouds.shadows() {
+            true => self.clouds.read_shadow_map(&self.device, &self.queue),
+            false => Vec::new(),
+        }
+    }
+
+    /// Sets the surface state this frame and every frame after it is drawn with: how wet the
+    /// ground is, how deep the snow lies on it, what has walked through that snow and where
+    /// the water has pooled, over a square of ground around the camera.
+    ///
+    /// The state itself is the CPU's. `ackee_engine::surface::SurfaceGrid` advances a 2 m cell
+    /// a fixed tick from the cooked sky-exposure maps, the weather and the drying, and packs a
+    /// window of it; this uploads the window and puts where it sits into the frame and terrain
+    /// uniforms. Nothing is read back and nothing here decides anything.
+    ///
+    /// It is cheap to call every frame and cheaper to call every fourth: the upload happens
+    /// only where [`SurfaceStateFrame::version`] or the window has moved, which is why the
+    /// frame carries a version at all, and
+    /// [`SURFACE_UPLOAD_PERIOD`](crate::surface_state::SURFACE_UPLOAD_PERIOD) is the period
+    /// `ackee_engine::terrain_foliage::feed_surface_state` keeps to. A refresh is a quarter of
+    /// a megabyte (256 × 256 × 4), plus another quarter the first time the exposure plane
+    /// arrives.
+    ///
+    /// `None` puts the window back to nothing. Every shader tests the window's width before it
+    /// reads a texel, so a frame drawn with it off is byte for byte the frame the same scene
+    /// drew before there was any surface state — the contract
+    /// `crates/ackee_render/tests/surface_state.rs` checks. The renderer never sets it itself.
+    pub fn set_surface_state(&mut self, state: Option<crate::SurfaceStateFrame<'_>>) {
+        self.surface_state.set(&self.queue, state);
+        // The terrain's own passes bind a light's or a view's uniform at group 0, so the
+        // window has to reach them through the terrain uniform as well, or the shadow of a
+        // footprint would be cast by ground that had not been pressed down.
+        self.terrain.set_surface_window(self.surface_state.window());
+    }
+
+    /// Whether a scene has fed any surface state.
+    pub fn surface_state(&self) -> bool {
+        self.surface_state.present()
+    }
+
+    /// The frame uniform's `surface_weather`: the seconds the puddles ripple at, how hard it is
+    /// raining and whether snow is falling.
+    ///
+    /// The ripples are driven from the precipitation the scene has already set rather than
+    /// from the hit buffer the compute pass fills: the hit buffer is the Full tier's and lives
+    /// on the GPU, and binding it to the forward pass would cost the Downlevel tier a slot it
+    /// does not have. Rings hashed from a metre lattice at the rain's own rate look the same
+    /// and cost one texture fetch less.
+    fn surface_weather(&self) -> [f32; 4] {
+        let Some(precipitation) = self.precipitation.frame() else {
+            return [self.wind.seconds, 0.0, 0.0, 0.0];
+        };
+        let snow = precipitation.kind == crate::PrecipitationKind::Snow;
+        [
+            self.wind.seconds,
+            match snow {
+                true => 0.0,
+                false => precipitation.intensity.clamp(0.0, 1.0),
+            },
+            f32::from(u8::from(snow)),
+            0.0,
+        ]
+    }
+
+    /// Every splash slot's hit: where precipitation last landed there, when, and what landed.
+    ///
+    /// The list the surface state reads for its ripples and its wetness, exposed here for the
+    /// CPU as well because a test has to be able to count what landed. A slot nothing has
+    /// landed in has [`PrecipitationHit::kind`] of `None`. Empty on a tier with no hit buffer
+    /// (Downlevel) and where nothing is falling.
+    ///
+    /// This copies a buffer off the GPU and waits for it, so it is for tools and tests rather
+    /// than for a frame.
+    pub fn precipitation_hits(&self) -> Vec<crate::precipitation::PrecipitationHit> {
+        self.precipitation.read_hits(&self.device, &self.queue)
+    }
+
+    /// How many drops have landed and begun a new fall since the counters were last reset, and
+    /// how many are above the world right now. Read back, so tools and tests only.
+    pub fn precipitation_counters(&self) -> crate::precipitation::PrecipitationCounters {
+        self.precipitation.read_counters(&self.device, &self.queue)
+    }
+
+    /// Where every drop the last frame placed is, and how wide it is (0 where it is under
+    /// something and not drawn). Read back, so tools and tests only.
+    pub fn precipitation_drops(&self) -> Vec<crate::precipitation::PrecipitationDropGpu> {
+        self.precipitation.read_drops(&self.device, &self.queue)
+    }
+
+    /// Zeroes the running hit and spawn counters, so that what follows can be counted on its
+    /// own.
+    pub fn reset_precipitation_counters(&mut self) {
+        self.precipitation.reset_counters(&self.queue);
     }
 
     /// Bloom and exposure settings.
@@ -4974,7 +5492,17 @@ impl Renderer {
                             true => desc.detail_strength.clamp(0.0, 1.0),
                             false => 0.0,
                         },
-                        0.0,
+                        // The weather, in one number: how much darker the wet goes, or a
+                        // negative for a surface it does not touch at all. A face is never
+                        // weathered whatever it asked for -- skin under rain is a thing the
+                        // skin shading does, not a thing a wet pavement does -- and the shader
+                        // enforces that as well, so neither side can forget.
+                        match desc.weather
+                            && desc.surface_kind == crate::faces::SurfaceKind::Standard
+                        {
+                            true => desc.porosity.clamp(0.0, 1.0),
+                            false => -1.0,
+                        },
                     ],
                     skin_lobes: [
                         desc.skin.lobe_ratio.clamp(0.05, 8.0),
@@ -5332,9 +5860,28 @@ impl Renderer {
                 Option<&Interpolated>,
                 &DirectionalLight,
             )>()
-            .map(|(t, g, i, l)| (render_transform(t, g, i, alpha), *l))
+            .map(|(t, g, i, l)| {
+                let transform = render_transform(t, g, i, alpha);
+                let mut light = *l;
+                // A sun below the horizon is a light shining upwards, which the shading would
+                // take at face value and use to light every ceiling in the scene. Fading it
+                // here rather than in the shader keeps the authored intensity where the scene
+                // wrote it and needs no uniform to say which light is which.
+                if light.sun || light.moon {
+                    light.intensity *= crate::horizon_fade(transform.forward());
+                }
+                (transform, light)
+            })
             .collect();
-        let main = directional.iter().position(|(_, l)| l.shadows).unwrap_or(0);
+        // A light the scene called the sun is the main light, whatever order it spawned in:
+        // it casts the shadows and it is the disc the atmosphere draws. Only where nothing
+        // claims to be the sun does the old rule -- the first with shadows, else the first --
+        // decide, which is every scene written before there was weather.
+        let main = directional
+            .iter()
+            .position(|(_, l)| l.sun)
+            .or_else(|| directional.iter().position(|(_, l)| l.shadows))
+            .unwrap_or(0);
         let (light_transform, light) = if directional.is_empty() {
             (
                 Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.6), Vec3::Y),
@@ -6153,18 +6700,31 @@ impl Renderer {
                 bytemuck::cast_slice(&local_matrices),
             );
         }
-        // Every shadow view's matrix at its dynamic offset: cascades, then spot and point layers.
+        // The rain occlusion map's own view, decided here because it is drawn by the shadow
+        // pipelines from the shadow casters: it is one more orthographic depth view of the
+        // static world, and everything below that lays those views out has to know about it.
+        let occlusion_view = self.precipitation.begin_frame(camera.position);
+        // Every shadow view's matrix at its dynamic offset: the cascades, then the occlusion
+        // map, then the spot and point layers. The occlusion map goes after the cascades
+        // rather than at the end so that the terrain and the foliage, which pick their nodes
+        // per cascade, can take it as one more of them.
         let shadow_views: Vec<Mat4> = cascades
             .iter()
             .map(|c| c.view_proj)
+            .chain(occlusion_view.map(|view| view.view_proj))
             .chain(local_views.iter().map(|&(_, view_proj, _)| view_proj))
             .collect();
         if !shadow_views.is_empty() {
             let stride = self.shadow_view_stride as usize;
+            let entry = size_of::<ShadowViewUniform>();
             let mut bytes = vec![0u8; shadow_views.len() * stride];
             for (i, view_proj) in shadow_views.iter().enumerate() {
-                bytes[i * stride..i * stride + 64]
-                    .copy_from_slice(bytemuck::bytes_of(&view_proj.to_cols_array()));
+                let view = ShadowViewUniform {
+                    view_proj: view_proj.to_cols_array_2d(),
+                    wind: self.wind.packed(),
+                    wind_time: [self.wind.seconds, 0.0, 0.0, 0.0],
+                };
+                bytes[i * stride..i * stride + entry].copy_from_slice(bytemuck::bytes_of(&view));
             }
             self.queue
                 .write_buffer(&self.shadow_light_buffer, 0, &bytes);
@@ -6305,6 +6865,33 @@ impl Renderer {
             }
             (false, None) => view_proj,
         };
+        // The cloud deck, before the frame uniform is written: the march decides this frame's
+        // shadow-map window and which of its two targets the sky will composite, and both of
+        // those are numbers the uniforms below carry. Only where the scene has a procedural
+        // sky -- a deck hangs in an atmosphere and reads the sky-view table for its ambient
+        // light, and a scene with a cube-map sky has neither.
+        let cloud_march = self.clouds.prepare(
+            &self.device,
+            &self.queue,
+            &crate::clouds::CloudView {
+                view_proj: draw_view_proj,
+                previous_view_proj: self
+                    .screen_space
+                    .history
+                    .view_proj
+                    .unwrap_or(draw_view_proj),
+                camera: camera_position,
+                sun: -light_transform.forward(),
+                sun_colour: color,
+                size: (self.width, self.height),
+                sky: atmosphere.is_some(),
+            },
+        );
+        if self.clouds.take_targets_changed() {
+            self.atmosphere
+                .set_cloud_targets(&self.device, self.clouds.targets());
+        }
+        let cloud_params = self.clouds.frame_params();
         let [tiles_x, tiles_y, slices] = CLUSTER_DIMS.map(|d| d as f32);
         let cluster_params = [
             camera.near,
@@ -6420,6 +7007,14 @@ impl Renderer {
                     false => 0.0,
                 },
             ],
+            wind: self.wind.packed(),
+            wind_time: [self.wind.seconds, self.previous_wind_seconds, 0.0, 0.0],
+            surface: self.surface_state.window(),
+            surface_weather: self.surface_weather(),
+            cloud_slab: cloud_params[0],
+            cloud_weather: cloud_params[1],
+            cloud_detail: cloud_params[2],
+            cloud_shadow: self.clouds.shadow_window(),
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -6446,12 +7041,19 @@ impl Renderer {
             );
         }
         if let Some(settings) = atmosphere {
-            // The second directional light, where a scene has one, is the moon: the same disc
-            // in the same sky, and the scene says which by spawning it second.
+            // The moon is the light that says it is the moon. Where none does -- every scene
+            // written before the flag existed -- the old guess stands: the second directional
+            // light, because a scene that wanted a moon said so by spawning one second.
             let moon = content
                 .extra_directional
                 .iter()
-                .find(|(_, light)| light.intensity > 0.0)
+                .find(|(_, light)| light.moon)
+                .or_else(|| {
+                    content
+                        .extra_directional
+                        .iter()
+                        .find(|(_, light)| light.intensity > 0.0)
+                })
                 .map(|(transform, light)| {
                     let colour = tinted(light.color, light.temperature);
                     (-transform.forward(), colour.map(|c| c * light.intensity))
@@ -6467,6 +7069,20 @@ impl Renderer {
                     moon,
                     size: (self.width, self.height),
                     fog: fog_on,
+                    clouds: self
+                        .clouds
+                        .active()
+                        .then(|| crate::atmosphere::CloudBackground {
+                            params: cloud_params,
+                            target: self.clouds.composited(),
+                        }),
+                    // The stars come out as the sun goes down and are gone by the time it is
+                    // properly up: a smooth step over the last few degrees of it, which is
+                    // twilight said in one number.
+                    stars: (
+                        STAR_INTENSITY * night(-light_transform.forward()),
+                        self.wind.seconds,
+                    ),
                 },
             );
         }
@@ -6646,13 +7262,26 @@ impl Renderer {
         // What the GPU culls and draws for itself: every static opaque or masked mesh whose
         // model carries meshlets. The same test picks the forward pass's draws below and the
         // casters each cascade leaves to it.
+        //
+        // A material that sways is not one of them, whatever its mesh carries: the sway is a
+        // per-object displacement the classic vertex paths apply, and the GPU-driven path emits
+        // its vertices somewhere else entirely. A banner is a handful of triangles, so what it
+        // costs to draw the old way is nothing.
+        //
+        // Nor is one that has asked not to cast ([`MaterialDesc::cast_shadows`]), and for the
+        // same shape of reason: which casters a cascade draws is decided on the GPU, from the
+        // arena, where there is no material to ask. Keeping such a draw on the vertex path is
+        // what makes leaving it out of the caster lists below the whole answer.
         let driven_path = self.gpu_driven();
-        let meshlet_path =
-            move |key: PipelineKey, mesh: Handle<GpuMesh>, meshes: &Pool<GpuMesh>| {
-                driven_path
-                    && key.takes_meshlets()
-                    && meshes.get(mesh).is_some_and(|m| m.meshlets().is_some())
-            };
+        let meshlet_path = move |classic: bool,
+                                 key: PipelineKey,
+                                 mesh: Handle<GpuMesh>,
+                                 meshes: &Pool<GpuMesh>| {
+            driven_path
+                && !classic
+                && key.takes_meshlets()
+                && meshes.get(mesh).is_some_and(|m| m.meshlets().is_some())
+        };
         // A skinned entry carries its palette's index *and* which draw of the model it is,
         // because a character is several draws sharing one palette and anything keyed per draw
         // (the posed copies) would otherwise have them collide. An unskinned entry carries a
@@ -6875,6 +7504,8 @@ impl Renderer {
                 morph: morph_index.map(|index| self.morph_pairs.offset(index)),
                 slot,
                 fade,
+                sway: desc.sway,
+                cast_shadows: desc.cast_shadows,
             };
             let transparent_template = desc.template == MaterialTemplate::Transparent;
             // Skinned meshes stand still in the clipmap: the voxelizer reads a mesh's vertices
@@ -6936,7 +7567,13 @@ impl Renderer {
             // A posed copy never goes to the GPU-driven path, whatever its material says: the
             // meshlets in the arena describe the mesh as it was uploaded, and the copy is the
             // same mesh somewhere else in a different shape.
-            let driven = draw.posed.is_none() && meshlet_path(draw.key, mesh, &self.meshes);
+            let driven = draw.posed.is_none()
+                && meshlet_path(
+                    draw.sway || !draw.cast_shadows,
+                    draw.key,
+                    mesh,
+                    &self.meshes,
+                );
             if driven || camera_frustum.intersects(model, &bounds) {
                 if let (Some(key), Some(pass)) = (posed_key, self.skinning.as_mut()) {
                     pass.request(key);
@@ -6956,10 +7593,17 @@ impl Renderer {
             if skin.is_some() {
                 skinned_draws += 1;
             }
-            if !shadow_views.is_empty() && !transparent_template {
+            // A material that has asked not to cast is in neither list: not in the cascades,
+            // not in the rain occlusion map and not in the coloured-shadow layer, which is
+            // every shadow view there is.
+            if !shadow_views.is_empty() && !transparent_template && desc.cast_shadows {
                 shadow_candidates.push((draw, bounds));
             }
-            if coloured_shadows && transparent_template && !shadow_views.is_empty() {
+            if coloured_shadows
+                && transparent_template
+                && desc.cast_shadows
+                && !shadow_views.is_empty()
+            {
                 tint_candidates.push((draw, bounds));
             }
         }
@@ -6976,16 +7620,29 @@ impl Renderer {
         // one is already limited to a light's reach, so a per-view GPU cull would cost more
         // than the walk it replaced.
         let cascade_count = cascades.len();
+        // The rain occlusion map's slot, where there is one: straight after the cascades.
+        let occlusion_index = occlusion_view.map(|_| cascade_count);
         let shadow_casters: Vec<Vec<Draw>> = shadow_views
             .iter()
             .enumerate()
             .map(|(index, view_proj)| {
                 let driven = index < cascade_count;
+                // The occlusion map is the *static* world seen from above: a character
+                // standing in the rain does not keep it off the ground behind him, and a map
+                // that said he did would flicker rain on and off as he walked. Every mesh in
+                // it also takes the vertex path, because that map is not one of the views the
+                // GPU-driven cull runs for.
+                let static_only = occlusion_index == Some(index);
                 let frustum = Frustum::new(view_proj);
                 let mut casters: Vec<Draw> = shadow_candidates
                     .iter()
                     .filter(|(d, _)| {
-                        !(driven && d.posed.is_none() && meshlet_path(d.key, d.mesh, &self.meshes))
+                        !(driven
+                            && d.posed.is_none()
+                            && meshlet_path(d.sway || !d.cast_shadows, d.key, d.mesh, &self.meshes))
+                    })
+                    .filter(|(d, _)| {
+                        !static_only || (!d.key.skinned && !d.key.morphing && d.posed.is_none())
                     })
                     .filter(|(d, bounds)| d.key.skinned || frustum.intersects(&d.model, bounds))
                     .map(|(d, _)| *d)
@@ -7075,7 +7732,13 @@ impl Renderer {
         // of which a bucket is a prefix — so a bucket's draws come out as a contiguous run
         // and its block of the visible list is a prefix sum.
         let (driven, on_foot): (Vec<Draw>, Vec<Draw>) = opaque.into_iter().partition(|draw| {
-            draw.posed.is_none() && meshlet_path(draw.key, draw.mesh, &self.meshes)
+            draw.posed.is_none()
+                && meshlet_path(
+                    draw.sway || !draw.cast_shadows,
+                    draw.key,
+                    draw.mesh,
+                    &self.meshes,
+                )
         });
         let meshlet_count = driven.len();
         let mut meshlet_buckets: Vec<(PipelineKey, Handle<Material>)> = Vec::new();
@@ -7269,10 +7932,18 @@ impl Renderer {
 
         // Objects: the forward draws, then each shadow view's casters, then the coloured
         // shadow layer's, then the virtual models.
+        //
+        // A draw's material says whether it sways, and the object carries the answer: the
+        // vertex stages of all three passes read the object, and only the forward one is sure
+        // of a material (see `ObjectUniform::faded`).
+        let sway = |d: &Draw| match d.sway {
+            true => SWAY_AMPLITUDE,
+            false => 0.0,
+        };
         let objects: Vec<ObjectUniform> = forward
             .iter()
             .chain(shadow_casters.iter().flatten())
-            .map(|d| ObjectUniform::faded(&d.model, d.fade))
+            .map(|d| ObjectUniform::faded(&d.model, d.fade, sway(d)))
             .chain(tint_models.iter().map(ObjectUniform::new))
             .chain(virtual_models.iter().map(ObjectUniform::new))
             .collect();
@@ -7325,6 +7996,8 @@ impl Renderer {
                     view_proj: draw_view_proj.to_cols_array_2d(),
                     current: view_proj.to_cols_array_2d(),
                     previous: previous_view_proj.to_cols_array_2d(),
+                    wind: self.wind.packed(),
+                    wind_time: [self.wind.seconds, self.previous_wind_seconds, 0.0, 0.0],
                 },
                 &self.objects,
                 &previous_models,
@@ -7465,7 +8138,14 @@ impl Renderer {
             }
             self.queue.write_buffer(&self.indirect_buffer, 0, &args);
         }
-        let cascade_view_projs: Vec<Mat4> = cascades.iter().map(|c| c.view_proj).collect();
+        // The terrain and the foliage pick their nodes per orthographic view, and the rain
+        // occlusion map is one: it comes after the cascades in this list exactly as it does in
+        // `shadow_views`, so `cascade_count` indexes it in both.
+        let cascade_view_projs: Vec<Mat4> = cascades
+            .iter()
+            .map(|c| c.view_proj)
+            .chain(occlusion_view.map(|view| view.view_proj))
+            .collect();
         let (terrain_draws, terrain_nodes, terrain_shadow_nodes) = self.terrain.prepare(
             &self.device,
             &self.queue,
@@ -7676,6 +8356,17 @@ impl Renderer {
             ray_terrain_tiles: 0,
         };
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
+        // Precipitation, before the particles: on the Downlevel tier its drops go down the
+        // tier's own particle path and have to be there when the instances are built.
+        self.precipitation.poll_occlusion(&self.device);
+        self.precipitation.prepare(
+            &self.device,
+            &self.queue,
+            camera.position,
+            view_proj,
+            (self.width, self.height),
+            pre_pass.then(|| self.screen_space.depth_view()),
+        );
         // Full tier: a compute pass places, sizes and fades the particles; Downlevel builds the
         // instances on the CPU.
         let simulate_particles = self.particle_compute.is_some();
@@ -7700,8 +8391,21 @@ impl Renderer {
                 );
             batches
         } else {
-            let (instances, batches) =
+            let (mut instances, mut batches) =
                 crate::overlay::build_particles(&content.particles, camera.position);
+            // The Downlevel tier's precipitation: soft dots down the same path, in one batch
+            // of their own after every emitter's, so they blend over the scene last.
+            let drops = self.precipitation.cpu_drops();
+            if !drops.is_empty() {
+                let first = instances.len() as u32;
+                instances.extend_from_slice(drops);
+                batches.push(crate::overlay::ParticleBatch {
+                    texture: OverlayTexture::SoftDot,
+                    additive: false,
+                    lit: false,
+                    instances: first..instances.len() as u32,
+                });
+            }
             self.overlay
                 .upload(&self.device, &self.queue, &sprite_vertices, &instances);
             batches
@@ -7976,6 +8680,8 @@ impl Renderer {
             ref morph_groups,
             ref overlay,
             ref particle_compute,
+            ref precipitation,
+            ref clouds,
             ref mut gpu_timer,
             ref environment,
             ref fog,
@@ -8172,8 +8878,12 @@ impl Renderer {
                 clusters.run_compute(ctx.encoder, compute_work);
             });
         }
-        // One depth pass per shadow view: the cascades into their array, then spot and point
-        // layers into theirs.
+        // Views the terrain and the foliage picked nodes for: the cascades, and the rain
+        // occlusion map after them.
+        let occlusion_views = usize::from(occlusion_index.is_some());
+        let ground_views = cascades.len() + occlusion_views;
+        // One depth pass per shadow view: the cascades into their array, the rain occlusion
+        // map into its own, then spot and point layers into theirs.
         let record_shadow_view = |encoder: &mut wgpu::CommandEncoder,
                                   index: usize,
                                   target: &wgpu::TextureView| {
@@ -8259,7 +8969,10 @@ impl Renderer {
             ) {
                 rasterer.record_shadow(&mut pass, index as u32 + 1);
             }
-            if index < cascades.len() {
+            // The cascades and, after them, the rain occlusion map: every orthographic view
+            // the terrain and the foliage picked nodes for. A spot or point layer did not ask
+            // for any, and indexes past the end of the lists.
+            if index < ground_views {
                 terrain.draw_shadow(
                     &mut pass,
                     (shadow_bind_group, view_offset),
@@ -8288,6 +9001,21 @@ impl Renderer {
                 }
             });
         }
+        // The rain occlusion map: the static world from straight above, drawn by the shadow
+        // pipelines into a depth map of its own, every few frames rather than every frame
+        // (`precipitation.rs`). The compute pass below reads it, and so does the Downlevel
+        // tier's readback.
+        let rain_occlusion = occlusion_index.map(|_| {
+            let target = graph.import("rain occlusion", precipitation.occlusion_view());
+            if precipitation.refreshes() {
+                let reads: Vec<_> = posed_geometry.into_iter().collect();
+                graph.add_pass("rain occlusion", &reads, &[target], |ctx| {
+                    let index = occlusion_index.expect("the pass is only added where there is one");
+                    record_shadow_view(ctx.encoder, index, precipitation.occlusion_view());
+                });
+            }
+            target
+        });
         if !local_views.is_empty() {
             let reads: Vec<_> = posed_geometry.into_iter().collect();
             graph.add_pass(
@@ -8298,7 +9026,7 @@ impl Renderer {
                     for (i, &(layer, _, _)) in local_views.iter().enumerate() {
                         record_shadow_view(
                             ctx.encoder,
-                            cascade_passes + i,
+                            cascade_passes + occlusion_views + i,
                             &shadow_maps.local_layers[layer],
                         );
                     }
@@ -8379,15 +9107,31 @@ impl Renderer {
                 cubes.record(ctx.encoder);
             });
         }
+        // What the cloud deck leaves of the sun over the ground, before anything that reads
+        // it: the fog's froxels and the forward pass both dim the sun by it through the frame
+        // group, and the debug view draws it. It depends on nothing -- the weather map is a
+        // function rather than a texture -- so it goes as early as the graph allows.
+        let cloud_shadow = clouds.shadows().then(|| {
+            let map = graph.import("cloud shadow", clouds.shadow_map());
+            graph.add_pass("cloud shadow", &[], &[map], move |ctx| {
+                clouds.record_shadow(ctx.encoder);
+            });
+            map
+        });
         let overdraw = self.debug_view == DebugView::Overdraw;
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
+        forward_reads.extend(cloud_shadow);
         forward_reads.extend(posed_geometry);
         // The fog's froxels: what scatters in each one, then the march along the view. It
         // reads the shadow maps and the cluster lists through the frame group, which is why it
         // comes after them and before the forward pass.
         if let (Some(fog), true) = (fog.as_ref(), fog_on && self.caps.tier == Tier::Full) {
             let froxels = graph.declare("fog froxels");
-            let reads = [shadow_map, local_shadow_maps, light_clusters];
+            let mut reads = vec![shadow_map, local_shadow_maps, light_clusters];
+            // The froxels dim the sun by the cloud shadow too (`shadow_factor` in
+            // `common/lighting.wgsl` is what they call), so a beam under a cloud is a beam
+            // under a cloud.
+            reads.extend(cloud_shadow);
             graph.add_pass("volumetric fog", &reads, &[froxels], |ctx| {
                 fog.record(ctx.encoder, frame_bind_group);
             });
@@ -8396,13 +9140,25 @@ impl Renderer {
         // The sky's four tables, in the order each depends on the one before. They come before
         // the forward pass because the sky is not only the background: it is the ambient light,
         // the reflection in a wet road and the haze over a distant hill.
-        if atmosphere_sky {
+        let sky_tables = atmosphere_sky.then(|| {
             let sky_tables = graph.declare("sky tables");
             graph.add_pass("atmosphere", &[], &[sky_tables], |ctx| {
                 atmosphere_gpu.record(ctx.encoder);
             });
             forward_reads.push(sky_tables);
-        }
+            sky_tables
+        });
+        // The deck itself: after the sky, whose table the march reads for its ambient light,
+        // and before the forward pass, which composites it behind the scene.
+        let _cloud_deck = clouds.active().then(|| {
+            let deck = graph.declare("cloud deck");
+            let reads: Vec<_> = sky_tables.into_iter().collect();
+            graph.add_pass("clouds", &reads, &[deck], move |ctx| {
+                clouds.record_march(ctx.encoder, cloud_march);
+            });
+            forward_reads.push(deck);
+            deck
+        });
         // The coloured shadow layer, one pass per cascade: cleared to white, then every
         // transparent caster the cascade can see multiplying what it transmits into it. It
         // runs even with nothing to draw, because a layer left over from last frame would
@@ -8838,6 +9594,18 @@ impl Renderer {
         }
         forward_reads.extend(visible_meshlets);
         forward_reads.extend(recovered_meshlets);
+        // Precipitation, between the pre-pass and the forward pass: the field collides against
+        // the scene depth the pre-pass has just written, and the drops it places are what the
+        // pass below blends over the lit frame.
+        let precipitation_field = precipitation.on_gpu().then(|| {
+            let field = graph.declare("precipitation field");
+            let mut reads: Vec<_> = rain_occlusion.into_iter().collect();
+            reads.extend(motion_targets.map(|(scene_depth, ..)| scene_depth));
+            graph.add_pass("precipitation", &reads, &[field], |ctx| {
+                precipitation.run(ctx.encoder);
+            });
+            field
+        });
         graph.add_pass("forward pass", &forward_reads, &[hdr, depth], |ctx| {
             let (color, depth) = (ctx.view(hdr), ctx.view(depth));
             let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -9009,6 +9777,43 @@ impl Renderer {
                 }
             }
         });
+        // Rain and snow over the lit frame, and the splashes over them. After the opaque pass
+        // and before the temporal filter, exactly where the particles are: a drop is a
+        // transparent thing at a depth, and it should go out of focus, motion-blur and be
+        // averaged into the history like everything else at that depth.
+        if let Some(field) = precipitation_field {
+            graph.add_pass(
+                "precipitation draw",
+                &[field, hdr, depth],
+                &[hdr],
+                move |ctx| {
+                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("ackee precipitation"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: ctx.view(hdr),
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: ctx.view(depth),
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    precipitation.draw(&mut pass, frame_bind_group);
+                },
+            );
+        }
         // Hair over the lit frame: the cards first, as an ordinary dithered cutout that writes
         // depth, then the strands into the transparency targets, then the resolve. All of it
         // before the temporal filter, so hair is part of the image the filter averages rather
@@ -9164,6 +9969,24 @@ impl Renderer {
                 clipmap.draw_debug(ctx.encoder, &post.hdr_view);
             });
         }
+        // The rain occlusion map over the finished scene, for the same reason: it is a map of
+        // the world and not a shading of it, so it replaces the picture rather than tinting it.
+        if let (Some(occlusion), true) =
+            (rain_occlusion, self.debug_view == DebugView::RainOcclusion)
+        {
+            graph.add_pass("rain occlusion debug", &[occlusion, hdr], &[hdr], |ctx| {
+                precipitation.draw_debug(ctx.encoder, &post.hdr_view);
+            });
+        }
+        // And the cloud shadow map, over the finished scene for the same reason. Drawn even
+        // where there is no deck, because "no clouds" is an answer worth seeing.
+        if self.debug_view == DebugView::CloudShadow {
+            let reads: Vec<_> = cloud_shadow.into_iter().chain([hdr]).collect();
+            let size = (self.width, self.height);
+            graph.add_pass("cloud shadow debug", &reads, &[hdr], move |ctx| {
+                clouds.draw_debug(queue, ctx.encoder, &post.hdr_view, size);
+            });
+        }
         // The lit frame, kept for the next frame's reflections to march. It is taken before
         // post-processing: reflections want the scene's own light, not a tonemapped image.
         if reflections.is_some()
@@ -9232,6 +10055,10 @@ impl Renderer {
         {
             meshlets.record_readback(&mut encoder);
         }
+        // The Downlevel tier's copy of the rain occlusion map, taken after the pass that drew
+        // it and mapped after the submit: the CPU field culls against whichever copy has
+        // arrived, and never waits for one that has not.
+        self.precipitation.record_occlusion_readback(&mut encoder);
         let timestamps = self
             .gpu_timer
             .as_mut()
@@ -9251,6 +10078,7 @@ impl Renderer {
         {
             culler.start_readback();
         }
+        self.precipitation.start_occlusion_readback();
         if let (Some(timer), Some(timestamps)) = (self.gpu_timer.as_mut(), timestamps) {
             timer.submitted(timestamps);
         }
@@ -9768,16 +10596,23 @@ async fn request_device(
             .min(MAX_BINDLESS_TEXTURES);
     }
     // The WebGPU-class guarantee is sixteen sampled textures a stage, and the forward pass is
-    // past it: eleven in the frame group on the Full tier, eight in the material group once a
-    // material can have layers over its base slab. Every device that runs the Full tier has
-    // far more -- the guarantee is a floor, not a ceiling -- so the limit is raised to what
-    // the adapter offers, up to what the forward pass can use.
+    // past it: twenty-two in the frame group on the Full tier, eight in the material group
+    // once a material can have layers over its base slab, and eleven more in virtual
+    // geometry's own group. Every device that runs the Full tier has far more -- the guarantee
+    // is a floor, not a ceiling -- so the limit is raised to what the adapter offers, up to
+    // what the widest pipeline can use.
+    //
+    // Forty-eight, not thirty-two. Thirty-two was exactly what the widest pipeline (`virtual
+    // resolve`, which binds the frame group and virtual geometry's) needed until 21h put the
+    // cloud shadow map in the frame group, and a ceiling that is exactly the current answer is
+    // a ceiling that fails the next time anything is added. The Downlevel tier's sixteen is
+    // the budget that is genuinely spent, and `tests/binding_budget.rs` is where it is counted.
     limits.max_sampled_textures_per_shader_stage =
         limits.max_sampled_textures_per_shader_stage.max(
             adapter
                 .limits()
                 .max_sampled_textures_per_shader_stage
-                .min(32),
+                .min(48),
         );
     // wgpu gates its `EXPERIMENTAL_*` features behind a token the caller constructs unsafely,
     // as an acknowledgement that the implementation may still have soundness bugs. Ray queries
@@ -10063,6 +10898,18 @@ struct BuiltShaders {
     taa: String,
     particles: String,
     lit_particles: String,
+    /// The precipitation field: its simulation and its draw where the tier has compute and
+    /// storage buffers, and the occlusion map's debug view, which both tiers draw.
+    precipitation_sim: Option<String>,
+    precipitation: Option<String>,
+    precipitation_debug: String,
+    /// The clouds: the noise volumes, the deck (whichever of the two entry points the tier
+    /// draws), the shadow map and its debug view. All four on both tiers -- the tier is in
+    /// which entry point the deck's pipeline is built from, not in which shaders exist.
+    cloud_noise: String,
+    clouds: String,
+    cloud_shadow: String,
+    cloud_debug: String,
     terrain: String,
     terrain_shadow: String,
     terrain_motion: String,
@@ -10140,6 +10987,10 @@ impl BuiltShaders {
             define_list.push("EXPOSURE_COMPUTE");
         }
         let defines: &[&str] = &define_list;
+        // The precipitation field is stepped by a compute pass into storage buffers and drawn
+        // from them indirectly; a tier without all three draws the CPU field instead, and its
+        // shaders are never built.
+        let precipitation = caps.compute_shaders && caps.storage_buffers && caps.indirect_draws;
         Ok(Self {
             forward: sources.build("forward.wgsl", defines)?,
             shadow: sources.build("shadow.wgsl", defines)?,
@@ -10179,6 +11030,17 @@ impl BuiltShaders {
             ssr: sources.build("ssr.wgsl", defines)?,
             taa: sources.build("taa.wgsl", defines)?,
             particles: sources.build("particles.wgsl", defines)?,
+            precipitation_sim: precipitation
+                .then(|| sources.build("precipitation_sim.wgsl", defines))
+                .transpose()?,
+            precipitation: precipitation
+                .then(|| sources.build("precipitation.wgsl", defines))
+                .transpose()?,
+            precipitation_debug: sources.build("precipitation_debug.wgsl", defines)?,
+            cloud_noise: sources.build("cloud_noise.wgsl", defines)?,
+            clouds: sources.build("clouds.wgsl", defines)?,
+            cloud_shadow: sources.build("cloud_shadow.wgsl", defines)?,
+            cloud_debug: sources.build("cloud_debug.wgsl", defines)?,
             terrain: sources.build("terrain.wgsl", defines)?,
             terrain_shadow: sources.build("terrain_shadow.wgsl", defines)?,
             terrain_motion: sources.build("terrain_motion.wgsl", defines)?,
@@ -10275,6 +11137,15 @@ impl BuiltShaders {
             multiscatter: &self.atmosphere_multiscatter,
             sky: &self.atmosphere_sky,
             background: &self.atmosphere_background,
+        }
+    }
+
+    fn clouds(&self) -> crate::clouds::CloudShaders<'_> {
+        crate::clouds::CloudShaders {
+            noise: &self.cloud_noise,
+            march: &self.clouds,
+            shadow: &self.cloud_shadow,
+            debug: &self.cloud_debug,
         }
     }
 

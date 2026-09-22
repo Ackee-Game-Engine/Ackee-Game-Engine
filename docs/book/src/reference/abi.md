@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.14**). A module records the version it was built
+The API version is `major.minor` (currently **1.15**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -61,6 +61,24 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.12 | First-person games: raw mouse motion and capturing the mouse, whether a save slot is filled and what its globals hold without loading it, and quitting |
 | 1.13 | Games with a front end: player settings, kept between runs apart from any save, and reloading the startup scene |
 | 1.14 | Characters: animation-graph parameters (as `AckeeValue`) and machine states, the clip events an entity's graph fired (polled by count and index, standing until that graph is evaluated again), rigs (inverse kinematics, targets on another entity's socket, look-at, foot placement), socket transforms in world space, blendshape weights by target name, ARKit face weights and performances, character variants, and the world's wind (`wind_set`, `wind_get`), which is one vector for every groom and every garment |
+| 1.15 | The weather and the clock: the whole state read and set as one `AckeeWeather` (`weather_get`, `weather_set`), `*.weather.ron` presets by name, the time of day, the sun's direction, this step's weather events (polled by count and index, as the clip events are), and looping sounds with their volume and their stop. The three setters are **authority only**: on a client they answer `false` and warn, because the server owns the weather. See [Weather and time of day](../weather.md#from-gameplay) |
+
+### Engine events are polled, not delivered
+
+Two things the engine does reach native components as a count and an index rather than as a
+callback: the clip events an animation graph fired (1.14) and the weather events of a fixed step
+(1.15). A callback would have to be pushed at gameplay in whatever language it is written and in
+whatever order the schedule happens to run, so the order two modules saw the same footstep in
+would be the order their types were loaded in; a count and an index are the same in every
+language and the same on every run, which is what a replay and a `--simulate` run are made of.
+
+The weather has a second reason: it happens to the world rather than to an entity, so there is no
+entity to call a callback *on*. Graph components do get `event.WeatherChanged` and
+`event.Lightning` nodes, because a graph is attached to an entity and the engine can deliver to
+whichever ones handle them — see [Visual scripting](../visual-scripting.md).
+
+Reading takes nothing away in either case: the list stands for the whole step, whatever reads it,
+so every component that polls sees the same events in the same order.
 
 Every module also records the language standard (`__cplusplus`, or the Rust edition) and the
 compiler it was built with; the engine refuses C++ modules older than C++20, and Rust modules

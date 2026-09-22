@@ -67,6 +67,85 @@ Builds, then opens the project in the editor. With `--screenshot`, it renders th
 headless and exits (`--graph` opens a graph file in a graph tab first); `--frames` quits after
 N frames.
 
+## `ackee import`
+
+```text
+ackee import <model.glb | file.character.ron> [--json]
+```
+
+Imports a model and reports on it without putting it in a scene. Given a `*.character.ron`, it
+reports on every model the character names: its own, its levels of detail and the libraries
+whose clips it plays.
+
+The report covers the joints (against the 256-joint limit), the primitives with their vertex
+and triangle counts, material and influences each, the materials and `KHR_materials_variants`
+variants, the morph targets (and how many of the 52 ARKit shapes are among them, and which are
+not), the animations and whether they key morph weights, the textures, what the model comes to
+as a cooked model as it is and quantized, and who owns it.
+
+A model that will not import is an error and the command exits non-zero with the importer's
+own message — a skeleton of 300 joints says how many it has. Everything else is a warning and
+the command still succeeds:
+
+| Warning | |
+|---|---|
+| Over 192 joints | The Downlevel tier keeps its palette in a uniform block and cannot skin the model |
+| A texture over 4096 on a side | More memory than most machines have to spare on one character |
+| No `asset.copyright` | Nothing in the file says who made it |
+| No `LICENSES.md` above the model mentions it | Every asset the engine ships has to be listed with its licence |
+
+`--json` prints the same thing as a JSON array of reports, one per model.
+
+## `ackee facecap`
+
+```text
+ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
+```
+
+Converts a facial capture CSV into a `*.facecap.ron` a character can play. The CSV needs
+columns named after ARKit blendshapes; which capture tool wrote it does not matter, and the
+names are read as loosely as the tools spell them. Live Link Face's recordings work, so does
+what `tools/face_capture/face_capture.py` writes from MediaPipe's Face Landmarker, and so does a
+spreadsheet somebody typed.
+
+The times come from a `Timecode`, `time`, `seconds`, `timestamp_ms` or `frame` column; a file
+with none of them is read as rows `--rate` apart (60 by default). Head and eye rotations are
+read from `HeadYaw`/`HeadPitch`/`HeadRoll` and the `LeftEye*`/`RightEye*` triples, in radians
+unless one of them passes a full turn, in which case the file is read as degrees. The clip is
+resampled to 60 frames a second and stored as 8-bit run-length curves, so a minute of face is a
+few tens of kilobytes.
+
+The command prints how many frames it wrote and how long they last, which of the 52 ARKit
+shapes actually move, and whether head and eye rotation was captured. Without `--out` the file
+is written beside the CSV.
+
+## `ackee lipsync`
+
+```text
+ackee lipsync <audio.wav> [--rhubarb <path>] [--cues <file.tsv>] [--blend 0.06]
+              [--out file.facecap.ron]
+```
+
+Turns recorded speech into mouth shapes. It runs [Rhubarb Lip Sync][rhubarb] as
+`rhubarb -f tsv -q <wav>` and converts the mouth cues it prints into a `*.facecap.ron`, holding
+each shape until the next and cross-fading into it over `--blend` seconds.
+
+**Rhubarb is not bundled and not downloaded.** It is MIT licensed, which means it could be, and
+that is not the same as it being ours to ship: an engine that quietly pulls a binary off the
+internet during a build is a supply chain nobody asked for. Install it from
+[github.com/DanielSWolf/rhubarb-lip-sync][rhubarb] and put it on `PATH`, or pass `--rhubarb
+<path>`, or set the `RHUBARB` environment variable; the command looks in that order and says
+all of this when it finds nothing.
+
+`--cues <file.tsv>` converts cues that already exist and runs nothing, which is how the
+command works on a machine without Rhubarb and how it is tested.
+
+The recording's length comes from the WAV's own header (the `fmt ` chunk's byte rate against
+the `data` chunk's length), so the performance lasts as long as the audio does rather than
+stopping on the last cue. A file that is not a WAV falls back to the last cue's time.
+
+[rhubarb]: https://github.com/DanielSWolf/rhubarb-lip-sync
+
 ## `ackee bake`
 
 ```text

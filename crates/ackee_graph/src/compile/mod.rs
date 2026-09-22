@@ -24,17 +24,31 @@ use std::collections::BTreeMap;
 use ackee_reflect::FunctionFlags;
 
 pub use bytecode::{
-    Body, BodyKind, CompiledGraph, ConstId, EventEntry, Instr, Label, LocalCall, NameId, Operand,
-    Origin, PinSlot, Reg, VariableSlot,
+    AnimNode, Body, BodyKind, CompiledGraph, ConstId, EventEntry, Instr, Label, LocalCall, NameId,
+    Operand, Origin, PinSlot, Reg, SlotType, VariableSlot,
 };
 pub use expand::{MAX_EXPANSION, MAX_MACRO_DEPTH};
 pub use typing::implicit_conversion;
 
-use crate::asset::{GraphAsset, GraphKind, NodeId, literal_value};
+use crate::asset::{GraphAsset, GraphKind, NodeId, Param, literal_value};
 use crate::diagnostic::{Diagnostic, Location, Section};
 use crate::registry::{EventOp, NodeKind, NodeRegistry};
 use codegen::{Codegen, Pools};
 use typing::TypedBody;
+
+/// A function's parameters as register slots, keeping poses, which have no reflected type.
+fn slots(params: &[Param], registry: &NodeRegistry) -> Vec<SlotType> {
+    params
+        .iter()
+        .filter_map(|p| match &p.ty {
+            crate::types::PinType::Pose => Some(SlotType::Pose),
+            other => other
+                .value()
+                .and_then(|ty| registry.resolve_type(ty).ok())
+                .map(SlotType::Value),
+        })
+        .collect()
+}
 
 /// What compiling produced: the graph, if there were no errors, and every diagnostic.
 #[derive(Debug, Clone)]
@@ -121,7 +135,10 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
         };
     }
 
-    let mut pools = Pools::default();
+    let mut pools = Pools {
+        state_machines: asset.state_machines.clone(),
+        ..Pools::default()
+    };
     for (slot, variable) in asset.variables.iter().enumerate() {
         let here = || Location::section(Section::Variable(variable.name.clone()));
         let ty = match registry.resolve_type(&variable.ty) {
@@ -256,12 +273,9 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
                         Location::section(body.section.clone()),
                         "the function has no entry node, so calling it does nothing",
                     ));
-                    let params = function
-                        .inputs
-                        .iter()
-                        .filter_map(|p| p.ty.value())
-                        .filter_map(|ty| registry.resolve_type(ty).ok())
-                        .map(|ty| codegen.register(ty))
+                    let params = slots(&function.inputs, registry)
+                        .into_iter()
+                        .map(|slot| codegen.register_slot(slot))
                         .collect();
                     codegen.chain(None);
                     params
@@ -269,12 +283,7 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
             };
             BodyKind::Function {
                 params,
-                outputs: function
-                    .outputs
-                    .iter()
-                    .filter_map(|p| p.ty.value())
-                    .filter_map(|ty| registry.resolve_type(ty).ok())
-                    .collect(),
+                outputs: slots(&function.outputs, registry),
                 pure: function.function_flags().contains(FunctionFlags::PURE),
             }
         };
@@ -306,6 +315,9 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
     graph.events = events.into_values().collect();
     graph.constants = pools.constants;
     graph.names = pools.names;
+    graph.state_machines = asset.state_machines.clone();
+    graph.anim_nodes = pools.anim_nodes;
+    graph.anim_nodes.sort_by_key(|n| n.id);
     // Entries that aren't events never run on their own.
     debug_assert!(
         graph

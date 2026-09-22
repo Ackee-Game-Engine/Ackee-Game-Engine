@@ -62,15 +62,15 @@ pub fn proxy(model: &ModelData, dag: &VirtualGeometry) -> ModelData {
     };
     mesh.build_meshlets();
     ModelData {
-        primitives: vec![Primitive {
+        primitives: vec![Primitive::new(
             mesh,
-            material: model.primitives.first().and_then(|p| p.material),
-            transform: Mat4::IDENTITY.to_cols_array_2d(),
-        }],
+            model.primitives.first().and_then(|p| p.material),
+            Mat4::IDENTITY.to_cols_array_2d(),
+        )],
         materials: model.materials.clone(),
         images: model.images.clone(),
-        skeleton: None,
-        animations: Vec::new(),
+        copyright: model.copyright.clone(),
+        ..Default::default()
     }
 }
 
@@ -130,10 +130,12 @@ mod tests {
     fn model(primitives: usize) -> ModelData {
         ModelData {
             primitives: (0..primitives)
-                .map(|at| Primitive {
-                    mesh: MeshData::sphere(1.0, 64, 48),
-                    material: Some(at),
-                    transform: Mat4::from_translation(Vec3::X * at as f32 * 4.0).to_cols_array_2d(),
+                .map(|at| {
+                    Primitive::new(
+                        MeshData::sphere(1.0, 64, 48),
+                        Some(at),
+                        Mat4::from_translation(Vec3::X * at as f32 * 4.0).to_cols_array_2d(),
+                    )
                 })
                 .collect(),
             ..Default::default()

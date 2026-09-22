@@ -121,6 +121,7 @@ fn baked_probes_light_the_scene() {
             input: None,
             compress_textures: false,
             cache: None,
+            ..Default::default()
         },
         &dir.join("game.ackpak"),
     )
@@ -134,6 +135,7 @@ fn baked_probes_light_the_scene() {
             input: None,
             compress_textures: false,
             cache: None,
+            ..Default::default()
         },
         &dir.join("game.ackpak"),
     )

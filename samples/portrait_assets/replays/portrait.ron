@@ -1,0 +1,31 @@
+// Scripted input for the portrait's parity test (frames at 60 Hz, twenty seconds of it). The
+// performance starts on its own at 1.2 s; everything else is pressed here.
+//
+//   5.5 s the fan is switched off and the wind eases away
+//   7 s   the wardrobe changes from the ivory dress to the indigo one
+//   8 s   the stroll begins: off the flagstones and up the lawn, stopping by itself at -6.5 m
+//   9.5 s the fan is switched back on and the wind rises again
+//  11 s   the performance is played again, this time while she is walking
+//  13 s   the face is stopped part way through, and falls back to blinking
+//  15 s   the knockdown: 1.6 s down, a one-second blend and the get-up clip after it
+//  19 s   the wardrobe changes back
+(
+    events: [
+        (frame: 330, key: KeyF, down: true),
+        (frame: 334, key: KeyF, down: false),
+        (frame: 420, key: KeyW, down: true),
+        (frame: 424, key: KeyW, down: false),
+        (frame: 480, key: KeyS, down: true),
+        (frame: 484, key: KeyS, down: false),
+        (frame: 570, key: KeyF, down: true),
+        (frame: 574, key: KeyF, down: false),
+        (frame: 660, key: Space, down: true),
+        (frame: 664, key: Space, down: false),
+        (frame: 780, key: KeyX, down: true),
+        (frame: 784, key: KeyX, down: false),
+        (frame: 900, key: KeyK, down: true),
+        (frame: 904, key: KeyK, down: false),
+        (frame: 1140, key: KeyW, down: true),
+        (frame: 1144, key: KeyW, down: false),
+    ],
+)

@@ -95,7 +95,8 @@ as it is everywhere else.
     instance are saved on the instance.
 - **Inspector:** edits every engine component (transform, mesh, material, camera, directional,
   point and spot light, light probes, terrain, streaming source, rigid body, collider, joint,
-  character controller, replicated, sprite, 2D camera, particles, animator, ragdoll) and gameplay
+  character controller, replicated, sprite, 2D camera, particles, animator, ragdoll, character,
+  socket) and gameplay
   component properties. Each component is a card that folds away, with its icon, a language
   tag on gameplay components (Rust in the mark's orange, C++ in its blue) and a menu at its
   right end that removes it; a component that comes from a prefab is tagged **PREFAB** and
@@ -132,8 +133,76 @@ as it is everywhere else.
 - **Terrain:** creates terrains, and sculpts, paints and plants the selected one with brushes in
   the viewport, with heightmap import and export; see [Terrain](terrain.md#editing-terrain).
 
+- **Character:** the character creator, on the project's content pack; see [The character
+  creator](#the-character-creator) below.
+
 - **Graph editor:** visual scripts open in their own tabs; see
-  [Visual scripting](visual-scripting.md#the-graph-editor).
+  [Visual scripting](visual-scripting.md#the-graph-editor). An animation graph
+  (`*.animgraph.ron`) opens in the same editor, with pose pins and state machines; see
+  [Animation graphs](animation-graphs.md).
+
+## Characters
+
+Double-clicking a `*.character.ron` in the content browser selects it and opens the
+**Model** section of the inspector. The section is also there for any entity that draws a
+character or a glTF mesh, and it is the same view either way.
+
+- **The import report** heads it: joints, primitives, shapes and clips, with every warning
+  `ackee import` would print (a skeleton over the Downlevel joint limit, an 8K texture, a
+  model with no line in `LICENSES.md`). See [Characters](characters.md).
+- **Preview** plays the model on an entity of its own, spawned into the editor's live world
+  beside the scene and left out of the document. Pick a clip, drag the scrub bar, press Play,
+  hold a shape at a weight with the morph sliders, try an outfit from the variant combo or a
+  level of detail from the LOD combo. None of it is saved: a preview never makes the scene
+  unsaved, and closing it takes it away again.
+- **Skeleton** lists every joint, parents first. Clicking one highlights it in the scene
+  view, and the four checkboxes above the list decide what is drawn over the character:
+  **Bones** (a line from each joint to its children with a cross at each joint), **Sockets**
+  (three axes wherever something is attached), **IK** (the rig's limb chains, which way each
+  knee or elbow is poled, the targets anything is being pulled to and the rays the feet cast)
+  and **Hair** (the grooms' guide strands).
+- **Primitives**, **Sockets**, **Hair** and **Cloth** list what the character is made of:
+  the meshes with their materials and the material each outfit variant puts on them, the
+  joints things attach to, the grooms with their strand and point counts, and the painted
+  cloth regions. See [Rigs and IK](rigs-and-ik.md) and [Character side-car
+  files](reference/character-sidecars.md).
+- **Face performance** plays a `*.facecap.ron` on the preview through the character's face
+  map and says which of the fifty-two ARKit shapes this character cannot make. Double-clicking
+  a `*.facecap.ron` in the content browser plays it on whatever the preview is showing. See
+  [Faces and capture](faces-and-capture.md).
+
+Two inspector sections go with them. **Character** names the `*.character.ron` an entity
+wears, picks its outfit from the variants the model actually has, and turns foot placement on;
+where the character was baked in the creator, **Edit in the creator** opens the recipe it came
+from. **Socket** puts a child entity on a joint of the parent's skeleton — the combo offers
+the parent's joints and the sockets its character names — with an offset and a rotation.
+
+## The character creator
+
+The **Character** tab (Window menu) builds a human from a content pack: the project's
+`content/humans` where it has one, else the engine's, else whatever `ACKEE_HUMAN_PACK` names.
+Double-clicking a `*.creator.ron` opens it here.
+
+- **Body** and **Face** hold the pack's sliders, each between its own limits. Nothing is
+  clamped: a value the base cannot make is refused, by name, on the line under the panel.
+- **Skin** picks a preset and moves melanin, redness and roughness off it; **Eyes** is a row
+  of swatches; **Hair** picks a groom and the colours its strands fade between; **Outfits**
+  are checkboxes, worn together in the order they are ticked.
+- **Undo** and **Redo** are the creator's own: a slider drag is one step, and none of it is in
+  the scene's history.
+- **Save recipe** writes the `*.creator.ron` — a hundred bytes naming the base, the sliders
+  and the selections, not a character.
+- **Bake character** writes a self-contained character at the asset root: the glTF, its levels
+  of detail, a ragdoll, a rig, a retarget profile, the grooms, the shape and cloth side-cars,
+  a material file per material the base carries with the maps they name, the recipe and a
+  `LICENSES.md`. They name each other by their bare names, which is why they go at the root of
+  an asset directory and nowhere else.
+  Two bakes of one recipe write the same bytes, so a baked character can be committed.
+  **Bake and place** also puts it in the open scene, as one undo step.
+
+See [The character creator](character-creator.md) for the pack's format and the bake's
+output, and [the MCP reference](reference/mcp-tools.md) for the `character.*` and `creator.*`
+tools, which do all of this headless.
 
 ## Playing
 

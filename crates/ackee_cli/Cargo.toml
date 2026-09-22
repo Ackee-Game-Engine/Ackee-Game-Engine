@@ -13,6 +13,7 @@ name = "ackee"
 path = "src/main.rs"
 
 [dependencies]
+ackee_anim.workspace = true
 ackee_bake.workspace = true
 ackee_engine.workspace = true
 ackee_mcp.workspace = true

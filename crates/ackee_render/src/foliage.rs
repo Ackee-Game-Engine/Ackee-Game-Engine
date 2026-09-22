@@ -263,6 +263,8 @@ pub(crate) struct FoliagePipelineInputs<'a> {
     pub depth_copy_format: wgpu::TextureFormat,
     /// The pre-pass's normal and roughness target.
     pub normal_format: wgpu::TextureFormat,
+    /// The pre-pass scatter target's format: the fourth thing the pre-pass writes.
+    pub scatter_format: wgpu::TextureFormat,
     pub cache: Option<&'a wgpu::PipelineCache>,
 }
 
@@ -454,6 +456,7 @@ impl FoliageGpu {
             target(inputs.velocity_format),
             target(inputs.depth_copy_format),
             target(inputs.normal_format),
+            target(inputs.scatter_format),
         ];
         let motion = |masked: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

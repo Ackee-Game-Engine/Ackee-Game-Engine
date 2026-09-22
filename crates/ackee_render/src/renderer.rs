@@ -17,8 +17,8 @@ use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_l
 use crate::clustered::{BoundsInputs, CLUSTER_DIMS, CullLight, LightClusters};
 use crate::components::{
     Camera, Camera2d, DirectionalLight, DiscLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS,
-    MeshRenderer, PointLight, RectLight, SkinnedMeshRenderer, SpotLight, Sprite,
-    VirtualMeshRenderer,
+    MAX_JOINTS_DOWNLEVEL, MeshPart, MeshParts, MeshRenderer, PointLight, RectLight,
+    SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
 };
 use crate::ddgi::{ProbeSettings, ProbeShaders, ProbeSnapshot, ProbeVolumes};
 use crate::error::RenderError;
@@ -27,6 +27,8 @@ use crate::gpu_scene::{
     Aabb, Batch, DrawItem, Frustum, OBJECT_CHUNK, ObjectBuffers, ObjectUniform, RenderStats, batch,
 };
 use crate::graph::{RenderGraph, TextureDesc, TexturePool};
+use crate::hair::{GpuGroom, GroomData, HairRenderer, HairRoot, HairSettings};
+use crate::hair_pass::{HairEntry, HairFrameInputs};
 use crate::meshlets::{MeshletDraw, MeshletFrame, MeshletMesh, MeshletRenderer, MeshletView};
 use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
 use crate::particles::{ParticleCompute, ParticleEmitter};
@@ -74,6 +76,24 @@ pub struct GpuMesh {
     /// Where its meshlets sit in the same arena. `None` for a skinned mesh, which stays on the
     /// vertex path, and on a device without [`RenderCaps::gpu_driven`].
     meshlets: Option<MeshletRange>,
+    /// The mesh's blendshapes, turned inside out for a shader that has a vertex and wants its
+    /// deltas. `None` for a mesh with no targets, and on a tier with no compute pass to read
+    /// them with.
+    morphs: Option<crate::skinning::MorphTable>,
+    /// The same shapes again, as a texture a vertex shader can read (morphs.rs). Built on every
+    /// tier, because the vertex path is the Downlevel tier's only one *and* the Full tier's
+    /// fallback: a device with no compute pass has nowhere else to apply a blendshape, and a
+    /// frame that could not allocate a posed copy has nowhere else either.
+    vertex_morphs: Option<crate::morphs::VertexMorphs>,
+    /// Per joint, the sphere of the vertices it moves in the bind pose, for the bounds a posed
+    /// draw is culled by. Empty for an unskinned mesh.
+    joint_spheres: Vec<Option<crate::skinning::JointSphere>>,
+    /// The furthest any one blendshape moves a vertex, which those bounds grow by.
+    morph_displacement: f32,
+    /// The cloth this mesh is, where its vertices carry paint: the welded particles, the
+    /// constraints and the colours both simulations work through. `None` for everything else,
+    /// which is almost every mesh.
+    cloth: Option<crate::cloth_pass::ClothMesh>,
 }
 
 impl GpuMesh {
@@ -95,6 +115,24 @@ impl GpuMesh {
         self.skin_buffer.as_ref()
     }
 
+    /// The mesh's blendshapes, where it has any and the tier can read them.
+    pub(crate) fn morphs(&self) -> Option<&crate::skinning::MorphTable> {
+        self.morphs.as_ref()
+    }
+
+    /// The mesh's blendshapes as the vertex path reads them: a delta texture and a row a
+    /// vertex. `None` for a mesh with no targets, and for one whose table will not fit a
+    /// texture this device can make.
+    pub(crate) fn vertex_morphs(&self) -> Option<&crate::morphs::VertexMorphs> {
+        self.vertex_morphs.as_ref()
+    }
+
+    /// Per joint, what it moves in the bind pose, and how far a blendshape may push a vertex:
+    /// what a posed draw's bounds are worked out from each frame.
+    pub(crate) fn pose_bounds_inputs(&self) -> (&[Option<crate::skinning::JointSphere>], f32) {
+        (&self.joint_spheres, self.morph_displacement)
+    }
+
     pub(crate) fn vertex_buffer(&self) -> &wgpu::Buffer {
         &self.vertex_buffer
     }
@@ -110,6 +148,11 @@ impl GpuMesh {
     /// Local-space bounds.
     pub fn bounds(&self) -> Aabb {
         self.bounds
+    }
+
+    /// The cloth this mesh is, where anything painted it.
+    pub(crate) fn cloth(&self) -> Option<&crate::cloth_pass::ClothMesh> {
+        self.cloth.as_ref()
     }
 }
 
@@ -178,8 +221,15 @@ impl From<Handle<GpuTexture>> for MaterialTexture {
 #[derive(Debug)]
 pub struct Material {
     bind_group: wgpu::BindGroup,
-    _uniform: wgpu::Buffer,
+    uniform: wgpu::Buffer,
     desc: MaterialDesc,
+    /// Skin only: which morph slot drives each wrinkle map, resolved from the names the
+    /// material gave when the model's own were known.
+    wrinkles: [crate::faces::ResolvedWrinkle; crate::faces::WRINKLE_MAPS],
+    /// The last values written into the uniform's per-frame words, so a frame in which nothing
+    /// moved writes nothing. A face holds still for most of a conversation.
+    written_wrinkles: [f32; 4],
+    written_pupil: [f32; 4],
 }
 
 impl Material {
@@ -189,6 +239,30 @@ impl Material {
 
     pub(crate) fn desc(&self) -> &MaterialDesc {
         &self.desc
+    }
+
+    /// This frame's wrinkle weights, from the entity's morph weights. Returns whether anything
+    /// moved, so an unchanged face costs no write.
+    fn set_wrinkle_weights(&mut self, weights: &[f32]) -> bool {
+        let mut next = self.written_wrinkles;
+        for (slot, drive) in next.iter_mut().zip(self.wrinkles) {
+            *slot = drive
+                .slot
+                .and_then(|s| weights.get(s as usize).copied())
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0)
+                * drive.gain;
+        }
+        let changed = next[..3] != self.written_wrinkles[..3];
+        self.written_wrinkles = next;
+        changed
+    }
+
+    /// This frame's pupil radius, as a fraction of the iris radius.
+    fn set_pupil(&mut self, radius: f32) -> bool {
+        let changed = (self.written_pupil[2] - radius).abs() > 1e-6;
+        self.written_pupil[2] = radius;
+        changed
     }
 }
 
@@ -262,6 +336,29 @@ pub struct MaterialDesc {
     /// How light scatters inside this surface. `None` is a surface light bounces off rather
     /// than a volume it enters, which is what every material was before there were profiles.
     pub subsurface: Option<crate::subsurface::DiffusionProfile>,
+    /// What this material is a surface *of*: skin, an eye, teeth, or -- as every material
+    /// written before this was -- none of them. See [`crate::faces`] for what each one does
+    /// with the three slots below.
+    pub surface_kind: crate::faces::SurfaceKind,
+    /// Skin's own parameters. Read only where `surface_kind` is
+    /// [`SurfaceKind::Skin`](crate::faces::SurfaceKind::Skin).
+    pub skin: crate::faces::SkinParams,
+    /// The eye's, shared by the eye, the tearline and the occlusion shell.
+    pub eye: crate::faces::EyeParams,
+    /// Teeth's.
+    pub teeth: crate::faces::TeethParams,
+    /// The slot the emissive map would have taken. Skin: the region mask, a region per
+    /// channel. Eye: the iris, sampled where the refracted view lands on it. Teeth and the
+    /// standard material: nothing.
+    pub region_texture: Option<MaterialTexture>,
+    /// The slot the clearcoat map would have taken. Skin: the tiling pore normal (X and Y).
+    /// Eye: the vein map, in red.
+    pub micro_texture: Option<MaterialTexture>,
+    /// The slot the sheen map would have taken. Skin: the wrinkle normals, stacked one above
+    /// another in [`WRINKLE_MAPS`](crate::faces::WRINKLE_MAPS) rows -- X and Y of each row are
+    /// its normal and the blue is its region mask, so three maps and three masks cost one
+    /// binding.
+    pub wrinkle_texture: Option<MaterialTexture>,
 }
 
 impl Default for MaterialDesc {
@@ -295,6 +392,13 @@ impl Default for MaterialDesc {
             layer_texture: None,
             texture_transform: Default::default(),
             subsurface: None,
+            surface_kind: Default::default(),
+            skin: Default::default(),
+            eye: Default::default(),
+            teeth: Default::default(),
+            region_texture: None,
+            micro_texture: None,
+            wrinkle_texture: None,
         }
     }
 }
@@ -302,15 +406,25 @@ impl Default for MaterialDesc {
 impl MaterialDesc {
     /// The maps in bind order: the five core ones, then clearcoat, sheen, the packed layer
     /// map, the height map parallax steps through and the detail normal over it.
+    ///
+    /// A face takes over three of those slots rather than adding to them, because the Downlevel
+    /// tier has none to add: the emissive slot carries the region mask or the iris, the
+    /// clearcoat slot the pores or the veins, and the sheen slot the wrinkles. A skin material
+    /// therefore has no emissive, no clearcoat and no sheen map, which is a limit worth stating
+    /// and not one worth a binding.
     pub(crate) fn maps(&self) -> [Option<MaterialTexture>; MATERIAL_MAPS] {
+        let character = self.surface_kind.repurposes_slots();
+        let pick = |repurposed: Option<MaterialTexture>, standard: Option<MaterialTexture>| {
+            if character { repurposed } else { standard }
+        };
         [
             self.base_color_texture,
             self.normal_texture,
             self.metallic_roughness_texture,
             self.occlusion_texture,
-            self.emissive_texture,
-            self.clearcoat_texture,
-            self.sheen_texture,
+            pick(self.region_texture, self.emissive_texture),
+            pick(self.micro_texture, self.clearcoat_texture),
+            pick(self.wrinkle_texture, self.sheen_texture),
             self.layer_texture,
             self.height_texture,
             self.detail_normal_texture,
@@ -352,11 +466,19 @@ const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 5 => Float32x4, 6 => Float32x2
 ];
 
+/// What a skinned vertex is bound to: eight joints, in two sets of four.
+///
+/// A body needs four; a shoulder, a jaw or a hand that closes needs more, and glTF says so with
+/// a second pair of attributes. The second set is zeros for a mesh that has none, and a zero
+/// weight on joint zero adds nothing, so a four-influence mesh deforms to exactly the sum it
+/// always did.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct SkinVertex {
     joints: [u16; 4],
     weights: [f32; 4],
+    joints1: [u16; 4],
+    weights1: [f32; 4],
 }
 
 #[repr(C)]
@@ -676,6 +798,10 @@ fn tinted(color: [f32; 3], temperature: f32) -> [f32; 3] {
 /// The renderer's light unit is the kilolux; lumens and candela convert with this.
 const LUX_PER_LIGHT_UNIT: f32 = 1000.0;
 
+/// Rec. 709's luminance weights, for the one place the CPU has to reduce a colour to how
+/// bright it is: the light an eye's pupil is adapting to.
+const LUMINANCE_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
+
 /// A point or spot light as the shaders see it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -842,6 +968,30 @@ struct MaterialUniform {
     /// x: how deep the height map goes in UV units (0: no parallax), y: how many times the
     /// detail normal tiles, z: how strongly it counts
     surface: [f32; 4],
+    /// Skin: x the second specular lobe's roughness as a fraction of the first's, y how much
+    /// of the specular it is, z how many times the pore normal tiles, w how strongly it counts
+    skin_lobes: [f32; 4],
+    /// Skin: x cavity strength, y specular occlusion, z peach fuzz, w how tightly the fuzz is
+    /// held to grazing angles
+    skin_detail: [f32; 4],
+    /// Skin: what each channel of the region mask multiplies the roughness by
+    skin_regions: [f32; 4],
+    /// Skin: xyz this frame's three wrinkle weights, already driven by the morphs that own
+    /// them, w how strongly the wrinkle normals count
+    skin_wrinkles: [f32; 4],
+    /// Eye: x how far behind the cornea the iris sits in UV units, y the cornea's index of
+    /// refraction, z the iris radius in UV units, w the limbus band's width
+    eye_iris: [f32; 4],
+    /// Eye: xy where the iris sits in the mesh's UVs, z this frame's pupil radius as a
+    /// fraction of the iris radius, w how bright the caustic on the far side of the iris is
+    eye_pupil: [f32; 4],
+    /// x: which surface this is ([`crate::faces::SurfaceKind::code`]), y: the metres at which
+    /// the pores have faded out, z: the vein strength, w: how much darker the back of the
+    /// mouth is (teeth) or how much the occlusion shell darkens what is behind it
+    character: [f32; 4],
+    /// x and y: where along the second UV the teeth's darkening begins and is complete,
+    /// z: the pupil radius the iris texture was painted with, as a fraction of the iris radius
+    character_extra: [f32; 4],
 }
 
 /// Maps a material binds: the five core ones plus clearcoat, sheen and the packed layer map.
@@ -855,6 +1005,20 @@ const LAYER_ANISOTROPY: u32 = 4;
 const LAYER_TRANSMISSION: u32 = 8;
 const LAYER_IRIDESCENCE: u32 = 16;
 const LAYER_TRANSFORM: u32 = 32;
+/// Skin's second specular lobe. A flag like the rest of them, because the lobe is a layer of
+/// the shading in exactly the sense the others are -- and because the layered path is what has
+/// to run for it to exist at all.
+const LAYER_DUAL_LOBE: u32 = 64;
+
+/// How rough skin's peach-fuzz lobe is. Vellus hair is soft and unaligned, so the lobe it
+/// makes is wide; a fabric's sheen is much tighter and is where the extension's own roughness
+/// still applies.
+const FUZZ_ROUGHNESS: f32 = 0.6;
+
+/// Where `MaterialUniform::skin_wrinkles` begins, for the per-frame write that drives it.
+const WRINKLE_OFFSET: u64 = std::mem::offset_of!(MaterialUniform, skin_wrinkles) as u64;
+/// Where `MaterialUniform::eye_pupil` begins, likewise.
+const PUPIL_OFFSET: u64 = std::mem::offset_of!(MaterialUniform, eye_pupil) as u64;
 
 /// Which forward pipeline draws a mesh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -862,9 +1026,16 @@ struct PipelineKey {
     template: MaterialTemplate,
     skinned: bool,
     double_sided: bool,
+    /// Whether the vertex shader applies the mesh's blendshapes itself (morphs.rs). A mesh with
+    /// no targets is never this, which is what keeps every pipeline it has ever used exactly
+    /// the pipeline it used before there was a vertex morph path at all.
+    morphing: bool,
 }
 
 impl PipelineKey {
+    /// Every key built when the renderer starts. The morphing half is not here: those
+    /// pipelines are built the first frame a morphing mesh takes the vertex path, which on the
+    /// Full tier with a geometry arena is never.
     fn all() -> impl Iterator<Item = Self> {
         [
             MaterialTemplate::Lit,
@@ -879,20 +1050,28 @@ impl PipelineKey {
                     template,
                     skinned,
                     double_sided,
+                    morphing: false,
                 },
             )
         })
     }
 
     /// Opaque draws are sorted by this.
-    fn order(self) -> (u8, bool, bool) {
-        (self.template as u8, self.skinned, self.double_sided)
+    fn order(self) -> (u8, bool, bool, bool) {
+        (
+            self.template as u8,
+            self.skinned,
+            self.morphing,
+            self.double_sided,
+        )
     }
 
     /// Whether the GPU-driven path can draw this key. Skinned meshes are posed rather than
-    /// fetched, and transparent ones have to be drawn back to front.
+    /// fetched, morphing ones carry a vertex buffer the arena knows nothing about, and
+    /// transparent ones have to be drawn back to front.
     fn takes_meshlets(self) -> bool {
         !self.skinned
+            && !self.morphing
             && matches!(
                 self.template,
                 MaterialTemplate::Lit | MaterialTemplate::Unlit | MaterialTemplate::Masked
@@ -909,21 +1088,61 @@ struct Draw {
     material: Handle<Material>,
     key: PipelineKey,
     model: Mat4,
-    /// Skinned meshes: the joint palette's offset.
+    /// Skinned meshes on the vertex path: the joint palette's offset.
     skin_offset: Option<u32>,
+    /// Meshes the skinning pass posed into the arena: where the copy sits. The draw then binds
+    /// the arena as its vertex buffer and is in every other way an unskinned one.
+    posed: Option<crate::skinning::PosedRange>,
+    /// Meshes morphed in the vertex shader: the dynamic offset of this draw's eight (slot,
+    /// weight) pairs. `None` for everything else, including a morphing mesh drawn from a posed
+    /// copy, whose shapes are already in its vertices.
+    morph: Option<u32>,
+    /// Which draw of the model this is, which with the entity names its posed copy.
+    slot: u32,
     /// How much of this draw's dither survives: 1 for everything but a model crossing between
     /// two levels of detail, where the two share the pixels between them.
     fade: f32,
 }
 
 /// What forward draws must share to be one instanced draw.
-type ForwardBatchKey = (PipelineKey, Handle<Material>, Handle<GpuMesh>, Option<u32>);
-/// What shadow draws must share: masked, skinned, the material (masked only), mesh, palette.
+type ForwardBatchKey = (
+    PipelineKey,
+    Handle<Material>,
+    Handle<GpuMesh>,
+    Option<u32>,
+    // The posed copy's first vertex in the arena. Two characters sharing a mesh are different
+    // geometry once they are posed, so this is part of what a batch must share: without it
+    // they would batch into one instanced draw over one of the two poses.
+    Option<u32>,
+    // The morph pairs' dynamic offset, for the same reason: two faces sharing a head mesh wear
+    // different expressions, and an instanced draw would give them one.
+    Option<u32>,
+);
+/// One draw of the frame before it becomes a [`Draw`]: where it is, what it draws with, what
+/// poses it, how much of its dither survives, and which draw of its model it is.
+///
+/// The fifth element is what makes it a skinned draw: the entity's index among the frame's
+/// palettes, the slot the draw occupies in its model, and how its joints carry a vertex.
+type SceneEntry = (
+    Option<Entity>,
+    Mat4,
+    Handle<GpuMesh>,
+    Handle<Material>,
+    Option<(usize, u32, crate::skinning::SkinningMode)>,
+    f32,
+    u32,
+);
+
+/// What shadow draws must share: masked, skinned, morphing, the material (masked only), mesh,
+/// palette, posed copy and morph pairs.
 type ShadowBatchKey = (
+    bool,
     bool,
     bool,
     Option<Handle<Material>>,
     Handle<GpuMesh>,
+    Option<u32>,
+    Option<u32>,
     Option<u32>,
 );
 
@@ -956,6 +1175,22 @@ pub(crate) struct FramePacket<'w> {
     pub(crate) content: FrameContent<'w>,
 }
 
+/// One skinned entity as a frame sees it: where it is, the renderer that holds its palette and
+/// its first mesh, and the rest of the model's primitives, which draw at the same transform
+/// with the same joints.
+type SkinnedEntry<'w> = (
+    Option<Entity>,
+    Mat4,
+    &'w SkinnedMeshRenderer,
+    &'w [MeshPart],
+    // How its vertices are carried by its joints.
+    crate::skinning::SkinningMode,
+    // The levels of detail to draw the model's own mesh at, and how much of each one's dither
+    // survives: one entry at a level, two while it crosses between two. Its other primitives
+    // draw at every level, as a static model's do.
+    Vec<(usize, Handle<GpuMesh>, Handle<Material>, f32)>,
+);
+
 /// Everything drawn in a frame, gathered from the world.
 #[derive(Default)]
 pub(crate) struct FrameContent<'w> {
@@ -964,7 +1199,7 @@ pub(crate) struct FrameContent<'w> {
     meshes: Vec<(Option<Entity>, Mat4, MeshRenderer, f32)>,
     /// Virtual geometry instances: the DAG each one names, and where it is.
     virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
-    skinned: Vec<(Option<Entity>, Mat4, &'w SkinnedMeshRenderer)>,
+    skinned: Vec<SkinnedEntry<'w>>,
     sprites: Vec<(Mat4, Sprite)>,
     particles: Vec<&'w ParticleEmitter>,
     ui: Option<&'w ackee_scene::ui::UiCanvas>,
@@ -981,6 +1216,20 @@ pub(crate) struct FrameContent<'w> {
     fog_volumes: Vec<crate::fog::PlacedFogVolume>,
     /// Decals, where their entities put them.
     decals: Vec<crate::decals::PlacedDecal>,
+    /// Blendshape weights by entity, in the world's order, for every entity that drives any.
+    /// One set drives every primitive of the model, skinned or not.
+    morphs: Vec<(Entity, &'w crate::components::MorphWeights)>,
+    /// Hair, where it is, and the palette of whatever it is rooted to.
+    ///
+    /// The palette rather than a matrix, because [`HairRoot::Joint`](crate::HairRoot) is the
+    /// self-contained way to say where a groom's root is: the renderer already has a
+    /// character's skinning matrices, and a skinning matrix is exactly what carries a groom
+    /// from the character's space to where the joint has taken it, with nothing pushed in per
+    /// frame. This entry's own palette; [`HairRoot::JointOf`](crate::HairRoot) reaches another
+    /// entity's, out of `skinned`.
+    hair: Vec<(Entity, Mat4, &'w HairRenderer, Option<&'w [Mat4]>)>,
+    /// Cloth, and where the entity wearing it is.
+    cloth: Vec<(Entity, Mat4, &'w crate::cloth::ClothRenderer)>,
 }
 
 enum Target {
@@ -1041,6 +1290,13 @@ pub struct Renderer {
     /// The frame's time step in seconds, for anything that adapts over time (auto-exposure).
     /// Read from the world's `Time`, so a fixed-step replay adapts in fixed steps.
     frame_delta: f32,
+    /// Where every pupil in the scene is, and how it got there. One adaptation for the frame
+    /// rather than one per eye: two characters in a room are looking at the same light.
+    pupil: crate::faces::PupilAdaptation,
+    /// A fixed pupil for a shot that wants one.
+    pupil_override: Option<f32>,
+    /// The openness the last frame settled on, which is what `pupil()` reports.
+    pupil_radius: f32,
     /// The active camera's photographic settings this frame, for a physical exposure.
     frame_camera_physical: Option<crate::exposure::PhysicalCamera>,
 
@@ -1136,6 +1392,25 @@ pub struct Renderer {
     skin_bind_group: wgpu::BindGroup,
     skin_capacity: usize,
     skin_stride: u64,
+    /// Whether the palettes above are a storage buffer, which the Full tier's are. The layout
+    /// and the buffer's usage follow the tier, so this is what [`Renderer::reload_shaders`]
+    /// compares against to know they have to be made again.
+    skin_storage: bool,
+    /// Meshes whose skeleton overflowed the tier's palette, so the warning is one a mesh and
+    /// not one a frame.
+    skin_overflow_warned: std::collections::HashSet<u64>,
+
+    /// Bind group 3 for a morphing draw on the vertex path: `[unskinned, skinned]` (morphs.rs).
+    morph_layouts: [wgpu::BindGroupLayout; 2],
+    /// The eight (slot, weight) pairs each morphing draw is shaped by, one block a draw at a
+    /// dynamic offset.
+    morph_pairs: crate::morphs::MorphPairBuffer,
+    /// Last frame's eight, laid out at the same offsets, which is what the pre-pass subtracts.
+    previous_morph_pairs: crate::morphs::MorphPairBuffer,
+    /// The per-mesh morph groups, keyed by mesh and whether the draw is skinned. Cached because
+    /// a group holds a texture that never changes, and dropped whole whenever the palette
+    /// buffer or the pair buffer underneath them is replaced.
+    morph_groups: std::collections::HashMap<(u64, bool), wgpu::BindGroup>,
 
     overlay: Overlay,
     /// The Full tier's particle simulation.
@@ -1178,6 +1453,19 @@ pub struct Renderer {
     /// traces nor drives itself. Like the clipmap it follows the adapter rather than the tier,
     /// so toggling the tier doesn't have to refill it.
     geometry: Option<GeometryArena>,
+    /// The frame's one skinning pass: blendshapes and joints into the arena, once, for every
+    /// view that reads them. `None` without an arena to pose into, which is the Downlevel
+    /// tier, where a vertex shader skins as it always did.
+    skinning: Option<crate::skinning::SkinningPass>,
+    /// Per-entity morph weights, one block of [`MORPH_WEIGHT_SLOTS`] floats each, as the
+    /// skinning pass reads them.
+    ///
+    /// [`MORPH_WEIGHT_SLOTS`]: crate::skinning::MORPH_WEIGHT_SLOTS
+    morph_weights: wgpu::Buffer,
+    morph_weight_capacity: usize,
+    /// Whether posed copies are drawn from, rather than only made for the ray scene.
+    /// `ACKEE_GPU_SKINNING=off` turns it off, which is how the two paths are compared.
+    gpu_skinning: bool,
     /// The material table and the acceleration structures over the arena. `None` where the
     /// device has no ray queries, whatever tier is set.
     ray_scene: Option<RayScene>,
@@ -1210,6 +1498,20 @@ pub struct Renderer {
     meshlet_views: Option<MeshletViewPipelines>,
     /// Whether the material table is behind the pools (a material or texture changed).
     material_table_dirty: bool,
+    /// Hair: the passes that expand, simulate, shadow and draw grooms.
+    hair: crate::hair_pass::HairGpu,
+    /// The frame's cloth solve, and the engine-stepped path beside it.
+    cloth: crate::cloth_pass::ClothGpu,
+    cloth_cpu: crate::cloth_pass::ClothCpu,
+    cloth_scratch: crate::cloth_pass::ClothCpuScratch,
+    /// What [`Renderer::step_cloth`] has been told to advance by, if anything.
+    cloth_step: Option<f32>,
+    /// Every groom uploaded, with its rest guides, child offsets and generated cards.
+    grooms: Pool<GpuGroom>,
+    hair_settings: HairSettings,
+    /// The step the hair simulation advances by, where a caller has said
+    /// (see [`Renderer::step_hair`]). `None` takes the frame's own step.
+    hair_step: Option<f32>,
 }
 
 impl Drop for Renderer {
@@ -1491,10 +1793,10 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ackee skin layout"),
-            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, true)],
-        });
+        let skin_layout = create_skin_layout(&device, caps.tier == Tier::Full);
+        let morph_layouts = create_morph_layouts(&device, caps.tier == Tier::Full);
+        let morph_pairs = crate::morphs::MorphPairBuffer::new(&device);
+        let previous_morph_pairs = crate::morphs::MorphPairBuffer::new(&device);
         let pipeline_cache =
             crate::pipeline_cache::PipelineCacheFile::open(&device, &adapter.get_info());
         let cache = pipeline_cache.as_ref().map(|file| &file.cache);
@@ -1614,6 +1916,7 @@ impl Renderer {
                 object: object_layout,
                 shadow_light: &shadow_light_layout,
                 skin: &skin_layout,
+                morph: &morph_layouts,
                 meshlet: meshlets.as_ref().map(MeshletRenderer::draw_layout),
                 mesh_shaders: caps.mesh_shaders,
                 coloured_shadows: caps.tier == Tier::Full,
@@ -1691,6 +1994,34 @@ impl Renderer {
         // either. A device with neither keeps its meshes in their own buffers and nothing else.
         let traces = caps.ray_query && caps.bindless_materials;
         let geometry = (traces || caps.gpu_driven).then(|| GeometryArena::new(&device, traces));
+        // The skinning pass poses into the arena, so it exists wherever the arena does. It
+        // follows the device rather than the tier for the same reason the arena does: forcing
+        // the Downlevel tier and back must not have to rebuild it.
+        let skinning = geometry
+            .is_some()
+            .then(|| crate::skinning::SkinningPass::new(&device, &shaders.skin, cache));
+        let hair = crate::hair_pass::HairGpu::new(
+            &device,
+            &queue,
+            &caps,
+            &shaders.hair(),
+            cache,
+            !caps.float_render_targets,
+        );
+        // Cloth solves into the arena's posed copies, so like the skinning pass it exists
+        // wherever the arena does and follows the device rather than the tier.
+        let cloth = crate::cloth_pass::ClothGpu::new(
+            &device,
+            shaders.cloth.as_deref().unwrap_or(""),
+            geometry.is_some() && shaders.cloth.is_some(),
+            cache,
+        );
+        let morph_weights = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee morph weights"),
+            size: (crate::skinning::MORPH_WEIGHT_SLOTS * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let ray_scene =
             traces.then(|| RayScene::new(&device, &shaders.ray_scene(), &terrain.layout, cache));
         // After the terrain renderer: the clipmap's ground pass reads height samples through
@@ -1807,14 +2138,19 @@ impl Renderer {
             },
         );
 
-        let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
         let objects = ObjectBuffers::new(&device, object_layout, caps.tier == Tier::Full, 64);
         let indirect_capacity = 64;
         let indirect_buffer = create_indirect_buffer(&device, indirect_capacity);
-        let skin_stride = ((MAX_JOINTS * 64) as u64).div_ceil(alignment) * alignment;
+        let skin_stride = skin_stride(&device);
         let skin_capacity = 4;
-        let (skin_buffer, skin_bind_group) =
-            create_skin_buffer(&device, &skin_layout, skin_capacity, skin_stride);
+        let skin_storage = caps.tier == Tier::Full;
+        let (skin_buffer, skin_bind_group) = create_skin_buffer(
+            &device,
+            &skin_layout,
+            skin_storage,
+            skin_capacity,
+            skin_stride,
+        );
 
         // wgpu lowers the anisotropy to 1 where the GPU doesn't support it.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1850,6 +2186,9 @@ impl Renderer {
             shader_sources,
             shader_stamp: None,
             frame_delta: 1.0 / 60.0,
+            pupil: Default::default(),
+            pupil_override: None,
+            pupil_radius: 1.0,
             frame_camera_physical: None,
             frame_layout_full,
             frame_layout_downlevel,
@@ -1912,6 +2251,12 @@ impl Renderer {
             skin_bind_group,
             skin_capacity,
             skin_stride,
+            skin_storage,
+            skin_overflow_warned: std::collections::HashSet::new(),
+            morph_layouts,
+            morph_pairs,
+            previous_morph_pairs,
+            morph_groups: std::collections::HashMap::new(),
             overlay,
             particle_compute,
             gpu_timer,
@@ -1931,6 +2276,15 @@ impl Renderer {
             probes,
             reflection_probes,
             geometry,
+            skinning,
+            morph_weights,
+            morph_weight_capacity: 1,
+            // Off draws every skinned mesh through the vertex shader, which is what the
+            // Downlevel tier does and what the two paths are compared against.
+            gpu_skinning: !matches!(
+                std::env::var("ACKEE_GPU_SKINNING").as_deref(),
+                Ok("off" | "0")
+            ),
             ray_scene,
             meshlets,
             virtual_geometry,
@@ -1949,6 +2303,14 @@ impl Renderer {
             ray_tracing: caps.ray_query,
             frame_number: 0,
             material_table_dirty: true,
+            hair,
+            grooms: Pool::new(),
+            hair_settings: HairSettings::default(),
+            hair_step: None,
+            cloth,
+            cloth_cpu: Default::default(),
+            cloth_scratch: Default::default(),
+            cloth_step: None,
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
             width: 1,
@@ -2421,6 +2783,28 @@ impl Renderer {
             BuiltShaders::build(&self.shader_sources, &self.caps).map_err(|e| e.to_string())?;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let full = self.caps.tier == Tier::Full;
+        // A joint palette is a storage block on the Full tier and a uniform one below it, so a
+        // tier that moves takes the layout and the buffer's usage with it. The pipelines below
+        // are built against this layout, which is why it is remade first.
+        if self.skin_storage != full {
+            self.skin_storage = full;
+            self.skin_layout = create_skin_layout(&self.device, full);
+            self.morph_layouts = create_morph_layouts(&self.device, full);
+            (self.skin_buffer, self.skin_bind_group) = create_skin_buffer(
+                &self.device,
+                &self.skin_layout,
+                full,
+                self.skin_capacity,
+                self.skin_stride,
+            );
+            // A palette that fitted one tier may not fit the other, and the warning is about
+            // the tier as much as about the mesh.
+            self.skin_overflow_warned.clear();
+        }
+        // The morph groups are built against the layouts above and hold the buffer above, so
+        // they go whenever either does -- and whenever the shaders do, since the pipelines they
+        // are bound to are about to be replaced.
+        self.morph_groups.clear();
         let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
         let frame_layout = match (&self.frame_layout_full, full) {
             (Some(layout), true) => layout,
@@ -2517,6 +2901,7 @@ impl Renderer {
                 object: self.object_layout(),
                 shadow_light: &self.shadow_light_layout,
                 skin: &self.skin_layout,
+                morph: &self.morph_layouts,
                 meshlet: self.meshlets.as_ref().map(MeshletRenderer::draw_layout),
                 mesh_shaders: full && self.caps.mesh_shaders,
                 coloured_shadows: full,
@@ -2721,8 +3106,8 @@ impl Renderer {
             self.ray_reflections = ray_reflections;
             self.frame_textures = FrameTextures::default();
         }
-        // The ray scene's own compute passes follow the same shaders, so editing `ray_skin.wgsl`
-        // or `ray_terrain.wgsl` while the game runs reaches the GPU too.
+        // The ray scene's own compute pass follows the same shaders, so editing
+        // `ray_terrain.wgsl` while the game runs reaches the GPU too.
         if self.caps.ray_query
             && let Some(scene) = self.ray_scene.as_mut()
         {
@@ -2815,6 +3200,17 @@ impl Renderer {
             self.subsurface.profile_index(profile);
         }
         self.environment.sky_pipeline = sky_pipeline;
+        // The grooms themselves are buffers rather than pipelines and survive; what is rebuilt
+        // is the passes that draw them, and the per-entity state, which the next frame makes
+        // again from the groom.
+        self.hair = crate::hair_pass::HairGpu::new(
+            &self.device,
+            &self.queue,
+            &self.caps,
+            &shaders.hair(),
+            cache,
+            !self.caps.float_render_targets,
+        );
         if particle_compute.is_some() {
             self.particle_compute = particle_compute;
         } else if !self.caps.compute_shaders {
@@ -3380,7 +3776,27 @@ impl Renderer {
         self.virtual_settings
     }
 
+    /// Uploads a mesh. Its blendshapes, if it has any, answer to their own names.
+    ///
+    /// A model's shapes are named on the model ([`ackee_asset::ModelData::morph_names`]) and a
+    /// [`MorphWeights`](crate::MorphWeights) indexes that list, so a mesh uploaded without the
+    /// names has no way of knowing which weight drives which of its targets and falls back to
+    /// its own order — right for a single-primitive model, wrong for a face whose lashes carry
+    /// six of the head's fifty-two. Use [`Renderer::upload_mesh_with_morphs`] where the model
+    /// is at hand.
     pub fn upload_mesh(&mut self, mesh: &MeshData) -> Handle<GpuMesh> {
+        self.upload_mesh_with_morphs(mesh, &[])
+    }
+
+    /// Uploads a mesh, telling it which model-level weight each of its blendshapes answers to.
+    ///
+    /// `morph_names` is the model's list; a target whose name is not in it keeps its own index,
+    /// which is what an empty list leaves every target with.
+    pub fn upload_mesh_with_morphs(
+        &mut self,
+        mesh: &MeshData,
+        morph_names: &[String],
+    ) -> Handle<GpuMesh> {
         let generated;
         let tangents = if mesh.has_tangents() {
             &mesh.tangents
@@ -3451,19 +3867,74 @@ impl Renderer {
             _ => None,
         };
         let skin_buffer = mesh.is_skinned().then(|| {
+            // A mesh whose vertices stop at four influences has no second set at all, and gets
+            // zeros for it: the same deformation, at the cost of the attributes.
             let skin: Vec<SkinVertex> = mesh
                 .joints
                 .iter()
                 .zip(&mesh.weights)
-                .map(|(&joints, &weights)| SkinVertex { joints, weights })
+                .enumerate()
+                .map(|(vertex, (&joints, &weights))| SkinVertex {
+                    joints,
+                    weights,
+                    joints1: mesh.joints1.get(vertex).copied().unwrap_or_default(),
+                    weights1: mesh.weights1.get(vertex).copied().unwrap_or_default(),
+                })
                 .collect();
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("ackee mesh skin"),
                     contents: bytemuck::cast_slice(&skin),
-                    // The ray scene's skinning pass reads the same weights as a storage buffer.
-                    usage: mesh_usage(wgpu::BufferUsages::VERTEX, self.ray_scene.is_some()),
+                    // The skinning pass reads the same weights as a storage buffer.
+                    usage: mesh_usage(wgpu::BufferUsages::VERTEX, self.geometry.is_some()),
                 })
+        });
+        // Which model-level weight each of the mesh's targets answers to. Worked out once here,
+        // because both blendshape paths need it and neither has the model at hand again.
+        let slots: Vec<u32> = mesh
+            .morph_targets
+            .iter()
+            .enumerate()
+            .map(|(index, target)| {
+                morph_names
+                    .iter()
+                    .position(|name| *name == target.name)
+                    .map_or(index as u32, |slot| slot as u32)
+            })
+            .collect();
+        // The sparse record table the skinning pass reads is the Full tier's: without a compute
+        // pass there is nothing to read it with.
+        let morphs = self
+            .skinning
+            .is_some()
+            .then(|| crate::skinning::upload_morphs(&self.device, mesh, &slots))
+            .flatten();
+        // The delta texture is every tier's, because the vertex path is every tier's fallback.
+        let vertex_morphs =
+            crate::morphs::upload_vertex_morphs(&self.device, &self.queue, mesh, slots);
+        let joint_spheres = match mesh.is_skinned() {
+            true => crate::skinning::joint_spheres(mesh),
+            false => Vec::new(),
+        };
+        // The furthest a shape can push a vertex, which a morphing draw's bounds are grown by.
+        // Taken from the file rather than from the record table, because the record table is
+        // the Full tier's and a Downlevel face is culled by the same box.
+        let morph_displacement = mesh
+            .morph_targets
+            .iter()
+            .flat_map(|target| target.positions.iter())
+            .map(|delta| Vec3::from(*delta).length())
+            .fold(0.0f32, f32::max);
+        // Cloth, where the mesh's vertices carry paint. The topology is built whatever the
+        // tier -- the engine asks for it to build its own simulation from, and the Downlevel
+        // path has nothing else to weld by -- and only the buffers are the Full tier's.
+        let cloth = crate::cloth::build_cloth(mesh).map(|topology| {
+            crate::cloth_pass::upload_cloth(
+                &self.device,
+                std::sync::Arc::new(topology),
+                bytemuck::cast_slice(&vertices).to_vec(),
+                self.cloth.simulates() && self.geometry.is_some(),
+            )
         });
         self.meshes.insert(GpuMesh {
             vertex_buffer,
@@ -3476,7 +3947,444 @@ impl Renderer {
             // arena is for the passes that have no draw to bind one.
             arena,
             meshlets,
+            morphs,
+            vertex_morphs,
+            joint_spheres,
+            morph_displacement,
+            cloth,
         })
+    }
+
+    /// Uploads a groom: the guides resampled, the children grown around them, and a card mesh
+    /// built over a subset of the guides so that every groom has a far level of detail and a
+    /// Downlevel representation without an artist having made one.
+    ///
+    /// The children are generated here rather than stored, from an integer hash of the guide
+    /// and child indices, so two uploads of one groom -- in two runs, on two machines -- give
+    /// the same strands. [`GroomData::cards`] replaces the generated card mesh with an
+    /// authored one.
+    pub fn upload_groom(&mut self, groom: &GroomData) -> Handle<GpuGroom> {
+        use wgpu::BufferUsages as U;
+        let built = crate::hair::build_groom(groom);
+        // The buffers are only ever bound where the device has storage buffers at all; a
+        // WebGL2-class device draws the cards and never looks at them.
+        let storage = match self.detected_caps.storage_buffers {
+            true => U::STORAGE,
+            false => U::COPY_DST,
+        };
+        let vec4s = |points: &[Vec3]| -> Vec<[f32; 4]> {
+            match points.is_empty() {
+                // A buffer of nothing cannot be created, let alone bound.
+                true => vec![[0.0; 4]],
+                false => points.iter().map(|p| [p.x, p.y, p.z, 0.0]).collect(),
+            }
+        };
+        let buffer = |label: &str, contents: &[u8], usage: U| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage,
+                })
+        };
+        let rest = buffer(
+            "ackee groom guides",
+            bytemuck::cast_slice(&vec4s(&built.guides)),
+            storage,
+        );
+        let offsets = buffer(
+            "ackee groom child offsets",
+            bytemuck::cast_slice(&vec4s(&built.offsets)),
+            storage,
+        );
+        let strands = match built.strands.is_empty() {
+            true => vec![crate::hair::StrandRecord::default()],
+            false => built.strands.clone(),
+        };
+        let strands = buffer(
+            "ackee groom strands",
+            bytemuck::cast_slice(&strands),
+            storage,
+        );
+        let card_vertices = match built.cards.vertices.is_empty() {
+            true => vec![crate::hair::HairCardVertex::default()],
+            false => built.cards.vertices.clone(),
+        };
+        let cards = buffer(
+            "ackee groom cards",
+            bytemuck::cast_slice(&card_vertices),
+            U::VERTEX,
+        );
+        let card_indices = buffer(
+            "ackee groom card indices",
+            bytemuck::cast_slice(match built.cards.indices.is_empty() {
+                true => &[0u32][..],
+                false => &built.cards.indices,
+            }),
+            U::INDEX,
+        );
+        if groom.children > crate::hair::MAX_CHILDREN {
+            tracing::warn!(
+                groom = %groom.name,
+                children = groom.children,
+                limit = crate::hair::MAX_CHILDREN,
+                "a groom asks for more children per guide than the renderer grows",
+            );
+        }
+        self.grooms.insert(GpuGroom {
+            name: groom.name.clone(),
+            rest,
+            offsets,
+            strands,
+            cards,
+            card_indices,
+            card_index_count: built.cards.indices.len() as u32,
+            guide_count: built.guide_count,
+            strand_count: built.strands.len() as u32,
+            spacing: built.spacing,
+            card_spacing: built.spacing * built.card_stride as f32,
+            clump_coverage: built.clump_coverage,
+            radius: built.radius,
+            centre: built.centre,
+            root_width: groom.root_width,
+            tip_width: groom.tip_width,
+            root_colour: groom.root_colour,
+            tip_colour: groom.tip_colour,
+            rest_points: built.guides,
+            child_offsets: built.offsets,
+            card_points: built.cards.vertices,
+            card_guides: built.card_guides,
+        })
+    }
+
+    /// Gives a groom's buffers back. Hair still naming it draws nothing.
+    pub fn destroy_groom(&mut self, groom: Handle<GpuGroom>) -> bool {
+        self.grooms.remove(groom).is_some()
+    }
+
+    pub fn groom(&self, groom: Handle<GpuGroom>) -> Option<&GpuGroom> {
+        self.grooms.get(groom)
+    }
+
+    /// The guides a groom was uploaded with, resampled to [`HAIR_POINTS`](crate::HAIR_POINTS)
+    /// points each, in the root's space.
+    ///
+    /// Here so that a test can compare what two uploads produced without a read-back: the
+    /// buffers are written from exactly these.
+    pub fn groom_guides(&self, groom: Handle<GpuGroom>) -> Option<&[Vec3]> {
+        self.grooms.get(groom).map(|groom| &groom.rest_points[..])
+    }
+
+    /// Every strand's offset from its guide, point by point, as it was uploaded. The guides
+    /// come first and are offset from themselves by nothing.
+    pub fn groom_child_offsets(&self, groom: Handle<GpuGroom>) -> Option<&[Vec3]> {
+        self.grooms.get(groom).map(|groom| &groom.child_offsets[..])
+    }
+
+    /// How many strands a groom came to, guides and children together.
+    pub fn groom_strands(&self, groom: Handle<GpuGroom>) -> Option<(u32, u32)> {
+        self.grooms
+            .get(groom)
+            .map(|groom| (groom.guide_count, groom.strand_count))
+    }
+
+    pub fn hair_settings(&self) -> HairSettings {
+        self.hair_settings
+    }
+
+    pub fn set_hair_settings(&mut self, settings: HairSettings) {
+        self.hair_settings = settings;
+    }
+
+    /// Advances the hair simulation by a fixed step on the next frame.
+    ///
+    /// The renderer has no notion of fixed time of its own: it reads the world's `Time` for the
+    /// frame's step, and that is a frame's step rather than a tick's. A game that steps its
+    /// physics at a fixed rate calls this once a tick with that rate, and the next frame's
+    /// simulation advances by the sum of what it was told rather than by however long the frame
+    /// took. Never calling it leaves hair on the frame's own step, which is what a scene that
+    /// has no fixed step wants.
+    pub fn step_hair(&mut self, delta: f32) {
+        if delta.is_finite() && delta > 0.0 {
+            *self.hair_step.get_or_insert(0.0) += delta;
+        }
+    }
+
+    /// What one frame's hair came to, which is also in [`RenderStats::hair`].
+    pub fn hair_stats(&self) -> crate::hair::HairStats {
+        self.hair.stats()
+    }
+
+    /// This frame's grooms, as the hair passes want them: the world-space root each one is
+    /// pinned to, its capsules in world space, and how big it is on screen.
+    ///
+    /// `skinned` is here for [`HairRoot::JointOf`], which reaches a joint of an entity other
+    /// than the one wearing the groom. That is the ordinary case for a character: a groom is a
+    /// component, several grooms means several entities, and they all ride one skeleton. The
+    /// palettes are gathered by entity rather than looked up one at a time because a crowd is
+    /// many grooms over few skeletons.
+    fn hair_entries<'w>(
+        &self,
+        content: &[(Entity, Mat4, &'w HairRenderer, Option<&'w [Mat4]>)],
+        skinned: &[SkinnedEntry<'w>],
+        view: &FrameCamera,
+    ) -> Vec<HairEntry<'w>> {
+        let wanted = content
+            .iter()
+            .any(|(_, _, hair, _)| matches!(hair.root, HairRoot::JointOf { .. }));
+        let palettes: std::collections::HashMap<Entity, (Mat4, &'w [Mat4])> = match wanted {
+            false => std::collections::HashMap::new(),
+            true => skinned
+                .iter()
+                .filter_map(|(entity, model, renderer, ..)| {
+                    Some(((*entity)?, (*model, renderer.joints.as_slice())))
+                })
+                .collect(),
+        };
+        // A groom's points are in the character's space, so what puts them on a head is that
+        // joint's *skinning* matrix -- the joint's global times its inverse bind, which is what
+        // a palette entry already is. `bind_global` is whatever takes the groom's own points
+        // into that bind space, and is the identity for every groom that came out of a side-car.
+        let joint = |palette: Option<&[Mat4]>, index: u32, bind_global: Mat4| {
+            palette
+                .and_then(|palette| palette.get(index as usize))
+                .map_or(bind_global, |skinning| *skinning * bind_global)
+        };
+        content
+            .iter()
+            .filter_map(|(entity, model, hair, palette)| {
+                let groom = self.grooms.get(hair.groom)?;
+                // The model matrix is the wearer's, except where the groom rides another
+                // entity's joint: then it is that entity's, because the joint and the palette
+                // it came from are in that entity's model space and nothing else would agree.
+                let (model, local) = match hair.root {
+                    HairRoot::Transform(matrix) => (*model, matrix),
+                    HairRoot::Joint { index, bind_global } => {
+                        (*model, joint(*palette, index, bind_global))
+                    }
+                    HairRoot::JointOf {
+                        entity,
+                        index,
+                        bind_global,
+                    } => match palettes.get(&entity) {
+                        Some((other, palette)) => {
+                            (*other, joint(Some(palette), index, bind_global))
+                        }
+                        None => (*model, bind_global),
+                    },
+                };
+                let root = model * local;
+                let bounds = Aabb {
+                    min: groom.centre - Vec3::splat(groom.radius),
+                    max: groom.centre + Vec3::splat(groom.radius),
+                };
+                Some(HairEntry {
+                    entity: *entity,
+                    hair,
+                    root,
+                    capsules: hair
+                        .capsules
+                        .iter()
+                        .map(|capsule| crate::hair::HairCapsule {
+                            a: model.transform_point3(capsule.a),
+                            b: model.transform_point3(capsule.b),
+                            radius: capsule.radius * model_scale(&model),
+                        })
+                        .collect(),
+                    // In pixels, which is the unit `lod_cards` and `lod_strands` are written in:
+                    // `screen_size` gives a fraction of the view's height, and what decides
+                    // whether a fibre is worth drawing is how many pixels it has to cover.
+                    screen_size: screen_size(view, &root, &bounds) * self.height.max(1) as f32,
+                })
+            })
+            .collect()
+    }
+
+    /// Writes the garments an engine steps itself into copies of their meshes, and says which
+    /// draw binds which copy.
+    ///
+    /// The Downlevel tier has no compute pass and no arena to pose into, so a cloth it draws
+    /// cannot be a posed copy: it is an ordinary mesh with a vertex buffer of this entity's own,
+    /// rewritten each frame from the particles the engine handed in. The same path runs on the
+    /// Full tier wherever positions are supplied, because a deterministic replay has to draw the
+    /// same frame on both tiers and the only way to promise that is to draw it the same way.
+    fn prepare_supplied_cloth(
+        &mut self,
+        cloth: &[(Entity, Mat4, &crate::cloth::ClothRenderer)],
+        entries: &[SceneEntry],
+    ) -> std::collections::HashMap<(Entity, u32), Handle<GpuMesh>> {
+        let mut copies = std::collections::HashMap::new();
+        let mut registry = std::mem::take(&mut self.cloth_cpu);
+        let mut scratch = std::mem::take(&mut self.cloth_scratch);
+        registry.begin(self.frame_number);
+        if !cloth.is_empty() {
+            // What the frame actually asks for, gathered before anything reaches into the mesh
+            // pool to change it.
+            let wanted: Vec<(Entity, u32, Handle<GpuMesh>, Mat4)> = entries
+                .iter()
+                .filter_map(|(entity, model, mesh, _, _, _, slot)| {
+                    let entity = (*entity)?;
+                    let renderer = cloth_for(cloth, entity, *slot)?;
+                    let positions = renderer.positions.as_ref()?;
+                    let painted = self.meshes.get(*mesh)?.cloth()?;
+                    if renderer.blend <= 0.0 || positions.is_empty() {
+                        return None;
+                    }
+                    if painted.particle_count() > crate::cloth::MAX_DOWNLEVEL_CLOTH_VERTICES {
+                        if registry.warn_once(*mesh) {
+                            tracing::warn!(
+                                particles = painted.particle_count(),
+                                limit = crate::cloth::MAX_DOWNLEVEL_CLOTH_VERTICES,
+                                "the cloth mesh has more particles than a CPU-stepped garment \
+                                 carries; it is drawn skinned instead",
+                            );
+                        }
+                        return None;
+                    }
+                    Some((entity, *slot, *mesh, *model))
+                })
+                .collect();
+            // The copies themselves, which is the one step that needs the pool to change.
+            for &(entity, slot, mesh, _) in &wanted {
+                if registry.copy_of(entity, slot, mesh).is_some() {
+                    continue;
+                }
+                let Some(clone) = self.clone_mesh_for_cloth(mesh) else {
+                    continue;
+                };
+                let handle = self.meshes.insert(clone);
+                registry.insert(entity, slot, mesh, handle);
+            }
+            for (entity, slot, mesh, model) in wanted {
+                let (Some(copy), Some(painted), Some(renderer)) = (
+                    registry.copy_of(entity, slot, mesh),
+                    self.meshes.get(mesh).and_then(|mesh| mesh.cloth()),
+                    cloth_for(cloth, entity, slot),
+                ) else {
+                    continue;
+                };
+                let positions = renderer.positions.as_ref().expect("filtered above");
+                let bounds = crate::cloth_pass::write_cloth_vertices(
+                    painted,
+                    positions,
+                    model,
+                    &mut scratch,
+                );
+                let Some(target) = self.meshes.get(copy) else {
+                    continue;
+                };
+                self.queue.write_buffer(
+                    target.vertex_buffer(),
+                    0,
+                    bytemuck::cast_slice(scratch.vertices()),
+                );
+                let particles = painted.particle_count();
+                // The cloth moved: the box it is culled by is the one it moved into rather than
+                // the one it was authored in.
+                if let Some(target) = self.meshes.get_mut(copy) {
+                    target.bounds = bounds;
+                }
+                registry.touch(entity, slot, particles);
+                copies.insert((entity, slot), copy);
+            }
+        }
+        for dropped in registry.retire() {
+            self.meshes.remove(dropped);
+        }
+        self.cloth_cpu = registry;
+        self.cloth_scratch = scratch;
+        copies
+    }
+
+    /// One entity's own copy of a painted mesh: the same triangles, a vertex buffer of its own,
+    /// and none of the things a posed copy has.
+    ///
+    /// It carries no skin (the deformation is already in the vertices), no arena range, no
+    /// meshlets and no blendshapes: every one of those describes the mesh it was cloned from
+    /// rather than this one, which is a buffer something rewrites every frame.
+    fn clone_mesh_for_cloth(&self, source: Handle<GpuMesh>) -> Option<GpuMesh> {
+        let mesh = self.meshes.get(source)?;
+        let bytes = mesh.cloth()?.vertices.len() as u64 * 4;
+        let vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee cloth vertices"),
+            size: bytes,
+            usage: mesh_usage(
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                self.mesh_storage,
+            ),
+            mapped_at_creation: false,
+        });
+        Some(GpuMesh {
+            vertex_buffer,
+            index_buffer: mesh.index_buffer().clone(),
+            index_count: mesh.index_count(),
+            skin_buffer: None,
+            bounds: mesh.bounds(),
+            arena: None,
+            meshlets: None,
+            morphs: None,
+            vertex_morphs: None,
+            joint_spheres: Vec::new(),
+            morph_displacement: 0.0,
+            cloth: None,
+        })
+    }
+
+    /// Advances the cloth simulation by a fixed step on the next frame.
+    ///
+    /// The same contract as [`Renderer::step_hair`], and for the same reason: the renderer reads
+    /// the world's `Time` for the frame's step, which is a frame's step rather than a tick's. A
+    /// game that steps its physics at a fixed rate calls this once a tick with that rate, and
+    /// the next frame's solve advances by the sum of what it was told. Never calling it leaves
+    /// cloth on the frame's own step.
+    pub fn step_cloth(&mut self, delta: f32) {
+        if delta.is_finite() && delta > 0.0 {
+            *self.cloth_step.get_or_insert(0.0) += delta;
+        }
+    }
+
+    /// Advances both of the renderer's simulations, which is what a fixed tick wants: hair and
+    /// cloth are stepped by the same clock in every game that has both.
+    pub fn step_simulations(&mut self, delta: f32) {
+        self.step_hair(delta);
+        self.step_cloth(delta);
+    }
+
+    /// The particles a painted mesh was welded into: what an engine builds its own
+    /// `ackee_anim::xpbd::ClothSim` from, and the order
+    /// [`ClothRenderer::positions`](crate::ClothRenderer::positions) is read in.
+    ///
+    /// `rest`, `paint` and `triangles` are the simulation's; `weld` maps each render vertex to
+    /// its particle, for anything that wants to go the other way. `None` for a mesh nothing
+    /// painted.
+    pub fn cloth_particles(
+        &self,
+        mesh: Handle<GpuMesh>,
+    ) -> Option<std::sync::Arc<crate::ClothTopology>> {
+        self.meshes
+            .get(mesh)
+            .and_then(|mesh| mesh.cloth())
+            .map(|cloth| std::sync::Arc::clone(&cloth.topology))
+    }
+
+    /// What one frame's cloth came to, which is also in [`RenderStats::cloth`].
+    pub fn cloth_stats(&self) -> crate::cloth::ClothStats {
+        let gpu = self.cloth.stats();
+        let cpu = self.cloth_cpu.stats();
+        crate::cloth::ClothStats {
+            cloths: gpu.cloths + cpu.cloths,
+            supplied: cpu.supplied,
+            ..gpu
+        }
+    }
+
+    /// One garment's particles, read back out of the solver's own buffer, for the tests that
+    /// compare the compute path with `ackee_anim`'s.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_cloth_particles(&self, entity: Entity, slot: u32) -> Option<Vec<Vec3>> {
+        self.cloth
+            .read_particles(&self.device, &self.queue, entity, slot)
     }
 
     /// Uploads an sRGB color texture with a single level, for sprites and UI images. Material
@@ -3507,6 +4415,43 @@ impl Renderer {
         texture: &CookedTexture,
         color_space: ColorSpace,
     ) -> Handle<GpuTexture> {
+        // A map larger than the device can hold is not a reason to lose the frame. A cooked
+        // texture already carries the smaller versions of itself, so the top levels are simply
+        // not uploaded and the first one that fits becomes level zero.
+        let limit = self.caps.max_texture_size;
+        let dropped = levels_over_limit(texture.width, texture.height, texture.levels.len(), limit);
+        if dropped > 0 {
+            let (width, height) = (texture.width, texture.height);
+            let kept = mip_size(width, height, dropped);
+            tracing::warn!(
+                width,
+                height,
+                limit,
+                "the texture is larger than this GPU allows; its top {dropped} mip levels are \
+                 dropped, leaving {}x{}",
+                kept.0,
+                kept.1,
+            );
+            if !fits_texture_limit(kept.0, kept.1, limit) {
+                // A chain that stops before a level that fits (a cooked texture with only some
+                // of its mips): decode what is left and shrink it the way a raw image is.
+                let smallest = texture.decode_level(texture.levels.len() - 1);
+                return self.upload_texture_with(
+                    &smallest,
+                    TextureOptions {
+                        color_space,
+                        mipmaps: true,
+                    },
+                );
+            }
+            let trimmed = CookedTexture {
+                width: kept.0,
+                height: kept.1,
+                encoding: texture.encoding,
+                levels: texture.levels[dropped..].to_vec(),
+            };
+            return self.upload_cooked_texture(&trimmed, color_space);
+        }
         let srgb = color_space == ColorSpace::Srgb;
         let compressed = self.caps.compressed_textures;
         let (format, data): (wgpu::TextureFormat, Vec<u8>) = match texture.encoding {
@@ -3555,6 +4500,21 @@ impl Renderer {
             (image.width * image.height * 4) as usize,
             "image data size mismatch"
         );
+        // A raw image has no smaller version of itself to fall back on, so one is made: halved,
+        // averaging each 2x2 block, until both sides fit what the device allows.
+        let limit = self.caps.max_texture_size;
+        if !fits_texture_limit(image.width, image.height, limit) {
+            let fitted = downsample_to_fit(image, options.color_space, limit);
+            tracing::warn!(
+                width = image.width,
+                height = image.height,
+                limit,
+                "the image is larger than this GPU allows; it is downsampled to {}x{}",
+                fitted.width,
+                fitted.height,
+            );
+            return self.upload_texture_with(&fitted, options);
+        }
         let levels = if options.mipmaps {
             image.mip_chain(options.color_space)
         } else {
@@ -3639,10 +4599,208 @@ impl Renderer {
             return false;
         }
         let profile = self.subsurface_index(&desc);
-        let rebuilt = self.build_material(desc, profile);
-        *self.materials.get_mut(handle).expect("checked above") = rebuilt;
+        let mut rebuilt = self.build_material(desc, profile);
+        let slot = self.materials.get_mut(handle).expect("checked above");
+        // A hot reload replaces what the file said and not what the model did: the wrinkle
+        // names were resolved against a model this material never mentions, and resolving them
+        // again would need it back.
+        rebuilt.wrinkles = slot.wrinkles;
+        *slot = rebuilt;
         self.material_table_dirty = true;
         true
+    }
+
+    /// Tells a skin material which morph target drives each of its wrinkle maps.
+    ///
+    /// The names are resolved against the model's own list here, once, exactly as a primitive's
+    /// morph targets are when it is uploaded -- `morph_names` is
+    /// [`ackee_asset::ModelData::morph_names`], the same list a
+    /// [`MorphWeights`](crate::MorphWeights) is indexed by. Afterwards a frame reads an index,
+    /// which is what lets a crowd of faces crease without a string comparison in it.
+    ///
+    /// A drive naming a shape the model has not got is kept and reads as zero, so a character
+    /// whose rig is missing a brow shape loses the brow wrinkle and nothing else. Returns
+    /// whether the material exists.
+    pub fn set_material_wrinkles(
+        &mut self,
+        handle: Handle<Material>,
+        drives: &[crate::faces::WrinkleDrive],
+        morph_names: &[String],
+    ) -> bool {
+        let Some(material) = self.materials.get_mut(handle) else {
+            return false;
+        };
+        material.wrinkles = Default::default();
+        for drive in drives {
+            let Some(slot) = material.wrinkles.get_mut(drive.map) else {
+                ackee_core::log::warn!(
+                    map = drive.map,
+                    limit = crate::faces::WRINKLE_MAPS,
+                    "a wrinkle drive names a map this material has no room for",
+                );
+                continue;
+            };
+            let resolved = morph_names.iter().position(|name| *name == drive.morph);
+            if resolved.is_none() {
+                ackee_core::log::warn!(
+                    morph = drive.morph.as_str(),
+                    "a wrinkle map is driven by a shape this model has not got; it stays flat",
+                );
+            }
+            *slot = crate::faces::ResolvedWrinkle {
+                slot: resolved.map(|index| index as u32),
+                gain: drive.gain,
+            };
+        }
+        true
+    }
+
+    /// Fixes the pupil at a fraction of the iris radius instead of letting the light decide,
+    /// or hands it back to the light with `None`.
+    ///
+    /// A shot is directed. A close-up cutting from a window to a candle wants the pupil the
+    /// storyboard says, not the one a second and a half of adaptation would have reached by
+    /// the frame the cut lands on, and an eye in a photograph of a lighting setup wants the
+    /// pupil the photograph had. This is the override; everything else follows the scene.
+    pub fn set_pupil(&mut self, radius: Option<f32>) {
+        self.pupil_override = radius;
+        if radius.is_none() {
+            self.pupil.reset();
+        }
+    }
+
+    /// Where the pupil is now, as a fraction of an eye material's own iris radius.
+    pub fn pupil(&self) -> f32 {
+        self.pupil_radius
+    }
+
+    /// The pupils and the wrinkles of every face in the frame.
+    ///
+    /// Pupil first: an eye adapts to the light that is there, not to the exposure the image is
+    /// developed at, so the meter is the scene's own key illuminance -- the directional lights,
+    /// the ambient, and what the local lights deliver where the camera is standing, which is
+    /// close enough to where the face is for a portrait and is a number the CPU already has.
+    /// Metering it on the GPU beside the auto-exposure histogram would be more faithful and
+    /// would cost a readback, and a readback is a frame of latency in the one place a frame of
+    /// latency is visible.
+    fn update_character_materials(
+        &mut self,
+        content: &FrameContent<'_>,
+        local_lights: &[&LocalLight],
+        camera: Vec3,
+        surface_light: [f32; 3],
+        ambient: [f32; 3],
+    ) {
+        let mut luminance = LUMINANCE_WEIGHTS
+            .iter()
+            .zip(surface_light.iter().zip(ambient))
+            .map(|(weight, (direct, ambient))| weight * (direct + ambient))
+            .sum::<f32>();
+        for (transform, extra) in &content.extra_directional {
+            let _ = transform;
+            luminance += LUMINANCE_WEIGHTS
+                .iter()
+                .zip(extra.color)
+                .map(|(weight, colour)| weight * colour * extra.intensity)
+                .sum::<f32>();
+        }
+        for light in local_lights {
+            // Candela over the square of the distance is lux, windowed by the light's range
+            // the way the shader windows it, and the renderer's unit is the kilolux.
+            let distance = (light.position - camera).length().max(0.1);
+            if distance > light.range {
+                continue;
+            }
+            let grey = LUMINANCE_WEIGHTS
+                .iter()
+                .zip(light.color)
+                .map(|(weight, colour)| weight * colour)
+                .sum::<f32>();
+            luminance += grey * light.intensity / (distance * distance) / LUX_PER_LIGHT_UNIT;
+        }
+        self.pupil_radius = match self.pupil_override {
+            Some(fixed) => fixed,
+            None => self.pupil.advance(luminance, self.frame_delta),
+        };
+
+        // Which entity's shapes drive which material's wrinkles. A material is shared, so what
+        // a frame can do is drive it from the faces that wear it; two characters sharing one
+        // skin material and making different expressions is one material and two expressions,
+        // and the last one written is the one both wear. Faces are authored per character, so
+        // the case is a warning in a book rather than a mechanism in a renderer.
+        let mut updates: Vec<(Handle<Material>, Option<&[f32]>)> = Vec::new();
+        let weights_of = |entity: Option<Entity>| -> Option<&[f32]> {
+            let entity = entity?;
+            content
+                .morphs
+                .iter()
+                .find(|(e, _)| *e == entity)
+                .map(|(_, w)| w.weights.as_slice())
+        };
+        for (entity, _, renderer, _) in &content.meshes {
+            updates.push((renderer.material, weights_of(*entity)));
+        }
+        for (entity, _, renderer, parts, _, levels) in &content.skinned {
+            let weights = weights_of(*entity);
+            updates.push((renderer.material, weights));
+            updates.extend(parts.iter().map(|part| (part.material, weights)));
+            updates.extend(
+                levels
+                    .iter()
+                    .map(|(_, _, material, _)| (*material, weights)),
+            );
+        }
+        let pupil = self.pupil_radius;
+        for (handle, weights) in updates {
+            let Some(material) = self.materials.get_mut(handle) else {
+                continue;
+            };
+            match material.desc.surface_kind {
+                crate::faces::SurfaceKind::Skin => {
+                    if material.desc.wrinkle_texture.is_none() {
+                        continue;
+                    }
+                    if material.set_wrinkle_weights(weights.unwrap_or(&[])) {
+                        self.queue.write_buffer(
+                            &material.uniform,
+                            WRINKLE_OFFSET,
+                            bytemuck::bytes_of(&material.written_wrinkles),
+                        );
+                    }
+                }
+                kind if kind.is_eye() => {
+                    // The pupil is the eye's alone; the tearline and the occlusion shell have
+                    // no iris to put one in.
+                    if kind != crate::faces::SurfaceKind::Eye {
+                        continue;
+                    }
+                    let radius = material.desc.eye.pupil_override.unwrap_or_else(|| {
+                        let (low, high) =
+                            (material.desc.eye.pupil_min, material.desc.eye.pupil_max);
+                        low + (high - low) * pupil.clamp(0.0, 1.0)
+                    });
+                    if material.set_pupil(radius) {
+                        self.queue.write_buffer(
+                            &material.uniform,
+                            PUPIL_OFFSET,
+                            bytemuck::bytes_of(&material.written_pupil),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Which morph slot drives each of a skin material's wrinkle maps, as
+    /// [`Renderer::set_material_wrinkles`] resolved them. `None` in a slot is a drive whose
+    /// shape the model has not got, or a map nothing drives.
+    pub fn material_wrinkle_slots(
+        &self,
+        handle: Handle<Material>,
+    ) -> Option<[Option<u32>; crate::faces::WRINKLE_MAPS]> {
+        let material = self.materials.get(handle)?;
+        Some(std::array::from_fn(|i| material.wrinkles[i].slot))
     }
 
     /// The parameters a material was created with.
@@ -3694,11 +4852,17 @@ impl Renderer {
         let transform = desc.texture_transform;
         // Which layers the shader has to run at all. A plain material sets none of them and
         // takes exactly the path it took before there were layers.
+        //
+        // A face's maps ride in the clearcoat and sheen slots and are not those layers, so the
+        // flags a face sets are its own: skin's peach fuzz is the sheen lobe, and nothing here
+        // is ever lacquered.
+        let character = desc.surface_kind.repurposes_slots();
         let mut layer_flags = 0u32;
-        if e.clearcoat > 0.0 || desc.clearcoat_texture.is_some() {
+        if !character && (e.clearcoat > 0.0 || desc.clearcoat_texture.is_some()) {
             layer_flags |= LAYER_CLEARCOAT;
         }
-        if e.sheen_color != [0.0; 3] || desc.sheen_texture.is_some() {
+        let fuzz = desc.surface_kind == crate::faces::SurfaceKind::Skin && desc.skin.fuzz > 0.0;
+        if fuzz || (!character && (e.sheen_color != [0.0; 3] || desc.sheen_texture.is_some())) {
             layer_flags |= LAYER_SHEEN;
         }
         if e.anisotropy != 0.0 {
@@ -3712,6 +4876,9 @@ impl Renderer {
         }
         if !transform.is_identity() {
             layer_flags |= LAYER_TRANSFORM;
+        }
+        if desc.surface_kind == crate::faces::SurfaceKind::Skin && desc.skin.lobe_mix > 0.0 {
+            layer_flags |= LAYER_DUAL_LOBE;
         }
         let uniform = self
             .device
@@ -3740,15 +4907,23 @@ impl Renderer {
                     layers: [
                         e.clearcoat.clamp(0.0, 1.0),
                         e.clearcoat_roughness.clamp(0.0, 1.0),
-                        e.sheen_roughness.clamp(0.0, 1.0),
+                        // Vellus hair is a soft wide lobe, not a fabric's tight one.
+                        match fuzz {
+                            true => FUZZ_ROUGHNESS,
+                            false => e.sheen_roughness.clamp(0.0, 1.0),
+                        },
                         e.specular.clamp(0.0, 1.0),
                     ],
-                    sheen: [
-                        e.sheen_color[0],
-                        e.sheen_color[1],
-                        e.sheen_color[2],
-                        e.dielectric_f0(),
-                    ],
+                    sheen: {
+                        // Peach fuzz is the sheen lobe with a grazing bias on it, so skin
+                        // writes its weight where a sheen colour would have gone. It is
+                        // colourless: the hair is unpigmented and takes the light's own colour.
+                        let colour = match fuzz {
+                            true => [desc.skin.fuzz.clamp(0.0, 1.0); 3],
+                            false => e.sheen_color,
+                        };
+                        [colour[0], colour[1], colour[2], e.dielectric_f0()]
+                    },
                     specular: [
                         e.specular_color[0],
                         e.specular_color[1],
@@ -3801,6 +4976,73 @@ impl Renderer {
                         },
                         0.0,
                     ],
+                    skin_lobes: [
+                        desc.skin.lobe_ratio.clamp(0.05, 8.0),
+                        desc.skin.lobe_mix.clamp(0.0, 1.0),
+                        desc.skin.micro_tiling.max(1e-3),
+                        match desc.micro_texture.is_some() {
+                            true => desc.skin.micro_strength.clamp(0.0, 1.0),
+                            false => 0.0,
+                        },
+                    ],
+                    skin_detail: [
+                        desc.skin.cavity_strength.clamp(0.0, 1.0),
+                        desc.skin.specular_occlusion.clamp(0.0, 1.0),
+                        desc.skin.fuzz.clamp(0.0, 1.0),
+                        desc.skin.fuzz_bias.max(0.0),
+                    ],
+                    skin_regions: match desc.region_texture.is_some() {
+                        true => desc.skin.region_roughness,
+                        // No mask is every region at once, which has to come out as the
+                        // roughness the material already had rather than as four of them
+                        // multiplied together.
+                        false => [1.0; 4],
+                    },
+                    // The weights are this frame's and are written again each frame the morphs
+                    // that drive them move; what is built here is the material at rest.
+                    skin_wrinkles: [
+                        0.0,
+                        0.0,
+                        0.0,
+                        match desc.wrinkle_texture.is_some() {
+                            true => desc.skin.wrinkle_strength.max(0.0),
+                            false => 0.0,
+                        },
+                    ],
+                    eye_iris: [
+                        desc.eye.iris_depth.max(0.0),
+                        desc.eye.cornea_ior.max(1.0),
+                        desc.eye.iris_radius.max(1e-4),
+                        desc.eye.limbus_width.max(0.0),
+                    ],
+                    eye_pupil: [
+                        desc.eye.iris_centre[0],
+                        desc.eye.iris_centre[1],
+                        // As the material at rest: a frame with an eye in it writes the pupil
+                        // the light asked for over this.
+                        desc.eye.pupil_override.unwrap_or(desc.eye.texture_pupil),
+                        desc.eye.caustic.max(0.0),
+                    ],
+                    character: [
+                        desc.surface_kind.code(),
+                        desc.skin.micro_fade.max(1e-3),
+                        match desc.micro_texture.is_some() {
+                            true => desc.eye.veins.clamp(0.0, 1.0),
+                            false => 0.0,
+                        },
+                        match desc.surface_kind {
+                            crate::faces::SurfaceKind::EyeOcclusion => {
+                                desc.eye.occlusion_strength.clamp(0.0, 1.0)
+                            }
+                            _ => desc.teeth.back_darkening.clamp(0.0, 1.0),
+                        },
+                    ],
+                    character_extra: [
+                        desc.teeth.gradient[0],
+                        desc.teeth.gradient[1],
+                        desc.eye.texture_pupil.clamp(1e-3, 1.0),
+                        0.0,
+                    ],
                     transform_extra: [
                         transform.rotation.sin(),
                         transform.rotation.cos(),
@@ -3811,7 +5053,9 @@ impl Renderer {
                         0.0,
                     ],
                 }),
-                usage: wgpu::BufferUsages::UNIFORM,
+                // Written to after creation as well as at it: an eye's pupil and a face's
+                // wrinkles are what the frame is doing, not what the material was made with.
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
         let mut entries = vec![
             wgpu::BindGroupEntry {
@@ -3869,8 +5113,24 @@ impl Renderer {
         });
         Material {
             bind_group,
-            _uniform: uniform,
+            uniform,
+            written_wrinkles: [
+                0.0,
+                0.0,
+                0.0,
+                match desc.wrinkle_texture.is_some() {
+                    true => desc.skin.wrinkle_strength.max(0.0),
+                    false => 0.0,
+                },
+            ],
+            written_pupil: [
+                desc.eye.iris_centre[0],
+                desc.eye.iris_centre[1],
+                desc.eye.pupil_override.unwrap_or(desc.eye.texture_pupil),
+                desc.eye.caustic.max(0.0),
+            ],
             desc,
+            wrinkles: Default::default(),
         }
     }
 
@@ -3899,6 +5159,11 @@ impl Renderer {
             // The BLAS built from the old range is now a BLAS of the wrong mesh.
             scene.invalidate_mesh(handle);
         }
+        // The morph groups are keyed by handle and hold the *old* mesh's delta texture, which
+        // is now a texture of the wrong shapes -- and which they would otherwise keep alive.
+        self.morph_groups
+            .retain(|(mesh, _), _| *mesh != handle.to_bits());
+        self.screen_space.invalidate_morph_mesh(handle.to_bits());
         true
     }
 
@@ -3987,20 +5252,7 @@ impl Renderer {
         let Some(mesh) = self.meshes.get(renderer.mesh) else {
             return vec![(entity, model, renderer, 1.0)];
         };
-        let bounds = mesh.bounds;
-        // How much of the screen's height the model's bounding sphere covers. An orthographic
-        // camera has no distance in it, so the sphere is simply its size over the view's.
-        let centre = model.transform_point3((bounds.min + bounds.max) * 0.5);
-        let radius = ((bounds.max - bounds.min) * 0.5).length() * model_scale(&model);
-        let screen_size = match view.perspective {
-            true => {
-                let distance = (centre - view.position).dot(view.forward).max(view.near);
-                radius / distance * view.projection.y_axis.y
-            }
-            // The orthographic projection's Y scale is two over the view's height.
-            false => radius * view.projection.y_axis.y,
-        };
-        let (index, fade) = lods.select(screen_size);
+        let (index, fade) = lods.select(screen_size(view, &model, &mesh.bounds));
         let at = |level: &crate::components::LodLevel, fade: f32| {
             (
                 entity,
@@ -4021,6 +5273,46 @@ impl Renderer {
         // the cells the other left. Two draws each keeping "half" would otherwise keep the
         // same half, and the coarse level would never appear at all.
         vec![at(level, fade), at(&lods.levels[index + 1], fade - 1.0)]
+    }
+
+    /// The levels of detail a skinned model draws its own mesh at.
+    ///
+    /// The same component and the same thresholds a static model uses, and for the same reason:
+    /// a character is worth its hundred thousand triangles across the street and not at the end
+    /// of it. What differs is that every level shares the skeleton — a simplified body is the
+    /// same body with fewer vertices, bound to the same joints — so they share the palette, and
+    /// the model's other primitives are not levels of anything and draw at all of them.
+    fn skinned_levels(
+        &self,
+        view: &FrameCamera,
+        model: Mat4,
+        renderer: &SkinnedMeshRenderer,
+        lods: Option<&crate::components::MeshLods>,
+    ) -> Vec<(usize, Handle<GpuMesh>, Handle<Material>, f32)> {
+        let plain = || vec![(0, renderer.mesh, renderer.material, 1.0)];
+        let Some(lods) = lods.filter(|lods| lods.levels.len() > 1) else {
+            return plain();
+        };
+        let Some(mesh) = self.meshes.get(renderer.mesh) else {
+            return plain();
+        };
+        let (index, fade) = lods.select(screen_size(view, &model, &mesh.bounds));
+        let at = |index: usize, fade: f32| {
+            let level = &lods.levels[index];
+            (
+                index,
+                level.mesh,
+                level.material.unwrap_or(renderer.material),
+                fade,
+            )
+        };
+        if fade >= 1.0 || index + 1 >= lods.levels.len() {
+            return vec![at(index, 1.0)];
+        }
+        // Mid-crossover, exactly as a static model does it: the fine level keeps the dither
+        // cells below `fade` and the coarse one is given the negative of the same number, so
+        // the two interleave rather than both keeping the same half.
+        vec![at(index, fade), at(index + 1, fade - 1.0)]
     }
 
     /// Reads one frame out of the world. Touches no GPU state, so it can run while the GPU is
@@ -4242,10 +5534,21 @@ impl Renderer {
                     Option<&Interpolated>,
                     &MeshRenderer,
                     Option<&crate::components::MeshLods>,
+                    Option<&MeshParts>,
                 )>()
-                .flat_map(|(e, t, g, i, r, lods)| {
+                .flat_map(|(e, t, g, i, r, lods, parts)| {
                     let model = render_transform(t, g, i, alpha).matrix();
-                    self.levels_for(&view, Some(e), model, *r, lods)
+                    let mut levels = self.levels_for(&view, Some(e), model, *r, lods);
+                    // Levels are the *model's*: a second primitive is another part of the same
+                    // object, not a coarser version of it, so it draws at every distance.
+                    levels.extend(parts.iter().flat_map(|p| &p.parts).map(|part| {
+                        let renderer = MeshRenderer {
+                            mesh: part.mesh,
+                            material: part.material,
+                        };
+                        (Some(e), model, renderer, 1.0)
+                    }));
+                    levels
                 })
                 .collect(),
             virtual_meshes: world
@@ -4265,8 +5568,55 @@ impl Renderer {
                     Option<&GlobalTransform>,
                     Option<&Interpolated>,
                     &SkinnedMeshRenderer,
+                    Option<&MeshParts>,
+                    Option<&crate::skinning::SkinningMode>,
+                    Option<&crate::components::MeshLods>,
                 )>()
-                .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), r))
+                .map(|(e, t, g, i, r, parts, mode, lods)| {
+                    let parts = parts.map_or(&[][..], |parts| parts.parts.as_slice());
+                    let model = render_transform(t, g, i, alpha).matrix();
+                    let levels = self.skinned_levels(&view, model, r, lods);
+                    (
+                        Some(e),
+                        model,
+                        r,
+                        parts,
+                        mode.copied().unwrap_or_default(),
+                        levels,
+                    )
+                })
+                .collect(),
+            morphs: world
+                .query_ref::<(Entity, &crate::components::MorphWeights)>()
+                .filter(|(_, weights)| !weights.weights.is_empty())
+                .collect(),
+            hair: world
+                .query_ref::<(
+                    Entity,
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &HairRenderer,
+                    Option<&SkinnedMeshRenderer>,
+                )>()
+                .map(|(e, t, g, i, hair, skinned)| {
+                    (
+                        e,
+                        render_transform(t, g, i, alpha).matrix(),
+                        hair,
+                        skinned.map(|skinned| skinned.joints.as_slice()),
+                    )
+                })
+                .collect(),
+            cloth: world
+                .query_ref::<(
+                    Entity,
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::cloth::ClothRenderer,
+                )>()
+                .map(|(e, t, g, i, cloth)| (e, render_transform(t, g, i, alpha).matrix(), cloth))
                 .collect(),
             sprites: world
                 .query_ref::<(
@@ -5130,6 +6480,17 @@ impl Renderer {
             }),
         );
 
+        // The faces in the frame: the pupils dilate to the light there is, and the wrinkle maps
+        // follow the shapes that drive them. Both are per frame rather than per material,
+        // because both are what the character is doing rather than what it is made of.
+        self.update_character_materials(
+            &content,
+            &local_lights,
+            camera_position,
+            surface_light,
+            light.ambient,
+        );
+
         // Per-object uniforms, packed at the dynamic-offset stride: static meshes first, then
         // skinned ones (which also get a block of joint matrices).
         let visible: Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> = content
@@ -5140,32 +6501,40 @@ impl Renderer {
             })
             .copied()
             .collect();
-        let skinned: Vec<(Option<Entity>, Mat4, &SkinnedMeshRenderer)> = content
+        // Whether a mesh and a material are both still there to draw with. A part of a model
+        // whose handle has gone stale is dropped exactly as the model's own first mesh is.
+        let skin_drawable = |mesh: Handle<GpuMesh>, material: Handle<Material>| {
+            self.materials.contains(material)
+                && self
+                    .meshes
+                    .get(mesh)
+                    .is_some_and(|m| m.skin_buffer.is_some())
+        };
+        let skinned: Vec<SkinnedEntry<'_>> = content
             .skinned
             .iter()
-            .filter(|(_, _, r)| {
-                self.materials.contains(r.material)
-                    && self
-                        .meshes
-                        .get(r.mesh)
-                        .is_some_and(|m| m.skin_buffer.is_some())
-            })
-            .copied()
+            .filter(|(_, _, r, ..)| skin_drawable(r.mesh, r.material))
+            .cloned()
             .collect();
         if skinned.len() > self.skin_capacity {
             self.skin_capacity = skinned.len().next_power_of_two();
             (self.skin_buffer, self.skin_bind_group) = create_skin_buffer(
                 &self.device,
                 &self.skin_layout,
+                self.skin_storage,
                 self.skin_capacity,
                 self.skin_stride,
             );
+            // A morphing mesh's group holds the palette buffer beside its delta texture, so
+            // the groups go with the buffer they were built over.
+            self.morph_groups.clear();
         }
+        let palette = palette_joints(self.skin_storage);
         if !skinned.is_empty() {
             let mut bytes = vec![0u8; skinned.len() * self.skin_stride as usize];
-            for (i, (_, _, renderer)) in skinned.iter().enumerate() {
+            for (i, (_, _, renderer, ..)) in skinned.iter().enumerate() {
                 let offset = i * self.skin_stride as usize;
-                for joint in 0..MAX_JOINTS {
+                for joint in 0..palette {
                     let matrix = renderer
                         .joints
                         .get(joint)
@@ -5176,10 +6545,64 @@ impl Renderer {
                 }
             }
             self.queue.write_buffer(&self.skin_buffer, 0, &bytes);
+            // A rig too deep for the tier is drawn by the joints that fit rather than refused;
+            // what it costs is said once per mesh, not once a frame.
+            for (_, _, renderer, ..) in &skinned {
+                if renderer.joints.len() > palette
+                    && self.skin_overflow_warned.insert(renderer.mesh.to_bits())
+                {
+                    tracing::warn!(
+                        joints = renderer.joints.len(),
+                        limit = palette,
+                        tier = self.caps.tier.name(),
+                        "the skinned mesh has more joints than this tier's palette holds; \
+                         it is posed by the first {palette}",
+                    );
+                }
+            }
         }
 
-        // Draw lists. Meshes outside the camera's frustum are culled (skinned meshes leave their
-        // bind-pose bounds, so they never are). Opaque meshes are sorted by pipeline, material
+        // This frame's blendshape weights, a block of MORPH_WEIGHT_SLOTS floats an entity, in
+        // the order the world gave them. One block drives every primitive of the model: a face,
+        // its lashes and its teeth are separate meshes whose targets answer to the same names.
+        let mut morph_offsets: std::collections::HashMap<Entity, u32> =
+            std::collections::HashMap::new();
+        // The same weights again, kept on the CPU: the vertex path chooses eight of them per
+        // draw rather than handing the whole block to a shader, and it is the path every tier
+        // below Full takes.
+        let morph_weights: std::collections::HashMap<Entity, &[f32]> = content
+            .morphs
+            .iter()
+            .map(|(entity, weights)| (*entity, weights.weights.as_slice()))
+            .collect();
+        if self.skinning.is_some() && !content.morphs.is_empty() {
+            let slots = crate::skinning::MORPH_WEIGHT_SLOTS;
+            let mut block = vec![0.0f32; content.morphs.len() * slots];
+            for (index, (entity, weights)) in content.morphs.iter().enumerate() {
+                morph_offsets.insert(*entity, (index * slots) as u32);
+                let at = index * slots;
+                for (slot, weight) in weights.weights.iter().take(slots).enumerate() {
+                    block[at + slot] = *weight;
+                }
+            }
+            if content.morphs.len() > self.morph_weight_capacity {
+                self.morph_weight_capacity = content.morphs.len().next_power_of_two();
+                self.morph_weights = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("ackee morph weights"),
+                    size: (self.morph_weight_capacity * slots * 4) as u64,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+            }
+            self.queue
+                .write_buffer(&self.morph_weights, 0, bytemuck::cast_slice(&block));
+        }
+        if let Some(pass) = self.skinning.as_mut() {
+            pass.begin(self.frame_number);
+        }
+
+        // Draw lists. Meshes outside the camera's frustum are culled, skinned ones by the
+        // bounds their palette gives them. Opaque meshes are sorted by pipeline, material
         // and mesh, so equal runs become instanced draws; transparent ones follow, back to
         // front. Shadow casters are the opaque meshes in the light's frustum.
         let mut opaque = Vec::new();
@@ -5218,35 +6641,239 @@ impl Renderer {
         let mut ray_instances: Vec<RayInstance> = Vec::new();
         let mut ray_skinned: Vec<crate::ray_scene::RaySkinned> = Vec::new();
         let mut culled = 0;
+        let mut skinned_draws = 0u32;
+        let mut skinned_culled = 0u32;
         // What the GPU culls and draws for itself: every static opaque or masked mesh whose
         // model carries meshlets. The same test picks the forward pass's draws below and the
         // casters each cascade leaves to it.
-        let meshlet_path = |key: PipelineKey, mesh: Handle<GpuMesh>, meshes: &Pool<GpuMesh>| {
-            self.gpu_driven()
-                && key.takes_meshlets()
-                && meshes.get(mesh).is_some_and(|m| m.meshlets().is_some())
-        };
-        let entries =
-            visible
-                .iter()
-                .map(|(entity, model, r, fade)| (*entity, model, r.mesh, r.material, None, *fade))
-                .chain(skinned.iter().enumerate().map(|(i, (entity, model, r))| {
-                    (*entity, model, r.mesh, r.material, Some(i), 1.0)
-                }));
-        for (entity, model, mesh, material, skin, fade) in entries {
+        let driven_path = self.gpu_driven();
+        let meshlet_path =
+            move |key: PipelineKey, mesh: Handle<GpuMesh>, meshes: &Pool<GpuMesh>| {
+                driven_path
+                    && key.takes_meshlets()
+                    && meshes.get(mesh).is_some_and(|m| m.meshlets().is_some())
+            };
+        // A skinned entry carries its palette's index *and* which draw of the model it is,
+        // because a character is several draws sharing one palette and anything keyed per draw
+        // (the posed copies) would otherwise have them collide. An unskinned entry carries a
+        // slot too, for the one case where it also needs a copy: a mesh that morphs.
+        //
+        // Collected rather than left lazy: posing reaches into the arena and the skinning pass
+        // below, which it cannot do while an iterator still holds the pools they sit beside.
+        let mut unskinned_slots: std::collections::HashMap<Entity, u32> =
+            std::collections::HashMap::new();
+        // The eight shapes each vertex-path draw carries, and last frame's eight beside them:
+        // a face that is only morphing has motion of its own and nothing else in the frame
+        // records it. One block a draw rather than one an entity, because a head and its lashes
+        // carry different target lists and so choose different eights.
+        let mut morph_blocks: Vec<crate::morphs::MorphPairs> = Vec::new();
+        let mut previous_morph_blocks: Vec<crate::morphs::MorphPairs> = Vec::new();
+        let mut morph_history: std::collections::HashMap<(Entity, u32), crate::morphs::MorphPairs> =
+            std::collections::HashMap::new();
+        // The garments the renderer's own solve steps, with the copy each one was posed into.
+        #[allow(clippy::type_complexity)]
+        let mut cloth_requests: Vec<(
+            Entity,
+            u32,
+            &crate::cloth::ClothRenderer,
+            Handle<GpuMesh>,
+            Mat4,
+            crate::skinning::PosedRange,
+        )> = Vec::new();
+        let entries: Vec<SceneEntry> = visible
+            .iter()
+            .map(|(entity, model, r, fade)| {
+                // An unskinned draw needs a slot only when it morphs, but it needs a *stable*
+                // one: the copy it is posed into is found by it from frame to frame. Counting
+                // an entity's draws in the order the world gave them is that.
+                let slot = entity.map_or(0, |e| {
+                    let slot = unskinned_slots.entry(e).or_default();
+                    let at = *slot;
+                    *slot += 1;
+                    at
+                });
+                (*entity, *model, r.mesh, r.material, None, *fade, slot)
+            })
+            .chain(
+                skinned
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, (entity, model, _, parts, mode, levels))| {
+                        // Levels of detail replace the model's own mesh; its other primitives
+                        // are parts of the same object rather than coarser versions of it, so
+                        // they draw at every level. The slot packs the two, because a model
+                        // mid-crossover draws both levels and they are different geometry.
+                        levels
+                            .iter()
+                            .flat_map(move |(level, mesh, material, fade)| {
+                                std::iter::once((*mesh, *material))
+                                    .chain(parts.iter().map(|part| (part.mesh, part.material)))
+                                    .enumerate()
+                                    .map(move |(part, (mesh, material))| {
+                                        let slot = crate::skinning::posed_slot(*level, part);
+                                        (
+                                            *entity,
+                                            *model,
+                                            mesh,
+                                            material,
+                                            Some((i, slot, *mode)),
+                                            *fade,
+                                            slot,
+                                        )
+                                    })
+                            })
+                    })
+                    // The renderer's own mesh passed this above; its parts have not.
+                    .filter(|&(_, _, mesh, material, ..)| skin_drawable(mesh, material)),
+            )
+            .collect();
+        // The garments an engine steps itself: their vertices are written into copies of their
+        // meshes here, before anything reads the mesh pool, and the draws below bind the copy.
+        let cloth_copies = self.prepare_supplied_cloth(&content.cloth, &entries);
+        for (entity, model, mesh, material, skin, fade, slot) in entries {
+            // A garment drawn from an engine's own particles is an ordinary unskinned mesh by
+            // the time it gets here: the deformation is already in the vertices, so the copy
+            // replaces the mesh and the palette has nothing left to do.
+            let supplied = entity.and_then(|e| cloth_copies.get(&(e, slot)).copied());
+            let (mesh, skin) = match supplied {
+                Some(copy) => (copy, None),
+                None => (mesh, skin),
+            };
+            let model = &model;
             let desc = &self.materials.get(material).expect("filtered above").desc;
-            let bounds = self.meshes.get(mesh).expect("filtered above").bounds;
+            let gpu_mesh = self.meshes.get(mesh).expect("filtered above");
+            let bind_bounds = gpu_mesh.bounds;
+            // A skinned draw's bounds are not its bind pose's: an arm raised leaves the box its
+            // vertices were authored in. They come from the palette, joint sphere by joint
+            // sphere, and with them a character is culled like everything else.
+            let (spheres, displacement) = gpu_mesh.pose_bounds_inputs();
+            let mut bounds = bind_bounds;
+            match skin {
+                Some((index, ..)) => {
+                    if let Some(posed) = crate::skinning::posed_bounds(
+                        spheres,
+                        &skinned[index].2.joints,
+                        displacement,
+                    ) {
+                        bounds = posed;
+                    }
+                }
+                // A mesh that only morphs keeps its bind-pose box, grown by the furthest a
+                // shape can push a vertex out of it.
+                None if displacement > 0.0 => {
+                    bounds.min -= Vec3::splat(displacement);
+                    bounds.max += Vec3::splat(displacement);
+                }
+                None => {}
+            }
+            // The copy this draw is posed into, where it has one. A skinned draw gets one on
+            // the GPU-skinning path, and whenever a ray needs it whatever the path; an
+            // unskinned draw gets one only when it morphs, which is the one thing a plain
+            // vertex shader has nowhere to do.
+            let morph_block = entity.and_then(|e| morph_offsets.get(&e).copied());
+            let morphing = morph_block.is_some() && gpu_mesh.morphs().is_some();
+            // What the vertex path would need instead: the mesh's delta texture and the
+            // entity's weights. It has neither only where the mesh has no shapes, the entity
+            // drives none, or the table was too large for a texture this device can make.
+            let vertex_morphing = entity
+                .and_then(|e| morph_weights.get(&e))
+                .is_some_and(|_| gpu_mesh.vertex_morphs().is_some());
+            // Only where the palette is a storage block: the pass reads it as one, and a
+            // tier forced down to Downlevel under a running renderer makes it a uniform block
+            // of a different width. There the vertex shader skins, as it always did.
+            // A garment the renderer simulates needs a copy whatever else is true of it: the
+            // solve reads the skinned pose out of the copy and writes the cloth back into it,
+            // and an unskinned cape (a flag) has no other reason to have one.
+            let simulated_cloth = entity
+                .filter(|_| self.cloth.simulates() && supplied.is_none())
+                .and_then(|e| cloth_for(&content.cloth, e, slot))
+                .filter(|cloth| cloth.simulate && cloth.blend > 0.0)
+                .filter(|_| gpu_mesh.cloth().is_some());
+            // A morphing mesh needs a copy where the compute path is the one that will shape it
+            // -- or where a ray has to read the shaped vertices, which no vertex shader can be
+            // asked for. With GPU skinning off it shapes itself in the vertex shader instead,
+            // which is the whole point of having asked for it off.
+            let wants_copy = self.skin_storage
+                && ((skin.is_some() && (self.gpu_skinning || ray_traced))
+                    || (morphing && (self.gpu_skinning || ray_traced || !vertex_morphing))
+                    || simulated_cloth.is_some());
+            let source = gpu_mesh.arena();
+            let posed_key = entity.map(|e| (e, slot));
+            let posed = match (wants_copy, source, posed_key) {
+                (true, Some(source), Some(key)) if self.skinning.is_some() => {
+                    let arena = self.geometry.as_mut().expect("the pass poses into one");
+                    let request = crate::skinning::SkinRequest {
+                        key,
+                        mesh,
+                        palette: skin.map(|(i, ..)| (i as u64 * self.skin_stride / 64) as u32),
+                        weights: morphing.then_some(morph_block).flatten(),
+                        mode: skin
+                            .map_or(crate::skinning::SkinningMode::Linear, |(_, _, mode)| mode),
+                    };
+                    let pass = self.skinning.as_mut().expect("checked above");
+                    pass.reserve(&self.device, &self.queue, arena, request, &source)
+                }
+                _ => None,
+            };
+            // Drawn from the copy rather than deformed again in the vertex shader. A simulated
+            // garment always is -- the copy is where the solve wrote it -- and so is a morphing
+            // mesh whose delta table would not fit a texture, which then has nowhere else for
+            // its shapes to be applied.
+            let from_copy = posed.is_some()
+                && (self.gpu_skinning
+                    || simulated_cloth.is_some()
+                    || (morphing && !vertex_morphing));
+            if let (Some(cloth), Some(entity), Some(range)) = (simulated_cloth, entity, posed) {
+                cloth_requests.push((entity, slot, cloth, mesh, *model, range));
+                // A garment is posed whether or not anything can see it this frame. The solve
+                // reads the skinned pose out of the copy, so a copy nobody filled would be a
+                // cape simulated against whatever was in the arena -- and a cape that walked
+                // off screen for a frame would come back somewhere else entirely.
+                if let Some(pass) = self.skinning.as_mut() {
+                    pass.request((entity, slot));
+                }
+            }
+            // The shapes this draw carries through its own vertex shader, where nothing else
+            // applied them. The block's index becomes a dynamic offset once the frame knows how
+            // many there are.
+            let morph_index = match (vertex_morphing && !from_copy, entity) {
+                (true, Some(entity)) => {
+                    let weights = morph_weights.get(&entity).expect("checked above");
+                    let table = gpu_mesh.vertex_morphs().expect("checked above");
+                    let pairs = crate::morphs::top_morph_pairs(weights, &table.slots);
+                    let previous = self
+                        .screen_space
+                        .history
+                        .morphs
+                        .get(&(entity, slot))
+                        .copied()
+                        .unwrap_or(pairs);
+                    morph_history.insert((entity, slot), pairs);
+                    morph_blocks.push(pairs);
+                    previous_morph_blocks.push(previous);
+                    Some(morph_blocks.len() - 1)
+                }
+                _ => None,
+            };
             let draw = Draw {
                 entity,
                 mesh,
                 material,
                 key: PipelineKey {
                     template: desc.template,
-                    skinned: skin.is_some(),
+                    // A posed copy is an ordinary unskinned mesh by the time anything draws
+                    // it, and takes the pipeline, the batching and the bounds of one.
+                    skinned: skin.is_some() && !from_copy,
                     double_sided: desc.double_sided,
+                    morphing: morph_index.is_some(),
                 },
                 model: *model,
-                skin_offset: skin.map(|i| (i as u64 * self.skin_stride) as u32),
+                skin_offset: (skin.is_some() && !from_copy)
+                    .then(|| skin.map(|(i, ..)| (i as u64 * self.skin_stride) as u32))
+                    .flatten(),
+                posed: from_copy.then_some(posed).flatten(),
+                morph: morph_index.map(|index| self.morph_pairs.offset(index)),
+                slot,
                 fade,
             };
             let transparent_template = desc.template == MaterialTemplate::Transparent;
@@ -5276,26 +6903,44 @@ impl Renderer {
                     masked: desc.template == MaterialTemplate::Masked,
                     double_sided: desc.double_sided,
                 };
-                match (skin, entity) {
-                    // A skinned mesh is posed into an arena copy of its own, keyed by entity:
-                    // two characters sharing a mesh are in different poses. One without an
-                    // entity has nothing to key that on and stays out.
-                    (Some(index), Some(entity)) => {
+                match (skin.is_some() || morphing, entity, posed, source) {
+                    // A skinned mesh traces the copy the skinning pass posed it into, keyed by
+                    // entity and draw: two characters sharing a mesh are in different poses,
+                    // and one character's head and body are two copies of one palette. A mesh
+                    // without an entity has nothing to key that on and stays out.
+                    (true, Some(entity), Some(range), Some(source)) => {
                         ray_skinned.push(crate::ray_scene::RaySkinned {
                             entity,
+                            part: slot,
                             instance,
-                            skin_offset: index as u64 * self.skin_stride,
+                            // The indices are the source mesh's: posing moves vertices and
+                            // never re-topologises.
+                            vertices: crate::geometry::ArenaRange {
+                                vertex_offset: range.current,
+                                vertex_count: range.vertex_count,
+                                index_offset: source.index_offset,
+                                index_count: source.index_count,
+                            },
                         });
+                        if let Some(pass) = self.skinning.as_mut() {
+                            pass.request((entity, slot));
+                        }
                     }
-                    (Some(_), None) => {}
-                    (None, _) => ray_instances.push(instance),
+                    (true, ..) => {}
+                    (false, ..) => ray_instances.push(instance),
                 }
             }
             // A GPU-driven draw is not culled here at all. It is offered to every view the
             // meshlet path culls for — the camera and each shadow cascade — and a cascade sees
             // casters the camera cannot, so a camera-frustum test here would lose them.
-            let driven = meshlet_path(draw.key, mesh, &self.meshes);
-            if driven || skin.is_some() || camera_frustum.intersects(model, &bounds) {
+            // A posed copy never goes to the GPU-driven path, whatever its material says: the
+            // meshlets in the arena describe the mesh as it was uploaded, and the copy is the
+            // same mesh somewhere else in a different shape.
+            let driven = draw.posed.is_none() && meshlet_path(draw.key, mesh, &self.meshes);
+            if driven || camera_frustum.intersects(model, &bounds) {
+                if let (Some(key), Some(pass)) = (posed_key, self.skinning.as_mut()) {
+                    pass.request(key);
+                }
                 if transparent_template {
                     let distance = model.w_axis.truncate().distance_squared(camera.position);
                     transparent.push((distance, draw));
@@ -5304,6 +6949,12 @@ impl Renderer {
                 }
             } else {
                 culled += 1;
+                if skin.is_some() {
+                    skinned_culled += 1;
+                }
+            }
+            if skin.is_some() {
+                skinned_draws += 1;
             }
             if !shadow_views.is_empty() && !transparent_template {
                 shadow_candidates.push((draw, bounds));
@@ -5333,26 +6984,99 @@ impl Renderer {
                 let frustum = Frustum::new(view_proj);
                 let mut casters: Vec<Draw> = shadow_candidates
                     .iter()
-                    .filter(|(d, _)| !(driven && meshlet_path(d.key, d.mesh, &self.meshes)))
+                    .filter(|(d, _)| {
+                        !(driven && d.posed.is_none() && meshlet_path(d.key, d.mesh, &self.meshes))
+                    })
                     .filter(|(d, bounds)| d.key.skinned || frustum.intersects(&d.model, bounds))
                     .map(|(d, _)| *d)
                     .collect();
                 casters.sort_by_key(|d| {
                     let material = if masked(d) { d.material.to_bits() } else { 0 };
-                    (masked(d), d.key.skinned, material, d.mesh.to_bits())
+                    (
+                        masked(d),
+                        d.key.skinned,
+                        d.key.morphing,
+                        material,
+                        d.mesh.to_bits(),
+                    )
                 });
                 casters
             })
             .collect();
+        // A character the camera cannot see may still cast into a cascade, and the cascade
+        // draws its posed copy: the pass has to fill it whatever the camera thought.
+        if let Some(pass) = self.skinning.as_mut() {
+            for draw in shadow_casters.iter().flatten() {
+                if let (Some(entity), Some(_)) = (draw.entity, draw.posed) {
+                    pass.request((entity, draw.slot));
+                }
+            }
+        }
+        // Every view has now said what it needs, so the dispatches can be laid out: one per
+        // mesh, covering every copy of it the frame asked for and no copy it did not.
+        let skinning_counts = match (self.skinning.as_mut(), self.geometry.as_mut()) {
+            (Some(pass), Some(arena)) => {
+                pass.finish(
+                    &self.device,
+                    &self.queue,
+                    arena,
+                    &self.meshes,
+                    &self.skin_buffer,
+                    &self.morph_weights,
+                );
+                pass.counts()
+            }
+            _ => Default::default(),
+        };
+        // Cloth, after the copies exist and before anything draws them. The solve reads the
+        // skinned pose out of the copy and writes the simulated one back into it, so the frame
+        // below sees cloth exactly as it sees skinning and no pass of it learns what cloth is.
+        if let (Some(skinning), Some(arena)) = (self.skinning.as_ref(), self.geometry.as_ref()) {
+            let inputs = crate::cloth_pass::ClothFrameInputs {
+                frame: self.frame_number,
+                delta: self.cloth_step.take().unwrap_or(self.frame_delta),
+            };
+            let entries: Vec<crate::cloth_pass::ClothEntry<'_>> = cloth_requests
+                .iter()
+                .map(
+                    |(entity, slot, cloth, mesh, model, posed)| crate::cloth_pass::ClothEntry {
+                        entity: *entity,
+                        slot: *slot,
+                        cloth,
+                        mesh: *mesh,
+                        model: *model,
+                        capsules: cloth
+                            .capsules
+                            .iter()
+                            .map(|capsule| crate::cloth::ClothCapsule {
+                                a: model.transform_point3(capsule.a),
+                                b: model.transform_point3(capsule.b),
+                                radius: capsule.radius * model_scale(model),
+                            })
+                            .collect(),
+                        posed: *posed,
+                    },
+                )
+                .collect();
+            self.cloth.prepare(
+                &self.device,
+                &self.queue,
+                &inputs,
+                &entries,
+                &self.meshes,
+                arena.vertex_buffer(),
+                skinning.current_positions(),
+            );
+        }
         // What the GPU can cull for itself goes first, so the rest of the frame is a run the
         // vertex path batches as it always did and the object buffer holds both in one list.
         //
         // The partition is stable and the list is already sorted by `(key, material, mesh)`,
         // of which a bucket is a prefix — so a bucket's draws come out as a contiguous run
         // and its block of the visible list is a prefix sum.
-        let (driven, on_foot): (Vec<Draw>, Vec<Draw>) = opaque
-            .into_iter()
-            .partition(|draw| meshlet_path(draw.key, draw.mesh, &self.meshes));
+        let (driven, on_foot): (Vec<Draw>, Vec<Draw>) = opaque.into_iter().partition(|draw| {
+            draw.posed.is_none() && meshlet_path(draw.key, draw.mesh, &self.meshes)
+        });
         let meshlet_count = driven.len();
         let mut meshlet_buckets: Vec<(PipelineKey, Handle<Material>)> = Vec::new();
         let meshlet_draws: Vec<MeshletDraw> = driven
@@ -5510,6 +7234,39 @@ impl Renderer {
             }
         }
 
+        // This frame's morph pairs and last frame's, at matching offsets: the pre-pass reads
+        // both, because what a talking face moves by is the difference between them.
+        self.morph_pairs
+            .write(&self.device, &self.queue, &morph_blocks);
+        self.previous_morph_pairs
+            .write(&self.device, &self.queue, &previous_morph_blocks);
+        if self.morph_pairs.replaced() {
+            // The groups hold the buffer itself, so a replacement takes them with it.
+            self.morph_groups.clear();
+        }
+        // The pipelines and per-mesh groups a morphing draw needs, built the first frame that
+        // asks for them. A Full-tier frame poses its faces in a compute pass and never does.
+        for draw in forward.iter().filter(|d| d.key.morphing) {
+            self.scene.ensure_forward(&self.device, draw.key);
+            // The overdraw view draws the same vertices through a pipeline of its own. Built
+            // whether or not the frame is in that view, so that turning the view on mid-frame
+            // can never find a pipeline missing.
+            self.scene.ensure_overdraw(&self.device, draw.key.skinned);
+        }
+        for draw in shadow_casters.iter().flatten().filter(|d| d.key.morphing) {
+            self.scene
+                .ensure_shadow(&self.device, masked(draw), draw.key.skinned);
+        }
+        for draw in forward
+            .iter()
+            .chain(shadow_casters.iter().flatten())
+            .filter(|d| d.key.morphing)
+            .map(|d| (d.mesh, d.key.skinned))
+            .collect::<Vec<_>>()
+        {
+            self.ensure_morph_group(draw.0, draw.1);
+        }
+
         // Objects: the forward draws, then each shadow view's casters, then the coloured
         // shadow layer's, then the virtual models.
         let objects: Vec<ObjectUniform> = forward
@@ -5550,11 +7307,11 @@ impl Renderer {
                 )
                 .collect();
             let mut previous_joints = vec![0u8; skinned.len() * self.skin_stride as usize];
-            for (i, (entity, _, renderer)) in skinned.iter().enumerate() {
+            for (i, (entity, _, renderer, ..)) in skinned.iter().enumerate() {
                 let joints = entity
                     .and_then(|e| history.joints.get(&e))
                     .unwrap_or(&renderer.joints);
-                for joint in 0..MAX_JOINTS {
+                for joint in 0..palette {
                     let matrix = joints.get(joint).copied().unwrap_or(Mat4::IDENTITY);
                     let at = i * self.skin_stride as usize + joint * 64;
                     previous_joints[at..at + 64]
@@ -5573,7 +7330,27 @@ impl Renderer {
                 &previous_models,
                 (&self.skin_buffer, self.skin_capacity, self.skin_stride),
                 &previous_joints,
+                (&self.morph_pairs.buffer, &self.previous_morph_pairs.buffer),
             );
+            // The pre-pass's own groups over the meshes that morph in a vertex shader, built
+            // here because recording holds the mesh pool they are looked up beside.
+            let morphing: Vec<(u64, bool)> = forward
+                .iter()
+                .filter(|d| d.key.morphing)
+                .map(|d| (d.mesh.to_bits(), d.key.skinned))
+                .collect();
+            for (mesh, skinned) in morphing {
+                let Some(deltas) = self
+                    .meshes
+                    .get(Handle::from_bits(mesh))
+                    .and_then(GpuMesh::vertex_morphs)
+                    .map(|table| table.view.clone())
+                else {
+                    continue;
+                };
+                self.screen_space
+                    .ensure_morph_group(&self.device, mesh, skinned, &deltas);
+            }
             if let Some(settings) = ambient_occlusion {
                 self.screen_space
                     .prepare_ao(&self.queue, &camera.projection, settings);
@@ -5607,8 +7384,15 @@ impl Renderer {
         }
         let chunk = self.objects.chunked().then_some(OBJECT_CHUNK as u32);
         let item = |d: &Draw| DrawItem {
-            key: (d.key, d.material, d.mesh, d.skin_offset),
-            instanced: d.skin_offset.is_none(),
+            key: (
+                d.key,
+                d.material,
+                d.mesh,
+                d.skin_offset,
+                d.posed.map(|range| range.current),
+                d.morph,
+            ),
+            instanced: d.skin_offset.is_none() && d.posed.is_none() && d.morph.is_none(),
         };
         // Both passes batch the same thing: what the GPU is not culling for itself. The
         // pre-pass draws the rest from the arena, in two halves either side of the depth
@@ -5619,6 +7403,12 @@ impl Renderer {
             forward[meshlet_count..].iter().map(item).collect();
         let forward_batches: Vec<Batch<ForwardBatchKey>> =
             batch(&forward_items, meshlet_count as u32, chunk);
+        // Where each batch's posed copy sat last frame, for the pre-pass. A posed copy is
+        // geometry of its own and never shares a batch, so a batch has at most one.
+        let previous_posed: Vec<Option<crate::skinning::PosedRange>> = forward_batches
+            .iter()
+            .map(|b| forward.get(b.first as usize).and_then(|draw| draw.posed))
+            .collect();
         let mut first_object = forward.len() as u32;
         let shadow_batches: Vec<Vec<Batch<ShadowBatchKey>>> = shadow_casters
             .iter()
@@ -5629,11 +7419,16 @@ impl Renderer {
                         key: (
                             masked(d),
                             d.key.skinned,
+                            d.key.morphing,
                             masked(d).then_some(d.material),
                             d.mesh,
                             d.skin_offset,
+                            d.posed.map(|range| range.current),
+                            d.morph,
                         ),
-                        instanced: d.skin_offset.is_none(),
+                        instanced: d.skin_offset.is_none()
+                            && d.posed.is_none()
+                            && d.morph.is_none(),
                     })
                     .collect();
                 let batches = batch(&items, first_object, chunk);
@@ -5785,7 +7580,40 @@ impl Renderer {
             (camera.position, &view_proj),
             &cascade_view_projs,
         );
+        // Hair, decided before the statistics and before the graph: what the passes will draw
+        // is laid out here, on the CPU, and the passes below only record it. A frame with no
+        // grooms lays out nothing and adds no passes at all, which is what keeps a scene
+        // without hair the frame it always was.
+        let hair_entries = self.hair_entries(&content.hair, &content.skinned, camera);
+        let hair_inputs = HairFrameInputs {
+            view_proj: draw_view_proj,
+            motion_view_proj: view_proj,
+            previous_view_proj: self.screen_space.history.view_proj.unwrap_or(view_proj),
+            camera_position,
+            // World units one pixel covers a metre from the camera, which is what a strand's
+            // width is clamped against so a fibre thinner than a pixel still draws.
+            pixel_scale: 2.0 / (camera.projection.y_axis.y * self.height.max(1) as f32),
+            light_direction: light_transform.forward(),
+            light_colour: surface_light,
+            ambient: light.ambient,
+            width: self.width,
+            height: self.height,
+            // The dither follows the temporal filter's own jitter phase rather than a frame
+            // counter of its own, so eight frames of a card average to its alpha.
+            frame: u64::from(self.screen_space.frame_counter()),
+            settings: self.hair_settings,
+            delta: self.hair_step.take().unwrap_or(self.frame_delta),
+        };
+        self.hair.prepare(
+            &self.device,
+            &self.queue,
+            &hair_inputs,
+            &hair_entries,
+            &self.grooms,
+        );
         self.stats = RenderStats {
+            hair: self.hair.stats(),
+            cloth: self.cloth_stats(),
             terrain_nodes,
             terrain_shadow_nodes,
             foliage_candidates: foliage_frame.candidates,
@@ -5793,6 +7621,12 @@ impl Renderer {
             foliage_shadow_instances: foliage_frame.shadow_instances,
             visible: forward.len() as u32,
             culled,
+            skinned_draws,
+            skinned_culled,
+            skinning_dispatches: skinning_counts.dispatches,
+            skinned_instances: skinning_counts.instances,
+            morph_records: skinning_counts.morph_records,
+            posed_bytes: skinning_counts.posed_bytes,
             gpu_driven: self.meshlet_frame.instances > 0,
             mesh_shader_draws: self.meshlet_frame.instances > 0
                 && self.meshlet_frame.path == crate::meshlets::MeshletPath::MeshShader,
@@ -6051,7 +7885,6 @@ impl Renderer {
                         instances: &ray_instances,
                         skinned: &ray_skinned,
                         terrain: &ray_terrain,
-                        skin_buffer: &self.skin_buffer,
                         frame: self.frame_number,
                     },
                 );
@@ -6140,6 +7973,7 @@ impl Renderer {
             ref virtual_buckets,
             ref indirect_buffer,
             ref skin_bind_group,
+            ref morph_groups,
             ref overlay,
             ref particle_compute,
             ref mut gpu_timer,
@@ -6156,12 +7990,16 @@ impl Renderer {
             ref probes,
             ref reflection_probes,
             ref geometry,
+            ref skinning,
             ref meshlets,
             ref meshlet_frame,
             ref meshlet_buckets,
             ref meshlet_views,
             ref ray_scene,
             ref ray_reflections,
+            ref hair,
+            ref cloth,
+            grooms: ref hair_grooms,
             ..
         } = *self;
         // Every pass below that reaches into the arena also needs the ray scene, which only
@@ -6169,6 +8007,31 @@ impl Renderer {
         let arena = geometry.as_ref();
 
         let mut graph = RenderGraph::new();
+        // The frame's one skinning pass, before anything that draws or traces: every pass
+        // below reads the copies it writes.
+        let posed_geometry = skinning
+            .as_ref()
+            .filter(|pass| !pass.is_empty())
+            .map(|pass| {
+                let posed = graph.declare("posed geometry");
+                graph.add_pass("skinning", &[], &[posed], move |ctx| {
+                    pass.record(ctx.encoder)
+                });
+                posed
+            });
+        // Cloth, immediately after: it reads the skinned pose out of the copies the pass wrote
+        // and writes the simulated one back into them, so everything below reads the copies as
+        // it always did and none of it has to know that a cape moved further than a skin.
+        let posed_geometry = match posed_geometry.filter(|_| !cloth.is_empty()) {
+            Some(posed) => {
+                let simulated = graph.declare("cloth");
+                graph.add_pass("cloth", &[posed], &[simulated], move |ctx| {
+                    cloth.record(ctx.encoder);
+                });
+                Some(simulated)
+            }
+            None => posed_geometry,
+        };
         // The GPU-driven cull, before anything that draws: it writes the arguments the forward
         // pass's meshlet draws are issued with.
         let meshlets = meshlets.as_ref().filter(|_| !meshlet_frame.is_empty());
@@ -6180,6 +8043,46 @@ impl Renderer {
             });
             visible
         });
+        // Hair, before anything that reads it: the guides are stepped, the strands are grown
+        // into the points every later pass draws ribbons over, and the main light's deep
+        // opacity maps are built from the guides alone.
+        let hair_drawn = !hair.is_empty();
+        let hair_points = graph.declare("hair points");
+        let mut hair_reads: Vec<crate::graph::TextureId> = Vec::new();
+        if hair_drawn && hair.has_strands() {
+            if hair.has_live() {
+                let guides = graph.declare("hair guides");
+                graph.add_pass("hair simulation", &[], &[guides], move |ctx| {
+                    hair.record_simulate(ctx.encoder);
+                });
+                graph.add_pass("hair expansion", &[guides], &[hair_points], move |ctx| {
+                    hair.record_expand(ctx.encoder);
+                });
+            } else {
+                graph.add_pass("hair expansion", &[], &[hair_points], move |ctx| {
+                    hair.record_expand(ctx.encoder);
+                });
+            }
+            hair_reads.push(hair_points);
+            if let (true, Some(front), Some(layers)) = (
+                hair.deep_opacity(),
+                hair.opacity_front_view(),
+                hair.opacity_layers_view(),
+            ) {
+                let front = graph.import("hair opacity depth", front);
+                let layers = graph.import("hair opacity layers", layers);
+                graph.add_pass(
+                    "hair opacity",
+                    &[hair_points],
+                    &[front, layers],
+                    move |ctx| {
+                        hair.record_opacity(ctx.encoder);
+                    },
+                );
+                hair_reads.push(front);
+                hair_reads.push(layers);
+            }
+        }
         let shadow_map = graph.import("cascade shadow maps", &shadow_maps.cascade_array);
         let local_shadow_maps =
             graph.import("spot and point shadow maps", &shadow_maps.local_array);
@@ -6271,110 +8174,114 @@ impl Renderer {
         }
         // One depth pass per shadow view: the cascades into their array, then spot and point
         // layers into theirs.
-        let record_shadow_view =
-            |encoder: &mut wgpu::CommandEncoder, index: usize, target: &wgpu::TextureView| {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("ackee shadow view"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: target,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
+        let record_shadow_view = |encoder: &mut wgpu::CommandEncoder,
+                                  index: usize,
+                                  target: &wgpu::TextureView| {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ackee shadow view"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: target,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
                     }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                let view_offset = (index as u64 * shadow_view_stride) as u32;
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let view_offset = (index as u64 * shadow_view_stride) as u32;
+            let mut current = None;
+            for b in &shadow_batches[index] {
+                let (masked, skinned, morphing, material, handle, skin, posed, morph) = b.key;
+                if current != Some((masked, skinned, morphing)) {
+                    pass.set_pipeline(scene.shadow(masked, skinned, morphing));
+                    pass.set_bind_group(0, shadow_bind_group, &[view_offset]);
+                    current = Some((masked, skinned, morphing));
+                }
+                let mesh = meshes.get(handle).expect("filtered above");
+                if let Some(material) = material {
+                    let material = materials.get(material).expect("filtered above");
+                    pass.set_bind_group(1, &material.bind_group, &[]);
+                }
+                let (offset, instance) = objects.locate(b.first);
+                pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                bind_draw_vertices(&mut pass, mesh, posed, arena);
+                if let Some(skin) = skin.filter(|_| !morphing) {
+                    pass.set_bind_group(3, skin_bind_group, &[skin]);
+                    let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
+                    pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                }
+                if morphing {
+                    bind_morphing_draw(&mut pass, morph_groups, mesh, handle, skinned, skin, morph);
+                }
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+            }
+            // The cascade's own meshlets, which the GPU culled for this very view. The
+            // casters above are what is left on the vertex path: skinned meshes, and
+            // anything whose mesh has no meshlets.
+            if let (Some(meshlets), Some(pipelines), true) = (
+                meshlets.as_ref().filter(|_| !meshlet_frame.is_empty()),
+                meshlet_views.as_ref(),
+                index < cascades.len(),
+            ) {
+                let tasks = meshlet_frame.path == crate::meshlets::MeshletPath::MeshShader;
                 let mut current = None;
-                for b in &shadow_batches[index] {
-                    let (masked, skinned, material, mesh, skin) = b.key;
-                    if current != Some((masked, skinned)) {
-                        pass.set_pipeline(scene.shadow(masked, skinned));
+                for (bucket, &(key, material)) in meshlet_buckets.iter().enumerate() {
+                    let masked = key.template == MaterialTemplate::Masked;
+                    if current != Some(masked) {
+                        pass.set_pipeline(pipelines.shadow(masked, tasks));
                         pass.set_bind_group(0, shadow_bind_group, &[view_offset]);
-                        current = Some((masked, skinned));
+                        current = Some(masked);
                     }
-                    let mesh = meshes.get(mesh).expect("filtered above");
-                    if let Some(material) = material {
-                        let material = materials.get(material).expect("filtered above");
-                        pass.set_bind_group(1, &material.bind_group, &[]);
-                    }
-                    let (offset, instance) = objects.locate(b.first);
+                    let material = materials.get(material).expect("filtered above");
+                    pass.set_bind_group(1, &material.bind_group, &[]);
+                    let (offset, _) = objects.locate(0);
                     pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                    if let Some(skin) = skin {
-                        pass.set_bind_group(3, skin_bind_group, &[skin]);
-                        let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
-                        pass.set_vertex_buffer(1, skin_buffer.slice(..));
-                    }
-                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
-                }
-                // The cascade's own meshlets, which the GPU culled for this very view. The
-                // casters above are what is left on the vertex path: skinned meshes, and
-                // anything whose mesh has no meshlets.
-                if let (Some(meshlets), Some(pipelines), true) = (
-                    meshlets.as_ref().filter(|_| !meshlet_frame.is_empty()),
-                    meshlet_views.as_ref(),
-                    index < cascades.len(),
-                ) {
-                    let tasks = meshlet_frame.path == crate::meshlets::MeshletPath::MeshShader;
-                    let mut current = None;
-                    for (bucket, &(key, material)) in meshlet_buckets.iter().enumerate() {
-                        let masked = key.template == MaterialTemplate::Masked;
-                        if current != Some(masked) {
-                            pass.set_pipeline(pipelines.shadow(masked, tasks));
-                            pass.set_bind_group(0, shadow_bind_group, &[view_offset]);
-                            current = Some(masked);
-                        }
-                        let material = materials.get(material).expect("filtered above");
-                        pass.set_bind_group(1, &material.bind_group, &[]);
-                        let (offset, _) = objects.locate(0);
-                        pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                        // Cascade `index` is view `index + 1`: the camera is the first.
-                        let entry = crate::meshlets::MeshletRenderer::entry(
-                            meshlet_frame,
-                            index as u32 + 1,
-                            0,
-                            bucket as u32,
-                        );
-                        meshlets.draw_bucket(&mut pass, entry, tasks);
-                    }
-                }
-                // The cascade's own clusters, which the traversal selected for this very
-                // view at its own coarser error.
-                if let (Some(rasterer), true) = (
-                    virtual_rasterer.filter(|_| !virtual_raster_frame.is_empty()),
-                    index < cascades.len(),
-                ) {
-                    rasterer.record_shadow(&mut pass, index as u32 + 1);
-                }
-                if index < cascades.len() {
-                    terrain.draw_shadow(
-                        &mut pass,
-                        (shadow_bind_group, view_offset),
-                        terrains,
-                        &terrain_draws,
-                        index,
+                    // Cascade `index` is view `index + 1`: the camera is the first.
+                    let entry = crate::meshlets::MeshletRenderer::entry(
+                        meshlet_frame,
+                        index as u32 + 1,
+                        0,
+                        bucket as u32,
                     );
-                    foliage.draw_shadow(
-                        &mut pass,
-                        (shadow_bind_group, view_offset),
-                        foliage_sets,
-                        &foliage_frame,
-                        index,
-                        meshes,
-                        materials,
-                    );
+                    meshlets.draw_bucket(&mut pass, entry, tasks);
                 }
-            };
+            }
+            // The cascade's own clusters, which the traversal selected for this very
+            // view at its own coarser error.
+            if let (Some(rasterer), true) = (
+                virtual_rasterer.filter(|_| !virtual_raster_frame.is_empty()),
+                index < cascades.len(),
+            ) {
+                rasterer.record_shadow(&mut pass, index as u32 + 1);
+            }
+            if index < cascades.len() {
+                terrain.draw_shadow(
+                    &mut pass,
+                    (shadow_bind_group, view_offset),
+                    terrains,
+                    &terrain_draws,
+                    index,
+                );
+                foliage.draw_shadow(
+                    &mut pass,
+                    (shadow_bind_group, view_offset),
+                    foliage_sets,
+                    &foliage_frame,
+                    index,
+                    meshes,
+                    materials,
+                );
+            }
+        };
         let cascade_passes = cascades.len();
         if cascade_passes > 0 {
             // The cull wrote the arguments each cascade's meshlet draws are issued with.
-            let reads: Vec<_> = visible_meshlets.into_iter().collect();
+            let reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
             graph.add_pass("shadow cascades", &reads, &[shadow_map], |ctx| {
                 for cascade in 0..cascade_passes {
                     record_shadow_view(ctx.encoder, cascade, &shadow_maps.cascade_layers[cascade]);
@@ -6382,24 +8289,31 @@ impl Renderer {
             });
         }
         if !local_views.is_empty() {
-            graph.add_pass("spot and point shadows", &[], &[local_shadow_maps], |ctx| {
-                for (i, &(layer, _, _)) in local_views.iter().enumerate() {
-                    record_shadow_view(
-                        ctx.encoder,
-                        cascade_passes + i,
-                        &shadow_maps.local_layers[layer],
-                    );
-                }
-            });
+            let reads: Vec<_> = posed_geometry.into_iter().collect();
+            graph.add_pass(
+                "spot and point shadows",
+                &reads,
+                &[local_shadow_maps],
+                |ctx| {
+                    for (i, &(layer, _, _)) in local_views.iter().enumerate() {
+                        record_shadow_view(
+                            ctx.encoder,
+                            cascade_passes + i,
+                            &shadow_maps.local_layers[layer],
+                        );
+                    }
+                },
+            );
         }
         // The acceleration structures everything that traces reads. They outlive the frame (a
         // static mesh's is built once), so the resource is declared rather than a texture; the
         // pass is kept because the probes or the reflections read it.
         let ray_structures = ray_scene.as_ref().filter(|_| ray_traced).map(|scene| {
             let structures = graph.declare("ray scene");
+            let reads: Vec<_> = posed_geometry.into_iter().collect();
             graph.add_pass(
                 "build acceleration structures",
-                &[],
+                &reads,
                 &[structures],
                 move |ctx| scene.record(arena.expect("the ray scene has an arena"), ctx.encoder),
             );
@@ -6467,6 +8381,7 @@ impl Renderer {
         }
         let overdraw = self.debug_view == DebugView::Overdraw;
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
+        forward_reads.extend(posed_geometry);
         // The fog's froxels: what scatters in each one, then the march along the view. It
         // reads the shadow maps and the cluster lists through the frame group, which is why it
         // comes after them and before the forward pass.
@@ -6531,7 +8446,12 @@ impl Renderer {
                         pass.set_bind_group(1, &material.bind_group, &[]);
                         let (offset, instance) = objects.locate(object);
                         pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                        pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                        bind_draw_vertices(
+                            &mut pass,
+                            mesh,
+                            draw.posed.map(|range| range.current),
+                            arena,
+                        );
                         if let Some(skin) = draw.skin_offset {
                             pass.set_bind_group(3, skin_bind_group, &[skin]);
                             let skin_buffer =
@@ -6588,17 +8508,19 @@ impl Renderer {
                 graph.import("scene depth", screen_space.depth_view()),
                 graph.import("motion vectors", screen_space.velocity_view()),
                 graph.import("normals and roughness", screen_space.normal_view()),
+                graph.import("scatter albedo", screen_space.scatter_view()),
             )
         });
-        if let Some((scene_depth, velocity, normals)) = motion_targets {
+        if let Some((scene_depth, velocity, normals, scatter)) = motion_targets {
             let motion_batches = &forward_batches;
+            let previous_posed = &previous_posed;
             let terrain_draws = &terrain_draws;
             let foliage_frame = &foliage_frame;
-            let motion_reads: Vec<_> = visible_meshlets.into_iter().collect();
+            let motion_reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
             graph.add_pass(
                 "depth and motion",
                 &motion_reads,
-                &[scene_depth, velocity, normals],
+                &[scene_depth, velocity, normals, scatter],
                 move |ctx| {
                     let target = |view, clear| {
                         Some(wgpu::RenderPassColorAttachment {
@@ -6617,6 +8539,8 @@ impl Renderer {
                             target(ctx.view(velocity), wgpu::Color::TRANSPARENT),
                             target(ctx.view(scene_depth), wgpu::Color::WHITE),
                             target(ctx.view(normals), wgpu::Color::TRANSPARENT),
+                            // White, so a pixel the pre-pass never drew multiplies by one.
+                            target(ctx.view(scatter), wgpu::Color::WHITE),
                         ],
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                             view: screen_space.depth_buffer_view(),
@@ -6630,13 +8554,20 @@ impl Renderer {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    for b in motion_batches {
-                        let (key, material, mesh, skin) = b.key;
+                    for (i, b) in motion_batches.iter().enumerate() {
+                        let (key, material, handle, skin, posed, morph) = b.key;
                         if key.template == MaterialTemplate::Transparent {
                             continue;
                         }
                         let masked = key.template == MaterialTemplate::Masked;
-                        pass.set_pipeline(screen_space.motion_pipeline(masked, key.skinned));
+                        let path = match (key.skinned, key.morphing, posed.is_some()) {
+                            (true, true, _) => crate::screen_space::MotionPath::MorphSkinned,
+                            (false, true, _) => crate::screen_space::MotionPath::Morphed,
+                            (true, false, _) => crate::screen_space::MotionPath::Skinned,
+                            (false, false, true) => crate::screen_space::MotionPath::Posed,
+                            (false, false, false) => crate::screen_space::MotionPath::Static,
+                        };
+                        pass.set_pipeline(screen_space.motion_pipeline(masked, path));
                         pass.set_bind_group(0, &screen_space.view_group, &[]);
                         // Every draw, not only the masked ones: the normal and roughness
                         // target reads the material's maps.
@@ -6645,12 +8576,47 @@ impl Renderer {
                         let (group, offsets, instance) =
                             screen_space.object_group(objects, b.first);
                         pass.set_bind_group(2, group, &offsets);
-                        let mesh = meshes.get(mesh).expect("filtered above");
-                        pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                        if let Some(skin) = skin {
+                        let mesh = meshes.get(handle).expect("filtered above");
+                        bind_draw_vertices(&mut pass, mesh, posed, arena);
+                        if let Some(skin) = skin.filter(|_| !key.morphing) {
                             pass.set_bind_group(3, screen_space.skin_group(), &[skin, skin]);
                             let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
                             pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                        }
+                        // The same shapes the forward pass applies, and last frame's beside
+                        // them: the palettes and the pairs are both bound twice over.
+                        if let (true, Some(group), Some(morph), Some(table)) = (
+                            key.morphing,
+                            screen_space.morph_group(handle.to_bits(), key.skinned),
+                            morph,
+                            mesh.vertex_morphs.as_ref(),
+                        ) {
+                            match (key.skinned, skin) {
+                                (true, Some(skin)) => {
+                                    pass.set_bind_group(3, group, &[skin, skin, morph, morph]);
+                                }
+                                _ => pass.set_bind_group(3, group, &[morph, morph]),
+                            }
+                            if key.skinned
+                                && let Some(buffer) = mesh.skin_buffer.as_ref()
+                            {
+                                pass.set_vertex_buffer(1, buffer.slice(..));
+                            }
+                            pass.set_vertex_buffer(
+                                morph_row_slot(key.skinned),
+                                table.rows.slice(..),
+                            );
+                        }
+                        // Where the copy was last frame, which is the only place a posed
+                        // character's own motion is written down.
+                        if let (Some(range), Some(skinning)) = (previous_posed[i], skinning) {
+                            let stride = crate::skinning::POSITION_STRIDE;
+                            pass.set_vertex_buffer(
+                                1,
+                                skinning
+                                    .previous_positions(range.warm)
+                                    .slice(u64::from(range.current) * stride..),
+                            );
                         }
                         pass.set_index_buffer(
                             mesh.index_buffer.slice(..),
@@ -6690,6 +8656,56 @@ impl Renderer {
                     );
                 },
             );
+            if hair_drawn {
+                // Hair in the pre-pass, loading rather than clearing: the temporal filter, the
+                // lens and the ambient occlusion all read these, and hair that was not in them
+                // would be filtered around rather than filtered. Only the opaque core of a
+                // groom goes in -- a fibre covering a tenth of a pixel has no business writing
+                // that pixel's depth.
+                let mut reads = hair_reads.clone();
+                reads.push(scene_depth);
+                graph.add_pass(
+                    "hair depth and motion",
+                    &reads,
+                    &[scene_depth, velocity, normals, scatter],
+                    move |ctx| {
+                        let keep = |view| {
+                            Some(wgpu::RenderPassColorAttachment {
+                                view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })
+                        };
+                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("ackee hair depth and motion"),
+                            color_attachments: &[
+                                keep(ctx.view(velocity)),
+                                keep(ctx.view(scene_depth)),
+                                keep(ctx.view(normals)),
+                                keep(ctx.view(scatter)),
+                            ],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: screen_space.depth_buffer_view(),
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        hair.record_motion(&mut pass, hair_grooms);
+                    },
+                );
+            }
             if let (Some(scene), Some(traced_pass), Some(structures)) = (
                 ray_scene.as_ref().filter(|_| traced_reflections),
                 ray_reflections.as_ref().filter(|_| traced_reflections),
@@ -6779,7 +8795,7 @@ impl Renderer {
                 graph.add_pass(
                     "depth and motion recovery",
                     &[recovered],
-                    &[scene_depth, velocity, normals],
+                    &[scene_depth, velocity, normals, scatter],
                     move |ctx| {
                         let target = |view| {
                             Some(wgpu::RenderPassColorAttachment {
@@ -6798,6 +8814,7 @@ impl Renderer {
                                 target(ctx.view(velocity)),
                                 target(ctx.view(scene_depth)),
                                 target(ctx.view(normals)),
+                                target(ctx.view(scatter)),
                             ],
                             depth_stencil_attachment: Some(
                                 wgpu::RenderPassDepthStencilAttachment {
@@ -6920,7 +8937,7 @@ impl Renderer {
                 false => environment.draw_sky(pass),
             };
             for (i, b) in forward_batches.iter().enumerate() {
-                let (key, material, mesh, skin) = b.key;
+                let (key, material, handle, skin, posed, morph) = b.key;
                 if !sky_drawn && key.template == MaterialTemplate::Transparent {
                     draw_sky(&mut pass);
                     sky_drawn = true;
@@ -6928,23 +8945,34 @@ impl Renderer {
                 }
                 if current != Some(key) {
                     pass.set_pipeline(if overdraw {
-                        &scene.overdraw[usize::from(key.skinned)]
+                        scene.overdraw(key.skinned, key.morphing)
                     } else {
                         &scene.forward[&key]
                     });
                     pass.set_bind_group(0, frame_bind_group, &[]);
                     current = Some(key);
                 }
-                let mesh = meshes.get(mesh).expect("filtered above");
+                let mesh = meshes.get(handle).expect("filtered above");
                 let material = materials.get(material).expect("filtered above");
                 pass.set_bind_group(1, &material.bind_group, &[]);
                 let (offset, instance) = objects.locate(b.first);
                 pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                if let Some(skin) = skin {
+                bind_draw_vertices(&mut pass, mesh, posed, arena);
+                if let Some(skin) = skin.filter(|_| !key.morphing) {
                     pass.set_bind_group(3, skin_bind_group, &[skin]);
                     let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
                     pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                }
+                if key.morphing {
+                    bind_morphing_draw(
+                        &mut pass,
+                        morph_groups,
+                        mesh,
+                        handle,
+                        key.skinned,
+                        skin,
+                        morph,
+                    );
                 }
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 if indirect {
@@ -6981,7 +9009,68 @@ impl Renderer {
                 }
             }
         });
-        if let (true, Some((scene_depth, velocity, _))) = (taa, motion_targets) {
+        // Hair over the lit frame: the cards first, as an ordinary dithered cutout that writes
+        // depth, then the strands into the transparency targets, then the resolve. All of it
+        // before the temporal filter, so hair is part of the image the filter averages rather
+        // than something painted on afterwards, and before the lens, so it goes out of focus
+        // with everything else at its depth.
+        if hair_drawn && hair.has_cards() {
+            let mut reads = hair_reads.clone();
+            reads.push(hdr);
+            graph.add_pass("hair cards", &reads, &[hdr, depth], move |ctx| {
+                let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ackee hair cards"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: ctx.view(hdr),
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: ctx.view(depth),
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                hair.record_cards(&mut pass, hair_grooms);
+            });
+        }
+        if let (true, Some(accumulation), Some(revealage)) = (
+            hair_drawn && hair.has_strands(),
+            hair.accumulation_view(),
+            hair.revealage_view(),
+        ) {
+            let accumulation = graph.import("hair accumulation", accumulation);
+            let revealage = graph.import("hair revealage", revealage);
+            let mut reads = hair_reads.clone();
+            reads.push(depth);
+            graph.add_pass(
+                "hair strands",
+                &reads,
+                &[accumulation, revealage],
+                move |ctx| {
+                    hair.record_strands(ctx.encoder, ctx.view(depth));
+                },
+            );
+            graph.add_pass(
+                "hair resolve",
+                &[accumulation, revealage, hdr],
+                &[hdr],
+                move |ctx| {
+                    hair.record_resolve(ctx.encoder, ctx.view(hdr));
+                },
+            );
+        }
+        if let (true, Some((scene_depth, velocity, _, _))) = (taa, motion_targets) {
             graph.add_pass(
                 "temporal anti-aliasing",
                 &[hdr, scene_depth, velocity],
@@ -6998,7 +9087,7 @@ impl Renderer {
         // Light that went into a surface and came out a little way away: the lit frame blurred
         // across the pixels that share a diffusion profile. Before TAA, because it is part of
         // what the surface looks like rather than something done to the picture of it.
-        if let (true, Some((scene_depth, _, normals))) = (subsurface, motion_targets) {
+        if let (true, Some((scene_depth, _, normals, scatter))) = (subsurface, motion_targets) {
             let (width, height) = (self.width, self.height);
             let (near, far) = (camera.near, camera.far);
             // The vertical field of view, back out of the projection: the blur is in world
@@ -7008,7 +9097,7 @@ impl Renderer {
             let packed = screen_space.packed_depth();
             graph.add_pass(
                 "subsurface scattering",
-                &[hdr, scene_depth, normals],
+                &[hdr, scene_depth, normals, scatter],
                 &[hdr],
                 move |ctx| {
                     subsurface_gpu.record(
@@ -7019,6 +9108,7 @@ impl Renderer {
                             hdr: &post.hdr_view,
                             depth: screen_space.depth_view(),
                             normal: screen_space.normal_view(),
+                            scatter: screen_space.scatter_view(),
                             width,
                             height,
                             near,
@@ -7032,7 +9122,7 @@ impl Renderer {
         }
         // The lens and the shutter, after TAA so the history stays sharp, and before the
         // composite so the grade and the bloom see a blurred frame rather than making one.
-        if let (true, Some((scene_depth, velocity, _))) = (effects.wanted(), motion_targets) {
+        if let (true, Some((scene_depth, velocity, _, _))) = (effects.wanted(), motion_targets) {
             graph.add_pass(
                 "camera effects",
                 &[hdr, scene_depth, velocity],
@@ -7175,6 +9265,9 @@ impl Renderer {
             let history = &mut self.screen_space.history;
             history.models.clear();
             history.joints.clear();
+            // Which eight shapes each vertex-path draw wore, keyed by draw rather than by
+            // entity: a head and its lashes choose different eights from the same weights.
+            history.morphs = morph_history;
             for draw in &forward {
                 if let Some(entity) = draw.entity {
                     history.models.insert(entity, draw.model);
@@ -7185,8 +9278,10 @@ impl Renderer {
                     history.models.insert(entity, model);
                 }
             }
-            for (entity, _, renderer) in &skinned {
+            for (entity, _, renderer, ..) in &skinned {
                 if let Some(entity) = entity {
+                    // Keyed by entity, not by draw: the palette is the entity's, and every
+                    // primitive of the model is posed by the same one.
                     history.joints.insert(*entity, renderer.joints.clone());
                 }
             }
@@ -7219,6 +9314,163 @@ impl Renderer {
             return Err(RenderError::NotOffscreen);
         };
         read_texture(&self.device, &self.queue, texture)
+    }
+
+    /// Builds bind group 3 for one morphing mesh, unless it is already cached.
+    ///
+    /// Per mesh, because it holds the mesh's own delta texture; cached, because that texture
+    /// never changes. What does change -- which character, which expression -- is a dynamic
+    /// offset on the palette and on the pairs, which is what a dynamic offset is for. The whole
+    /// cache is dropped whenever a buffer under it is replaced or the tier moves the layouts.
+    fn ensure_morph_group(&mut self, mesh: Handle<GpuMesh>, skinned: bool) {
+        let key = (mesh.to_bits(), skinned);
+        if self.morph_groups.contains_key(&key) {
+            return;
+        }
+        let Some(table) = self.meshes.get(mesh).and_then(GpuMesh::vertex_morphs) else {
+            return;
+        };
+        let mut entries = Vec::with_capacity(3);
+        if skinned {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.skin_buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(palette_bytes(self.skin_storage)),
+                }),
+            });
+        }
+        entries.push(wgpu::BindGroupEntry {
+            binding: 1,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &self.morph_pairs.buffer,
+                offset: 0,
+                size: wgpu::BufferSize::new(crate::morphs::MORPH_PAIRS_BYTES),
+            }),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 2,
+            resource: wgpu::BindingResource::TextureView(&table.view),
+        });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee morph group"),
+            layout: &self.morph_layouts[usize::from(skinned)],
+            entries: &entries,
+        });
+        self.morph_groups.insert(key, group);
+    }
+
+    /// Whether skinned meshes are drawn from the copies the skinning pass poses, or skinned
+    /// again in every vertex shader that draws them.
+    ///
+    /// On by default where there is an arena to pose into; `ACKEE_GPU_SKINNING=off` starts it
+    /// off. The two paths draw the same character, which is the point of being able to ask for
+    /// either: the tests render a scene both ways and compare.
+    pub fn set_gpu_skinning(&mut self, on: bool) {
+        self.gpu_skinning = on;
+    }
+
+    pub fn gpu_skinning(&self) -> bool {
+        self.gpu_skinning && self.skinning.is_some() && self.skin_storage
+    }
+
+    /// Splits the skinning pass's dispatches at `limit` copies rather than at its own bound.
+    /// A limit of one is a dispatch per character, which is what a crowd is compared against.
+    #[doc(hidden)]
+    pub fn set_skinning_group_limit(&mut self, limit: u32) {
+        if let Some(pass) = self.skinning.as_mut() {
+            pass.set_group_limit(limit);
+        }
+    }
+
+    /// The posed positions of one draw, read back out of the geometry arena.
+    ///
+    /// `slot` names the draw within the model the way [`crate::skinning::posed_slot`] packs it:
+    /// primitive zero of level zero is 0. `None` where the entity has no copy — an unskinned
+    /// mesh, the Downlevel tier, or a draw nothing asked for this frame.
+    ///
+    /// It waits for the GPU, which is why it is here for the tests and not for a game: a frame
+    /// that reads its own geometry back has given up its pipelining. The tests use it to check
+    /// what the skinning pass wrote against what the arithmetic says it should have, which a
+    /// picture of a character can only hint at.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_posed_positions(&self, entity: Entity, slot: u32) -> Option<Vec<Vec3>> {
+        let range = self.skinning.as_ref()?.posed_range((entity, slot))?;
+        let arena = self.geometry.as_ref()?;
+        let stride = crate::geometry::ARENA_VERTEX_STRIDE;
+        let bytes = u64::from(range.vertex_count) * stride;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee posed readback"),
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee posed readback"),
+            });
+        encoder.copy_buffer_to_buffer(
+            arena.vertex_buffer(),
+            u64::from(range.current) * stride,
+            &staging,
+            0,
+            bytes,
+        );
+        self.queue.submit([encoder.finish()]);
+        staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let view = staging.slice(..).get_mapped_range().ok()?;
+        let floats: &[f32] = bytemuck::cast_slice(&view);
+        let positions = floats
+            .as_chunks::<{ crate::geometry::ARENA_VERTEX_FLOATS as usize }>()
+            .0
+            .iter()
+            .map(|vertex| Vec3::new(vertex[0], vertex[1], vertex[2]))
+            .collect();
+        drop(view);
+        staging.unmap();
+        Some(positions)
+    }
+
+    /// Where one entity's hair guides ended up, in world space, after the last frame.
+    ///
+    /// The Full tier steps the guides in a compute pass and nothing else reads them back, so
+    /// this is how a test compares the GPU simulation against `ackee_anim`'s CPU one. `None`
+    /// where the groom was not drawn, or where nothing is moving its guides at all.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_hair_guides(&self, entity: Entity) -> Option<Vec<Vec3>> {
+        let (buffer, bytes) = self.hair.guide_buffer(entity)?;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee hair readback"),
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee hair readback"),
+            });
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes);
+        self.queue.submit([encoder.finish()]);
+        staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let view = staging.slice(..).get_mapped_range().ok()?;
+        let floats: &[f32] = bytemuck::cast_slice(&view);
+        // The buffer holds a `vec4` per point, because that is what a storage array of
+        // positions is aligned to.
+        let points = floats
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|point| Vec3::new(point[0], point[1], point[2]))
+            .collect();
+        drop(view);
+        staging.unmap();
+        Some(points)
     }
 
     /// Like [`Renderer::read_pixels`], without blocking: poll or await the result (from a
@@ -7484,13 +9736,18 @@ async fn request_device(
     }
     // Eight storage buffers a stage, which is what the Full tier's own detection insists the
     // adapter has ([`RenderCaps::FULL_STORAGE_BUFFERS`]) and twice the downlevel default the
-    // rest of these limits start from. Two passes need them: the meshlet cull binds eight
-    // tables at once, and a traced frame binds the three cluster buffers beside the ray
-    // scene's four. Asked for unconditionally rather than beside one of those features,
-    // because `RenderCaps` decides both from the *adapter* — a device built to the downlevel
-    // default while the caps say Full is a validation error waiting for the first frame that
-    // culls, which is what it was. An adapter that has only four (WebGL2, GL) keeps four and
-    // is the Downlevel tier, which binds neither.
+    // rest of these limits start from. Three passes need them: the meshlet cull binds eight
+    // tables at once, a traced frame binds the three cluster buffers beside the ray scene's
+    // four, and the pre-pass's *vertex* stage binds four — the objects and their previous
+    // matrices, and a skinned draw's joint palette and its previous one, which are storage
+    // blocks on this tier because a 256-joint palette does not fit a uniform block. The
+    // pipeline layouts stay inside the four dynamic storage bindings
+    // `max_dynamic_storage_buffers_per_pipeline_layout` promises: the pre-pass uses two of
+    // them, the forward and shadow passes one. Asked for unconditionally rather than beside one
+    // of those features, because `RenderCaps` decides both from the *adapter* — a device built
+    // to the downlevel default while the caps say Full is a validation error waiting for the
+    // first frame that culls, which is what it was. An adapter that has only four (WebGL2, GL)
+    // keeps four and is the Downlevel tier, which binds none of them.
     limits.max_storage_buffers_per_shader_stage = limits
         .max_storage_buffers_per_shader_stage
         .max(adapter.limits().max_storage_buffers_per_shader_stage.min(8));
@@ -7591,16 +9848,145 @@ fn create_offscreen_target(
     (texture, view)
 }
 
+/// Whether a texture of this size can be created at all: `max_texture_dimension_2d` is a square
+/// limit, so it is the larger side that decides.
+fn fits_texture_limit(width: u32, height: u32, limit: u32) -> bool {
+    width <= limit && height <= limit
+}
+
+/// A mip level's size, the way the graphics APIs round it: halved each level, never below one.
+fn mip_size(width: u32, height: u32, level: usize) -> (u32, u32) {
+    let shift = u32::try_from(level).unwrap_or(u32::MAX).min(31);
+    ((width >> shift).max(1), (height >> shift).max(1))
+}
+
+/// How many of a mip chain's top levels a device of this limit cannot hold.
+///
+/// Dropping a level is what makes an oversized cooked texture usable: level one is half the
+/// size and already in the file, so the map arrives at the resolution the device allows instead
+/// of the upload failing. The answer never takes the whole chain -- a texture has to have at
+/// least one level -- so a chain that stops short of a level that fits says so by leaving one
+/// too large, which the caller sees and shrinks another way.
+fn levels_over_limit(width: u32, height: u32, levels: usize, limit: u32) -> usize {
+    let mut dropped = 0;
+    while dropped + 1 < levels.max(1) {
+        let (w, h) = mip_size(width, height, dropped);
+        if fits_texture_limit(w, h, limit) {
+            break;
+        }
+        dropped += 1;
+    }
+    dropped
+}
+
+/// The image, halved (averaging each 2x2 block) until both sides fit `limit`.
+fn downsample_to_fit(image: &ImageData, space: ColorSpace, limit: u32) -> ImageData {
+    let mut fitted = image.downsample(space);
+    // A 1x1 image downsamples to itself, so a limit of zero would never be reached: stop when
+    // there is nothing left to halve, which no real device ever gets to.
+    while !fits_texture_limit(fitted.width, fitted.height, limit)
+        && (fitted.width > 1 || fitted.height > 1)
+    {
+        fitted = fitted.downsample(space);
+    }
+    fitted
+}
+
+/// Matrices in one bound joint palette. The Full tier reads the block out of a storage buffer
+/// and carries every joint the asset layer allows; a WebGL2-class device reads a uniform block,
+/// and sixteen kilobytes -- all such a device promises -- is 192 matrices.
+pub(crate) fn palette_joints(storage: bool) -> usize {
+    if storage {
+        MAX_JOINTS
+    } else {
+        MAX_JOINTS_DOWNLEVEL
+    }
+}
+
+/// Bytes of a palette block a shader sees.
+pub(crate) fn palette_bytes(storage: bool) -> u64 {
+    (palette_joints(storage) * 64) as u64
+}
+
+/// The distance between two characters' palettes in the skin buffer.
+///
+/// One number for both tiers, so that nothing between here and the draw has to know which one
+/// is bound: a block is always [`MAX_JOINTS`] matrices wide even where only the first 192 of
+/// them are read, and the offset it is bound at has to suit a uniform *and* a storage binding,
+/// since the tier can move under a running renderer.
+fn skin_stride(device: &wgpu::Device) -> u64 {
+    let limits = device.limits();
+    let alignment = u64::from(
+        limits
+            .min_uniform_buffer_offset_alignment
+            .max(limits.min_storage_buffer_offset_alignment),
+    );
+    ((MAX_JOINTS * 64) as u64).div_ceil(alignment) * alignment
+}
+
+/// Bind group 3: one character's joint palette, at a dynamic offset.
+fn create_skin_layout(device: &wgpu::Device, storage: bool) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ackee skin layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: skin_binding_type(storage),
+                has_dynamic_offset: true,
+                min_binding_size: wgpu::BufferSize::new(palette_bytes(storage)),
+            },
+            count: None,
+        }],
+    })
+}
+
+/// Bind group 3 for a morphing draw on the vertex path: `[unskinned, skinned]`.
+///
+/// A WebGL2-class device promises four bind groups and the forward pass binds all four, so the
+/// delta texture has nowhere to go but the group the palette is already in. That makes the
+/// group per mesh; a mesh with no blendshapes goes on binding the frame-wide one it always did,
+/// against the layout it always did, which is what keeps its pipelines exactly as they were.
+fn create_morph_layouts(device: &wgpu::Device, storage: bool) -> [wgpu::BindGroupLayout; 2] {
+    [false, true].map(|skinned| {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee morph layout"),
+            entries: &crate::morphs::morph_layout_entries(storage, skinned),
+        })
+    })
+}
+
+/// How a palette is read on a tier: a read-only storage block where there are storage buffers
+/// in the vertex stage, a uniform block where there are not.
+pub(crate) fn skin_binding_type(storage: bool) -> wgpu::BufferBindingType {
+    if storage {
+        wgpu::BufferBindingType::Storage { read_only: true }
+    } else {
+        wgpu::BufferBindingType::Uniform
+    }
+}
+
+/// What a buffer of joint palettes is used as on a tier.
+pub(crate) fn skin_buffer_usage(storage: bool) -> wgpu::BufferUsages {
+    let kind = if storage {
+        wgpu::BufferUsages::STORAGE
+    } else {
+        wgpu::BufferUsages::UNIFORM
+    };
+    kind | wgpu::BufferUsages::COPY_DST
+}
+
 fn create_skin_buffer(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
+    storage: bool,
     capacity: usize,
     stride: u64,
 ) -> (wgpu::Buffer, wgpu::BindGroup) {
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("ackee skin uniforms"),
+        label: Some("ackee skin palettes"),
         size: capacity as u64 * stride,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        usage: skin_buffer_usage(storage),
         mapped_at_creation: false,
     });
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -7611,7 +9997,7 @@ fn create_skin_buffer(
             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                 buffer: &buffer,
                 offset: 0,
-                size: wgpu::BufferSize::new((MAX_JOINTS * 64) as u64),
+                size: wgpu::BufferSize::new(palette_bytes(storage)),
             }),
         }],
     });
@@ -7635,8 +10021,10 @@ fn motion_vertex_layouts() -> MotionVertexLayouts<'static> {
     }
 }
 
-const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-    wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4];
+/// The skin vertex buffer's attributes. Locations 0, 1, 2, 5 and 6 are the mesh's own, so the
+/// second set of influences takes the first two free ones after them.
+const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4, 7 => Uint16x4, 8 => Float32x4];
 
 fn create_indirect_buffer(device: &wgpu::Device, batches: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
@@ -7693,11 +10081,20 @@ struct BuiltShaders {
     voxel_resolve: String,
     voxel_inject: String,
     voxel_debug: String,
+    /// The frame's skinning pass. Plain WGSL with no tier in it: it is only ever built where
+    /// there is an arena to pose into.
+    skin: String,
+    /// The frame's cloth solve. Built only where there is a compute pass to run it.
+    cloth: Option<String>,
+    /// Hair: the ribbon draw on both tiers, and the two compute passes the Full tier adds.
+    hair: String,
+    hair_resolve: String,
+    hair_expand: Option<String>,
+    hair_sim: Option<String>,
     /// The ray-tracing shaders, built only where the device has ray queries: they ask for
     /// `enable wgpu_ray_query;`, which a device without the feature refuses to compile.
     ray_reflections: Option<String>,
     ray_denoise: Option<String>,
-    ray_skin: Option<String>,
     ray_terrain: Option<String>,
     probe_rays_traced: Option<String>,
     /// The GPU-driven meshlet shaders, built only where the device drives itself.
@@ -7801,6 +10198,21 @@ impl BuiltShaders {
             voxel_resolve: sources.build("voxel_resolve.wgsl", defines)?,
             voxel_inject: sources.build("voxel_inject.wgsl", defines)?,
             voxel_debug: sources.build("voxel_debug.wgsl", defines)?,
+            skin: sources.build("skin.wgsl", defines)?,
+            cloth: caps
+                .compute_shaders
+                .then(|| sources.build("cloth_sim.wgsl", defines))
+                .transpose()?,
+            hair: sources.build("hair.wgsl", defines)?,
+            hair_resolve: sources.build("hair_resolve.wgsl", defines)?,
+            hair_expand: caps
+                .compute_shaders
+                .then(|| sources.build("hair_expand.wgsl", defines))
+                .transpose()?,
+            hair_sim: caps
+                .compute_shaders
+                .then(|| sources.build("hair_sim.wgsl", defines))
+                .transpose()?,
             ray_reflections: caps
                 .ray_query
                 .then(|| sources.build("ray_reflections.wgsl", defines))
@@ -7808,10 +10220,6 @@ impl BuiltShaders {
             ray_denoise: caps
                 .ray_query
                 .then(|| sources.build("ray_denoise.wgsl", defines))
-                .transpose()?,
-            ray_skin: caps
-                .ray_query
-                .then(|| sources.build("ray_skin.wgsl", defines))
                 .transpose()?,
             ray_terrain: caps
                 .ray_query
@@ -7899,14 +10307,21 @@ impl BuiltShaders {
     /// The ray scene's own compute shaders, built under the same condition as the rest.
     fn ray_scene(&self) -> crate::ray_scene::RaySceneShaders<'_> {
         crate::ray_scene::RaySceneShaders {
-            skin: self
-                .ray_skin
-                .as_deref()
-                .expect("built where ray queries are"),
             terrain: self
                 .ray_terrain
                 .as_deref()
                 .expect("built where ray queries are"),
+        }
+    }
+
+    fn hair(&self) -> crate::hair_pass::HairShaders<'_> {
+        crate::hair_pass::HairShaders {
+            draw: &self.hair,
+            resolve: &self.hair_resolve,
+            // The compute passes are the Full tier's; without them `HairGpu` builds the card
+            // pipelines and nothing else, and the strings it is handed are never compiled.
+            expand: self.hair_expand.as_deref().unwrap_or(""),
+            simulate: self.hair_sim.as_deref().unwrap_or(""),
         }
     }
 
@@ -7946,6 +10361,22 @@ impl BuiltShaders {
 }
 
 /// A mesh buffer's usages: also a storage buffer where the voxelizer can read it.
+/// The cloth on `entity` that answers for draw `slot`, if any.
+///
+/// [`ClothRenderer::part`](crate::ClothRenderer::part) names a primitive of the model: `None` is
+/// the entity's own mesh and `Some(i)` is [`MeshParts`] entry `i`, which is part `i + 1` of the
+/// draw list because the model's own mesh comes first. The level of detail is the other half of
+/// the slot and says nothing about which garment this is: one cape is one cape at every level.
+fn cloth_for<'w>(
+    cloth: &[(Entity, Mat4, &'w crate::cloth::ClothRenderer)],
+    entity: Entity,
+    slot: u32,
+) -> Option<&'w crate::cloth::ClothRenderer> {
+    let wanted = cloth.iter().find(|(e, ..)| *e == entity)?.2;
+    let part = wanted.part.map_or(0, |part| part as u32 + 1);
+    (slot & 0xffff == part).then_some(wanted)
+}
+
 fn mesh_usage(usage: wgpu::BufferUsages, storage: bool) -> wgpu::BufferUsages {
     if storage {
         usage | wgpu::BufferUsages::STORAGE
@@ -7981,6 +10412,7 @@ fn foliage_inputs<'a>(
         depth_format: DEPTH_FORMAT,
         velocity_format: crate::screen_space::VELOCITY_FORMAT,
         normal_format: crate::screen_space::NORMAL_FORMAT,
+        scatter_format: crate::screen_space::SCATTER_FORMAT,
         depth_copy_format: screen_space.depth_copy_format(),
         cache,
     }
@@ -8005,6 +10437,7 @@ fn terrain_inputs<'a>(
         depth_format: DEPTH_FORMAT,
         velocity_format: crate::screen_space::VELOCITY_FORMAT,
         normal_format: crate::screen_space::NORMAL_FORMAT,
+        scatter_format: crate::screen_space::SCATTER_FORMAT,
         depth_copy_format: screen_space.depth_copy_format(),
         cache,
     }
@@ -8266,6 +10699,9 @@ struct SceneLayouts<'a> {
     object: &'a wgpu::BindGroupLayout,
     shadow_light: &'a wgpu::BindGroupLayout,
     skin: &'a wgpu::BindGroupLayout,
+    /// Bind group 3 for a morphing draw: the delta texture beside the palette (morphs.rs).
+    /// `[unskinned, skinned]`.
+    morph: &'a [wgpu::BindGroupLayout; 2],
     /// The meshlet path's tables, bound as group 3 where the skinned path binds its palette.
     /// `None` on a device that does not drive itself, which then has no meshlet pipelines.
     meshlet: Option<&'a wgpu::BindGroupLayout>,
@@ -8291,15 +10727,306 @@ struct ScenePipelines {
     /// The coloured shadow layer's, `[static, skinned]`. Empty on Downlevel, which has no
     /// layer to draw into.
     tints: Vec<wgpu::RenderPipeline>,
+    /// The morphing halves of the shadow and overdraw sets, built on demand: `(masked,
+    /// skinned)` and `skinned`. The forward ones go into `forward` beside the rest.
+    shadows_morphing: std::collections::HashMap<(bool, bool), wgpu::RenderPipeline>,
+    overdraw_morphing: std::collections::HashMap<bool, wgpu::RenderPipeline>,
+    /// What a morphing pipeline is built from, kept because the first frame that needs one is
+    /// not the frame the renderer started on.
+    morph_parts: MorphPipelineParts,
+}
+
+/// The shaders and layouts a morphing pipeline is built from.
+///
+/// Morphing pipelines are built lazily and the rest eagerly, because the tier that needs them
+/// is the one that is least likely to be running: a Full-tier frame poses its faces in a
+/// compute pass and never asks for one of these at all. Building the whole set at startup would
+/// double the renderer's pipeline count on every device to serve the ones that morph in a
+/// vertex shader.
+struct MorphPipelineParts {
+    forward: wgpu::ShaderModule,
+    shadow: wgpu::ShaderModule,
+    frame: wgpu::BindGroupLayout,
+    material: wgpu::BindGroupLayout,
+    object: wgpu::BindGroupLayout,
+    shadow_light: wgpu::BindGroupLayout,
+    /// Bind group 3 for a morphing draw: `[unskinned, skinned]`.
+    morph: [wgpu::BindGroupLayout; 2],
+    cache: Option<wgpu::PipelineCache>,
+}
+
+impl MorphPipelineParts {
+    /// The pipeline layout a morphing draw takes: the usual three groups, and the morph group
+    /// where a skinned draw's palette would be.
+    fn layout(&self, device: &wgpu::Device, skinned: bool) -> wgpu::PipelineLayout {
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee morphing layout"),
+            bind_group_layouts: &[
+                Some(&self.frame),
+                Some(&self.material),
+                Some(&self.object),
+                Some(&self.morph[usize::from(skinned)]),
+            ],
+            immediate_size: 0,
+        })
+    }
+
+    fn shadow_layout(
+        &self,
+        device: &wgpu::Device,
+        masked: bool,
+        skinned: bool,
+    ) -> wgpu::PipelineLayout {
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee morphing shadow layout"),
+            bind_group_layouts: &[
+                Some(&self.shadow_light),
+                masked.then_some(&self.material),
+                Some(&self.object),
+                Some(&self.morph[usize::from(skinned)]),
+            ],
+            immediate_size: 0,
+        })
+    }
 }
 
 impl ScenePipelines {
-    fn shadow(&self, masked: bool, skinned: bool) -> &wgpu::RenderPipeline {
-        &self.shadows[usize::from(masked)][usize::from(skinned)]
+    fn shadow(&self, masked: bool, skinned: bool, morphing: bool) -> &wgpu::RenderPipeline {
+        match morphing {
+            true => self
+                .shadows_morphing
+                .get(&(masked, skinned))
+                .expect("the frame asked for this before it recorded"),
+            false => &self.shadows[usize::from(masked)][usize::from(skinned)],
+        }
     }
 
     fn tint(&self, skinned: bool) -> Option<&wgpu::RenderPipeline> {
         self.tints.get(usize::from(skinned))
+    }
+
+    fn overdraw(&self, skinned: bool, morphing: bool) -> &wgpu::RenderPipeline {
+        match morphing {
+            true => self
+                .overdraw_morphing
+                .get(&skinned)
+                .expect("the frame asked for this before it recorded"),
+            false => &self.overdraw[usize::from(skinned)],
+        }
+    }
+
+    /// Builds the forward pipeline for a morphing key, if it is not there already.
+    fn ensure_forward(&mut self, device: &wgpu::Device, key: PipelineKey) {
+        if !key.morphing || self.forward.contains_key(&key) {
+            return;
+        }
+        let parts = &self.morph_parts;
+        let transparent = key.template == MaterialTemplate::Transparent;
+        let layout = parts.layout(device, key.skinned);
+        let buffers = morph_vertex_buffers(&MORPH_MESH_LAYOUT, key.skinned);
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee morphing forward pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &parts.forward,
+                entry_point: Some(morph_vertex_entry(key.skinned)),
+                compilation_options: Default::default(),
+                buffers: &buffers[..2 + usize::from(key.skinned)],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: (!key.double_sided).then_some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(!transparent),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &parts.forward,
+                entry_point: Some(match key.template {
+                    MaterialTemplate::Unlit => "fs_unlit",
+                    MaterialTemplate::Masked => "fs_masked",
+                    MaterialTemplate::Transparent => "fs_transparent",
+                    _ => "fs_main",
+                }),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    blend: Some(if transparent {
+                        wgpu::BlendState::ALPHA_BLENDING
+                    } else {
+                        wgpu::BlendState::REPLACE
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: parts.cache.as_ref(),
+        });
+        self.forward.insert(key, pipeline);
+    }
+
+    /// The overdraw debug view's morphing pipeline: the same vertex stage, drawn additively
+    /// with no depth test.
+    fn ensure_overdraw(&mut self, device: &wgpu::Device, skinned: bool) {
+        if self.overdraw_morphing.contains_key(&skinned) {
+            return;
+        }
+        let parts = &self.morph_parts;
+        let layout = parts.layout(device, skinned);
+        let buffers = morph_vertex_buffers(&MORPH_MESH_LAYOUT, skinned);
+        let additive = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee morphing overdraw pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &parts.forward,
+                entry_point: Some(morph_vertex_entry(skinned)),
+                compilation_options: Default::default(),
+                buffers: &buffers[..2 + usize::from(skinned)],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &parts.forward,
+                entry_point: Some("fs_overdraw"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: additive,
+                        alpha: additive,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: parts.cache.as_ref(),
+        });
+        self.overdraw_morphing.insert(skinned, pipeline);
+    }
+
+    /// A cascade's morphing casters.
+    fn ensure_shadow(&mut self, device: &wgpu::Device, masked: bool, skinned: bool) {
+        if self.shadows_morphing.contains_key(&(masked, skinned)) {
+            return;
+        }
+        let parts = &self.morph_parts;
+        let layout = parts.shadow_layout(device, masked, skinned);
+        let attributes: &[wgpu::VertexAttribute] = if masked {
+            &SHADOW_MASKED_ATTRIBUTES
+        } else {
+            &SHADOW_POSITION_ATTRIBUTE
+        };
+        let mesh = wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes,
+        };
+        let buffers = morph_vertex_buffers(&mesh, skinned);
+        let entry = match (masked, skinned) {
+            (false, false) => "vs_shadow_morphed",
+            (false, true) => "vs_shadow_skinned_morphed",
+            (true, false) => "vs_shadow_masked_morphed",
+            (true, true) => "vs_shadow_masked_skinned_morphed",
+        };
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee morphing shadow pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &parts.shadow,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                buffers: &buffers[..2 + usize::from(skinned)],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: Default::default(),
+            fragment: masked.then(|| wgpu::FragmentState {
+                module: &parts.shadow,
+                entry_point: Some("fs_shadow_masked"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: parts.cache.as_ref(),
+        });
+        self.shadows_morphing.insert((masked, skinned), pipeline);
+    }
+}
+
+/// The mesh vertex buffer a morphing forward or overdraw draw reads.
+const MORPH_MESH_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: size_of::<Vertex>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &VERTEX_ATTRIBUTES,
+};
+
+/// Opaque shadows only need positions; masked ones also read UVs.
+const SHADOW_POSITION_ATTRIBUTE: [wgpu::VertexAttribute; 1] =
+    wgpu::vertex_attr_array![0 => Float32x3];
+const SHADOW_MASKED_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x3, 2 => Float32x2, 6 => Float32x2];
+
+/// The vertex buffers a morphing draw binds: the mesh, the rows, and the influences between
+/// them where it is skinned. The rows go last for an unskinned draw and third for a skinned
+/// one, which is why the slot a draw binds them at is not a constant.
+fn morph_vertex_buffers<'a>(
+    mesh: &wgpu::VertexBufferLayout<'a>,
+    skinned: bool,
+) -> [Option<wgpu::VertexBufferLayout<'a>>; 3] {
+    let rows = crate::morphs::row_vertex_layout();
+    let skin = wgpu::VertexBufferLayout {
+        array_stride: size_of::<SkinVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &SKIN_ATTRIBUTES,
+    };
+    match skinned {
+        true => [Some(mesh.clone()), Some(skin), Some(rows)],
+        false => [Some(mesh.clone()), Some(rows), None],
+    }
+}
+
+/// Which vertex buffer slot a morphing draw binds its rows at.
+pub(crate) fn morph_row_slot(skinned: bool) -> u32 {
+    1 + u32::from(skinned)
+}
+
+fn morph_vertex_entry(skinned: bool) -> &'static str {
+    match skinned {
+        true => "vs_skinned_morphed",
+        false => "vs_morphed",
     }
 }
 
@@ -8348,7 +11075,7 @@ fn create_scene_pipelines(
     let skin_vertex_layout = wgpu::VertexBufferLayout {
         array_stride: size_of::<SkinVertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4],
+        attributes: &SKIN_ATTRIBUTES,
     };
 
     let meshlet_shader = shaders.meshlet_draw.as_ref().map(|source| {
@@ -8372,11 +11099,15 @@ fn create_scene_pipelines(
     let forward = PipelineKey::all()
         .map(|key| {
             let transparent = key.template == MaterialTemplate::Transparent;
+            // A face is not a pipeline: `PipelineKey::all` builds these four and nothing else,
+            // and a skin or eye material reaches the renderer as `Lit` or `Transparent` with a
+            // `SurfaceKind` in its uniform. The arm is written the way the pre-pass and shadow
+            // pipelines below write theirs.
             let fragment_entry = match key.template {
                 MaterialTemplate::Unlit => "fs_unlit",
                 MaterialTemplate::Masked => "fs_masked",
-                MaterialTemplate::Lit => "fs_main",
                 MaterialTemplate::Transparent => "fs_transparent",
+                _ => "fs_main",
             };
             let (layout, vertex_entry, buffers): (_, _, &[Option<wgpu::VertexBufferLayout<'_>>]) =
                 if key.skinned {
@@ -8759,6 +11490,18 @@ fn create_scene_pipelines(
             true => vec![tint(false), tint(true)],
             false => Vec::new(),
         },
+        shadows_morphing: std::collections::HashMap::new(),
+        overdraw_morphing: std::collections::HashMap::new(),
+        morph_parts: MorphPipelineParts {
+            forward: shader,
+            shadow: shadow_shader,
+            frame: layouts.frame.clone(),
+            material: layouts.material.clone(),
+            object: layouts.object.clone(),
+            shadow_light: layouts.shadow_light.clone(),
+            morph: layouts.morph.clone(),
+            cache: cache.cloned(),
+        },
     }
 }
 
@@ -8772,6 +11515,81 @@ fn rgba8_format(color_space: ColorSpace) -> wgpu::TextureFormat {
 /// The camera's view matrix, recovered from its projection and view-projection.
 /// The largest a transform scales anything by: a bounding sphere scaled unevenly still has to
 /// hold the model, so the biggest axis is the one that counts.
+/// How much of the screen's height a model's bounding sphere covers, which is what a level of
+/// detail is chosen by. An orthographic camera has no distance in it, so the sphere is simply
+/// its size over the view's.
+fn screen_size(view: &FrameCamera, model: &Mat4, bounds: &Aabb) -> f32 {
+    let centre = model.transform_point3((bounds.min + bounds.max) * 0.5);
+    let radius = ((bounds.max - bounds.min) * 0.5).length() * model_scale(model);
+    match view.perspective {
+        true => {
+            let distance = (centre - view.position).dot(view.forward).max(view.near);
+            radius / distance * view.projection.y_axis.y
+        }
+        // The orthographic projection's Y scale is two over the view's height.
+        false => radius * view.projection.y_axis.y,
+    }
+}
+
+/// Binds a draw's vertices: the mesh's own, or the copy the skinning pass posed into the arena.
+///
+/// A posed copy is an ordinary mesh by the time anything draws it -- the deformation is already
+/// in the numbers -- so this is the whole of what the raster passes had to learn. The indices
+/// stay the source mesh's: posing moves vertices and never re-topologises, and the arena slice
+/// starts at the copy so a mesh-local index lands on the right one.
+/// Binds what a morphing draw needs beyond an ordinary one: the group holding its delta texture
+/// and its eight pairs, and the per-vertex rows in a vertex buffer of its own.
+///
+/// A draw that is skinned as well binds the palette at the same group -- there is no fifth bind
+/// group to put it in on the tier this path exists for -- so the two dynamic offsets go in
+/// binding order, the palette then the pairs.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a morphing draw is exactly this many things"
+)]
+fn bind_morphing_draw(
+    pass: &mut wgpu::RenderPass<'_>,
+    groups: &std::collections::HashMap<(u64, bool), wgpu::BindGroup>,
+    mesh: &GpuMesh,
+    handle: Handle<GpuMesh>,
+    skinned: bool,
+    skin: Option<u32>,
+    morph: Option<u32>,
+) {
+    let (Some(group), Some(morph), Some(table)) = (
+        groups.get(&(handle.to_bits(), skinned)),
+        morph,
+        mesh.vertex_morphs.as_ref(),
+    ) else {
+        return;
+    };
+    match (skinned, skin) {
+        (true, Some(skin)) => pass.set_bind_group(3, group, &[skin, morph]),
+        _ => pass.set_bind_group(3, group, &[morph]),
+    }
+    if skinned && let Some(buffer) = mesh.skin_buffer.as_ref() {
+        pass.set_vertex_buffer(1, buffer.slice(..));
+    }
+    pass.set_vertex_buffer(morph_row_slot(skinned), table.rows.slice(..));
+}
+
+fn bind_draw_vertices(
+    pass: &mut wgpu::RenderPass<'_>,
+    mesh: &GpuMesh,
+    posed: Option<u32>,
+    arena: Option<&GeometryArena>,
+) {
+    match posed.zip(arena) {
+        Some((offset, arena)) => pass.set_vertex_buffer(
+            0,
+            arena
+                .vertex_buffer()
+                .slice(u64::from(offset) * crate::geometry::ARENA_VERTEX_STRIDE..),
+        ),
+        None => pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..)),
+    }
+}
+
 fn model_scale(model: &Mat4) -> f32 {
     model
         .x_axis
@@ -8870,4 +11688,54 @@ fn newest_modification(dir: &std::path::Path) -> Option<std::time::SystemTime> {
         }
     }
     newest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An oversized texture is a bug in an asset, not in the GPU, and the renderer's answer is
+    /// to draw the biggest version of it the device can hold rather than to fail validating.
+    #[test]
+    fn textures_too_large_for_the_device_are_cut_down_to_it() {
+        assert!(fits_texture_limit(2048, 2048, 2048));
+        assert!(!fits_texture_limit(4096, 16, 2048));
+        assert!(!fits_texture_limit(16, 4096, 2048));
+
+        assert_eq!(mip_size(8192, 2048, 0), (8192, 2048));
+        assert_eq!(mip_size(8192, 2048, 2), (2048, 512));
+        // Never below one texel, however deep the chain goes.
+        assert_eq!(mip_size(8, 1, 9), (1, 1));
+
+        // A full chain down to 1x1: 8192 needs two levels dropped to reach 2048.
+        let chain = 14;
+        assert_eq!(levels_over_limit(8192, 8192, chain, 2048), 2);
+        assert_eq!(levels_over_limit(8192, 128, chain, 2048), 2);
+        // Already small enough: nothing is dropped, whatever the chain holds.
+        assert_eq!(levels_over_limit(1024, 2048, chain, 2048), 0);
+        assert_eq!(levels_over_limit(1024, 2048, 1, 2048), 0);
+        // A chain that stops before a level that fits keeps its last one, and the caller can
+        // see that it is still too big.
+        assert_eq!(levels_over_limit(8192, 8192, 2, 2048), 1);
+        assert!(!fits_texture_limit(4096, 4096, 2048));
+    }
+
+    /// A raw image has no smaller version of itself in the file, so one is averaged out of it.
+    #[test]
+    fn oversized_images_are_box_downsampled_until_they_fit() {
+        let image = ImageData {
+            width: 8,
+            height: 4,
+            rgba8: (0..8 * 4).flat_map(|_| [10u8, 20, 30, 255]).collect(),
+        };
+        let fitted = downsample_to_fit(&image, ColorSpace::Linear, 2);
+        assert_eq!((fitted.width, fitted.height), (2, 1));
+        assert_eq!(fitted.rgba8.len(), 2 * 4);
+        // A flat image averages to itself: the filter is a box, not a blur towards black.
+        assert_eq!(&fitted.rgba8[..4], &[10, 20, 30, 255]);
+
+        // Halved at least once even when one side already fitted, because the other did not.
+        let wide = downsample_to_fit(&image, ColorSpace::Linear, 4);
+        assert_eq!((wide.width, wide.height), (4, 2));
+    }
 }

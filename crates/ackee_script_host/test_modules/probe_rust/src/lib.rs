@@ -889,11 +889,188 @@ impl Surveyor {
 
 impl Behaviour for Surveyor {}
 
+/// Every ABI 1.14 character call from gameplay code. `CppActor` in the C++ probe does exactly
+/// the same, in the same order, so the two report the same numbers on the same character.
+#[derive(Component, Debug, Default)]
+pub struct Actor {
+    /// What `perform` saw. Written in one go so a test reads one snapshot.
+    #[property]
+    speed: f32,
+    #[property]
+    moving: bool,
+    #[property]
+    weapon: AString,
+    #[property]
+    state: AString,
+    #[property]
+    graph_swapped: bool,
+    #[property]
+    reached: bool,
+    #[property]
+    looked: bool,
+    #[property]
+    feet: bool,
+    #[property]
+    socket_x: f32,
+    #[property]
+    socket_y: f32,
+    #[property]
+    socket_z: f32,
+    #[property]
+    socket_w: f32,
+    #[property]
+    morph: f32,
+    #[property]
+    face: f32,
+    #[property]
+    variant: bool,
+    #[property]
+    missing_is_refused: bool,
+    /// How many `Footstep` notifies `watch` has seen, counted the way a footstep handler counts.
+    #[property]
+    footsteps: i32,
+    /// The same tally from `animation_event_fired`, which must agree with it.
+    #[property]
+    footsteps_by_name: i32,
+    /// Which clip the last footstep came from.
+    #[property]
+    footstep_clip: AString,
+    /// The wind `blow` read back, and whether one that is not finite was refused. The weather
+    /// belongs to the world rather than to this character, which is why it takes no entity.
+    #[property]
+    wind_x: f32,
+    #[property]
+    wind_y: f32,
+    #[property]
+    wind_z: f32,
+    #[property]
+    wind_refused: bool,
+}
+
+#[ackee::functions]
+impl Actor {
+    /// Drives the character this component is on: sets and reads graph parameters of every
+    /// type, reads the machine's state, reaches and looks, reads a socket, sets a blendshape
+    /// and a face shape, and switches the variant.
+    #[function]
+    fn perform(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        ctx.set_animation_parameter(me, "speed", 3.5f32);
+        ctx.set_animation_parameter(me, "is_moving", true);
+        ctx.set_animation_parameter(me, "weapon", "Rifle");
+        self.speed = ctx
+            .animation_parameter(me, "speed")
+            .and_then(|v| v.as_f32())
+            .unwrap_or(-1.0);
+        self.moving = ctx
+            .animation_parameter(me, "is_moving")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let weapon = ctx
+            .animation_parameter(me, "weapon")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        self.weapon.set(&weapon);
+        self.state
+            .set(&ctx.animation_state(me, "Locomotion").unwrap_or_default());
+        self.graph_swapped = ctx.play_animation_graph(me, "hero.animgraph.ron");
+
+        self.reached = ctx.ik_target(me, "left_arm", Vec3::new(0.4, 1.2, -0.3), None, 1.0);
+        self.looked = ctx.look_at(me, "head", Vec3::new(0.0, 1.6, -5.0), 1.0);
+        self.feet = ctx.set_foot_placement(me, true);
+
+        let (position, rotation) = ctx
+            .socket_transform(me, "Grip")
+            .unwrap_or((Vec3::ZERO, Quat::IDENTITY));
+        (self.socket_x, self.socket_y, self.socket_z) = (position.x, position.y, position.z);
+        self.socket_w = rotation.w;
+
+        ctx.set_morph_weight(me, "jawOpen", 0.25);
+        self.face = f32::from(ctx.set_face_weight(me, "eyeBlinkLeft", 0.8));
+        self.variant = ctx.set_character_variant(me, "Formal");
+
+        // Names nothing has: every one of them is refused rather than quietly accepted.
+        self.missing_is_refused = !ctx.set_animation_parameter(me, "nope", 1.0f32)
+            && ctx.animation_parameter(me, "nope").is_none()
+            && ctx.animation_state(me, "NoSuchMachine").is_none()
+            && !ctx.ik_target(me, "tail", Vec3::ZERO, None, 1.0)
+            && !ctx.clear_ik_target(me, "tail")
+            && ctx.socket_transform(me, "NoSuchSocket").is_none()
+            && !ctx.set_face_weight(me, "notAnArkitShape", 0.5)
+            && !ctx.set_character_variant(me, "NoSuchVariant");
+    }
+
+    /// Reads back what only shows after a step: a blendshape held on the face's manual layer
+    /// is written into the entity's weights when the faces are advanced, not when it is set.
+    #[function]
+    fn observe(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.morph = ctx.morph_weight(me, "jawOpen");
+        self.state
+            .set(&ctx.animation_state(me, "Locomotion").unwrap_or_default());
+    }
+
+    /// Polls this entity's clip events the way a footstep handler does, once for each step the
+    /// test takes. The two tallies are kept apart so that a test can see the list and the
+    /// by-name question agree on how many footsteps there were.
+    #[function]
+    fn watch(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        for event in ctx.animation_events(me) {
+            if event.name == "Footstep" {
+                self.footsteps += 1;
+                self.footstep_clip.set(&event.clip);
+            }
+        }
+        if ctx.animation_event_fired(me, "Footstep") {
+            self.footsteps_by_name += 1;
+        }
+    }
+
+    /// Releases what `perform` set, so a test can see the character go back to its animation.
+    #[function]
+    fn release(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        ctx.clear_ik_target(me, "left_arm");
+        ctx.clear_look_at(me, "head");
+        ctx.set_foot_placement(me, false);
+        ctx.set_morph_weight(me, "jawOpen", -1.0);
+        ctx.stop_face(me);
+    }
+
+    /// Puts a hand on another character's socket.
+    #[function]
+    fn hold(&mut self, ctx: &mut Context<'_>, other: Entity) -> bool {
+        let me = ctx.entity();
+        ctx.ik_target_socket(me, "right_arm", other, "Grip", 1.0)
+    }
+
+    /// Sets the wind the world's hair and cloth feel, refuses one that is not a vector, and
+    /// reads back what stuck.
+    #[function]
+    fn blow(&mut self, ctx: &mut Context<'_>) {
+        ctx.set_wind(Vec3::new(-0.5, 0.0, 2.2));
+        self.wind_refused = !ctx.set_wind(Vec3::new(f32::INFINITY, 0.0, 0.0));
+        let wind = ctx.wind();
+        (self.wind_x, self.wind_y, self.wind_z) = (wind.x, wind.y, wind.z);
+    }
+
+    /// Plays a facial performance, so a test can see one start.
+    #[function]
+    fn speak(&mut self, ctx: &mut Context<'_>, path: &str) -> bool {
+        let me = ctx.entity();
+        ctx.play_face_performance(me, path, false)
+    }
+}
+
+impl Behaviour for Actor {}
+
 #[cfg(not(probe_variant_b))]
 ackee::module!(
     "probe_rust",
     [
-        Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel
+        Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
+        Actor
     ]
 );
 
@@ -901,6 +1078,6 @@ ackee::module!(
 ackee::module!(
     "probe_rust",
     [
-        Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel
+        Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor
     ]
 );

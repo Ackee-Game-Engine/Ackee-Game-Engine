@@ -357,7 +357,33 @@ pub(crate) fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) 
                 state.error("stop play mode before opening another scene");
             }
         }
-        AssetKind::Graph => state.pending = Some(PendingAction::OpenGraph(entry.path)),
+        // Both graph kinds go to the graph editor: an animation graph is the same document
+        // with pose pins.
+        AssetKind::Graph | AssetKind::AnimationGraph => {
+            state.pending = Some(PendingAction::OpenGraph(entry.path))
+        }
+        AssetKind::CharacterRecipe => {
+            state.pending = Some(PendingAction::OpenCreator(Some(entry.path)))
+        }
+        AssetKind::Character => state.pending = Some(PendingAction::OpenModel(entry.path)),
+        AssetKind::FaceCapture => {
+            // A performance needs a face to play on, so it goes to whatever the Model view is
+            // already previewing.
+            let relative = entry
+                .path
+                .strip_prefix(editor.asset_root())
+                .unwrap_or(&entry.path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            match editor.play_face_performance(&relative, 0.0) {
+                Ok(preview) => {
+                    state.model.face_file = relative;
+                    state.model.face = Some(preview);
+                    state.notify("Playing the performance on the model preview");
+                }
+                Err(error) => state.error(error),
+            }
+        }
         AssetKind::Prefab | AssetKind::Model | AssetKind::VirtualMesh => {
             let point = editor.placement_point();
             let result = editor.instantiate(&entry.path, point);
@@ -392,6 +418,7 @@ pub(crate) fn look(kind: AssetKind) -> (Icon, Color32) {
         AssetKind::ModelSettings => (Icon::File, Color32::from_rgb(180, 170, 210)),
         AssetKind::Material => (Icon::Sphere, Color32::from_rgb(230, 200, 120)),
         AssetKind::PhysicsMaterial => (Icon::Physics, Color32::from_rgb(160, 210, 120)),
+        AssetKind::Character => (Icon::Person, Color32::from_rgb(235, 175, 150)),
         AssetKind::Ragdoll => (Icon::Person, Color32::from_rgb(210, 160, 120)),
         AssetKind::Terrain => (Icon::Mountain, Color32::from_rgb(140, 190, 110)),
         AssetKind::Foliage => (Icon::Particles, Color32::from_rgb(110, 170, 90)),
@@ -401,6 +428,13 @@ pub(crate) fn look(kind: AssetKind) -> (Icon, Color32) {
             (Icon::File, Color32::from_rgb(190, 190, 190))
         }
         AssetKind::Graph => (Icon::Graph, theme::GRAPH),
+        AssetKind::AnimationGraph => (Icon::Graph, Color32::from_rgb(230, 150, 210)),
+        AssetKind::Rig => (Icon::Person, Color32::from_rgb(200, 180, 140)),
+        AssetKind::Retarget => (Icon::Person, Color32::from_rgb(190, 170, 200)),
+        AssetKind::FaceCapture => (Icon::File, Color32::from_rgb(240, 170, 190)),
+        AssetKind::FaceMap => (Icon::File, Color32::from_rgb(220, 160, 180)),
+        AssetKind::CharacterRecipe => (Icon::Person, Color32::from_rgb(235, 195, 160)),
+        AssetKind::Groom => (Icon::File, Color32::from_rgb(190, 150, 120)),
         AssetKind::Other => (Icon::File, Color32::from_rgb(150, 150, 150)),
     }
 }
@@ -420,7 +454,12 @@ fn hint(kind: AssetKind) -> &'static str {
         AssetKind::Ragdoll => "\nName it in an entity's ragdoll field",
         AssetKind::Terrain => "\nName it in an entity's terrain field",
         AssetKind::Foliage => "\nName it in a terrain manifest's grass or trees",
-        AssetKind::Graph => "\nDouble-click to open in the graph editor",
+        AssetKind::Graph | AssetKind::AnimationGraph => {
+            "\nDouble-click to open in the graph editor"
+        }
+        AssetKind::Character => "\nDouble-click to inspect and preview it",
+        AssetKind::CharacterRecipe => "\nDouble-click to open it in the character creator",
+        AssetKind::FaceCapture => "\nDouble-click to play it on the model preview",
         _ => "",
     }
 }

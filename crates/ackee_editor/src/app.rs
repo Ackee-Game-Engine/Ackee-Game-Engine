@@ -30,6 +30,8 @@ pub enum Tab {
     Network,
     /// Terrain creation, brushes and heightmaps.
     Terrain,
+    /// The character creator: the pack's sliders, skin, eyes, hair and outfits.
+    Character,
     /// The scene's undo steps, the assistant's among them.
     History,
     /// The graph debugger: call stack, variables, breakpoints and stepping.
@@ -44,7 +46,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Inspector,
@@ -54,6 +56,7 @@ impl Tab {
         Self::Profiler,
         Self::Network,
         Self::Terrain,
+        Self::Character,
         Self::History,
         Self::Debugger,
         Self::Problems,
@@ -70,6 +73,7 @@ impl Tab {
             Self::Profiler => "Profiler",
             Self::Network => "Network",
             Self::Terrain => "Terrain",
+            Self::Character => "Character",
             Self::History => "History",
             Self::Debugger => "Debugger",
             Self::Problems => "Problems",
@@ -86,8 +90,15 @@ pub fn default_layout() -> DockState<Tab> {
     let surface = dock.main_surface_mut();
     let [center, left] = surface.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy]);
     let [_hierarchy, _history] = surface.split_below(left, 0.72, vec![Tab::History]);
-    let [center, _right] =
-        surface.split_right(center, 0.74, vec![Tab::Inspector, Tab::Scene, Tab::Terrain]);
+    // The Character tab goes last in its group so the Inspector is still the focused one.
+    // CI's parity step screenshots the editor on both demo projects (`ackee edit ...
+    // --screenshot --select Player`), and those pictures are of whichever tab is in front:
+    // a new tab that opened focused would replace the inspector in every one of them.
+    let [center, _right] = surface.split_right(
+        center,
+        0.74,
+        vec![Tab::Inspector, Tab::Scene, Tab::Terrain, Tab::Character],
+    );
     let [_viewport, _bottom] = surface.split_below(
         center,
         0.7,
@@ -139,6 +150,10 @@ pub enum PendingAction {
     PreviewRagdoll(Entity),
     /// Drop the selected bodies into place with two seconds of physics.
     SimulateSelection,
+    /// Open the Character tab, on a `*.creator.ron` when one is named.
+    OpenCreator(Option<PathBuf>),
+    /// Show a model or a `*.character.ron` in the inspector's Model view, with a preview.
+    OpenModel(PathBuf),
     /// Bring a panel forward, opening it if it was closed.
     ShowTab(Tab),
     /// Show a node (or just a section) of a graph that is open in a tab.
@@ -224,6 +239,10 @@ pub struct UiState {
     pub ragdoll_panel: Option<(Entity, PathBuf, ackee_engine::ragdoll::RagdollAsset)>,
     /// The terrain panel's brush and forms; brushes paint in the viewport while it's on.
     pub terrain: crate::terrain::TerrainPanel,
+    /// The Character tab's creator session and its fields.
+    pub character: crate::character::CharacterPanel,
+    /// The inspector's Model section: the inspection it is showing and the preview's forms.
+    pub model: crate::model::ModelPanel,
     /// The viewport's size in physical pixels, measured while drawing the UI.
     pub viewport_pixels: Option<[u32; 2]>,
     /// The viewport's rectangle in window pixels: left, top, width, height.
@@ -410,6 +429,8 @@ impl EditorApp {
                 ragdoll_preview: None,
                 ragdoll_panel: None,
                 terrain: Default::default(),
+                character: Default::default(),
+                model: Default::default(),
                 viewport_pixels: None,
                 viewport_rect: None,
                 viewport_texture: None,
@@ -478,6 +499,19 @@ impl EditorApp {
         match self.editor.focused_play_client() {
             Some(index) => self.ui.client_views.get(index).and_then(|v| v.rect),
             None => self.ui.viewport_rect,
+        }
+    }
+
+    /// Brings a panel forward, opening it where it is not in the layout.
+    ///
+    /// Only ever called from an action the user asked for (double-clicking a recipe, say),
+    /// so the default layout — which the CI screenshots are taken of — is left alone.
+    fn focus(&mut self, tab: Tab) {
+        if self.dock.find_tab(&tab).is_none() {
+            self.dock.push_to_focused_leaf(tab);
+        }
+        if let Some(found) = self.dock.find_tab(&tab) {
+            let _ = self.dock.set_active_tab(found);
         }
     }
 
@@ -1030,6 +1064,23 @@ impl EditorApp {
                 if let Some(moved) = self.ui.report(self.editor.simulate_selection(2.0)) {
                     self.ui.notify(format!("Simulated 2 s: {moved} moved"));
                 }
+            }
+            PendingAction::OpenCreator(path) => {
+                self.ui.character.open(&self.editor, path.as_deref());
+                self.focus(Tab::Character);
+            }
+            PendingAction::OpenModel(path) => {
+                let relative = path
+                    .strip_prefix(self.editor.asset_root())
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                self.ui.model.forget();
+                let result = self.editor.open_preview(&relative).map(|_| ());
+                if self.ui.report(result).is_some() {
+                    self.ui.notify(format!("Previewing {relative}"));
+                }
+                self.focus(Tab::Inspector);
             }
         }
     }
@@ -2212,6 +2263,7 @@ impl TabViewer for Panels<'_> {
             Tab::Profiler => crate::profiler::show(ui, self.ui),
             Tab::Network => crate::network::panel(ui, self.editor, self.ui),
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
+            Tab::Character => crate::character::panel(ui, self.editor, self.ui),
             Tab::History => crate::history::show(ui, self.editor, self.ui),
             Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),
             Tab::Problems => crate::problems::show(ui, self.editor, self.ui),

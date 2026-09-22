@@ -23,6 +23,11 @@ tracing.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
+# The hair tests compare the compute simulation against the CPU one. The renderer itself does
+# not depend on `ackee_anim`: the deterministic path is the engine's, and the engine is what
+# hands guide positions in and hashes them into a report.
+ackee_anim.workspace = true
+glam.workspace = true
 naga.workspace = true
 
 [lints]

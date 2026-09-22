@@ -29,6 +29,10 @@ pub const GRAPH_VERSION: u32 = 1;
 /// The file name suffix of graph assets.
 pub const GRAPH_EXTENSION: &str = ".graph.ron";
 
+/// The file name suffix of animation graphs. They are assets the engine loads for an
+/// animator, not module components, so they are deliberately not `*.graph.ron`.
+pub const ANIMATION_GRAPH_EXTENSION: &str = ".animgraph.ron";
+
 /// Identifies a node or comment within one graph (an event graph, function or macro). Ids
 /// are never reused while the graph is edited, so undo, links and breakpoints can hold them.
 #[derive(
@@ -53,6 +57,30 @@ pub enum GraphKind {
     FunctionLibrary,
     /// Macros any graph can expand, and nothing else.
     MacroLibrary,
+    /// An animation graph (`*.animgraph.ron`): parameters in, one pose out, evaluated once
+    /// per animator per fixed tick.
+    Animation,
+}
+
+impl GraphKind {
+    /// The file name suffix assets of this kind are saved under.
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Animation => ANIMATION_GRAPH_EXTENSION,
+            _ => GRAPH_EXTENSION,
+        }
+    }
+
+    /// The kind a file name says it holds, by its suffix.
+    pub fn of_file(name: &str) -> Option<Self> {
+        if name.ends_with(ANIMATION_GRAPH_EXTENSION) {
+            Some(Self::Animation)
+        } else if name.ends_with(GRAPH_EXTENSION) {
+            Some(Self::Component)
+        } else {
+            None
+        }
+    }
 }
 
 /// A graph asset.
@@ -63,12 +91,99 @@ pub struct GraphAsset {
     pub kind: GraphKind,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
+    /// Animation graphs only: the state machines their `State Machine` nodes drive. Left out
+    /// of files that have none, so graphs written before animation graphs existed keep their
+    /// canonical bytes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub state_machines: Vec<StateMachine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub event_graphs: Vec<EventGraph>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub functions: Vec<Function>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<Macro>,
+}
+
+/// A state machine of an animation graph: states holding a pose, and the transitions between
+/// them. States and transitions keep the order they were written in, which is meaningful:
+/// among transitions of equal priority, the earlier one wins.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StateMachine {
+    pub name: String,
+    /// The state the machine starts in.
+    pub entry: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<State>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<Transition>,
+}
+
+impl StateMachine {
+    pub fn state(&self, name: &str) -> Option<&State> {
+        self.states.iter().find(|s| s.name == name)
+    }
+}
+
+/// One state: a name and the function whose pose it plays.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct State {
+    pub name: String,
+    /// A function of the graph that takes nothing and returns one pose.
+    pub pose: String,
+}
+
+impl State {
+    pub fn new(name: impl Into<String>, pose: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            pose: pose.into(),
+        }
+    }
+}
+
+/// A transition from one state to another.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transition {
+    pub from: String,
+    pub to: String,
+    /// A function of the graph that takes nothing and returns one bool. Empty means "never",
+    /// which is only useful together with `automatic`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub condition: String,
+    /// Seconds to cross-fade over.
+    pub duration: f32,
+    /// Transitions are tried by falling priority; equal priorities keep file order.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub priority: i32,
+    /// Fire when the source state's clips finish rather than (or as well as) on the
+    /// condition.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
+}
+
+fn is_zero(value: &i32) -> bool {
+    *value == 0
+}
+
+impl Transition {
+    pub fn new(
+        from: impl Into<String>,
+        to: impl Into<String>,
+        condition: &str,
+        duration: f32,
+    ) -> Self {
+        Self {
+            from: from.into(),
+            to: to.into(),
+            condition: condition.to_owned(),
+            duration,
+            priority: 0,
+            automatic: false,
+        }
+    }
 }
 
 /// A flag on a graph variable, matching reflection v2's [`FieldFlags`].
@@ -721,6 +836,12 @@ impl GraphAsset {
         w.value("version", &asset.version);
         w.value("kind", &asset.kind);
         w.list("variables", &asset.variables);
+        w.structs("state_machines", &asset.state_machines, |w, machine| {
+            w.value("name", &machine.name);
+            w.value("entry", &machine.entry);
+            w.list("states", &machine.states);
+            w.list("transitions", &machine.transitions);
+        });
         w.structs("event_graphs", &asset.event_graphs, |w, graph| {
             w.value("name", &graph.name);
             w.body(graph);
@@ -785,6 +906,14 @@ impl GraphAsset {
 
     pub fn macro_def(&self, name: &str) -> Option<&Macro> {
         self.macros.iter().find(|m| m.name == name)
+    }
+
+    pub fn state_machine(&self, name: &str) -> Option<&StateMachine> {
+        self.state_machines.iter().find(|m| m.name == name)
+    }
+
+    pub fn is_animation(&self) -> bool {
+        self.kind == GraphKind::Animation
     }
 
     /// Every event graph, function and macro, with the section that names it.

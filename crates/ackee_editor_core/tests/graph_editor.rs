@@ -487,3 +487,209 @@ fn renames_update_references() {
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+/// An animation graph with one machine, its pose function and its condition, and the Evaluate
+/// chain ending in Output Pose.
+fn animation(name: &str) -> GraphDocument {
+    let mut asset = GraphAsset::new(GraphKind::Animation);
+    asset.event_graphs.push(ackee_engine::graph::EventGraph {
+        name: "EventGraph".into(),
+        nodes: vec![
+            ackee_engine::graph::Node::new(NodeId(1), "event.Evaluate", [0.0, 0.0]),
+            ackee_engine::graph::Node::new(NodeId(2), "anim.Output", [400.0, 0.0]),
+        ],
+        links: vec![Link::new(pin(NodeId(1), "then"), pin(NodeId(2), "exec"))],
+        ..Default::default()
+    });
+    asset.functions.push(ackee_engine::graph::Function {
+        name: "IdlePose".into(),
+        outputs: vec![ackee_engine::graph::Param::new(
+            "Pose",
+            ackee_engine::graph::PinType::Pose,
+        )],
+        flags: vec![ackee_engine::graph::FunctionFlag::Pure],
+        nodes: vec![
+            ackee_engine::graph::Node::new(NodeId(1), "function.Entry", [0.0, 0.0]),
+            ackee_engine::graph::Node::new(NodeId(2), "anim.Clip", [200.0, 120.0]),
+            ackee_engine::graph::Node::new(NodeId(3), "function.Return", [400.0, 0.0]),
+        ],
+        links: vec![
+            Link::new(pin(NodeId(1), "then"), pin(NodeId(3), "exec")),
+            Link::new(pin(NodeId(2), "Pose"), pin(NodeId(3), "Pose")),
+        ],
+        ..Default::default()
+    });
+    GraphDocument::with_asset(&scratch(name).join("Locomotion.animgraph.ron"), asset)
+}
+
+#[test]
+fn animation_documents_edit_state_machines_with_undo() {
+    let mut doc = animation("machines");
+    assert!(doc.is_animation());
+    assert_eq!(
+        doc.add_event_graph("Another").unwrap_err(),
+        "an animation graph has one event graph, Evaluate"
+    );
+
+    doc.add_state_machine("Locomotion").unwrap();
+    assert_eq!(
+        doc.add_state_machine("Locomotion").unwrap_err(),
+        "there is already a state machine `Locomotion`"
+    );
+    assert_eq!(
+        doc.add_state_machine("2fast").unwrap_err(),
+        "`2fast` may only use letters, digits and `_`"
+    );
+    // The first state becomes the entry.
+    doc.add_state("Locomotion", "Idle", "IdlePose").unwrap();
+    doc.add_state("Locomotion", "Move", "IdlePose").unwrap();
+    let machine = |doc: &GraphDocument| doc.asset().state_machine("Locomotion").unwrap().clone();
+    assert_eq!(machine(&doc).entry, "Idle");
+    assert_eq!(machine(&doc).states.len(), 2);
+
+    doc.add_transition(
+        "Locomotion",
+        ackee_engine::graph::Transition::new("Idle", "Move", "IsMoving", 0.2),
+    )
+    .unwrap();
+    assert_eq!(
+        doc.add_transition(
+            "Locomotion",
+            ackee_engine::graph::Transition::new("Idle", "Nope", "", 0.2)
+        )
+        .unwrap_err(),
+        "no state `Nope`"
+    );
+    doc.set_transition("Locomotion", 0, |t| t.priority = 3)
+        .unwrap();
+    assert_eq!(machine(&doc).transitions[0].priority, 3);
+
+    // Renaming a state carries the entry and the transitions with it.
+    doc.rename_state("Locomotion", "Idle", "Stand").unwrap();
+    assert_eq!(machine(&doc).entry, "Stand");
+    assert_eq!(machine(&doc).transitions[0].from, "Stand");
+    // Removing one takes its transitions, and moves the entry to what is left.
+    doc.remove_state("Locomotion", "Stand").unwrap();
+    assert!(machine(&doc).transitions.is_empty());
+    assert_eq!(machine(&doc).entry, "Move");
+    assert!(doc.undo());
+    assert_eq!(machine(&doc).entry, "Stand");
+
+    // A machine a node drives can't be deleted, and renaming it renames the node's setting.
+    let node = doc
+        .add_node(&event(), "anim.StateMachine", [0.0, 300.0], BTreeMap::new())
+        .unwrap();
+    doc.set_setting(
+        &event(),
+        node,
+        "machine",
+        Some(PropertyLiteral::Text("Locomotion".into())),
+    )
+    .unwrap();
+    assert_eq!(doc.state_machine_nodes("Locomotion").len(), 1);
+    assert_eq!(
+        doc.remove_state_machine("Locomotion").unwrap_err(),
+        "`Locomotion` is used by 1 node(s)"
+    );
+    doc.rename_state_machine("Locomotion", "Gait").unwrap();
+    assert_eq!(doc.state_machine_nodes("Gait").len(), 1);
+    assert!(doc.asset().state_machine("Locomotion").is_none());
+    doc.remove(&event(), &[node]).unwrap();
+    doc.remove_state_machine("Gait").unwrap();
+    assert!(doc.asset().state_machines.is_empty());
+
+    // A component document has none of this.
+    let mut component = document("machines_component");
+    assert_eq!(
+        component.add_state_machine("Locomotion").unwrap_err(),
+        "only an animation graph has state machines"
+    );
+}
+
+#[test]
+fn pose_wires_join_pose_pins_only_and_the_catalog_follows_the_kind() {
+    let registry = registry();
+    let mut doc = animation("poses");
+    let clip = doc
+        .add_node(&event(), "anim.Clip", [0.0, 200.0], BTreeMap::new())
+        .unwrap();
+    doc.connect(
+        &registry,
+        &event(),
+        pin(clip, "Pose"),
+        pin(NodeId(2), "Pose"),
+    )
+    .unwrap();
+    assert_eq!(links(&doc, &event()).len(), 2);
+
+    // A float doesn't reach a pose pin, in either direction.
+    doc.add_variable("speed", TypeExpr::parse("f32").unwrap())
+        .unwrap();
+    let speed = doc
+        .add_node(&event(), "self.get.speed", [0.0, 400.0], BTreeMap::new())
+        .unwrap();
+    let refused = doc
+        .connect(&registry, &event(), pin(speed, "Value"), pin(clip, "Speed"))
+        .is_ok();
+    assert!(refused, "an f32 still reaches an f32 pin");
+    assert!(
+        doc.connect(
+            &registry,
+            &event(),
+            pin(speed, "Value"),
+            pin(NodeId(2), "Pose")
+        )
+        .unwrap_err()
+        .contains("can't connect")
+    );
+
+    // The pose pins are pose pins at the definition level too.
+    let def = doc.resolve(&registry, &event(), clip).unwrap();
+    assert!(
+        def.pins
+            .iter()
+            .any(|p| p.name == "Pose" && p.kind == PinKind::Pose)
+    );
+
+    // Searching an animation graph offers the pose nodes and not the component ones.
+    let hits: Vec<String> = doc
+        .search(&registry, &event(), "blend", None)
+        .into_iter()
+        .map(|h| h.entry.key)
+        .collect();
+    assert!(hits.contains(&"anim.Blend".to_owned()));
+    let hits: Vec<String> = doc
+        .search(&registry, &event(), "tick", None)
+        .into_iter()
+        .map(|h| h.entry.key)
+        .collect();
+    assert!(!hits.contains(&"event.Tick".to_owned()));
+}
+
+#[test]
+fn an_animation_document_saves_and_reopens_as_an_animgraph() {
+    let mut doc = animation("saving");
+    doc.add_state_machine("Locomotion").unwrap();
+    doc.add_state("Locomotion", "Idle", "IdlePose").unwrap();
+    doc.save().unwrap();
+    assert!(!doc.is_dirty());
+    let path = doc.path().to_owned();
+    assert!(
+        path.to_string_lossy()
+            .ends_with(ackee_engine::graph::ANIMATION_GRAPH_EXTENSION)
+    );
+    let reopened = GraphDocument::open(&path).unwrap();
+    assert_eq!(reopened.asset(), doc.asset());
+    assert!(reopened.is_animation());
+    // It compiles with no errors.
+    let registry = registry();
+    assert_eq!(
+        reopened
+            .compile(&registry)
+            .iter()
+            .filter(|d| d.is_error())
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        Vec::<String>::new()
+    );
+}

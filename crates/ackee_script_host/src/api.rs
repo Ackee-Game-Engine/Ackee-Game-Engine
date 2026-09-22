@@ -11,8 +11,8 @@ use ackee_scene::Transform;
 use ackee_script_api::*;
 
 use crate::{
-    ScriptEvent, ScriptHost, api_gameplay, api_hierarchy, api_media, api_net, api_physics,
-    api_ragdoll, api_reflect, api_terrain,
+    ScriptEvent, ScriptHost, api_characters, api_gameplay, api_hierarchy, api_media, api_net,
+    api_physics, api_ragdoll, api_reflect, api_terrain,
 };
 use crate::{from_abi_entity, to_abi_entity};
 
@@ -130,6 +130,27 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     camera_set_exposure_compensation: api_gameplay::camera_set_exposure_compensation,
     material_parameter_set: api_gameplay::material_parameter_set,
     material_parameter_get: api_gameplay::material_parameter_get,
+    animation_set_parameter: api_characters::animation_set_parameter,
+    animation_get_parameter: api_characters::animation_get_parameter,
+    animation_play_graph: api_characters::animation_play_graph,
+    animation_state: api_characters::animation_state,
+    ik_set_target: api_characters::ik_set_target,
+    ik_clear_target: api_characters::ik_clear_target,
+    ik_set_target_socket: api_characters::ik_set_target_socket,
+    look_at: api_characters::look_at,
+    look_at_clear: api_characters::look_at_clear,
+    foot_placement_set: api_characters::foot_placement_set,
+    socket_transform: api_characters::socket_transform,
+    morph_set_weight: api_characters::morph_set_weight,
+    morph_get_weight: api_characters::morph_get_weight,
+    face_set_weight: api_characters::face_set_weight,
+    face_play_performance: api_characters::face_play_performance,
+    face_stop: api_characters::face_stop,
+    character_set_variant: api_characters::character_set_variant,
+    animation_event_count: api_characters::animation_event_count,
+    animation_event: api_characters::animation_event,
+    wind_set: api_characters::wind_set,
+    wind_get: api_characters::wind_get,
     world_id: host_world_id,
 };
 
@@ -810,6 +831,192 @@ mod tests {
                 ACKEE_ERROR
             );
             assert_eq!(value, [0.0; 4], "and it wrote nothing");
+        }
+    }
+
+    /// The character calls ABI 1.14 added. Each one takes a name, and several take vectors or an
+    /// output of their own: a null in any of those positions is refused rather than read.
+    #[test]
+    fn the_character_calls_are_safe_with_null_pointers() {
+        let null = std::ptr::null_mut();
+        let entity = AckeeEntity::default();
+        let mut position = AckeeVec3::default();
+        let mut value = AckeeValue {
+            type_: ACKEE_PROPERTY_F32,
+            _reserved: 0,
+            data: AckeeValueData { f32_: 3.0 },
+        };
+        // SAFETY: every one of these is a null the call is documented to reject, and the
+        // non-null pointers are valid for the call.
+        unsafe {
+            // A null host: the value pointer is valid, so what is checked is the host.
+            assert_eq!(
+                (HOST_API.animation_set_parameter)(null, entity, c"speed".as_ptr(), 5, &value),
+                ACKEE_ERROR
+            );
+            // A live-looking name with no value: this is the one that would read a union out of
+            // nothing.
+            assert_eq!(
+                (HOST_API.animation_set_parameter)(
+                    null,
+                    entity,
+                    c"speed".as_ptr(),
+                    5,
+                    std::ptr::null()
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.animation_get_parameter)(
+                    null,
+                    entity,
+                    c"speed".as_ptr(),
+                    5,
+                    std::ptr::null_mut()
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.animation_get_parameter)(null, entity, c"speed".as_ptr(), 5, &mut value),
+                ACKEE_ERROR
+            );
+            assert_eq!(value.data.f32_, 3.0, "and it wrote nothing");
+            assert_eq!(
+                (HOST_API.animation_play_graph)(null, entity, c"a.animgraph.ron".as_ptr(), 15),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.animation_state)(
+                    null,
+                    entity,
+                    c"Locomotion".as_ptr(),
+                    10,
+                    std::ptr::null_mut(),
+                    0
+                ),
+                0
+            );
+            assert_eq!(
+                (HOST_API.ik_set_target)(
+                    null,
+                    entity,
+                    c"LeftHand".as_ptr(),
+                    8,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    1.0
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.ik_set_target)(
+                    null,
+                    entity,
+                    c"LeftHand".as_ptr(),
+                    8,
+                    &position,
+                    std::ptr::null(),
+                    1.0
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.ik_clear_target)(null, entity, c"LeftHand".as_ptr(), 8),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.ik_set_target_socket)(
+                    null,
+                    entity,
+                    c"LeftHand".as_ptr(),
+                    8,
+                    entity,
+                    c"Grip".as_ptr(),
+                    4,
+                    1.0
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.look_at)(null, entity, c"Head".as_ptr(), 4, std::ptr::null(), 1.0),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.look_at_clear)(null, entity, c"Head".as_ptr(), 4),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.foot_placement_set)(null, entity, true),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.socket_transform)(
+                    null,
+                    entity,
+                    c"Grip".as_ptr(),
+                    4,
+                    &mut position,
+                    std::ptr::null_mut()
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (position.x, position.y, position.z),
+                (0.0, 0.0, 0.0),
+                "and it wrote nothing"
+            );
+            assert_eq!(
+                (HOST_API.morph_set_weight)(null, entity, c"jawOpen".as_ptr(), 7, 0.5),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.morph_get_weight)(null, entity, c"jawOpen".as_ptr(), 7),
+                0.0
+            );
+            assert_eq!(
+                (HOST_API.face_set_weight)(null, entity, c"jawOpen".as_ptr(), 7, 0.5),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.face_play_performance)(null, entity, c"a.facecap.ron".as_ptr(), 13, true),
+                ACKEE_ERROR
+            );
+            assert_eq!((HOST_API.face_stop)(null, entity), ACKEE_ERROR);
+            assert_eq!(
+                (HOST_API.character_set_variant)(null, entity, c"Winter".as_ptr(), 6),
+                ACKEE_ERROR
+            );
+            assert_eq!((HOST_API.animation_event_count)(null, entity), 0);
+            let (mut clip_length, mut name_length) = (7usize, 7usize);
+            assert_eq!(
+                (HOST_API.animation_event)(
+                    null,
+                    entity,
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut clip_length,
+                    &mut name_length
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (clip_length, name_length),
+                (7, 7),
+                "an event nobody fired sets no length"
+            );
+            // A name that is not UTF-8 is refused wherever one is taken, whatever the host.
+            let bad = [0xffu8, 0xfe];
+            assert_eq!(
+                (HOST_API.animation_play_graph)(null, entity, bad.as_ptr().cast(), bad.len()),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.morph_get_weight)(null, entity, bad.as_ptr().cast(), bad.len()),
+                0.0
+            );
         }
     }
 }

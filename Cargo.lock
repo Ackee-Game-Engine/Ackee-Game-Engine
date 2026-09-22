@@ -39,6 +39,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_anim"
+version = "0.1.0"
+dependencies = [
+ "ackee_asset",
+ "glam 0.33.7",
+ "ron",
+ "serde",
+]
+
+[[package]]
 name = "ackee_asset"
 version = "0.1.0"
 dependencies = [
@@ -50,6 +60,7 @@ dependencies = [
  "glam 0.33.7",
  "gltf",
  "image",
+ "serde_json",
 ]
 
 [[package]]
@@ -73,9 +84,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_character"
+version = "0.1.0"
+dependencies = [
+ "ackee_anim",
+ "ackee_asset",
+ "ackee_ragdoll",
+ "ackee_scene",
+ "flate2",
+ "glam 0.33.7",
+ "image",
+ "ron",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ackee_cli"
 version = "0.1.0"
 dependencies = [
+ "ackee_anim",
  "ackee_bake",
  "ackee_engine",
  "ackee_mcp",
@@ -106,6 +134,7 @@ dependencies = [
 name = "ackee_editor"
 version = "0.1.0"
 dependencies = [
+ "ackee_character",
  "ackee_editor_core",
  "ackee_engine",
  "ackee_geometry",
@@ -119,6 +148,7 @@ dependencies = [
  "pollster",
  "ron",
  "serde",
+ "serde_json",
  "transform-gizmo-egui",
  "wgpu",
  "winit",
@@ -129,6 +159,7 @@ name = "ackee_editor_core"
 version = "0.1.0"
 dependencies = [
  "ackee_bake",
+ "ackee_character",
  "ackee_engine",
  "ackee_project",
  "image",
@@ -141,9 +172,11 @@ dependencies = [
 name = "ackee_engine"
 version = "0.1.0"
 dependencies = [
+ "ackee_anim",
  "ackee_asset",
  "ackee_audio",
  "ackee_bake",
+ "ackee_character",
  "ackee_core",
  "ackee_ecs",
  "ackee_geometry",
@@ -161,6 +194,7 @@ dependencies = [
  "ackee_vfs",
  "image",
  "pollster",
+ "serde",
  "winit",
 ]
 
@@ -198,6 +232,7 @@ dependencies = [
 name = "ackee_mcp"
 version = "0.1.0"
 dependencies = [
+ "ackee_character",
  "ackee_core",
  "ackee_editor_core",
  "ackee_engine",
@@ -306,6 +341,7 @@ dependencies = [
 name = "ackee_render"
 version = "0.1.0"
 dependencies = [
+ "ackee_anim",
  "ackee_asset",
  "ackee_core",
  "ackee_ecs",
@@ -315,6 +351,7 @@ dependencies = [
  "ackee_vfs",
  "bytemuck",
  "fontdue",
+ "glam 0.33.7",
  "naga",
  "pollster",
  "tracing",
@@ -348,6 +385,7 @@ dependencies = [
  "ackee_asset",
  "ackee_core",
  "ackee_ecs",
+ "ackee_engine",
  "ackee_graph",
  "ackee_net",
  "ackee_physics",
@@ -3126,6 +3164,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
 dependencies = [
  "portable-atomic",
+]
+
+[[package]]
+name = "portrait_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]

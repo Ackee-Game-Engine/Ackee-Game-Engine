@@ -35,6 +35,9 @@ use crate::gpu_scene::{OBJECT_CHUNK, ObjectBuffers};
 pub(crate) const VELOCITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// The pre-pass's third target: rg an octahedral world normal, b the roughness, a unused.
 pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The root of the albedo a scattering surface was shaded with, which is what the subsurface
+/// blur has to put back (`SCATTER_ALBEDO_FLOOR` in common/material.wgsl says why a root).
+pub(crate) const SCATTER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// Reflections keep a colour and how much it is to be believed.
 const REFLECTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -44,16 +47,17 @@ const DEPTH_COPY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// The same, packed into 24 bits, on GPUs that can't render to 32-bit float textures.
 const PACKED_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// The depth and motion pre-pass's three colour targets, in the order it attaches them, and
+/// The depth and motion pre-pass's four colour targets, in the order it attaches them, and
 /// its own depth buffer's format. What a pipeline drawing into it has to be built for.
 pub(crate) fn motion_formats(
     packed_depth: bool,
-) -> ([wgpu::TextureFormat; 3], wgpu::TextureFormat) {
+) -> ([wgpu::TextureFormat; 4], wgpu::TextureFormat) {
     (
         [
             VELOCITY_FORMAT,
             depth_copy_format(packed_depth),
             NORMAL_FORMAT,
+            SCATTER_FORMAT,
         ],
         DEPTH_FORMAT,
     )
@@ -133,6 +137,10 @@ struct TaaParams {
 pub(crate) struct MotionHistory {
     pub models: HashMap<Entity, Mat4>,
     pub joints: HashMap<Entity, Vec<Mat4>>,
+    /// The eight shapes each vertex-path draw wore, keyed by entity and draw. A face that is
+    /// only morphing moves without its matrix or its palette changing at all, so this is the
+    /// only record of where its lips were.
+    pub morphs: HashMap<(Entity, u32), crate::morphs::MorphPairs>,
     /// The unjittered view-projection.
     pub view_proj: Option<Mat4>,
 }
@@ -159,6 +167,24 @@ pub(crate) struct ScreenCaps {
     pub mesh_shaders: bool,
 }
 
+/// How the pre-pass works out where a vertex was last frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MotionPath {
+    /// An unskinned mesh: last frame's model matrix times the same vertex.
+    Static,
+    /// A mesh skinned in the vertex shader: last frame's palette as well.
+    Skinned,
+    /// A copy the skinning pass posed: last frame's copy, bound as a second vertex buffer.
+    /// Neither the matrix nor the palette says where these vertices were — the blendshapes
+    /// alone can move them — so the positions themselves are what is kept.
+    Posed,
+    /// A mesh that shapes itself in the vertex shader (morphs.rs): last frame's eight (slot,
+    /// weight) pairs, bound beside this frame's.
+    Morphed,
+    /// The same, skinned as well: last frame's palette *and* last frame's pairs.
+    MorphSkinned,
+}
+
 pub(crate) struct MotionVertexLayouts<'a> {
     pub vertex_stride: u64,
     pub position: wgpu::VertexAttribute,
@@ -178,6 +204,8 @@ struct Targets {
     velocity: wgpu::TextureView,
     /// The octahedral shading normal and the roughness at each pixel.
     normal: wgpu::TextureView,
+    /// The root of the albedo a scattering surface was shaded with, for the subsurface blur.
+    scatter: wgpu::TextureView,
     ao_raw: wgpu::TextureView,
     ao: wgpu::TextureView,
     /// How much of the main light the screen-space march left at each pixel.
@@ -198,19 +226,32 @@ struct Targets {
     ssr_group: wgpu::BindGroup,
 }
 
+/// The four buffers every per-mesh morph group here binds. A morph group is only as good as
+/// these are: replace one and every group built over it has to go.
+#[derive(Debug, Clone, PartialEq)]
+struct MorphSources {
+    skin: wgpu::Buffer,
+    previous_skin: wgpu::Buffer,
+    pairs: wgpu::Buffer,
+    previous_pairs: wgpu::Buffer,
+}
+
 pub(crate) struct ScreenSpace {
     full: bool,
     packed_depth: bool,
     view_layout: wgpu::BindGroupLayout,
     object_layout: wgpu::BindGroupLayout,
     skin_layout: wgpu::BindGroupLayout,
+    /// Bind group 3 for a morphing draw here: `[unskinned, skinned]` (morphs.rs). Wider than
+    /// the forward pass's, because the pre-pass reads last frame's palette and pairs too.
+    morph_layouts: [wgpu::BindGroupLayout; 2],
     ao_layout: wgpu::BindGroupLayout,
     contact_layout: wgpu::BindGroupLayout,
     blur_layout: wgpu::BindGroupLayout,
     ssr_layout: wgpu::BindGroupLayout,
     taa_layout: wgpu::BindGroupLayout,
-    /// `[opaque, masked]` × `[static, skinned]`.
-    motion: [[wgpu::RenderPipeline; 2]; 2],
+    /// `[opaque, masked]` × [`MotionPath`].
+    motion: [[wgpu::RenderPipeline; 5]; 2],
     ao: wgpu::RenderPipeline,
     contact: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
@@ -224,6 +265,11 @@ pub(crate) struct ScreenSpace {
     /// The pre-pass object bind group, and the object buffer generation it was made for.
     object_group: Option<(u64, wgpu::BindGroup)>,
     previous_skins: Option<(usize, wgpu::Buffer, wgpu::BindGroup)>,
+    /// The buffers a per-mesh morph group is built over, kept so that a replacement of any of
+    /// them can be noticed and the groups dropped.
+    morph_sources: Option<MorphSources>,
+    /// One group a (mesh, skinned) pair: the palettes, the pairs and the mesh's delta texture.
+    morph_groups: HashMap<(u64, bool), wgpu::BindGroup>,
     targets: Option<Targets>,
     /// 1x1 white: the ambient occlusion forward shading sees when it is off.
     white: wgpu::TextureView,
@@ -287,12 +333,22 @@ impl ScreenSpace {
                 buffer_entry(1, object_type, !full, mesh_stage),
             ],
         });
+        // This frame's palettes and last frame's, both at the renderer's skin stride. They are
+        // storage blocks wherever the objects are, for the same reason: a character's palette
+        // is larger than a uniform block a WebGL2-class device promises.
+        let skin_type = crate::renderer::skin_binding_type(full);
         let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee motion skin layout"),
             entries: &[
-                buffer_entry(0, uniform, true, vertex_stage),
-                buffer_entry(1, uniform, true, vertex_stage),
+                buffer_entry(0, skin_type, true, vertex_stage),
+                buffer_entry(1, skin_type, true, vertex_stage),
             ],
+        });
+        let morph_layouts = [false, true].map(|skinned| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ackee motion morph layout"),
+                entries: &crate::morphs::motion_morph_layout_entries(full, skinned),
+            })
         });
         let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
             binding,
@@ -441,6 +497,7 @@ impl ScreenSpace {
             device,
             shaders,
             [&view_layout, material_layout, &object_layout, &skin_layout],
+            &morph_layouts,
             [
                 &ao_layout,
                 &contact_layout,
@@ -471,6 +528,7 @@ impl ScreenSpace {
             view_layout,
             object_layout,
             skin_layout,
+            morph_layouts,
             ao_layout,
             contact_layout,
             blur_layout,
@@ -487,6 +545,8 @@ impl ScreenSpace {
             view_group,
             object_group: None,
             previous_skins: None,
+            morph_sources: None,
+            morph_groups: HashMap::new(),
             targets: None,
             white: white.create_view(&Default::default()),
             no_reflections: empty.create_view(&Default::default()),
@@ -521,6 +581,7 @@ impl ScreenSpace {
                 &self.object_layout,
                 &self.skin_layout,
             ],
+            &self.morph_layouts,
             [
                 &self.ao_layout,
                 &self.contact_layout,
@@ -611,6 +672,13 @@ impl ScreenSpace {
             width,
             height,
             NORMAL_FORMAT,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+        );
+        let scatter = texture(
+            "ackee scatter albedo",
+            width,
+            height,
+            SCATTER_FORMAT,
             U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
         );
         let ao_raw = texture(
@@ -770,6 +838,7 @@ impl ScreenSpace {
             depth,
             velocity,
             normal,
+            scatter,
             ao_raw,
             ao,
             contact,
@@ -920,6 +989,15 @@ impl ScreenSpace {
             .normal
     }
 
+    /// The pre-pass's scatter albedo: the root of what a scattering surface was shaded with.
+    pub fn scatter_view(&self) -> &wgpu::TextureView {
+        &self
+            .targets
+            .as_ref()
+            .expect("targets are created first")
+            .scatter
+    }
+
     pub fn ao_target(&self) -> &wgpu::TextureView {
         &self.targets.as_ref().expect("targets are created first").ao
     }
@@ -941,8 +1019,8 @@ impl ScreenSpace {
         depth_copy_format(self.packed_depth)
     }
 
-    pub fn motion_pipeline(&self, masked: bool, skinned: bool) -> &wgpu::RenderPipeline {
-        &self.motion[usize::from(masked)][usize::from(skinned)]
+    pub fn motion_pipeline(&self, masked: bool, path: MotionPath) -> &wgpu::RenderPipeline {
+        &self.motion[usize::from(masked)][path as usize]
     }
 
     /// Uploads the frame's pre-pass data: the view, last frame's model matrices (indexed like
@@ -960,6 +1038,8 @@ impl ScreenSpace {
         previous_models: &[Mat4],
         skin: (&wgpu::Buffer, usize, u64),
         previous_joints: &[u8],
+        // This frame's morph pairs and last frame's, which the morphing paths subtract.
+        morph_pairs: (&wgpu::Buffer, &wgpu::Buffer),
     ) {
         queue.write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(view));
 
@@ -1036,10 +1116,10 @@ impl ScreenSpace {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee previous skins"),
                 size: skin_capacity as u64 * skin_stride,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: crate::renderer::skin_buffer_usage(self.full),
                 mapped_at_creation: false,
             });
-            let palette = wgpu::BufferSize::new((crate::components::MAX_JOINTS * 64) as u64);
+            let palette = wgpu::BufferSize::new(crate::renderer::palette_bytes(self.full));
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ackee motion skins"),
                 layout: &self.skin_layout,
@@ -1068,6 +1148,79 @@ impl ScreenSpace {
             let (_, buffer, _) = self.previous_skins.as_ref().expect("created above");
             queue.write_buffer(buffer, 0, previous_joints);
         }
+
+        // A morphing draw's group here holds all four buffers at once, so replacing any one of
+        // them takes every group with it. Comparing them is cheaper than threading a flag
+        // through from wherever each of them was regrown.
+        let (_, previous_skin, _) = self.previous_skins.as_ref().expect("created above");
+        let sources = MorphSources {
+            skin: skin_buffer.clone(),
+            previous_skin: previous_skin.clone(),
+            pairs: morph_pairs.0.clone(),
+            previous_pairs: morph_pairs.1.clone(),
+        };
+        if self.morph_sources.as_ref() != Some(&sources) {
+            self.morph_sources = Some(sources);
+            self.morph_groups.clear();
+        }
+    }
+
+    /// Builds the pre-pass's bind group 3 for one morphing mesh, unless it is cached.
+    ///
+    /// The renderer calls this for every morphing draw of the frame before it records, because
+    /// recording holds the pools these are looked up beside.
+    pub fn ensure_morph_group(
+        &mut self,
+        device: &wgpu::Device,
+        mesh: u64,
+        skinned: bool,
+        deltas: &wgpu::TextureView,
+    ) {
+        let key = (mesh, skinned);
+        if self.morph_groups.contains_key(&key) {
+            return;
+        }
+        let Some(sources) = self.morph_sources.as_ref() else {
+            return;
+        };
+        let palette = wgpu::BufferSize::new(crate::renderer::palette_bytes(self.full));
+        let pairs = wgpu::BufferSize::new(crate::morphs::MORPH_PAIRS_BYTES);
+        let block = |binding, buffer, size| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer,
+                offset: 0,
+                size,
+            }),
+        };
+        let mut entries = Vec::with_capacity(5);
+        if skinned {
+            entries.push(block(0, &sources.skin, palette));
+            entries.push(block(1, &sources.previous_skin, palette));
+        }
+        entries.push(block(2, &sources.pairs, pairs));
+        entries.push(block(3, &sources.previous_pairs, pairs));
+        entries.push(wgpu::BindGroupEntry {
+            binding: 4,
+            resource: wgpu::BindingResource::TextureView(deltas),
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee motion morph group"),
+            layout: &self.morph_layouts[usize::from(skinned)],
+            entries: &entries,
+        });
+        self.morph_groups.insert(key, group);
+    }
+
+    /// The pre-pass's group 3 for a morphing draw, where one was built for it.
+    pub fn morph_group(&self, mesh: u64, skinned: bool) -> Option<&wgpu::BindGroup> {
+        self.morph_groups.get(&(mesh, skinned))
+    }
+
+    /// Forgets one mesh's morph groups, for a mesh replaced in place: the group holds the delta
+    /// texture of the shapes the mesh used to have.
+    pub fn invalidate_morph_mesh(&mut self, mesh: u64) {
+        self.morph_groups.retain(|(held, _), _| *held != mesh);
     }
 
     /// The pre-pass object bind group and the dynamic offsets for an object's chunk.
@@ -1274,7 +1427,7 @@ impl ScreenSpace {
 }
 
 struct Pipelines {
-    motion: [[wgpu::RenderPipeline; 2]; 2],
+    motion: [[wgpu::RenderPipeline; 5]; 2],
     ao: wgpu::RenderPipeline,
     contact: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
@@ -1287,6 +1440,7 @@ impl Pipelines {
         device: &wgpu::Device,
         shaders: &ScreenShaders<'_>,
         [view, material, object, skin]: [&wgpu::BindGroupLayout; 4],
+        morph: &[wgpu::BindGroupLayout; 2],
         [
             ao_layout,
             contact_layout,
@@ -1315,39 +1469,67 @@ impl Pipelines {
             vertex.tangent,
             vertex.uv1,
         ];
-        let motion_pipeline = |masked: bool, skinned: bool| {
+        // A posed copy reads last frame's positions from the copy the skinning pass did not
+        // write this frame, as a second vertex buffer: an ordinary unskinned draw's previous
+        // position is its model matrix times the same vertex, and a character's is not.
+        let previous_position = [wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 0,
+            shader_location: 9,
+        }];
+        let motion_pipeline = |masked: bool, path: MotionPath| {
+            let skinned = matches!(path, MotionPath::Skinned | MotionPath::MorphSkinned);
+            let morphing = matches!(path, MotionPath::Morphed | MotionPath::MorphSkinned);
+            // A morphing draw's group is the wider one: the delta texture has nowhere else to
+            // go on a device with four bind groups, so it rides with the palettes.
+            let group_three = match morphing {
+                true => Some(&morph[usize::from(skinned)]),
+                false => skinned.then_some(skin),
+            };
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("ackee motion layout"),
                 // The material is bound for every draw now, not only masked ones: the normal
                 // and roughness target reads its normal and metallic-roughness maps.
-                bind_group_layouts: &[
-                    Some(view),
-                    Some(material),
-                    Some(object),
-                    skinned.then_some(skin),
-                ],
+                bind_group_layouts: &[Some(view), Some(material), Some(object), group_three],
                 immediate_size: 0,
             });
+            let rows = crate::morphs::row_vertex_layout();
             let buffers = [
                 Some(wgpu::VertexBufferLayout {
                     array_stride: vertex.vertex_stride,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &attributes,
                 }),
-                Some(vertex.skin.clone()),
+                Some(match path {
+                    MotionPath::Posed => wgpu::VertexBufferLayout {
+                        array_stride: crate::skinning::POSITION_STRIDE,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &previous_position,
+                    },
+                    MotionPath::Morphed => rows.clone(),
+                    _ => vertex.skin.clone(),
+                }),
+                Some(rows),
             ];
+            let buffer_count = match path {
+                MotionPath::Static => 1,
+                MotionPath::MorphSkinned => 3,
+                _ => 2,
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ackee motion pipeline"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &motion_shader,
-                    entry_point: Some(if skinned {
-                        "vs_motion_skinned"
-                    } else {
-                        "vs_motion"
+                    entry_point: Some(match path {
+                        MotionPath::Static => "vs_motion",
+                        MotionPath::Skinned => "vs_motion_skinned",
+                        MotionPath::Posed => "vs_motion_posed",
+                        MotionPath::Morphed => "vs_motion_morphed",
+                        MotionPath::MorphSkinned => "vs_motion_skinned_morphed",
                     }),
                     compilation_options: Default::default(),
-                    buffers: &buffers[..1 + usize::from(skinned)],
+                    buffers: &buffers[..buffer_count],
                 },
                 // Double-sided surfaces must reach the depth buffer from both sides.
                 primitive: wgpu::PrimitiveState {
@@ -1412,8 +1594,20 @@ impl Pipelines {
             };
         Self {
             motion: [
-                [motion_pipeline(false, false), motion_pipeline(false, true)],
-                [motion_pipeline(true, false), motion_pipeline(true, true)],
+                [
+                    motion_pipeline(false, MotionPath::Static),
+                    motion_pipeline(false, MotionPath::Skinned),
+                    motion_pipeline(false, MotionPath::Posed),
+                    motion_pipeline(false, MotionPath::Morphed),
+                    motion_pipeline(false, MotionPath::MorphSkinned),
+                ],
+                [
+                    motion_pipeline(true, MotionPath::Static),
+                    motion_pipeline(true, MotionPath::Skinned),
+                    motion_pipeline(true, MotionPath::Posed),
+                    motion_pipeline(true, MotionPath::Morphed),
+                    motion_pipeline(true, MotionPath::MorphSkinned),
+                ],
             ],
             ao: fullscreen_pipeline("ackee ao", &ao_shader, ao_layout, "fs_ao", AO_FORMAT),
             contact: fullscreen_pipeline(
@@ -1448,8 +1642,8 @@ impl Pipelines {
     }
 }
 
-/// The pre-pass's three colour targets, in the order `motion.wgsl` writes them.
-pub(crate) fn motion_targets(packed_depth: bool) -> [Option<wgpu::ColorTargetState>; 3] {
+/// The pre-pass's four colour targets, in the order `motion.wgsl` writes them.
+pub(crate) fn motion_targets(packed_depth: bool) -> [Option<wgpu::ColorTargetState>; 4] {
     let target = |format| {
         Some(wgpu::ColorTargetState {
             format,
@@ -1461,6 +1655,7 @@ pub(crate) fn motion_targets(packed_depth: bool) -> [Option<wgpu::ColorTargetSta
         target(VELOCITY_FORMAT),
         target(depth_copy_format(packed_depth)),
         target(NORMAL_FORMAT),
+        target(SCATTER_FORMAT),
     ]
 }
 

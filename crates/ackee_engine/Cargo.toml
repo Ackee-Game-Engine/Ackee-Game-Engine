@@ -9,6 +9,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_anim.workspace = true
 ackee_asset.workspace = true
 ackee_geometry.workspace = true
 ackee_audio.workspace = true
@@ -26,6 +27,7 @@ ackee_scene.workspace = true
 ackee_script_host.workspace = true
 ackee_vfs.workspace = true
 pollster.workspace = true
+serde.workspace = true
 winit.workspace = true
 
 [features]
@@ -37,6 +39,8 @@ workspace = true
 
 [dev-dependencies]
 ackee_bake.workspace = true
+# The `make_human_assets` example generates `content/humans` with the character creator.
+ackee_character.workspace = true
 ackee_project.workspace = true
 image.workspace = true
 pollster.workspace = true

@@ -2,8 +2,11 @@
 
 #![allow(dead_code)]
 
+mod characters;
 mod inventory;
 
+#[allow(unused_imports)]
+pub use characters::check_character;
 #[allow(unused_imports)]
 pub use inventory::inventory_transcript;
 
@@ -429,6 +432,7 @@ pub fn check_puppet(
         name: name.into(),
         duration: 1.0,
         channels: Vec::new(),
+        morph_channels: Vec::new(),
     };
     let asset = generate(&skeleton, None, &GenerateOptions::default()).unwrap();
     let mut animator = Animator::new(

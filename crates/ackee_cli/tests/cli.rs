@@ -2232,3 +2232,228 @@ fn mcp_takes_its_permissions_from_the_project() {
     let live = listed(&["--allow", "read,live"]);
     assert!(live.contains("editor.play"), "{live}");
 }
+
+/// `ackee import` on the generated figure: everything a character is made of, counted, and a
+/// missing credit said out loud without failing the command.
+#[test]
+fn import_reports_what_a_character_is_made_of() {
+    use ackee_engine::asset::test_human::{TestHumanOptions, test_human_glb};
+
+    let dir = scratch("import");
+    let model = dir.join("human.glb");
+    std::fs::write(
+        &model,
+        test_human_glb(TestHumanOptions {
+            joints: 150,
+            segments: 4,
+        }),
+    )
+    .unwrap();
+
+    let out = ackee(&["import", "human.glb"], &dir);
+    let report = text(&out);
+    assert!(out.status.success(), "warnings are not failures: {report}");
+    assert!(report.contains("joints:     150 of 256"), "{report}");
+    assert!(report.contains("primitives: 6"), "{report}");
+    assert!(
+        report.contains("Skin, Eyes, Teeth, Hair, Cloth"),
+        "the five materials: {report}"
+    );
+    assert!(report.contains("Casual, Formal"), "the variants: {report}");
+    assert!(report.contains("8 influences"), "{report}");
+    assert!(
+        report.contains("52 targets, 52/52 ARKit shapes"),
+        "{report}"
+    );
+    assert!(
+        report.contains("morph weight channels"),
+        "Talk keys morph weights: {report}"
+    );
+    // Nothing credits it, and the rule says every shipped asset is credited.
+    assert!(report.contains("LICENSES.md"), "{report}");
+    assert!(report.contains("warning:"), "{report}");
+
+    // The same thing as JSON, for the editor and for scripts.
+    let out = ackee(&["import", "human.glb", "--json"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    let report = &json[0];
+    assert_eq!(report["joints"], 150);
+    assert_eq!(report["primitives"].as_array().unwrap().len(), 6);
+    assert_eq!(report["materials"].as_array().unwrap().len(), 5);
+    assert_eq!(report["morphs"]["arkit"], 52);
+    assert!(report["quantized_bytes"].as_u64().unwrap() < report["cooked_bytes"].as_u64().unwrap());
+
+    // A LICENSES.md that names the file settles it.
+    std::fs::write(dir.join("LICENSES.md"), "- human.glb: generated, CC0\n").unwrap();
+    let out = ackee(&["import", "human.glb"], &dir);
+    let report = text(&out);
+    assert!(report.contains("credited:   yes"), "{report}");
+    assert!(
+        !report.contains("warning:"),
+        "nothing left to report: {report}"
+    );
+}
+
+/// A skeleton over the limit is an import error, and the message says how many joints it has.
+#[test]
+fn import_fails_on_a_skeleton_over_the_joint_limit() {
+    use ackee_engine::asset::test_human::{TestHumanOptions, test_human_glb};
+
+    let dir = scratch("import_joints");
+    std::fs::write(
+        dir.join("crowd.glb"),
+        test_human_glb(TestHumanOptions {
+            joints: 300,
+            segments: 3,
+        }),
+    )
+    .unwrap();
+    let out = ackee(&["import", "crowd.glb"], &dir);
+    assert!(!out.status.success(), "{}", text(&out));
+    let message = text(&out);
+    assert!(message.contains("300 joints"), "{message}");
+    assert!(message.contains("256"), "{message}");
+
+    // And it needs something to import.
+    let out = ackee(&["import"], &dir);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("needs one model"), "{}", text(&out));
+}
+
+#[test]
+fn facecap_turns_a_capture_csv_into_a_performance() {
+    let dir = scratch("facecap");
+    // A tiny capture: a jaw that opens over four frames, and a head that turns.
+    let csv = "Timecode,BlendShapeCount,jawOpen,mouthSmile_L,HeadYaw,HeadPitch,HeadRoll\n\
+               00:00:00:00.000,2,0.0,0.0,0.0,0.0,0.0\n\
+               00:00:00:01.000,2,0.5,0.0,0.1,0.0,0.0\n\
+               00:00:00:02.000,2,1.0,0.0,0.2,0.0,0.0\n\
+               00:00:00:03.000,2,0.0,0.0,0.0,0.0,0.0\n";
+    std::fs::write(dir.join("take.csv"), csv).unwrap();
+    let out = ackee(&["facecap", "take.csv"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    assert!(
+        said.contains("jawOpen"),
+        "it names the shapes that move: {said}"
+    );
+    assert!(
+        !said.contains("mouthSmileLeft"),
+        "and not the ones that stay at zero: {said}"
+    );
+    assert!(
+        said.contains("head and eye rotation: present"),
+        "the head turned: {said}"
+    );
+
+    // Beside the CSV, and it is a performance that loads again.
+    let written = dir.join("take.facecap.ron");
+    assert!(written.is_file(), "{said}");
+    let text_of = std::fs::read_to_string(&written).unwrap();
+    let performance = ackee_anim::face::FacePerformance::parse(&text_of, &written)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let jaw = ackee_engine::asset::face::arkit_index("jawOpen").unwrap();
+    let peak = performance
+        .frames
+        .iter()
+        .map(|frame| frame.weights[jaw])
+        .fold(0.0f32, f32::max);
+    assert!(peak > 0.9, "the jaw opened: {peak}");
+
+    // A file with no ARKit column at all is an error that says so, not an empty clip.
+    std::fs::write(dir.join("wrong.csv"), "time,x\n0,1\n").unwrap();
+    let out = ackee(&["facecap", "wrong.csv"], &dir);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("ARKit"), "{}", text(&out));
+}
+
+#[test]
+fn lipsync_converts_rhubarb_cues_and_says_where_to_get_rhubarb() {
+    let dir = scratch("lipsync");
+    // Rhubarb's own output format: seconds, a tab, a mouth shape.
+    let cues = "0.00\tX\n0.10\tB\n0.25\tF\n0.40\tX\n";
+    std::fs::write(dir.join("line.tsv"), cues).unwrap();
+    // A half-second of silence, so the duration comes from the header rather than the cues.
+    std::fs::write(dir.join("line.wav"), wav_of_silence(8000, 4000)).unwrap();
+
+    let out = ackee(
+        &[
+            "lipsync",
+            "line.wav",
+            "--cues",
+            "line.tsv",
+            "--out",
+            "line.facecap.ron",
+        ],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    assert!(said.contains("4 mouth cue(s)"), "{said}");
+    assert!(
+        said.contains("0.50s"),
+        "the WAV header, not the last cue: {said}"
+    );
+    let written = dir.join("line.facecap.ron");
+    let performance = ackee_anim::face::FacePerformance::parse(
+        &std::fs::read_to_string(&written).unwrap(),
+        &written,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        (performance.duration() - 0.5).abs() < 0.05,
+        "{}",
+        performance.duration()
+    );
+    let jaw = ackee_engine::asset::face::arkit_index("jawOpen").unwrap();
+    assert!(
+        performance
+            .frames
+            .iter()
+            .any(|frame| frame.weights[jaw] > 0.0),
+        "the F shape opens the jaw a little",
+    );
+
+    // Without cues and without Rhubarb, the error is the one that tells you what to install.
+    let out = ackee(
+        &["lipsync", "line.wav", "--rhubarb", "nowhere/rhubarb"],
+        &dir,
+    );
+    assert!(!out.status.success());
+    let said = text(&out);
+    assert!(said.contains("MIT"), "{said}");
+    assert!(said.contains("rhubarb-lip-sync"), "{said}");
+    assert!(
+        said.contains("--cues"),
+        "and how to work without it: {said}"
+    );
+
+    // Both commands are in the usage text.
+    let usage = text(&ackee(&["--help"], &dir));
+    assert!(usage.contains("ackee facecap"), "{usage}");
+    assert!(usage.contains("ackee lipsync"), "{usage}");
+}
+
+/// A 16-bit mono RIFF/WAVE of `samples` silent frames at `rate`.
+fn wav_of_silence(rate: u32, samples: u32) -> Vec<u8> {
+    let block_align = 2u32;
+    let byte_rate = rate * block_align;
+    let data_len = samples * block_align;
+    let mut out = Vec::new();
+    out.extend(b"RIFF");
+    out.extend((36 + data_len).to_le_bytes());
+    out.extend(b"WAVE");
+    out.extend(b"fmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(rate.to_le_bytes());
+    out.extend(byte_rate.to_le_bytes());
+    out.extend((block_align as u16).to_le_bytes());
+    out.extend(16u16.to_le_bytes());
+    out.extend(b"data");
+    out.extend(data_len.to_le_bytes());
+    out.extend(std::iter::repeat_n(0u8, data_len as usize));
+    out
+}

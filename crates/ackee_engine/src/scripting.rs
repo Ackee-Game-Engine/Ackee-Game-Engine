@@ -24,9 +24,7 @@ impl Default for ScriptPlugin {
 
 impl Plugin for ScriptPlugin {
     fn build(&self, app: &mut App) {
-        if app.world().resource::<ScriptHost>().is_none() {
-            app.world_mut().insert_resource(ScriptHost::new());
-        }
+        crate::character_api::ensure_script_host(app.world_mut());
         let hot_reload = self.hot_reload;
         app.add_system_to(
             Stage::FixedUpdate,
@@ -66,9 +64,7 @@ impl App {
         name: &str,
         init: ackee_script_host::ffi::AckeeModuleInitFn,
     ) -> Result<ModuleId, ScriptError> {
-        if self.world().resource::<ScriptHost>().is_none() {
-            self.world_mut().insert_resource(ScriptHost::new());
-        }
+        crate::character_api::ensure_script_host(self.world_mut());
         self.world_mut()
             .resource_scope::<ScriptHost, _>(|world, host| {
                 // SAFETY: forwarded caller contract.
@@ -78,9 +74,7 @@ impl App {
 
     /// Loads a gameplay module into the app's [`ScriptHost`] (adding the host if needed).
     pub fn load_module(&mut self, path: impl AsRef<Path>) -> Result<ModuleId, ScriptError> {
-        if self.world().resource::<ScriptHost>().is_none() {
-            self.world_mut().insert_resource(ScriptHost::new());
-        }
+        crate::character_api::ensure_script_host(self.world_mut());
         self.world_mut()
             .resource_scope::<ScriptHost, _>(|world, host| host.load_module(world, path))
     }
@@ -104,9 +98,7 @@ pub fn load_graph_module(
     name: &str,
     dir: impl AsRef<Path>,
 ) -> Result<ModuleId, ScriptError> {
-    if world.resource::<ScriptHost>().is_none() {
-        world.insert_resource(ScriptHost::new());
-    }
+    crate::character_api::ensure_script_host(world);
     if world.resource::<ackee_scene::EngineComponents>().is_none() {
         world.insert_resource(crate::engine_components::engine_components());
     }

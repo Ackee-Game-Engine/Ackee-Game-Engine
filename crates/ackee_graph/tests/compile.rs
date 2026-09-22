@@ -3,7 +3,7 @@
 
 mod support;
 
-use ackee_graph::compile::{BodyKind, Instr, Origin, Reg, implicit_conversion};
+use ackee_graph::compile::{BodyKind, Instr, Origin, Reg, SlotType, implicit_conversion};
 use ackee_graph::{EventOp, NodeId, Section};
 use ackee_reflect::{PropertyValue, TypeDesc};
 use support::{assert_disassembly, compile, messages};
@@ -96,7 +96,7 @@ fn pure_nodes_run_once_per_step_with_implicit_conversions() {
     assert_eq!(graph.events[0].params, [Reg(0)]);
     assert_eq!(graph.variables[0].name, "count");
     assert_eq!(graph.variables[0].default, PropertyValue::I32(2));
-    assert_eq!(graph.bodies[0].registers[0], TypeDesc::F32);
+    assert_eq!(graph.bodies[0].registers[0], SlotType::Value(TypeDesc::F32));
 }
 
 #[test]
@@ -223,7 +223,10 @@ Function("Clamp")
         clamp.kind,
         BodyKind::Function {
             params: vec![Reg(1)],
-            outputs: vec![TypeDesc::I32, TypeDesc::Bool],
+            outputs: vec![
+                SlotType::Value(TypeDesc::I32),
+                SlotType::Value(TypeDesc::Bool)
+            ],
             pure: true
         }
     );

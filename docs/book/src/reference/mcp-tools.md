@@ -667,11 +667,15 @@ Returns: the component types and the engine functions, each with what it takes a
 
 Lists the project's graph files and which one is open.
 
+Two kinds of file live in a project. A component graph (`*.graph.ron`) is in a graph module and defines a component type; an animation graph (`*.animgraph.ron`) is one of a character's assets and lives under the asset root, so it has no module. Both are listed by default.
+
 Permission: `read`
 
-Takes no arguments.
+| Argument | Type | | Description |
+|---|---|---|---|
+| `kind` | component \| animation | optional | List only graphs of this kind; both otherwise |
 
-Returns: one entry per graph with its path, its graph module and whether it is open and unsaved.
+Returns: one entry per graph with its path, its kind, its graph module (component graphs only) and whether it is open and unsaved.
 
 ### `graph.open`
 
@@ -681,7 +685,7 @@ Permission: `read`
 
 | Argument | Type | | Description |
 |---|---|---|---|
-| `path` | path | required | The `*.graph.ron` file, relative to the project |
+| `path` | path | required | The `*.graph.ron` or `*.animgraph.ron` file, relative to the project |
 
 Returns: the graph as `graph.describe` reports it.
 
@@ -689,14 +693,14 @@ Returns: the graph as `graph.describe` reports it.
 
 Writes a new graph asset and opens it.
 
-A component graph is a gameplay component: its variables are its properties. A function or macro library holds pieces other graphs use.
+A component graph is a gameplay component: its variables are its properties. A function or macro library holds pieces other graphs use. An animation graph reads parameters and produces one pose, and is written as `*.animgraph.ron`.
 
 Permission: `edit`
 
 | Argument | Type | | Description |
 |---|---|---|---|
 | `path` | path | required | Where to write it |
-| `kind` | component \| function_library \| macro_library | optional | What it holds; a component by default |
+| `kind` | component \| function_library \| macro_library \| animation | optional | What it holds; a component by default |
 
 Returns: the graph as `graph.describe` reports it.
 
@@ -1107,6 +1111,243 @@ Permission: `edit`
 | `graph` | path | optional | The graph to work on; the open one when left out |
 
 Returns: the path written.
+
+## `character`
+
+### `character.import_report`
+
+What `ackee import` says about a model: joints, influences, shapes, sizes and licences.
+
+A `*.character.ron` is followed to its model, so the report is about what the character actually draws.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The model or `*.character.ron`, relative to the asset root |
+
+Returns: the report: the joint count, the primitives with their influences and morph targets, the materials and variants, the clips, the textures, the cooked sizes, the licence and every warning.
+
+### `character.inspect`
+
+The skeleton, clips, morph targets, primitives, variants, levels of detail, sockets, grooms and cloth of a model or a character.
+
+Name a `path` for a file, or an `entity` for what a scene entity draws.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | optional | The model or `*.character.ron`, relative to the asset root |
+| `entity` | int | optional | A scene entity's id, in place of `path` |
+
+Returns: the model's path, the character it was reached through, the skeleton as a tree, the clips with their durations, the morph target names, the primitives, the variants, the levels of detail, the sockets, the grooms, the cloth regions and the import report's warnings.
+
+### `character.preview`
+
+Poses a model on a preview entity: a clip at a time, morph weights, a variant and a level of detail.
+
+The preview is an entity of the editor's live world, beside the scene and outside the document, so nothing it does can be saved and the scene never becomes dirty. Call it with `path` to open a preview, then again with the settings to change; `close` takes it down.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | optional | The model or `*.character.ron` to preview; the open preview otherwise |
+| `entity` | int | optional | Preview on this scene entity instead |
+| `clip` | string | optional | The clip to pose |
+| `time` | number | optional | Where in the clip, in seconds |
+| `playing` | bool | optional | Whether the clip runs on |
+| `morph` | string | optional | A morph target to hold at `weight` over whatever the clip does |
+| `weight` | number | optional | What to hold `morph` at; leave it out to release the target |
+| `variant` | string | optional | A `KHR_materials_variants` variant: the outfit |
+| `lod` | int | optional | Draw the character's level of detail `lod` instead of the full model |
+| `close` | bool | optional | Take the preview down |
+
+Returns: what the preview is showing: the model, the clip, the time and duration, whether it plays, the morph overrides, the variant and the level.
+
+### `character.face`
+
+Plays a `*.facecap.ron` on the preview and reports the ARKit weights it produces.
+
+The performance goes through the character's face map, so the answer also says which of the fifty-two shapes this character cannot make.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The `*.facecap.ron`, relative to the asset root |
+| `time` | number | optional | Where in the performance, seconds |
+
+Returns: the performance's length, the weights at that time by ARKit name (the ones above zero), the head and eye rotations, and the shapes the character is missing.
+
+## `creator`
+
+### `creator.open`
+
+Opens the character creator on the project's content pack, with a saved recipe or a new one.
+
+The pack is the project's `content/humans` where it has one, else the engine's. `ACKEE_HUMAN_PACK` names one outright.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | optional | A `*.creator.ron` to open; a new character otherwise |
+
+Returns: the recipe, the pack's sliders by group with their ranges, its skin presets, eye colours, grooms and outfits, and any complaint the recipe has.
+
+### `creator.state`
+
+The recipe being edited, whether it is unsaved and what it is wrong about.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: the recipe's file, the recipe, whether it is unsaved, the validation error if any, and the undo and redo labels.
+
+### `creator.set_slider`
+
+Sets one of the base's body or face sliders.
+
+A value outside the slider's range is refused with the slider's name and its range, and the recipe does not move: the creator never quietly clamps.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The slider, as the pack names it |
+| `value` | number | required | Its value, inside its range |
+
+Returns: the slider and its value, and the creator's state.
+
+### `creator.set_skin`
+
+Picks a skin preset and moves the pigment and roughness off it.
+
+The three numbers each run from 0 to 1; anything left out keeps what the recipe had.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `preset` | string | optional | One of the pack's skin presets |
+| `melanin` | number | optional | 0 to 1: how dark the skin is |
+| `redness` | number | optional | 0 to 1: how red it is |
+| `roughness` | number | optional | 0 to 1: how matte it is |
+
+Returns: the creator's state.
+
+### `creator.set_eyes`
+
+Picks an eye colour by name, or gives one as linear RGB.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `colour` | string | optional | One of the pack's eye colours |
+| `tint` | array<number> | optional | Linear RGB in place of the named colour |
+
+Returns: the creator's state.
+
+### `creator.set_hair`
+
+Picks a groom and the colours its strands fade between.
+
+Leaving `groom` out takes the hair off; brows and lashes come with the base whatever this says.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `groom` | string | optional | One of the pack's grooms |
+| `root` | array<number> | optional | Linear RGB at the roots |
+| `tip` | array<number> | optional | Linear RGB at the tips |
+
+Returns: the creator's state.
+
+### `creator.set_outfits`
+
+Dresses the character in the pack's outfits, worn in the order given.
+
+An empty list undresses it.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `outfits` | array<string> | required | The outfits, as the pack names them |
+
+Returns: the creator's state.
+
+### `creator.undo`
+
+Steps the recipe back one change.
+
+The creator's history is its own: this does not touch the scene.
+
+Permission: `edit`
+
+Takes no arguments.
+
+Returns: what was undone, and the creator's state.
+
+### `creator.redo`
+
+Steps the recipe forward again.
+
+Permission: `edit`
+
+Takes no arguments.
+
+Returns: what was redone, and the creator's state.
+
+### `creator.save`
+
+Writes the `*.creator.ron`.
+
+A recipe the pack refuses is not written; the message says what is wrong.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | optional | Where to write it, relative to the asset root; where it came from otherwise |
+
+Returns: the path written.
+
+### `creator.bake`
+
+Turns the recipe into a self-contained character at the asset root.
+
+A bake writes a glTF, its levels of detail, a ragdoll, a rig, a retarget profile, the grooms, the shape and cloth side-cars, a material file per material the base carries, the maps they name, the recipe and a `LICENSES.md`, all naming each other by their bare names — which is why they go at the asset root and nowhere else. Two bakes of one recipe write the same bytes. The files themselves are not undoable; `place` is, like any other scene edit.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `place` | string | optional | Also put the character in the scene under this name, as one undo step |
+| `small` | bool | optional | Small maps and one level of detail: a bake a test can afford |
+
+Returns: the name the files share, the files written, the `*.character.ron` a scene entity would name, the total size and the entity it was placed on.
+
+### `creator.place`
+
+Adds an entity wearing a `*.character.ron` to the open scene.
+
+One undo step. The entity gets an animator so the character moves: the clip named, else the model's first.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `character` | path | required | The `*.character.ron`, relative to the asset root |
+| `name` | string | optional | What to call the entity |
+| `clip` | string | optional | The clip it starts playing |
+
+Returns: the new entity's id and name and the clip it plays.
 
 ## `game`
 

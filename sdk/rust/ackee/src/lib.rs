@@ -35,6 +35,7 @@
 //! Panics inside callbacks are caught at the module boundary and reported to the
 //! engine log; they never unwind into the engine.
 
+mod characters;
 mod context;
 mod functions;
 mod hierarchy;
@@ -50,6 +51,7 @@ mod transform;
 use std::ffi::CStr;
 
 pub use ackee_macros::{Component, Enum, Struct, functions};
+pub use characters::{AnimationEvent, AnimationParameter, IntoAnimationParameter};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use functions::OwnedValue;
 pub use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec4};
@@ -73,10 +75,10 @@ pub mod ffi {
 /// The types most modules need.
 pub mod prelude {
     pub use crate::{
-        AArray, AString, Align, AssetPath, Behaviour, CharacterMove, Color, Component, Context,
-        Entity, JointAxis, Key, LayerMask, LogLevel, Mat4, MouseButton, NetMode, NetOwner, Quat,
-        RagdollMode, RayHit, Rect, Shape, ShapeHit, TerrainLayer, Transform, Value, Vec2, Vec3,
-        Vec4,
+        AArray, AString, Align, AnimationParameter, AssetPath, Behaviour, CharacterMove, Color,
+        Component, Context, Entity, IntoAnimationParameter, JointAxis, Key, LayerMask, LogLevel,
+        Mat4, MouseButton, NetMode, NetOwner, Quat, RagdollMode, RayHit, Rect, Shape, ShapeHit,
+        TerrainLayer, Transform, Value, Vec2, Vec3, Vec4,
     };
 }
 

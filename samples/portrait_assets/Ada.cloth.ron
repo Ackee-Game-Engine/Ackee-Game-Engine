@@ -1,0 +1,13 @@
+(
+    regions: [
+        (
+            mesh: "skirt",
+            stiffness: 0.85,
+            bending: 0.12,
+            damping: 0.03,
+            max_distance: 0.34,
+            self_collision: false,
+            wind: 1.0,
+        ),
+    ],
+)

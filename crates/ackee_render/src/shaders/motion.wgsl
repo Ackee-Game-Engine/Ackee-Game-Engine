@@ -10,6 +10,7 @@
 // every draw here rather than for the masked ones alone.
 
 #define SKINNING
+#define SKIN_PREVIOUS
 #include "common/object.wgsl"
 #include "common/material.wgsl"
 #include "common/depth.wgsl"
@@ -43,9 +44,6 @@ fn previous_model(instance: u32) -> mat4x4<f32> {
     return previous_models.models[instance];
 }
 #endif
-
-@group(3) @binding(0) var<uniform> skin: Skin;
-@group(3) @binding(1) var<uniform> previous_skin: Skin;
 
 struct MotionOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -140,15 +138,14 @@ fn vs_motion_skinned(
     @location(6) uv1: vec2<f32>,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
+    @location(7) joints1: vec4<u32>,
+    @location(8) weights1: vec4<f32>,
     @builtin(instance_index) instance: u32,
 ) -> MotionOut {
     let object = objects[instance];
     let local = vec4<f32>(position, 1.0);
-    let deform = skin_deform(joints, weights);
-    let previous_deform = previous_skin.joints[joints.x] * weights.x
-        + previous_skin.joints[joints.y] * weights.y
-        + previous_skin.joints[joints.z] * weights.z
-        + previous_skin.joints[joints.w] * weights.w;
+    let deform = skin_deform(joints, weights, joints1, weights1);
+    let previous_deform = previous_skin_deform(joints, weights, joints1, weights1);
     let posed = object.model * deform;
     return motion_out(
         posed * local,
@@ -161,12 +158,103 @@ fn vs_motion_skinned(
     );
 }
 
+// A face on the vertex path. Last frame's shapes are bound beside this frame's, because a
+// talking head has motion of its own: the model matrix says where it stood and the palette says
+// how it was carried, and neither of them says the mouth opened. Without this a face that is
+// only morphing hands the temporal filter a zero velocity and ghosts across its own lips.
+@vertex
+fn vs_motion_morphed(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(5) tangent: vec4<f32>,
+    @location(6) uv1: vec2<f32>,
+    @location(9) morph_row: u32,
+    @builtin(instance_index) instance: u32,
+) -> MotionOut {
+    let object = objects[instance];
+    let delta = morph_delta(morph_row);
+    let previous_delta = previous_morph_delta(morph_row);
+    let local = vec4<f32>(position + delta.position, 1.0);
+    return motion_out(
+        object.model * local,
+        previous_model(instance) * vec4<f32>(position + previous_delta.position, 1.0),
+        uv,
+        uv1,
+        (object.normal_matrix * vec4<f32>(normal + delta.normal, 0.0)).xyz,
+        vec4<f32>((object.model * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w),
+        object_fade(object),
+    );
+}
+
+@vertex
+fn vs_motion_skinned_morphed(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(5) tangent: vec4<f32>,
+    @location(6) uv1: vec2<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+    @location(7) joints1: vec4<u32>,
+    @location(8) weights1: vec4<f32>,
+    @location(9) morph_row: u32,
+    @builtin(instance_index) instance: u32,
+) -> MotionOut {
+    let object = objects[instance];
+    let delta = morph_delta(morph_row);
+    let previous_delta = previous_morph_delta(morph_row);
+    let deform = skin_deform(joints, weights, joints1, weights1);
+    let previous_deform = previous_skin_deform(joints, weights, joints1, weights1);
+    let posed = object.model * deform;
+    return motion_out(
+        posed * vec4<f32>(position + delta.position, 1.0),
+        previous_model(instance)
+            * previous_deform
+            * vec4<f32>(position + previous_delta.position, 1.0),
+        uv,
+        uv1,
+        (posed * vec4<f32>(normal + delta.normal, 0.0)).xyz,
+        vec4<f32>((posed * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w),
+        object_fade(object),
+    );
+}
+
+// A copy the skinning pass posed (skinning.rs). Its vertices are already deformed, so this is
+// the static path in every way but one: where the vertex *was*. Last frame's model matrix does
+// not say — the character's own motion is in the vertices, not in the matrix — so last frame's
+// copy is bound as a second vertex buffer and the position comes straight out of it.
+@vertex
+fn vs_motion_posed(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(5) tangent: vec4<f32>,
+    @location(6) uv1: vec2<f32>,
+    @location(9) previous_position: vec3<f32>,
+    @builtin(instance_index) instance: u32,
+) -> MotionOut {
+    let object = objects[instance];
+    return motion_out(
+        object.model * vec4<f32>(position, 1.0),
+        previous_model(instance) * vec4<f32>(previous_position, 1.0),
+        uv,
+        uv1,
+        (object.normal_matrix * vec4<f32>(normal, 0.0)).xyz,
+        vec4<f32>((object.model * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w),
+        object_fade(object),
+    );
+}
+
 struct MotionTargets {
     @location(0) velocity: vec4<f32>,
     // The depth buffer's value.
     @location(1) depth: vec4<f32>,
     // rg: the octahedral shading normal, b: the roughness.
     @location(2) normal: vec4<f32>,
+    // The root of the albedo a scattering surface was shaded with, which the subsurface blur
+    // multiplies back once it has finished moving the light about.
+    @location(3) scatter: vec4<f32>,
 };
 
 // The shading normal, with the material's normal map applied the way the forward shader does.
@@ -199,9 +287,11 @@ fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
         octahedral_encode(motion_normal(in, front_facing)),
         clamp(roughness, 0.0, 1.0),
         // The alpha is the diffusion profile this surface scatters with, as index + 1: the
-        // subsurface blur reads it to know which pixels share a profile.
-        material_subsurface_code(),
+        // subsurface blur reads it to know which pixels share a profile. At a point, because
+        // an eye's cornea scatters nothing and the rest of the eyeball does.
+        material_subsurface_code_at(in.uv),
     );
+    out.scatter = vec4<f32>(material_scatter_albedo(in.uv, in.uv1), 1.0);
     return out;
 }
 

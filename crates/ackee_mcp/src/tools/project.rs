@@ -197,7 +197,11 @@ fn info(session: &Shared) -> Result<Value, ToolError> {
             "port": manifest.net.port,
             "maxClients": manifest.net.max_clients,
         }),
-        "cook": json!({ "compressTextures": manifest.cook.compress_textures }),
+        "cook": json!({
+            "compressTextures": manifest.cook.compress_textures,
+            "quantizeMeshes": manifest.cook.quantize_meshes,
+            "compressAnimations": manifest.cook.compress_animations,
+        }),
     }))
 }
 

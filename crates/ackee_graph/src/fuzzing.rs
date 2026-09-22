@@ -363,7 +363,7 @@ fn run_everything(graph: &CompiledGraph) {
             .map(|r| {
                 body.registers
                     .get(r.0 as usize)
-                    .map_or(Value::Bool(false), Value::default_for)
+                    .map_or(Value::Bool(false), Value::default_for_slot)
             })
             .collect()
     };
@@ -571,6 +571,8 @@ fn populate(
             let inp = *pick(source, &ins);
             let compatible = match (&out.kind, &inp.kind) {
                 (PinKind::Exec, PinKind::Exec) => true,
+                // A pose joins a pose and nothing else, not even a wildcard.
+                (PinKind::Pose, PinKind::Pose) => true,
                 (PinKind::Value(x), PinKind::Value(y)) => x == y,
                 (PinKind::Wildcard(_), PinKind::Value(_) | PinKind::Wildcard(_))
                 | (PinKind::Value(_), PinKind::Wildcard(_)) => true,
@@ -607,6 +609,9 @@ fn populate(
 /// an output and a local, a macro with wildcards, and an event graph, each filled from the
 /// catalog. Half of them are sensible enough to compile now and then.
 pub fn build(fixture: &Fixture, source: &mut impl Source) -> GraphAsset {
+    if source.chance(25) {
+        return build_animation(fixture, source);
+    }
     let sensible = source.chance(50);
     let mut asset = GraphAsset::new(if sensible {
         GraphKind::Component
@@ -700,10 +705,93 @@ pub fn build(fixture: &Fixture, source: &mut impl Source) -> GraphAsset {
     asset
 }
 
+/// An animation graph built from choices: parameters of the kinds the engine sets, a state
+/// machine over pose functions and condition functions, and an event graph filled from the
+/// animation catalog. Poses appear only where they are legal — a function's outputs and the
+/// pose nodes' pins — because that is the only way to reach the compiler's pose paths at all.
+fn build_animation(fixture: &Fixture, source: &mut impl Source) -> GraphAsset {
+    let sensible = source.chance(60);
+    let mut asset = GraphAsset::new(GraphKind::Animation);
+    for (index, ty) in ["f32", "bool", "i32", "vec2", "string", "DoorMode"]
+        .iter()
+        .enumerate()
+    {
+        if source.chance(70) {
+            let ty = TypeExpr::parse(ty).expect("the listed types parse");
+            asset
+                .variables
+                .push(crate::asset::Variable::new(format!("v{index}"), ty));
+        }
+    }
+    let states = source.below(3) + 1;
+    let transitions = source.below(3);
+    for index in 0..states {
+        asset.functions.push(Function {
+            name: format!("P{index}"),
+            outputs: vec![Param::new("Pose", PinType::Pose)],
+            flags: vec![FunctionFlag::Pure],
+            ..Function::default()
+        });
+    }
+    for index in 0..transitions {
+        asset.functions.push(Function {
+            name: format!("C{index}"),
+            outputs: vec![Param::new(
+                "Result",
+                TypeExpr::parse("bool").expect("bool parses"),
+            )],
+            flags: vec![FunctionFlag::Pure],
+            ..Function::default()
+        });
+    }
+    asset.state_machines.push(crate::asset::StateMachine {
+        name: "Machine".into(),
+        entry: if sensible { "S0".into() } else { "Sx".into() },
+        states: (0..states)
+            .map(|i| crate::asset::State::new(format!("S{i}"), format!("P{i}")))
+            .collect(),
+        transitions: (0..transitions)
+            .map(|i| {
+                crate::asset::Transition::new(
+                    format!("S{}", i % states),
+                    format!("S{}", (i + 1) % states),
+                    &format!("C{i}"),
+                    if sensible { 0.2 } else { -1.0 },
+                )
+            })
+            .collect(),
+    });
+    asset.event_graphs.push(EventGraph {
+        name: "EventGraph".into(),
+        ..EventGraph::default()
+    });
+    let sections: Vec<Section> = std::iter::once(Section::EventGraph("EventGraph".into()))
+        .chain(
+            asset
+                .functions
+                .iter()
+                .map(|f| Section::Function(f.name.clone())),
+        )
+        .collect();
+    for (index, section) in sections.into_iter().enumerate() {
+        let (nodes, links) = populate(fixture, source, &asset, &section, sensible);
+        let body: &mut dyn GraphBody = match index {
+            0 => &mut asset.event_graphs[0],
+            other => &mut asset.functions[other - 1],
+        };
+        *body.nodes_mut() = nodes;
+        *body.links_mut() = links;
+    }
+    asset
+}
+
 // ----- Seeds and mutations -----------------------------------------------------------------
 
 /// A door component written by hand (the crate's test data).
 const DOOR: &str = include_str!("../tests/data/door.graph.ron");
+
+/// An animation graph written by hand: a state machine over a clip and a blend space.
+const LOCOMOTION: &str = include_str!("../tests/data/locomotion.animgraph.ron");
 
 /// Macros instancing macros: each level holds several instances of the next.
 const NESTED_MACROS: &str = r#"(
@@ -765,6 +853,7 @@ pub fn seeds(fixture: &Fixture, target: Target) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     if target == Target::Load {
         out.push(DOOR.as_bytes().to_vec());
+        out.push(LOCOMOTION.as_bytes().to_vec());
         out.push(NESTED_MACROS.as_bytes().to_vec());
     }
     let mut tries = 0;
@@ -804,6 +893,10 @@ const TOKENS: &[&str] = &[
     "\"latent.Delay\"",
     "\"event.Custom\"",
     "\"array<array<i32>>\"",
+    "\"pose\"",
+    "\"anim.StateMachine\"",
+    "\"anim.Output\"",
+    "Animation,",
     "\"Stats[1000000000]\"",
     "(id: 4294967295, key: \"flow.Reroute\"),",
     "(from: (1, \"then\"), to: (1, \"exec\")),",

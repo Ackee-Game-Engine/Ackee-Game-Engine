@@ -82,6 +82,8 @@ pub fn cook(project: &Project, out: &Path) -> Result<CookReport, String> {
             scene: Some(files.scene),
             input: files.input,
             compress_textures: project.manifest.cook.compress_textures,
+            quantize_meshes: project.manifest.cook.quantize_meshes,
+            compress_animations: project.manifest.cook.compress_animations,
             cache: Some(cook_cache(project)),
         },
         out,
@@ -146,6 +148,8 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             scene: Some(files.scene.clone()),
             input: files.input.clone(),
             compress_textures: project.manifest.cook.compress_textures,
+            quantize_meshes: project.manifest.cook.quantize_meshes,
+            compress_animations: project.manifest.cook.compress_animations,
             cache: Some(cook_cache(project)),
         },
         &pack,
@@ -398,8 +402,13 @@ pub fn summary(report: &CookReport, pack: &Path) -> String {
     } else {
         String::new()
     };
+    // Characters are named only where there are any, so a pack without them reads as it did.
+    let characters = match report.count(CookKind::Character) {
+        0 => String::new(),
+        n => format!(", {n} character{}", if n == 1 { "" } else { "s" }),
+    };
     format!(
-        "{} files ({}, {}, {}{meshlets}{clusters}): {} -> {} in {}",
+        "{} files ({}, {}, {}{characters}{meshlets}{clusters}): {} -> {} in {}",
         report.files.len(),
         count(CookKind::Model, "model"),
         count(CookKind::Texture, "texture"),

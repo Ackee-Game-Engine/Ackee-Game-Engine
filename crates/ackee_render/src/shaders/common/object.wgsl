@@ -2,8 +2,9 @@
 // meshlet shaders. Vertex shaders read their object as `objects[instance_index]`.
 //
 // Skinning is only compiled for a shader that asks for it with `#define SKINNING` before the
-// include, and such a shader declares the `skin` uniform itself at bind group 3. The GPU-driven
-// meshlet path does not: it never draws a skinned mesh, and bind group 3 is its own tables.
+// include, which also declares the palette at bind group 3; the pre-pass adds
+// `#define SKIN_PREVIOUS` for last frame's palette beside it. The GPU-driven meshlet path asks
+// for neither: it never draws a skinned mesh, and bind group 3 is its own tables.
 
 struct Object {
     model: mat4x4<f32>,
@@ -28,14 +29,161 @@ fn object_fade(object: Object) -> f32 {
 #endif
 
 #ifdef SKINNING
-// Skinned meshes only: model-space joint matrices.
+// Skinned meshes only: model-space joint matrices, one block per character bound at a dynamic
+// offset. A face rig is a few hundred bones, so the block holds MAX_JOINTS of them
+// (components.rs) and the Full tier reads it out of a storage buffer. A WebGL2-class device has
+// no storage buffer to read and promises only sixteen kilobytes of uniform block, which is
+// MAX_JOINTS_DOWNLEVEL matrices: a character above that is drawn by its first 192 joints
+// rather than refused.
+#ifdef TIER_FULL
 struct Skin {
-    joints: array<mat4x4<f32>, 64>,
+    joints: array<mat4x4<f32>, 256>,
 };
 
-// The blended joint matrix for a vertex.
-fn skin_deform(joints: vec4<u32>, weights: vec4<f32>) -> mat4x4<f32> {
+@group(3) @binding(0) var<storage, read> skin: Skin;
+#ifdef SKIN_PREVIOUS
+@group(3) @binding(1) var<storage, read> previous_skin: Skin;
+#endif
+#else
+struct Skin {
+    joints: array<mat4x4<f32>, 192>,
+};
+
+@group(3) @binding(0) var<uniform> skin: Skin;
+#ifdef SKIN_PREVIOUS
+@group(3) @binding(1) var<uniform> previous_skin: Skin;
+#endif
+#endif
+
+// The blended joint matrix for a vertex. A character's shoulder or jaw is bound to more than
+// four bones, so a vertex carries two sets of four and both are summed here; the weights add up
+// to one across the pair, and a mesh with four influences has zeros in the second set, which
+// leaves it exactly the sum it was.
+fn skin_deform(
+    joints: vec4<u32>,
+    weights: vec4<f32>,
+    joints1: vec4<u32>,
+    weights1: vec4<f32>,
+) -> mat4x4<f32> {
     return skin.joints[joints.x] * weights.x + skin.joints[joints.y] * weights.y
-        + skin.joints[joints.z] * weights.z + skin.joints[joints.w] * weights.w;
+        + skin.joints[joints.z] * weights.z + skin.joints[joints.w] * weights.w
+        + skin.joints[joints1.x] * weights1.x + skin.joints[joints1.y] * weights1.y
+        + skin.joints[joints1.z] * weights1.z + skin.joints[joints1.w] * weights1.w;
 }
+
+#ifdef SKIN_PREVIOUS
+// The same blend through last frame's palette, which is where a character's own motion comes
+// from: the model matrix only says where it stood.
+fn previous_skin_deform(
+    joints: vec4<u32>,
+    weights: vec4<f32>,
+    joints1: vec4<u32>,
+    weights1: vec4<f32>,
+) -> mat4x4<f32> {
+    return previous_skin.joints[joints.x] * weights.x
+        + previous_skin.joints[joints.y] * weights.y
+        + previous_skin.joints[joints.z] * weights.z
+        + previous_skin.joints[joints.w] * weights.w
+        + previous_skin.joints[joints1.x] * weights1.x
+        + previous_skin.joints[joints1.y] * weights1.y
+        + previous_skin.joints[joints1.z] * weights1.z
+        + previous_skin.joints[joints1.w] * weights1.w;
+}
+#endif
+
+// Blendshapes for a shader that has to apply them itself (morphs.rs). The Full tier poses a
+// morphing mesh in a compute pass and hands this shader an ordinary mesh; a WebGL2-class
+// device has no compute pass, and the Full tier lands here too whenever GPU skinning is off or
+// the arena had no room for a copy.
+//
+// The deltas are a texture: a column per vertex some shape moves, a slot per shape, two texels
+// a pair -- position then normal. The vertex carries the start of its own column, so the only
+// arithmetic here is `row + slot * 2`, and the width comes back from the texture rather than
+// from a per-mesh constant nobody would have anywhere to put.
+//
+// Eight shapes reach a draw; which eight is decided on the CPU each frame, largest absolute
+// weight first. A pair at zero is skipped, so a face at rest costs eight comparisons.
+struct MorphPairs {
+    // Two (slot, weight) pairs to a vector.
+    pairs: array<vec4<f32>, 4>,
+};
+
+#ifdef SKIN_PREVIOUS
+@group(3) @binding(2) var<uniform> morph_pairs: MorphPairs;
+@group(3) @binding(3) var<uniform> previous_morph_pairs: MorphPairs;
+@group(3) @binding(4) var morph_deltas: texture_2d<f32>;
+#else
+@group(3) @binding(1) var<uniform> morph_pairs: MorphPairs;
+@group(3) @binding(2) var morph_deltas: texture_2d<f32>;
+#endif
+
+// A vertex no shape moves (NO_MORPH_ROW in morphs.rs).
+const MORPH_NO_ROW: u32 = 0xffffffffu;
+
+struct MorphDelta {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+};
+
+fn morph_texel(index: u32, width: u32) -> vec3<f32> {
+    return textureLoad(morph_deltas, vec2<u32>(index % width, index / width), 0).xyz;
+}
+
+// The pairs arrive one vector at a time rather than as the block itself: a uniform struct
+// copied into a function is more than the GL backend has to be asked for when four vectors say
+// the same thing.
+fn morph_delta_of(
+    row: u32,
+    p0: vec4<f32>,
+    p1: vec4<f32>,
+    p2: vec4<f32>,
+    p3: vec4<f32>,
+) -> MorphDelta {
+    var out: MorphDelta;
+    out.position = vec3<f32>(0.0);
+    out.normal = vec3<f32>(0.0);
+    if row == MORPH_NO_ROW {
+        return out;
+    }
+    let width = textureDimensions(morph_deltas).x;
+    var pairs = array<vec4<f32>, 4>(p0, p1, p2, p3);
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let pair = pairs[i];
+        if pair.y != 0.0 {
+            let at = row + u32(pair.x) * 2u;
+            out.position = out.position + morph_texel(at, width) * pair.y;
+            out.normal = out.normal + morph_texel(at + 1u, width) * pair.y;
+        }
+        if pair.w != 0.0 {
+            let at = row + u32(pair.z) * 2u;
+            out.position = out.position + morph_texel(at, width) * pair.w;
+            out.normal = out.normal + morph_texel(at + 1u, width) * pair.w;
+        }
+    }
+    return out;
+}
+
+fn morph_delta(row: u32) -> MorphDelta {
+    return morph_delta_of(
+        row,
+        morph_pairs.pairs[0],
+        morph_pairs.pairs[1],
+        morph_pairs.pairs[2],
+        morph_pairs.pairs[3],
+    );
+}
+
+#ifdef SKIN_PREVIOUS
+// Last frame's eight shapes, which is where a talking face's own motion vectors come from: the
+// model matrix and the palette both say the head stood still.
+fn previous_morph_delta(row: u32) -> MorphDelta {
+    return morph_delta_of(
+        row,
+        previous_morph_pairs.pairs[0],
+        previous_morph_pairs.pairs[1],
+        previous_morph_pairs.pairs[2],
+        previous_morph_pairs.pairs[3],
+    );
+}
+#endif
 #endif

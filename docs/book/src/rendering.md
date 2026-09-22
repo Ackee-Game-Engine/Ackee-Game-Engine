@@ -261,6 +261,8 @@ material: Some((
 | `Unlit` | Opaque, base color plus emissive, ignoring lights |
 | `Masked` | Lit, with texels whose alpha is below `alpha_cutoff` (default 0.5) cut out, in its shadow too |
 | `Transparent` | Lit and alpha-blended by base color alpha, after opaque surfaces, back to front; casts no shadow |
+| `Skin`, `Eye`, `Teeth` | Opaque, shaded as what a face is made of rather than as metallic-roughness; see [Skin, eyes and teeth](#skin-eyes-and-teeth) |
+| `Tearline`, `EyeOcclusion` | The two alpha-blended shells around an eye |
 
 `double_sided: true` draws back faces too, shaded as if they faced the camera. glTF files map
 `OPAQUE`, `MASK` and `BLEND` to `Lit`, `Masked` and `Transparent`. `normal_scale` and
@@ -326,6 +328,12 @@ Every field defaults to the value that means *this layer is not there*, so a mat
 `layers` section is exactly the material it was. A layer costs what it is used for and nothing
 where it is not: they switch on uniform flags in one shader rather than on a pipeline each.
 
+**Every light sees the layers**, not only the sun: a point, spot, rect or disc light shades a
+layered surface through the same coat, sheen and second specular lobe the directional light does,
+and so does the environment. A portrait lit by a softbox and nothing else is the case that
+requires it — a face shaded by a panel through the base surface alone would read as though the
+`Skin` template were not there.
+
 Clearcoat and sheen take maps of their own. Transmission, thickness, iridescence thickness and
 anisotropy share one packed map, which is the Full tier's: a WebGL2-class device is promised
 sixteen sampled textures a stage and the forward pass has spent all sixteen. There those four
@@ -382,6 +390,100 @@ A lit ear is red at its edge because red light gets millimetres further through 
 does, and that is what `scattering_distance` says. On Full-tier GPUs the lit frame is blurred
 across the pixels sharing a profile; on WebGL2-class ones the lighting wraps round the
 terminator instead, which is the same idea done in one place rather than across a neighbourhood.
+
+### Skin, eyes and teeth
+
+A face shaded as metallic-roughness reads as painted plastic, however good its maps are. Three
+more templates shade it as what it is:
+
+```ron
+material: Some((
+    template: Skin,
+    base_color: (0.78, 0.6, 0.52, 1.0),
+    roughness: 0.42,
+    diffusion: Some("materials/skin.diffusion.ron"),
+    skin: Some((
+        lobe_ratio: 2.5,        // the broad lobe, as a multiple of `roughness`
+        lobe_mix: 0.15,         // how much of the specular it is
+        micro_tiling: 24.0,     // how many times the pore normal tiles
+        micro_strength: 0.6,
+        micro_fade: 2.0,        // metres at which the pores have faded out
+        cavity_strength: 1.0,
+        specular_occlusion: 1.0,
+        fuzz: 0.2,              // peach fuzz, and how tightly it hugs the silhouette
+        fuzz_bias: 3.0,
+        region_roughness: (0.75, 1.0, 1.15, 1.0),
+        wrinkle_strength: 1.0,
+        wrinkles: [             // which shape drives which of the three wrinkle maps
+            (map: 0, morph: "browInnerUp", gain: 1.0),
+            (map: 1, morph: "noseSneerLeft", gain: 1.2),
+        ],
+    )),
+    region_map: Some("face/regions.png"),
+    micro_map: Some("face/pores.png"),
+    wrinkle_map: Some("face/wrinkles.png"),
+)),
+```
+
+Every field of `skin`, `eye` and `teeth` has a default, so a material writes only what it
+changes; a file that names the block and nothing in it is still skin. `skin` belongs to a `Skin`
+material, `eye` to an `Eye`, a `Tearline` or an `EyeOcclusion` and `teeth` to a `Teeth`, and
+naming one on any other template is refused when the file is read rather than ignored when it is
+drawn. So is a wrinkle drive naming a map above 2, or drives with no `wrinkle_map` to drive.
+
+A face scatters whether or not it names a profile: `diffusion` (or `skin: (profile: ...)`, which
+overrides it) names a `*.diffusion.ron`, and without one the material takes the built-in profile
+of what it is — skin, sclera or teeth. A `Skin` material with no profile still scatters like
+skin, which is the point of the template.
+
+**`Skin`** scatters through a diffusion profile (`DiffusionProfile::skin()` is the built-in one:
+4.4, 1.6 and 0.9 millimetres per channel, from d'Eon and Luebke's three-layer fit and
+Christensen and Burley's per-channel profile). Its specular is two GGX lobes rather than one --
+the oil film's tight highlight at `roughness`, and the broad skirt the rough layer under it puts
+around that, at `roughness * lobe_ratio`, weighted `lobe_mix`. A tiling pore normal adds the
+grain a base map has no resolution for and fades out over `micro_fade` metres so it cannot
+alias. A cavity factor darkens the highlight in the creases and a specular-occlusion term
+darkens the environment's reflection in them. A region mask scales the roughness per region --
+forehead and nose, cheeks, lips -- by `region_roughness`, one number per channel. Up to three
+wrinkle normal maps blend in as the shapes that drive them fire. And a sheen lobe biased to
+grazing angles is the peach fuzz on a cheek.
+
+**`Eye`** is one mesh and one material: no separate cornea. The view refracts at the cornea
+(index 1.376), travels `iris_depth` to the iris plane and samples the iris there, so the iris
+slides under the cornea as the head turns. A limbus band darkens the iris where it meets the
+sclera, a caustic brightens the far side of the iris from the light, a vein map reddens the
+sclera, and the pupil dilates between `pupil_min` and `pupil_max` with the light in the scene,
+smoothed over time. `pupil_override` fixes it for a shot; so does `Renderer::set_pupil`.
+
+**`Teeth`** scatters through a short profile and darkens towards the back of the mouth along
+`v`, so a molar behind a closed lip does not glow.
+
+**`Tearline`** and **`EyeOcclusion`** are the two small primitives around an eye: a wet,
+fully smooth, specular-only strip where the lid meets the eye, and a transparent shell that
+darkens what is behind it, standing in for the contact shadow the lid casts. Both are optional
+and a character without them looks right.
+
+A WebGL2-class GPU is promised sixteen sampled textures a fragment stage and the renderer
+already binds exactly sixteen, so none of these maps is a new binding: they ride in the slots a
+face was never going to use for what they were named after.
+
+| Slot | `Lit` | `Skin` | `Eye` |
+|---|---|---|---|
+| `texture` | albedo | albedo | sclera albedo |
+| `normal_map` | normal | normal | normal |
+| `metallic_roughness_map` | roughness G, metallic B | roughness G | roughness G |
+| `occlusion_map` | AO in R | AO in R, cavity in G | AO in R |
+| `emissive_map` | emissive | region mask, one region per channel | the iris |
+| `clearcoat_map` | coat R, its roughness G | the tiling pore normal, in X and Y | the vein map, in R |
+| `sheen_map` | sheen RGB, roughness A | three wrinkle maps stacked in rows: X and Y are the normal, B is that map's region | -- |
+
+So a `Skin` material has no emissive, no clearcoat and no sheen map of its own, and an `Eye` has
+no emissive or clearcoat. `Teeth`, `Tearline` and `EyeOcclusion` use only the first four slots.
+
+On the Downlevel tier the maps are the same and three things stand in: the lighting wraps round
+the terminator rather than blurring across a neighbourhood, the iris is offset by the view
+vector's tangent-space direction rather than truly refracted (which is the same formula to first
+order), and the two specular lobes become one at the roughness they average to.
 
 ### Decals
 
@@ -949,6 +1051,164 @@ the surfaces in it, and **Fog froxels** to see what the fog has taken out of wha
 `density: 0.0` takes the fog passes out of the frame entirely, so a scene that does not ask for
 fog costs nothing for it.
 
+## Hair
+
+Hair is not a surface, so it is not shaded as one and is not drawn with the rest of the frame. A
+groom is a `.ackhair` file of **guide strands** and the numbers the **child strands** around them
+are grown from; `Renderer::upload_groom` reads it, resamples every guide to eight points, grows
+the children from an integer hash of their indices (so two uploads give the same hair), and
+builds a card mesh over the guides so that every groom has a far level of detail without an
+artist having made one. An entity wears one through a `HairRenderer`: which groom, how it is
+shaded (`HairMaterial`), how it moves (`HairPhysics`), what it is rooted to (`HairRoot`), the
+capsules it collides with, and a `seed` that tells one head of a crowd from the next -- it
+offsets the solver's gust and the noise each strand is given, so thirty copies of one groom do
+not all blow on the same beat. Zero is the seed everything has, and changes nothing.
+
+**Where the root is.** A groom's points are in the **character's space**, which is what
+[the side-car page](reference/character-sidecars.md) specifies and what every `.ackhair` in the
+repository holds: a bob is a ring of points at head height, not a ring around the origin. So the
+matrix that puts a groom where the pose has taken it is the head joint's **skinning matrix** --
+the joint's global times its inverse bind, which is exactly what the renderer already has in the
+character's palette.
+
+`HairRoot::Joint { index, bind_global }` is `palette[index] * bind_global`, where `bind_global`
+is whatever takes the groom's own points into the character's bind space: the identity for a
+side-car groom, and that joint's bind-space global for a groom authored around the joint. Handing
+in the joint's bind global while the points are already in the character's space adds the joint's
+height and rotation a second time, and leaves the bob floating above the head.
+
+`HairRoot::JointOf { entity, index, bind_global }` is the same against *another* entity's palette
+and model matrix. A character wears several grooms and a groom is a component, so the grooms sit
+on child entities; this is what lets each of them ride the character's head with nothing rewritten
+per tick. `HairRoot::Transform` is the matrix said outright, for hair on something that is not
+skinned and for an engine that would rather work it out itself.
+
+**Strands, on the Full tier.** A compute pass grows the guides and their stored child offsets
+into points, with last frame's position beside each one; a second pass draws each strand as a
+camera-facing ribbon. A fibre is eighty microns across and a pixel is a third of a millimetre at
+arm's length, so a ribbon thinner than a pixel is drawn one pixel wide with proportionally lower
+coverage -- the same hair over more of the pixel, and an alpha that is a smooth function of
+distance rather than something that flickers under the temporal filter. The ribbons go into a
+**weighted, blended order-independent transparency** pair of targets and are resolved over the
+lit frame before anti-aliasing and before the lens, so hair is part of what the filter averages
+and goes out of focus with everything at its depth. Nothing is sorted; a hundred thousand fibres
+have no order worth finding.
+
+**Shading** is Marschner's three lobes -- light off the surface (R), through the fibre (TT), and
+through, off the back and out again (TRT) -- each a Gaussian in the half angle shifted by the
+cuticle tilt, which is what puts the primary and secondary highlights in different places along
+a strand. On top of them is a local stand-in for multiple scattering, without which a blonde
+groom is a dark groom with highlights on it. What an artist sets:
+
+| Parameter | Default | What it does |
+| --- | --- | --- |
+| `root_colour`, `tip_colour` | the groom's own | Linear colour at the scalp and at the tip. |
+| `cuticle_tilt` | -7.5° | The scale tilt. It separates the two highlights; measurements put it between -5 and -10. |
+| `longitudinal_roughness` | 7.5° | The width of the primary lobe. TT is half as wide, TRT twice. |
+| `azimuthal_roughness` | 0.3 | How far round the fibre the secondary highlight is smeared. |
+| `ior` | 1.55 | Keratin's index of refraction. |
+| `specular` | 1.0 | How strongly the three lobes count. |
+| `scatter`, `scatter_depth` | 1.0, 1.4 | The multiple-scattering term, and how many fibres the light is assumed to have crossed. |
+| `self_shadow` | 1.6 | How opaque the groom is to its own shadow. |
+| `width_scale`, `card_width` | 1.0, 1.15 | Strand widths, and how wide a generated card is against the guides it stands for. |
+| `lod_cards`, `lod_strands` | 140, 260 px | The groom's bounding sphere on screen, in pixels of its diameter, between which strands give way to cards: below `lod_cards` it is all cards and above `lod_strands` all strands. Measured against the height the frame is rendered at, so the same head at the same distance is worth strands at 4K and cards on a phone. |
+
+**Self-shadow** is a pair of **deep opacity maps** from the main light: the front-most hair, then
+four layers of coverage accumulated behind it, so a point's transmittance is a lookup rather than
+a march. Only the guides are drawn into them, each standing for the clump of children around it:
+the light does not care which fibre of a clump it went through, only how much hair was in the
+way. `HairSettings` turns it off, sets the map's resolution and sets how thick a layer is.
+
+**Cards, on both tiers.** A card is a ribbon over a guide, several clumps wide, with its coverage
+from a generated strand-alpha texture; it is expanded around its centre line exactly as a strand
+is, so the two agree on the silhouette as well as on the colour. Cards are a cutout resolved by
+the temporal filter -- the dither is ordered and advances with the filter's own jitter phase, so
+eight frames average to the alpha rather than to noise. They are the far level of detail
+everywhere and the whole of hair on a WebGL2-class device, which has neither the compute pass
+that grows the strands nor the storage buffer it writes into. `GroomData::cards` replaces the
+generated mesh with an authored one.
+
+**Physics.** The Full tier steps the guides itself, in a compute pass of extended
+position-based dynamics: a distance constraint on every segment, a second across every other
+point so a strand cannot fold onto itself, a pull back towards the groomed shape, gravity,
+damping, wind and capsule collision with friction. `Renderer::step_hair(delta)` advances it by a
+fixed step rather than by however long a frame took. Where a game needs a simulation it can hash
+into its report -- and on the Downlevel tier, which has no compute pass -- the engine steps
+`ackee_anim::xpbd::StrandSim` on the CPU and hands the world-space points in through
+`HairRenderer::guides`; the renderer takes them as given and touches nothing, so two runs of one
+list are the same frame byte for byte. Eyebrows, lashes and beards set `simulate: false` and hold
+their groomed shape.
+
+A hundred thousand strands over a head at 1080p, with self-shadow and the simulation running,
+cost about 3 ms on an RTX 4070; `cargo run --release -p ackee_render --example hair` prints the
+breakdown. A scene with no grooms in it adds no passes at all.
+
+## Cloth
+
+A cape is not a new kind of geometry. It is an ordinary mesh whose vertices carry a **cloth
+paint** weight -- glTF's `_CLOTH` channel, written by the Blender add-on -- where zero pins a
+vertex to wherever skinning puts it and one lets the simulation have it. An entity wears one
+through a `ClothRenderer` beside its `MeshRenderer` or `SkinnedMeshRenderer`: `part` says which
+primitive of the model is the garment (`None` is the entity's own mesh, `Some(i)` is `MeshParts`
+entry `i`), `params` says what it is made of, `capsules` are the ragdoll's in model space, and
+`wind` is in metres a second in world space.
+
+**What upload builds.** A painted mesh is welded by position into **particles**: a UV seam is
+two render vertices at one place, and simulating them separately opens the seam on the first
+step, so the particles are the distinct positions and every render vertex is scattered back from
+one of them. Over the welded triangles come distance constraints on the edges and bending
+constraints between the opposite corners of the two triangles sharing an edge -- built in exactly
+the order `ackee_anim::xpbd::ClothSim` builds them, because that simulation is what the compute
+one is checked against. Then the constraints are **graph-coloured**: no two constraints of one
+colour share a particle. `Renderer::cloth_particles(mesh)` hands the whole of it out, and
+`ackee_render::build_cloth(&MeshData)` builds it without a device at all.
+
+**The solve, on the Full tier**, is one compute dispatch a garment, immediately after the
+skinning pass and before anything that draws. It reads the skinned pose out of the posed copy the
+skinning pass just wrote, integrates the painted particles under gravity, damping and wind, sweeps
+the constraints colour by colour, holds each particle within `paint × max_distance` of its skinned
+position, pushes it out of the capsules with friction, rebuilds area-weighted normals from the
+result and writes the lot back into the same posed copy. From there nothing else in the renderer
+has to know what cloth is: the forward pass draws the copy, the shadow cascades draw it again,
+the ray scene is refitted over it, and the motion vectors come out of the kept positions the
+dispatch also overwrote.
+
+One dispatch, and one *workgroup* -- which is the whole design. Extended position-based dynamics
+(Macklin, Müller and Chentanez, 2016) converges because each correction is seen by the next, and
+a thread per constraint would have two threads writing one particle and losing one of the two
+corrections. A colour is a conflict-free parallel sweep and a barrier between colours puts the
+ordering back, and a workgroup is the only scope a barrier has. A cape of two thousand vertices
+colours into about a dozen sweeps and costs well under the 0.5 ms the portrait budgets it;
+`cargo run --release -p ackee_render --example cloth` prints the breakdown.
+
+| Parameter | Default | What it does |
+| --- | --- | --- |
+| `stiffness`, `bending` | 0.9, 0.2 | Compliance, not force: 1 is rigid and each step down is ten times softer. |
+| `max_distance` | 0.15 m | How far a fully painted vertex may stray from its skinned position. Infinity is a free-standing flag. |
+| `damping`, `gravity` | 0.6, -9.81 m/s² | What a particle keeps of its speed per second, and what pulls on it. |
+| `substeps`, `iterations` | 2, 4 | The fixed step is divided into substeps; each sweeps the colours this many times. |
+| `collision_margin`, `friction` | 4 mm, 0.5 | The gap kept from a capsule, and how much sliding is lost where it touches. |
+| `wind`, `seed` | 1.0, 0 | How hard the wind pushes, and what its gust is drawn from. |
+| `self_collision`, `self_collision_distance` | off, 1 cm | Coarse self-collision through a spatial hash. Off by default: it is the expensive half of the solve. |
+| `teleport_distance` | 0.5 m | Further than this in one step and the cloth is put back where skinning has it, at rest. |
+
+`blend` fades the simulation out for a level of detail or a cut-scene: 0 draws exactly the
+skinned mesh, byte for byte, and costs nothing. `reset: true` for one frame does by hand what a
+teleport does by itself. `Renderer::step_cloth(delta)` advances the solve by a fixed step rather
+than by however long a frame took, and `Renderer::step_simulations(delta)` does that for hair and
+cloth together.
+
+**The deterministic path.** Where a game needs a simulation it can hash into its report -- and on
+the Downlevel tier, which has neither a compute pass nor an arena to pose into -- the engine steps
+`ackee_anim::xpbd::ClothSim` on the CPU and hands the world-space particle positions in through
+`ClothRenderer::positions`, one per welded particle in `cloth_particles` order. The renderer takes
+them as given, rebuilds the normals around them and writes them into a vertex buffer of that
+entity's own, which the draw binds instead of the mesh's. Supplied positions beat the renderer's
+own solve on both tiers, so a replay draws the same frame everywhere. A CPU-stepped garment is
+capped at 2,000 particles; past that the renderer says so once and draws the mesh skinned.
+
+A scene with no painted mesh in it adds no pass at all.
+
 ## Ambient occlusion and anti-aliasing
 
 Both are off by default and set in the scene's `environment`:
@@ -1091,6 +1351,35 @@ Downlevel device renders on a desktop GPU:
 ```sh
 ACKEE_RENDER_TIER=downlevel ackee run my_game
 ```
+
+### Blendshapes on the Downlevel tier
+
+A morphing mesh is normally posed once a frame in a compute pass: every shape the file carries
+is applied, into a copy of the mesh, and what the raster passes draw is an ordinary mesh. A
+WebGL2-class device has no compute pass and no storage buffer to read a delta table with, so it
+applies the shapes in the vertex shader instead — and so does the Full tier whenever GPU
+skinning is off (`ACKEE_GPU_SKINNING=off`) or the geometry arena has no room left for a copy.
+
+**Eight shapes reach a draw**, chosen each frame from `MorphWeights` by absolute weight, largest
+first, ties to the lower index. An ARKit face at rest drives two or three and a talking one
+rarely more than six, so eight is usually every shape that is doing anything; a face driven
+harder than that loses its smallest contributions rather than its expression. The choice is made
+per draw, not per character, because a head and its eyelashes carry different target lists.
+
+The deltas are a per-mesh `Rgba16Float` texture read with `textureLoad`: a column per vertex some
+shape moves, a slot per shape, two texels a pair — the position delta and the normal delta.
+Tangent deltas are not carried on this path; the fragment stage re-orthogonalises the tangent
+against the shaded normal, which is where most of a tangent delta would have gone anyway. Half
+precision costs about a twenty-thousandth of each delta, which on a jaw dropping two centimetres
+is a few microns.
+
+What this does not change: a mesh with no shapes draws exactly as it did, through exactly the
+pipelines it did. Morphing meshes get pipeline variants of their own, built the first frame one
+is drawn this way, and a bind group of their own — the delta texture rides with the joint
+palette in group 3, because four bind groups is all a Downlevel device promises and the forward
+pass already binds all four. Supplied cloth is unaffected: a garment whose vertices an engine
+writes itself is drawn as written, shapes and all already in it. The coloured shadow layer (a
+Full-tier feature) tints from the neutral shape.
 
 ### Hardware ray tracing
 

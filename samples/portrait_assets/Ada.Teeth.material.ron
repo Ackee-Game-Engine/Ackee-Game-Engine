@@ -1,0 +1,8 @@
+(
+    template: Teeth,
+    base_color: (0.93, 0.91, 0.87, 1.0),
+    texture: None,
+    metallic: 0.0,
+    roughness: 0.28,
+    emissive: (0.0, 0.0, 0.0),
+)

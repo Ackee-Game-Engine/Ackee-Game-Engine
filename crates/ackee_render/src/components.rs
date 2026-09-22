@@ -519,16 +519,52 @@ impl Default for Sprite {
     }
 }
 
-/// The most joints a skinned mesh can use.
-pub const MAX_JOINTS: usize = 64;
+/// The most joints a skinned mesh can use. The asset layer refuses a skeleton above it at
+/// import, so what the renderer draws and what a file may hold are one number.
+pub use ackee_asset::animation::MAX_JOINTS;
+/// The most a WebGL2-class device carries, because its palette is a uniform block and sixteen
+/// kilobytes is all such a device promises one. A character with more joints than this still
+/// draws on the Downlevel tier, posed by the first [`MAX_JOINTS_DOWNLEVEL`] of them.
+pub use ackee_asset::animation::MAX_JOINTS_DOWNLEVEL;
 
 /// Draws a skinned mesh, deformed by joint matrices the animation system updates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SkinnedMeshRenderer {
     pub mesh: Handle<GpuMesh>,
     pub material: Handle<Material>,
-    /// Model-space skinning matrices, one per joint (at most [`MAX_JOINTS`]).
+    /// Model-space skinning matrices, one per joint (at most [`MAX_JOINTS`], or
+    /// [`MAX_JOINTS_DOWNLEVEL`] of them on the Downlevel tier).
     pub joints: Vec<ackee_core::math::Mat4>,
 }
 
 impl Component for SkinnedMeshRenderer {}
+
+/// One more primitive of a model: a mesh and the material slot it wears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeshPart {
+    pub mesh: Handle<GpuMesh>,
+    pub material: Handle<Material>,
+}
+
+/// The primitives of a model beyond its first, drawn with the entity's [`MeshRenderer`] or
+/// [`SkinnedMeshRenderer`]: at the same transform, and for a skinned model with the same
+/// joints. A character is a body, eyes, teeth, lashes and clothes, each its own primitive
+/// with its own material; the renderer component holds the first (material slot 0) and this
+/// holds the rest (slot 1 is `parts[0]`), so the ninety places that build a one-primitive
+/// `MeshRenderer` stay as they are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MeshParts {
+    pub parts: Vec<MeshPart>,
+}
+
+impl Component for MeshParts {}
+
+/// Morph target weights, indexed like the model's morph names
+/// (`ackee_asset::ModelData::morph_names`). One set drives every primitive of the entity
+/// that has a target of that name.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MorphWeights {
+    pub weights: Vec<f32>,
+}
+
+impl Component for MorphWeights {}

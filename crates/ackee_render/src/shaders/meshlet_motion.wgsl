@@ -125,6 +125,8 @@ struct MotionTargets {
     @location(1) depth: vec4<f32>,
     // rg: the octahedral shading normal, b: the roughness.
     @location(2) normal: vec4<f32>,
+    // The root of the albedo a scattering surface was shaded with, for the subsurface blur.
+    @location(3) scatter: vec4<f32>,
 };
 
 // The shading normal, with the material's normal map applied the way the forward shader does.
@@ -157,9 +159,11 @@ fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
         octahedral_encode(motion_normal(in, front_facing)),
         clamp(roughness, 0.0, 1.0),
         // The alpha is the diffusion profile this surface scatters with, as index + 1: the
-        // subsurface blur reads it to know which pixels share a profile.
-        material_subsurface_code(),
+        // subsurface blur reads it to know which pixels share a profile. At a point, because
+        // an eye's cornea scatters nothing and the rest of the eyeball does.
+        material_subsurface_code_at(in.uv),
     );
+    out.scatter = vec4<f32>(material_scatter_albedo(in.uv, in.uv1), 1.0);
     return out;
 }
 

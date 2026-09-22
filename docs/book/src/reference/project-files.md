@@ -39,6 +39,8 @@ max_clients = 16           # 1 to 1024
 
 [cook]
 compress_textures = true   # BC7/BC5 material textures in packs; false keeps RGBA8 mips
+quantize_meshes = true     # snap character meshes onto the cooked format's 16-bit grids
+compress_animations = false # drop animation keys nobody can see; off by default, see below
 
 [demo]                     # projects without [game]: components for the demo cube
 components = ["Rotator"]
@@ -57,6 +59,20 @@ the project's module and before the graph modules.
 
 The editor's Project Settings dialog rewrites `[game]`, `[physics.layers]` and `[window]` and
 keeps everything else, including comments.
+
+### `[cook]`
+
+`quantize_meshes` only touches **character** meshes — the ones with morph targets or more than
+four influences per vertex. It is most of what makes a character small, and every other mesh is
+stored bit for bit as it always was, so leaving it on costs nothing a robot or a crate notices.
+
+`compress_animations` is the one that defaults to **false**. It drops the keyframes a clip can
+be rebuilt from within half a millimetre and a twentieth of a degree, which is below what a
+player sees on a character a metre from the camera — but it is still lossy, and `ackee parity`
+compares a packaged run against a loose-file run *byte for byte*. A clip with fewer keys samples
+to a slightly different pose, so turning this on for every project would fail that comparison
+for every sample that ships. Turn it on when an hour of animation is costing more than the
+half-millimetre is worth, and expect `ackee parity` to disagree with the loose files afterwards.
 
 The **asset directory** is the scene's directory. Paths in scenes and prefabs, and the paths
 gameplay code passes to `spawn_prefab`, `play_sound` or `ui_image`, are relative to it. The

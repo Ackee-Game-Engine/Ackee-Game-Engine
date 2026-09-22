@@ -59,6 +59,14 @@ pub enum Edit {
         before: Box<ackee_engine::graph::GraphAsset>,
         after: Box<ackee_engine::graph::GraphAsset>,
     },
+    /// Replaces the recipe open in a character creator session
+    /// (`crate::character_creator`): the whole recipe before and after, which is a few
+    /// hundred bytes and simpler to reason about than a diff of sliders.
+    Recipe {
+        path: PathBuf,
+        before: Box<ackee_character::CharacterRecipe>,
+        after: Box<ackee_character::CharacterRecipe>,
+    },
     /// Changes a rectangle of one terrain tile (a brush stroke's share of that tile, or an
     /// import): heights, splat weights, holes and density inside `rect`, and the tile's trees
     /// when the stroke changed them. `terrain` is the manifest's path in the asset directory.
@@ -159,6 +167,15 @@ impl Edit {
                 before: after,
                 after: before,
             },
+            Self::Recipe {
+                path,
+                before,
+                after,
+            } => Self::Recipe {
+                path,
+                before: after,
+                after: before,
+            },
             Self::TerrainPatch {
                 terrain,
                 tile,
@@ -219,9 +236,13 @@ impl Edit {
             }
             Self::Environment { after, .. } => scene.environment = after.clone(),
             Self::Globals { after, .. } => scene.globals.clone_from(after),
-            // Files are written by the editor, which knows the asset directory; graph edits
-            // belong to their graph document, and terrain patches to the editor's terrains.
-            Self::File { .. } | Self::Graph { .. } | Self::TerrainPatch { .. } => {}
+            // Files are written by the editor, which knows the asset directory; graph and
+            // recipe edits belong to their own documents, and terrain patches to the
+            // editor's terrains.
+            Self::File { .. }
+            | Self::Graph { .. }
+            | Self::Recipe { .. }
+            | Self::TerrainPatch { .. } => {}
             Self::Batch(edits) => {
                 for (done, edit) in edits.iter().enumerate() {
                     if let Err(error) = edit.apply(scene) {
@@ -248,6 +269,7 @@ impl Edit {
             Self::Globals { before, after } => before == after,
             Self::File { before, after, .. } => before == after,
             Self::Graph { before, after, .. } => before == after,
+            Self::Recipe { before, after, .. } => before == after,
             Self::TerrainPatch { before, after, .. } => before == after,
             Self::Insert { .. } | Self::Remove { .. } => false,
             Self::Batch(edits) => edits.iter().all(Self::is_noop),
@@ -317,6 +339,17 @@ impl History {
                         ..
                     },
                     Edit::Graph { path, after, .. },
+                ) if top_path == path => {
+                    top_after.clone_from(after);
+                    true
+                }
+                (
+                    Edit::Recipe {
+                        path: top_path,
+                        after: top_after,
+                        ..
+                    },
+                    Edit::Recipe { path, after, .. },
                 ) if top_path == path => {
                     top_after.clone_from(after);
                     true

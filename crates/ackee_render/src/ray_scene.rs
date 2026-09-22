@@ -305,15 +305,27 @@ pub(crate) struct RayInstance {
     pub double_sided: bool,
 }
 
-/// A skinned mesh in this frame's ray scene. It needs a copy of its own in the arena, since
-/// two characters sharing a mesh are in different poses, so it is keyed by its entity.
+/// A skinned mesh in this frame's ray scene.
+///
+/// It needs a copy of its own in the arena, since two characters sharing a mesh are in
+/// different poses — and it has one: the skinning pass ([`crate::skinning`]) posed it there for
+/// the raster passes, and the structure over it is refitted from exactly those vertices. The
+/// ray scene used to pose its own copy with a compute pass of its own, which meant a traced
+/// character was skinned twice a frame and the two copies could disagree.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RaySkinned {
     pub entity: Entity,
+    /// Which draw of the model this is, as [`crate::skinning::posed_slot`] packs it: the
+    /// primitive and the level of detail. A character's body, head and clothes are one entity,
+    /// one palette and three copies.
+    pub part: u32,
     pub instance: RayInstance,
-    /// The joint palette's byte offset in the renderer's skin buffer.
-    pub skin_offset: u64,
+    /// The posed copy in the arena: this frame's vertices, and the source mesh's indices.
+    pub vertices: ArenaRange,
 }
+
+/// What a posed copy in the arena is keyed by: the entity and its primitive.
+type SkinnedKey = (Entity, u32);
 
 /// A streamed terrain tile in this frame's ray scene.
 #[derive(Debug, Clone)]
@@ -345,24 +357,22 @@ const RAY_TERRAIN_INDICES: u32 = (RAY_TERRAIN_SAMPLES - 1) * (RAY_TERRAIN_SAMPLE
 
 /// The shaders the ray scene's own compute passes are built from.
 pub(crate) struct RaySceneShaders<'a> {
-    pub skin: &'a str,
     pub terrain: &'a str,
 }
 
-/// A skinned entity's own posed copy of its mesh, and the structure over it. The structure
-/// allows updates, so every frame after the first refits rather than rebuilds.
+/// The structure over a skinned entity's posed copy. The structure allows updates, so every
+/// frame after the first refits rather than rebuilds.
 #[derive(Debug)]
 struct SkinnedInstance {
-    /// The mesh this was posed from, so a changed mesh starts over.
-    mesh: Handle<GpuMesh>,
-    /// Where the posed vertices go. The indices stay the source mesh's: skinning moves
-    /// vertices and never re-topologises.
+    /// The range the structure was built over. The skinning pass alternates between two copies
+    /// so that last frame's pose survives for the motion vectors, so this changes every frame
+    /// and the structure is rebuilt rather than refitted when it does.
     vertices: ArenaRange,
     blas: wgpu::Blas,
     size: wgpu::BlasTriangleGeometrySizeDescriptor,
-    /// Whether it has been built once, after which builds are refits.
+    /// Whether it has been built over `vertices`, after which builds are refits.
     built: bool,
-    /// The last frame it was seen in, so a character that despawns gives its arena back.
+    /// The last frame it was seen in, so a character that despawns gives its structure back.
     seen: u64,
 }
 
@@ -380,12 +390,12 @@ struct TerrainBlas {
     seen: u64,
 }
 
-/// A compute dispatch this frame's build pass runs before the structures.
+/// A terrain grid this frame's build pass fills before the structures over it.
 #[derive(Debug)]
 struct Dispatch {
     group: wgpu::BindGroup,
     /// A second group, for the terrain's own bindings.
-    extra: Option<wgpu::BindGroup>,
+    extra: wgpu::BindGroup,
     /// Dynamic offsets for `group`.
     offsets: Vec<u32>,
     workgroups: (u32, u32),
@@ -436,8 +446,6 @@ pub(crate) struct RayFrame<'a> {
     pub skinned: &'a [RaySkinned],
     /// Resident terrain tiles within the ray distance.
     pub terrain: &'a [RayTerrainTile],
-    /// The joint palettes the renderer uploaded; each [`RaySkinned`] carries its own offset.
-    pub skin_buffer: &'a wgpu::Buffer,
     /// This frame's number, for ageing what is no longer used.
     pub frame: u64,
 }
@@ -447,7 +455,7 @@ pub(crate) struct RayFrame<'a> {
 pub(crate) struct RayScene {
     materials: MaterialTable,
     blas: HashMap<Handle<GpuMesh>, MeshBlas>,
-    skinned: HashMap<Entity, SkinnedInstance>,
+    skinned: HashMap<SkinnedKey, SkinnedInstance>,
     terrain: HashMap<(u64, u32, u32), TerrainBlas>,
     /// The index range every terrain tile's grid shares, written the first time one appears.
     terrain_indices: Option<ArenaRange>,
@@ -459,7 +467,7 @@ pub(crate) struct RayScene {
     pending: Vec<Handle<GpuMesh>>,
     /// Skinned entities and terrain tiles whose structures this frame builds or refits, and
     /// the compute dispatches that fill their vertices first.
-    pending_skinned: Vec<Entity>,
+    pending_skinned: Vec<SkinnedKey>,
     pending_terrain: Vec<(u64, u32, u32)>,
     dispatches: Vec<Dispatch>,
     compute: RaySceneCompute,
@@ -478,13 +486,12 @@ pub(crate) struct RayScene {
     frame: u64,
 }
 
-/// The ray scene's own compute pipelines: posing skinned meshes into the arena and filling a
-/// terrain tile's grid.
+/// The ray scene's own compute pipeline: filling a terrain tile's grid. Characters are posed by
+/// the frame's one skinning pass ([`crate::skinning`]), which a ray reads the result of like
+/// every other pass does.
 #[derive(Debug)]
 struct RaySceneCompute {
-    skin_layout: wgpu::BindGroupLayout,
     terrain_layout: wgpu::BindGroupLayout,
-    skin: wgpu::ComputePipeline,
     terrain: wgpu::ComputePipeline,
 }
 
@@ -645,7 +652,7 @@ impl RayScene {
             }
         }
 
-        self.prepare_skinned(device, queue, arena, frame);
+        self.prepare_skinned(device, frame);
         self.prepare_terrain(device, queue, arena, frame);
 
         // The placements, in one list: static meshes first, then the skinned ones, then the
@@ -684,7 +691,7 @@ impl RayScene {
             });
         }
         for skinned in frame.skinned {
-            let Some(posed) = self.skinned.get(&skinned.entity) else {
+            let Some(posed) = self.skinned.get(&(skinned.entity, skinned.part)) else {
                 continue;
             };
             let Some(source) = frame
@@ -794,121 +801,45 @@ impl RayScene {
         self.build
     }
 
-    /// Gives each skinned entity a posed copy of its mesh in the arena and a structure over it,
-    /// and queues the compute dispatch that fills it. Entities that were not offered this frame
-    /// give their space back.
-    fn prepare_skinned(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        arena: &mut GeometryArena,
-        frame: &RayFrame<'_>,
-    ) {
+    /// Gives each skinned entity a structure over the posed copy the skinning pass filled.
+    ///
+    /// The vertices are already there: [`crate::skinning`] posed them this frame for the raster
+    /// passes, and a ray reads the same bytes the forward pass drew. All this has to decide is
+    /// whether the structure over them can be refitted — the usual case, a character moving —
+    /// or has to be built again, which is what a copy landing somewhere else in the arena
+    /// means.
+    fn prepare_skinned(&mut self, device: &wgpu::Device, frame: &RayFrame<'_>) {
         for skinned in frame.skinned {
-            let Some(mesh) = frame.meshes.get(skinned.instance.mesh) else {
-                continue;
-            };
-            let (Some(source), Some(skin)) = (mesh.arena(), mesh.skin_buffer()) else {
-                continue;
-            };
-            // A mesh replaced under the same handle changes its vertex count, so the copy is
-            // made again rather than written past its end.
-            let stale = self.skinned.get(&skinned.entity).is_some_and(|posed| {
-                posed.mesh != skinned.instance.mesh
-                    || posed.vertices.vertex_count != source.vertex_count
-            });
-            if stale && let Some(posed) = self.skinned.remove(&skinned.entity) {
-                arena.remove(posed.vertices);
-            }
-            self.skinned.entry(skinned.entity).or_insert_with(|| {
-                let range = arena.reserve(device, queue, &source);
-                SkinnedInstance {
-                    mesh: skinned.instance.mesh,
-                    vertices: range,
-                    blas: create_blas(device, &range, true),
-                    size: blas_size(&range),
-                    built: false,
-                    seen: frame.frame,
-                }
-            });
-            let params_index = u32::try_from(self.dispatches.len()).expect("a dispatch a mesh");
-            self.reserve_params(device, params_index + 1);
-            let posed = self
+            let key = (skinned.entity, skinned.part);
+            let range = skinned.vertices;
+            // A copy that moved — the skinning pass alternating, or a mesh replaced under the
+            // same handle — is a structure built over vertices that are no longer its own.
+            let moved = self
                 .skinned
-                .get_mut(&skinned.entity)
-                .expect("inserted above");
+                .get(&key)
+                .is_some_and(|posed| posed.vertices != range);
+            if moved && let Some(posed) = self.skinned.get_mut(&key) {
+                posed.vertices = range;
+                posed.blas = create_blas(device, &range, true);
+                posed.size = blas_size(&range);
+                posed.built = false;
+            }
+            let posed = self.skinned.entry(key).or_insert_with(|| SkinnedInstance {
+                vertices: range,
+                blas: create_blas(device, &range, true),
+                size: blas_size(&range),
+                built: false,
+                seen: frame.frame,
+            });
             posed.seen = frame.frame;
             posed.built = true;
-            let destination = posed.vertices.vertex_offset;
-            let offset = u64::from(params_index) * self.params_stride;
-            queue.write_buffer(
-                &self.params,
-                offset,
-                bytemuck::bytes_of(&[
-                    source.vertex_offset,
-                    destination,
-                    source.vertex_count,
-                    0u32,
-                    0,
-                    0,
-                    0,
-                    0,
-                ]),
-            );
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("ackee ray skinning"),
-                layout: &self.compute.skin_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &self.params,
-                            offset: 0,
-                            size: wgpu::BufferSize::new(PARAMS_BYTES),
-                        }),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: arena.vertex_buffer().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: skin.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: frame.skin_buffer,
-                            offset: 0,
-                            size: wgpu::BufferSize::new(SKIN_PALETTE_BYTES),
-                        }),
-                    },
-                ],
-            });
-            self.dispatches.push(Dispatch {
-                group,
-                extra: None,
-                offsets: vec![
-                    u32::try_from(offset).expect("the params buffer is small"),
-                    u32::try_from(skinned.skin_offset).expect("the skin buffer is small"),
-                ],
-                workgroups: (source.vertex_count.div_ceil(64), 1),
-            });
             // A posed mesh moves every frame, so its structure is refitted every frame.
-            self.pending_skinned.push(skinned.entity);
+            self.pending_skinned.push(key);
         }
-        // Characters nobody offered this frame are gone; their arena space goes back.
+        // Characters nobody offered this frame are gone; their structures go with them. The
+        // arena space is the skinning pass's, and it ages its copies out the same way.
         let frame_number = frame.frame;
-        let stale: Vec<Entity> = self
-            .skinned
-            .iter()
-            .filter(|(_, posed)| posed.seen != frame_number)
-            .map(|(entity, _)| *entity)
-            .collect();
-        for entity in stale {
-            let posed = self.skinned.remove(&entity).expect("listed above");
-            arena.remove(posed.vertices);
-        }
+        self.skinned.retain(|_, posed| posed.seen == frame_number);
     }
 
     /// Fills a grid in the arena for each resident tile whose heights have changed, and builds
@@ -1020,7 +951,7 @@ impl RayScene {
             });
             self.dispatches.push(Dispatch {
                 group,
-                extra: Some(tile.bind_group.clone()),
+                extra: tile.bind_group.clone(),
                 offsets: vec![u32::try_from(offset).expect("the params buffer is small")],
                 workgroups: (
                     RAY_TERRAIN_SAMPLES.div_ceil(8),
@@ -1062,18 +993,10 @@ impl RayScene {
                 label: Some("ackee ray scene geometry"),
                 timestamp_writes: None,
             });
+            pass.set_pipeline(&self.compute.terrain);
             for dispatch in &self.dispatches {
-                match &dispatch.extra {
-                    Some(terrain) => {
-                        pass.set_pipeline(&self.compute.terrain);
-                        pass.set_bind_group(0, &dispatch.group, &dispatch.offsets);
-                        pass.set_bind_group(1, terrain, &[]);
-                    }
-                    None => {
-                        pass.set_pipeline(&self.compute.skin);
-                        pass.set_bind_group(0, &dispatch.group, &dispatch.offsets);
-                    }
-                }
+                pass.set_bind_group(0, &dispatch.group, &dispatch.offsets);
+                pass.set_bind_group(1, &dispatch.extra, &[]);
                 pass.dispatch_workgroups(dispatch.workgroups.0, dispatch.workgroups.1, 1);
             }
         }
@@ -1082,8 +1005,8 @@ impl RayScene {
             let mesh = &self.blas[handle];
             entries.push(Self::triangles(arena, &mesh.blas, &mesh.size, &mesh.range));
         }
-        for entity in &self.pending_skinned {
-            let posed = &self.skinned[entity];
+        for key in &self.pending_skinned {
+            let posed = &self.skinned[key];
             entries.push(Self::triangles(
                 arena,
                 &posed.blas,
@@ -1141,8 +1064,6 @@ struct Placement {
 
 /// Bytes of one dispatch's parameters (`vec4` twice, as both shaders declare them).
 const PARAMS_BYTES: u64 = 32;
-/// Bytes of one joint palette (`MAX_JOINTS` 4x4 matrices, see components.rs).
-const SKIN_PALETTE_BYTES: u64 = 64 * 64;
 
 impl RaySceneCompute {
     fn new(
@@ -1163,17 +1084,7 @@ impl RaySceneCompute {
             count: None,
         };
         let uniform = wgpu::BufferBindingType::Uniform;
-        let read = wgpu::BufferBindingType::Storage { read_only: true };
         let write = wgpu::BufferBindingType::Storage { read_only: false };
-        let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ackee ray skinning layout"),
-            entries: &[
-                buffer(0, uniform, true, wgpu::BufferSize::new(PARAMS_BYTES)),
-                buffer(1, write, false, None),
-                buffer(2, read, false, None),
-                buffer(3, uniform, true, wgpu::BufferSize::new(SKIN_PALETTE_BYTES)),
-            ],
-        });
         let params_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee ray terrain layout"),
             entries: &[
@@ -1187,7 +1098,6 @@ impl RaySceneCompute {
                 source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(source)),
             })
         };
-        let skin_module = module("ackee ray skinning", shaders.skin);
         let terrain_module = module("ackee ray terrain", shaders.terrain);
         let pipeline = |label, layouts: &[Option<&wgpu::BindGroupLayout>], module, entry| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1205,19 +1115,12 @@ impl RaySceneCompute {
             })
         };
         Self {
-            skin: pipeline(
-                "ackee ray skinning",
-                &[Some(&skin_layout)],
-                &skin_module,
-                "cs_skin",
-            ),
             terrain: pipeline(
                 "ackee ray terrain",
                 &[Some(&params_layout), Some(terrain_layout)],
                 &terrain_module,
                 "cs_terrain",
             ),
-            skin_layout,
             terrain_layout: params_layout,
         }
     }

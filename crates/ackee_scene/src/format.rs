@@ -115,6 +115,26 @@ pub struct EnvironmentDesc {
     /// The fog the whole scene is under, before any volume adds to it. Density zero is none.
     #[serde(skip_serializing_if = "is_default")]
     pub fog: FogDesc,
+    /// Which simulation moves the scene's strand hair.
+    #[reflect(label = "Hair simulation")]
+    #[serde(skip_serializing_if = "is_default")]
+    pub hair: SimulationModeDesc,
+    /// Which simulation moves the scene's cloth.
+    ///
+    /// A field of its own rather than one setting for both, because the two are paid for
+    /// separately: a scene may want the hair it can hash and the cape the GPU gives away, or a
+    /// garment stepped on the CPU over a hundred heads of compute-simulated hair. Scenes
+    /// written before there was cloth say `hair:` and nothing else, and mean it.
+    #[reflect(label = "Cloth simulation")]
+    #[serde(skip_serializing_if = "is_default")]
+    pub cloth: SimulationModeDesc,
+    /// The weather's wind, in metres a second, world space: what hair and cloth are blown by.
+    ///
+    /// It initialises the engine's `Wind` resource when the scene loads and is not read again,
+    /// so gameplay that drives the weather sets the resource rather than rewriting the scene.
+    /// Left out is still air, which is what every scene written before there was weather gets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wind: Option<[f32; 3]>,
     /// Global material parameters the scene starts with: named `vec4`s that materials,
     /// terrain and gameplay share (see [`crate::volume`] for overriding them per volume).
     /// A parameter nobody sets reads one, so naming a parameter changes nothing by itself.
@@ -306,6 +326,36 @@ pub enum AntiAliasingDesc {
     Taa,
 }
 
+/// Which simulation moves a scene's strand hair, and which moves its cloth.
+///
+/// The two agree on the numbers and very nearly on the answer, and they differ in who pays and
+/// in what can be said about the result. The renderer's compute simulation is free on a Full
+/// tier GPU and is not something the engine can hash; the CPU one costs a few hundred
+/// microseconds a head or a garment and repeats bit for bit, which is what a replay, a parity
+/// test and a simulation report need.
+///
+/// One enum for both because the choice is the same choice: `ackee_anim::xpbd` holds both
+/// simulations and the renderer holds both compute passes, so a scene that can say `hair: Cpu`
+/// has no reason to spell `cloth: Cpu` differently.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum SimulationModeDesc {
+    /// The renderer's compute simulation where there is one, and the CPU otherwise: headless,
+    /// on a WebGL2-class device, and in a player built for deterministic physics.
+    #[default]
+    Auto,
+    /// The renderer's, wherever the device can. Falls back to the CPU where it cannot, because
+    /// the alternative is hair and cloth that do not move at all.
+    Gpu,
+    /// `ackee_anim::xpbd`'s, on the fixed step, hashed into the simulation report.
+    Cpu,
+}
+
+/// What [`SimulationModeDesc`] was called while it only governed hair.
+///
+/// Kept because the name is in the engine's and the tools' signatures, and renaming a public
+/// type is not worth a breaking change to say a thing the new name already says.
+pub type HairModeDesc = SimulationModeDesc;
+
 impl Default for EnvironmentDesc {
     fn default() -> Self {
         Self {
@@ -327,6 +377,9 @@ impl Default for EnvironmentDesc {
             motion_blur: None,
             shadows: ShadowsDesc::default(),
             fog: FogDesc::default(),
+            hair: SimulationModeDesc::default(),
+            cloth: SimulationModeDesc::default(),
+            wind: None,
             parameters: BTreeMap::new(),
             seed: 1,
         }
@@ -414,6 +467,22 @@ pub struct EntityDesc {
     /// Plays the skeletal animations of a skinned glTF mesh.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animator: Option<AnimatorDesc>,
+    /// The character the entity is: a `*.character.ron` naming its model, materials, ragdoll
+    /// and the rest (see [`crate::character`]). An entity with a character and no `mesh`
+    /// draws the character's model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub character: Option<CharacterDesc>,
+    /// Rides on a joint of the parent entity's skeleton: a weapon in a hand, a hat on a head.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub socket: Option<SocketDesc>,
+    /// A groom of strand hair that is not part of a character: a wig on a stand, a horse's
+    /// mane (see [`HairDesc`]). A character names its own grooms in its file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hair: Option<HairDesc>,
+    /// Cloth that is not part of a character: a flag, a curtain, a banner (see [`ClothDesc`]).
+    /// A character names its garments in its `*.cloth.ron` side-cars.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloth: Option<ClothDesc>,
     /// Physics bodies for the skinned mesh's bones.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ragdoll: Option<RagdollDesc>,
@@ -685,6 +754,38 @@ pub enum MaterialTemplate {
     /// Lit and alpha-blended, drawn after opaque surfaces from back to front. Casts no
     /// shadows.
     Transparent,
+    /// Skin: it scatters, its specular is two lobes rather than one, and it has pores,
+    /// wrinkles and peach fuzz. Drawn by the lit pipeline; what changes is the shading.
+    Skin,
+    /// An eye: one mesh, with the iris seen through a refracting cornea.
+    Eye,
+    /// Teeth: a short scattering profile, darkening towards the back of the mouth.
+    Teeth,
+    /// The wet strip where the lid meets the eye: specular only, and alpha blended.
+    Tearline,
+    /// A transparent shell over the eye that darkens what is behind it, standing in for the
+    /// contact shadow the lid casts.
+    EyeOcclusion,
+}
+
+impl MaterialTemplate {
+    /// Whether this template shades a face rather than an ordinary surface.
+    ///
+    /// The five that do take over three of the texture slots ([`MaterialDesc::region_map`] and
+    /// its two neighbours), which is why so much of the validation below turns on this one
+    /// question.
+    pub fn is_face(self) -> bool {
+        !matches!(
+            self,
+            Self::Lit | Self::Unlit | Self::Masked | Self::Transparent
+        )
+    }
+
+    /// Whether this template is one of the eye's three primitives, which share their
+    /// parameters.
+    pub fn is_eye(self) -> bool {
+        matches!(self, Self::Eye | Self::Tearline | Self::EyeOcclusion)
+    }
 }
 
 /// A material: inline in a scene or prefab, or a `*.material.ron` file named by `asset`.
@@ -796,6 +897,202 @@ pub struct MaterialDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[reflect(asset, label = "Diffusion profile")]
     pub diffusion: Option<String>,
+    /// Skin's own parameters, for a `Skin` material. A material that names none still
+    /// scatters and still has two specular lobes, which is most of the difference between
+    /// skin and a plastic ball of the same colour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(skip)]
+    pub skin: Option<SkinDesc>,
+    /// The eye's, shared by `Eye`, `Tearline` and `EyeOcclusion`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(skip)]
+    pub eye: Option<EyeDesc>,
+    /// Teeth's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(skip)]
+    pub teeth: Option<TeethDesc>,
+    /// The slot the emissive map would have taken. `Skin`: the region mask, one region per
+    /// channel. `Eye`: the iris, sampled where the refracted view lands on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Region map")]
+    pub region_map: Option<String>,
+    /// The slot the clearcoat map would have taken. `Skin`: the tiling pore normal, in X and
+    /// Y. `Eye`: the vein map, in red.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Micro map")]
+    pub micro_map: Option<String>,
+    /// The slot the sheen map would have taken: three wrinkle normal maps stacked in rows,
+    /// X and Y of each row its normal and the blue its region. `Skin` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Wrinkle map")]
+    pub wrinkle_map: Option<String>,
+}
+
+/// How many wrinkle maps one skin material blends: the rows of a single wrinkle texture.
+///
+/// The same three the renderer has room for. It is repeated here rather than imported because
+/// a scene file is parsed where no renderer exists, and a number a file can be wrong about is
+/// a number this crate has to know.
+pub const WRINKLE_MAPS: usize = 3;
+
+/// `skin:` -- what a `Skin` material is, beyond its maps.
+///
+/// The defaults are a bare face with no maps at all, and they are the renderer's own: a
+/// material that writes none of these is still skin, and one that writes a few changes only
+/// those. Every length is in the units the field's comment gives, and nothing here is a
+/// texture: the maps are named on the material itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkinDesc {
+    /// The second specular lobe's roughness, as a multiple of `roughness`. Skin's specular is
+    /// a thin oil film over a much rougher layer and does not fit one lobe.
+    pub lobe_ratio: f32,
+    /// How much of the specular is that broad second lobe.
+    pub lobe_mix: f32,
+    /// How many times the pore normal tiles across the base UVs.
+    pub micro_tiling: f32,
+    /// How strongly the pore normal counts, 0 to 1.
+    pub micro_strength: f32,
+    /// How far away, in metres, the pores have faded out entirely. A normal map below a pixel
+    /// is noise that crawls, so it is faded rather than filtered.
+    pub micro_fade: f32,
+    /// How strongly the cavity factor (the occlusion map's green) darkens the specular in the
+    /// creases.
+    pub cavity_strength: f32,
+    /// How strongly occlusion darkens the reflection of the environment, 0 to 1.
+    pub specular_occlusion: f32,
+    /// Peach fuzz: the weight of the sheen lobe over the skin, and how tightly it hugs the
+    /// silhouette.
+    pub fuzz: f32,
+    pub fuzz_bias: f32,
+    /// What each channel of the region mask does to the roughness, as a multiplier: red,
+    /// green, blue, alpha.
+    pub region_roughness: [f32; 4],
+    /// How strongly the wrinkle normals count once their weights have driven them.
+    pub wrinkle_strength: f32,
+    /// Which morph target drives each row of the wrinkle map. A brow furrows because a brow
+    /// shape fired, not because a slider somewhere says "furrow".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wrinkles: Vec<WrinkleDesc>,
+    /// A `*.diffusion.ron` profile for the scattering, overriding the material's own
+    /// `diffusion`. Without either, skin scatters through the renderer's built-in skin
+    /// profile rather than through nothing at all, which is the whole point of the template.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+impl Default for SkinDesc {
+    /// The renderer's `SkinParams::default`, field for field.
+    fn default() -> Self {
+        Self {
+            lobe_ratio: 2.5,
+            lobe_mix: 0.15,
+            micro_tiling: 24.0,
+            micro_strength: 0.0,
+            micro_fade: 2.0,
+            cavity_strength: 1.0,
+            specular_occlusion: 1.0,
+            fuzz: 0.0,
+            fuzz_bias: 3.0,
+            region_roughness: [1.0; 4],
+            wrinkle_strength: 1.0,
+            wrinkles: Vec::new(),
+            profile: None,
+        }
+    }
+}
+
+/// One row of the wrinkle map and the shape that drives it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WrinkleDesc {
+    /// Which of the [`WRINKLE_MAPS`] rows this drives.
+    pub map: usize,
+    /// The morph target's name, as the model spells it.
+    pub morph: String,
+    /// What the weight is multiplied by on its way to the map. A brow that creases before the
+    /// shape is halfway takes a gain above one.
+    #[serde(default = "one")]
+    pub gain: f32,
+}
+
+/// `eye:` -- the eye, and the tearline and occlusion shells around it.
+///
+/// The lengths are in the mesh's UV units rather than in metres, because what the shader
+/// offsets is a UV and an eyeball is close enough to a sphere that the two are proportional
+/// over the iris.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EyeDesc {
+    /// How far behind the cornea the iris plane sits, in UV units.
+    pub iris_depth: f32,
+    /// The cornea's index of refraction. 1.376 is the measured human value.
+    pub cornea_ior: f32,
+    /// Where the iris sits in the mesh's UVs, and how big it is.
+    pub iris_centre: [f32; 2],
+    pub iris_radius: f32,
+    /// How wide the dark ring at the iris's edge is, in UV units.
+    pub limbus_width: f32,
+    /// The pupil radius the iris texture was painted with, as a fraction of `iris_radius`.
+    pub texture_pupil: f32,
+    /// The narrowest and widest the pupil goes, as fractions of `iris_radius`.
+    pub pupil_min: f32,
+    pub pupil_max: f32,
+    /// A fixed pupil for a shot that wants one; without it the light decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pupil_override: Option<f32>,
+    /// How brightly the light focused through the cornea falls on the far side of the iris.
+    pub caustic: f32,
+    /// How strongly the vein map darkens and reddens the sclera.
+    pub veins: f32,
+    /// `EyeOcclusion` only: how much of what is behind the shell survives at its darkest.
+    pub occlusion_strength: f32,
+}
+
+impl Default for EyeDesc {
+    /// The renderer's `EyeParams::default`, field for field.
+    fn default() -> Self {
+        Self {
+            iris_depth: 0.09,
+            cornea_ior: 1.376,
+            iris_centre: [0.5, 0.5],
+            iris_radius: 0.3,
+            limbus_width: 0.04,
+            texture_pupil: 0.35,
+            pupil_min: 0.17,
+            pupil_max: 0.66,
+            pupil_override: None,
+            caustic: 0.6,
+            veins: 0.0,
+            occlusion_strength: 0.6,
+        }
+    }
+}
+
+/// `teeth:` -- teeth.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TeethDesc {
+    /// How much darker the back of the mouth is than the front, 0 to 1. Without it a molar
+    /// behind a closed lip glows, which is the one thing that gives a digital head away in a
+    /// wide shot.
+    pub back_darkening: f32,
+    /// Where along the second UV coordinate the darkening begins and where it is complete.
+    pub gradient: [f32; 2],
+}
+
+impl Default for TeethDesc {
+    /// The renderer's `TeethParams::default`, field for field.
+    fn default() -> Self {
+        Self {
+            back_darkening: 0.75,
+            gradient: [0.35, 0.95],
+        }
+    }
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 /// `*.diffusion.ron`: how light scatters inside a material.
@@ -972,6 +1269,10 @@ impl MaterialDesc {
                 message: "a material file can't use another material file (`asset`)".into(),
             });
         }
+        material.validate().map_err(|message| SceneError::Parse {
+            path: path.into(),
+            message,
+        })?;
         Ok(material)
     }
 
@@ -980,9 +1281,93 @@ impl MaterialDesc {
         ron::ser::to_string_pretty(self, config).expect("materials always serialize")
     }
 
+    /// What can be checked without opening the files the material names.
+    ///
+    /// The face templates are worth checking hard, because every mistake they invite is silent
+    /// at run time: a `skin` block on a `Lit` material would simply never be read, and a
+    /// wrinkle drive naming a fourth map would drive nothing. Both are typing errors, and a
+    /// typing error that shows as "the face looks slightly wrong" costs an afternoon.
+    pub fn validate(&self) -> Result<(), String> {
+        let template = self.template;
+        let only_on = |section: &str, wanted: &str| {
+            format!("`{section}` is for a `{wanted}` material, and this one is `{template:?}`")
+        };
+        if self.skin.is_some() && template != MaterialTemplate::Skin {
+            return Err(only_on("skin", "Skin"));
+        }
+        if self.eye.is_some() && !template.is_eye() {
+            return Err(only_on("eye", "Eye"));
+        }
+        if self.teeth.is_some() && template != MaterialTemplate::Teeth {
+            return Err(only_on("teeth", "Teeth"));
+        }
+        // The three repurposed slots. Teeth, the tearline and the occlusion shell shade from
+        // the first four maps alone, and a standard material has these slots under their own
+        // names (`emissive_map`, and the layers' own), so naming one here means the template
+        // is not the one that was meant.
+        let face_map = |file: &Option<String>, field: &str, kinds: &str, wanted: bool| match file
+            .is_some()
+            && !wanted
+        {
+            true => Err(format!(
+                "`{field}` is read by a {kinds} material, and this one is `{template:?}`"
+            )),
+            false => Ok(()),
+        };
+        face_map(
+            &self.region_map,
+            "region_map",
+            "`Skin` or `Eye`",
+            matches!(template, MaterialTemplate::Skin | MaterialTemplate::Eye),
+        )?;
+        face_map(
+            &self.micro_map,
+            "micro_map",
+            "`Skin` or `Eye`",
+            matches!(template, MaterialTemplate::Skin | MaterialTemplate::Eye),
+        )?;
+        face_map(
+            &self.wrinkle_map,
+            "wrinkle_map",
+            "`Skin`",
+            template == MaterialTemplate::Skin,
+        )?;
+        if let Some(skin) = &self.skin {
+            for drive in &skin.wrinkles {
+                if drive.map >= WRINKLE_MAPS {
+                    return Err(format!(
+                        "a wrinkle drive names map {}; a skin material has {WRINKLE_MAPS} of \
+                         them, numbered 0 to {}",
+                        drive.map,
+                        WRINKLE_MAPS - 1
+                    ));
+                }
+                if drive.morph.trim().is_empty() {
+                    return Err(format!(
+                        "the wrinkle drive on map {} names no morph target",
+                        drive.map
+                    ));
+                }
+                if !drive.gain.is_finite() {
+                    return Err(format!(
+                        "the wrinkle drive for `{}` has a gain of {}",
+                        drive.morph, drive.gain
+                    ));
+                }
+            }
+            if !skin.wrinkles.is_empty() && self.wrinkle_map.is_none() {
+                return Err(
+                    "a skin material drives wrinkles but names no `wrinkle_map` to drive".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// The texture files the material names, in this order: base colour, normal,
-    /// metallic-roughness, occlusion, emissive, height and detail normal.
-    pub fn texture_files(&self) -> [Option<&str>; 7] {
+    /// metallic-roughness, occlusion, emissive, height, detail normal, and then the three a
+    /// face takes over -- the region mask or iris, the pores or veins, and the wrinkles.
+    pub fn texture_files(&self) -> [Option<&str>; 10] {
         [
             self.texture.as_deref(),
             self.normal_map.as_deref(),
@@ -991,6 +1376,17 @@ impl MaterialDesc {
             self.emissive_map.as_deref(),
             self.height_map.as_deref(),
             self.detail_normal_map.as_deref(),
+            self.region_map.as_deref(),
+            self.micro_map.as_deref(),
+            self.wrinkle_map.as_deref(),
+        ]
+    }
+
+    /// The `*.diffusion.ron` profiles the material names: its own, and skin's override.
+    pub fn diffusion_files(&self) -> [Option<&str>; 2] {
+        [
+            self.diffusion.as_deref(),
+            self.skin.as_ref().and_then(|s| s.profile.as_deref()),
         ]
     }
 }
@@ -1023,6 +1419,12 @@ impl Default for MaterialDesc {
             emissive_parameter: None,
             layers: MaterialLayersDesc::default(),
             diffusion: None,
+            skin: None,
+            eye: None,
+            teeth: None,
+            region_map: None,
+            micro_map: None,
+            wrinkle_map: None,
         }
     }
 }
@@ -2116,6 +2518,11 @@ pub struct AnimatorDesc {
     pub speed: f32,
     pub looping: bool,
     pub playing: bool,
+    /// An `*.animgraph.ron` to play instead of a clip, overriding the one the entity's
+    /// character names. Left out of a written scene when it is unset, so every scene written
+    /// before animation graphs existed keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<String>,
 }
 
 impl Default for AnimatorDesc {
@@ -2125,6 +2532,320 @@ impl Default for AnimatorDesc {
             speed: 1.0,
             looping: true,
             playing: true,
+            graph: None,
+        }
+    }
+}
+
+/// The character an entity is: a `*.character.ron` and the outfit it wears.
+///
+/// The file is the whole person -- model, materials, ragdoll, sockets, starting morph weights
+/// -- so a scene names one path instead of repeating all of it on every entity that is this
+/// character. Everything else on the entity still wins: an entity that names a `mesh` draws
+/// that mesh, and an entity that names a `material` keeps it on the first primitive.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct CharacterDesc {
+    /// The character file, relative to the asset directory.
+    pub asset: String,
+    /// The `KHR_materials_variants` variant worn, overriding the file's own.
+    pub variant: Option<String>,
+    /// Whether the character's feet follow the ground under them. Off by default and left out
+    /// of a written scene while it is off, so every scene written before it existed keeps its
+    /// bytes -- and because it costs a ray per foot per fixed step, which a crowd of extras in
+    /// the distance should not be paying.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub foot_placement: bool,
+}
+
+/// Where a child entity rides on the skeleton of the entity above it.
+///
+/// The child's local transform is overwritten every frame with the joint's model-space
+/// transform and this offset, after the animation and after a ragdoll has been read back --
+/// so a torch in a hand follows the hand whether the hand is animated or falling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct SocketDesc {
+    /// A joint of the parent's skeleton, or a socket the parent's character names (whose own
+    /// offset then applies before this one).
+    pub joint: String,
+    /// In the joint's space, metres.
+    pub translation: [f32; 3],
+    /// A quaternion, `[x, y, z, w]`.
+    pub rotation: [f32; 4],
+}
+
+impl Default for SocketDesc {
+    fn default() -> Self {
+        Self {
+            joint: String::new(),
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
+/// A groom of strand hair on an entity that is not a character.
+///
+/// Hair that belongs to a person is named in that person's `*.character.ron`, because it is
+/// part of the person. This is for the rest of it: a wig on a shop dummy, a horse's mane, a
+/// pelt on a creature whose skeleton is nothing like a human's. The groom is a `.ackhair`
+/// file, the same format a character's hair uses, and everything about how it is shaded and
+/// how it moves is optional -- a `hair:` block that names a file and nothing else gets the
+/// groom's own colours and the physics the renderer and `ackee_anim` agree on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default, deny_unknown_fields)]
+pub struct HairDesc {
+    /// The groom, a `.ackhair` relative to the asset directory.
+    #[reflect(asset)]
+    pub groom: String,
+    /// The joint the groom rides on: one of this entity's own skeleton, or of the entity above
+    /// it where this one has no skeleton of its own. `None` roots the groom to the entity's
+    /// transform, which is what a wig on a stand wants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<HairMaterialDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physics: Option<HairPhysicsDesc>,
+    /// Whether the strands move. False holds the groomed shape, which is what brows, lashes
+    /// and a wig behind glass want, and costs nothing per tick.
+    #[serde(skip_serializing_if = "is_true")]
+    pub simulate: bool,
+}
+
+impl Default for HairDesc {
+    fn default() -> Self {
+        Self {
+            groom: String::new(),
+            joint: None,
+            material: None,
+            physics: None,
+            simulate: true,
+        }
+    }
+}
+
+/// How a groom is shaded: `ackee_render::HairMaterial`, field for field.
+///
+/// Written out here rather than reached for, because the scene crate sits below the renderer
+/// and a scene file has to be readable by the editor and by the cook without either of them
+/// opening a device. The defaults are the renderer's own, so a block that sets one number
+/// leaves the other thirteen exactly where the shading model wants them; the rendering
+/// chapter's hair section is what each one means.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default, deny_unknown_fields)]
+pub struct HairMaterialDesc {
+    /// Linear colour at the scalp and at the tip. `None` takes the groom file's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_colour: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tip_colour: Option<[f32; 3]>,
+    /// The cuticle tilt in degrees, which separates the two highlights.
+    pub cuticle_tilt: f32,
+    /// The width of the primary lobe, in degrees.
+    pub longitudinal_roughness: f32,
+    /// How far round the fibre the secondary highlight is smeared, 0 to 1.
+    pub azimuthal_roughness: f32,
+    /// The index of refraction of the fibre; keratin's is 1.55.
+    pub ior: f32,
+    pub specular: f32,
+    /// The multiple-scattering term, and how many fibre widths of hair it assumes the light
+    /// came through. A blonde groom lives on these; a black one has almost none of them.
+    pub scatter: f32,
+    pub scatter_depth: f32,
+    /// What the strand widths in the file are multiplied by.
+    pub width_scale: f32,
+    /// How wide a generated card is, against the guides it stands for.
+    pub card_width: f32,
+    /// How opaque the groom is to the light in its own shadow.
+    pub self_shadow: f32,
+    /// The sizes on screen, in pixels, between which strands give way to cards.
+    pub lod_cards: f32,
+    pub lod_strands: f32,
+}
+
+impl Default for HairMaterialDesc {
+    /// `ackee_render::HairMaterial`'s defaults. The two are checked against each other by a
+    /// test in the engine, because a scene that says nothing must render the same as no scene
+    /// block at all.
+    fn default() -> Self {
+        Self {
+            root_colour: None,
+            tip_colour: None,
+            cuticle_tilt: -7.5,
+            longitudinal_roughness: 7.5,
+            azimuthal_roughness: 0.3,
+            ior: 1.55,
+            specular: 1.0,
+            scatter: 1.0,
+            scatter_depth: 1.4,
+            width_scale: 1.0,
+            card_width: 1.15,
+            self_shadow: 1.6,
+            lod_cards: 140.0,
+            lod_strands: 260.0,
+        }
+    }
+}
+
+/// How a groom's guides move: `ackee_render::HairPhysics`, field for field, which is in turn
+/// `ackee_anim::xpbd::StrandSettings`.
+///
+/// The same numbers drive the compute simulation and the CPU one, because the two are meant to
+/// end up in the same place and a difference here would be the first reason they did not.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default, deny_unknown_fields)]
+pub struct HairPhysicsDesc {
+    /// How strongly a strand returns to the shape it was groomed in, 0 to 1: what keeps a bob
+    /// a bob.
+    pub shape: f32,
+    /// The fraction of its velocity a point keeps per second in still air.
+    pub damping: f32,
+    /// Metres per second squared.
+    pub gravity: [f32; 3],
+    /// How hard the wind pulls a strand towards its own speed.
+    pub wind: f32,
+    pub substeps: u32,
+    pub iterations: u32,
+    /// Kept between a point and a capsule's surface, metres.
+    pub collision_margin: f32,
+    /// How much sliding a point loses where it touches a capsule, 0 to 1.
+    pub friction: f32,
+}
+
+impl Default for HairPhysicsDesc {
+    fn default() -> Self {
+        Self {
+            shape: 0.15,
+            damping: 0.4,
+            gravity: [0.0, -9.81, 0.0],
+            wind: 1.0,
+            substeps: 2,
+            iterations: 4,
+            collision_margin: 0.004,
+            friction: 0.5,
+        }
+    }
+}
+
+/// Cloth on an entity that is not a character: a flag, a curtain, a banner.
+///
+/// Cloth that belongs to a person is named in that person's `*.cloth.ron` side-cars, because
+/// the garment is part of the outfit and the side-car is what the character bake writes. This
+/// is for the rest of it, and it names a *primitive* rather than a file: the paint that says
+/// which vertices simulate is already in the model, in glTF's `_CLOTH` attribute, so all a
+/// scene has left to say is which of the model's meshes is the cloth and how it behaves.
+///
+/// A `cloth:` block on a mesh with no paint at all does nothing, as a side-car naming an
+/// unpainted mesh does: the attribute is what turns simulation on.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClothDesc {
+    /// Which primitive of the model is the cloth: `None` is the entity's own mesh (the model's
+    /// first primitive) and `Some(i)` is the `i`th primitive after it, which is the same index
+    /// the renderer's `MeshParts` are in.
+    ///
+    /// Not reflected, and so not in the editor's inspector: it is a `usize` because that is
+    /// what the renderer's `ClothRenderer::part` is, and `ackee_reflect` has no `usize`. An
+    /// index into a model's primitives is not a number a person should be typing anyway; the
+    /// editor's cloth tool picks the primitive by name.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<usize>,
+    /// Whole or not at all: the parameters take their defaults from the struct, so a block
+    /// that sets one number gets the renderer's own for the other thirteen, but a block that
+    /// differs anywhere is written out in full. Thirteen `Option`s would have let the editor
+    /// write `stiffness: Some(0.4)` and nothing else, at the cost of thirteen unwraps between
+    /// here and the solver and a second spelling of every default.
+    #[serde(skip_serializing_if = "is_default")]
+    pub params: ClothParamsDesc,
+    /// Whether the cloth moves. False draws the garment skinned, which is what a far level of
+    /// detail and a paused cut-scene want, and costs nothing per tick.
+    #[serde(skip_serializing_if = "is_true")]
+    pub simulate: bool,
+    /// How much of the simulation is drawn: 0 is the skinned mesh untouched, 1 is the cloth.
+    #[reflect(range(0.0, 1.0))]
+    #[serde(skip_serializing_if = "is_one_f32")]
+    pub blend: f32,
+}
+
+impl Default for ClothDesc {
+    fn default() -> Self {
+        Self {
+            part: None,
+            params: ClothParamsDesc::default(),
+            simulate: true,
+            blend: 1.0,
+        }
+    }
+}
+
+/// What a cloth is made of and how it is stepped: `ackee_render::ClothParams`, field for
+/// field, which is in turn `ackee_anim::xpbd::ClothSettings` and its `StepSettings`.
+///
+/// Written out here rather than reached for, because the scene crate sits below the renderer
+/// and a scene file has to be readable by the editor and by the cook without either of them
+/// opening a device. The same numbers drive the compute simulation and the CPU one, because
+/// the two are meant to end up in the same place and a difference here would be the first
+/// reason they did not; an engine test holds the defaults to the renderer's own.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClothParamsDesc {
+    /// How hard the distance constraints hold their rest length: 0 is rubber, 1 is canvas.
+    #[reflect(range(0.0, 1.0))]
+    pub stiffness: f32,
+    /// Resistance to folding, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
+    pub bending: f32,
+    /// A fully painted vertex may move this far from its skinned position, metres.
+    pub max_distance: f32,
+    /// How strongly the wind pushes, a multiplier.
+    pub wind: f32,
+    /// What the gust is drawn from, so two runs blow the same way.
+    pub seed: u32,
+    /// Metres per second squared.
+    pub gravity: [f32; 3],
+    /// The fraction of its velocity a particle keeps per second in still air.
+    #[reflect(range(0.0, 1.0))]
+    pub damping: f32,
+    pub substeps: u32,
+    pub iterations: u32,
+    /// Kept between a particle and a capsule's surface, metres.
+    pub collision_margin: f32,
+    /// How much of its sliding a particle loses where it touches a capsule, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
+    pub friction: f32,
+    /// Whether particles push each other apart. Off by default: it costs about as much again
+    /// as the rest of the solve, and a cape over a body rarely needs it -- a skirt with a slit
+    /// does.
+    pub self_collision: bool,
+    /// How far apart self-collision holds two particles, metres.
+    pub self_collision_distance: f32,
+    /// How far the entity may move between two fixed ticks before the cloth is put back where
+    /// skinning has it rather than dragged there. A door-to-door teleport is metres; a sprint
+    /// is centimetres a tick.
+    pub teleport_distance: f32,
+}
+
+impl Default for ClothParamsDesc {
+    /// `ackee_render::ClothParams`'s defaults.
+    fn default() -> Self {
+        Self {
+            stiffness: 0.9,
+            bending: 0.2,
+            max_distance: 0.15,
+            wind: 1.0,
+            seed: 0,
+            gravity: [0.0, -9.81, 0.0],
+            damping: 0.6,
+            substeps: 2,
+            iterations: 4,
+            collision_margin: 0.004,
+            friction: 0.5,
+            self_collision: false,
+            self_collision_distance: 0.01,
+            teleport_distance: 0.5,
         }
     }
 }
@@ -2977,8 +3698,8 @@ fn resolve_entity(
 
 /// Applies an instance on top of a prefab template.
 ///
-/// - `name` and every optional section (mesh, material, camera, lights, physics, ragdoll,
-///   replication and the rest): the instance wins when set.
+/// - `name` and every optional section (mesh, material, camera, lights, physics, character,
+///   socket, ragdoll, replication and the rest): the instance wins when set.
 /// - Transform: the instance's placement, with scales multiplied.
 /// - Components: the template's, with the instance's property overrides merged by type;
 ///   component types only on the instance are appended.
@@ -3019,6 +3740,10 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         camera_2d,
         particles,
         animator,
+        character,
+        socket,
+        hair,
+        cloth,
         ragdoll,
         replicated
     );
@@ -3076,6 +3801,9 @@ mod tests {
                 "motion_blur",
                 "shadows",
                 "fog",
+                "hair",
+                "cloth",
+                "wind",
                 "seed",
             ],
         );
@@ -3287,7 +4015,7 @@ mod tests {
         .unwrap();
         assert_eq!(brick.height_scale, 0.04);
         assert_eq!(
-            brick.texture_files()[5..],
+            brick.texture_files()[5..7],
             [Some("brick/height.png"), Some("brick/grain.png")],
         );
         assert_eq!(MaterialDesc::parse(&brick.to_ron(), path).unwrap(), brick);
@@ -3300,7 +4028,7 @@ mod tests {
             !text.contains("height") && !text.contains("detail"),
             "{text}",
         );
-        assert_eq!(plain.texture_files()[5..], [None, None]);
+        assert_eq!(plain.texture_files()[5..7], [None, None]);
         assert_eq!(
             (
                 plain.height_scale,
@@ -3310,6 +4038,195 @@ mod tests {
             (0.05, 8.0, 0.0),
             "the renderer's own defaults, and a detail normal off until it is asked for",
         );
+    }
+
+    /// A face is five materials, and all five have to survive the trip to disk and back with
+    /// every number they were written with.
+    #[test]
+    fn a_face_material_round_trips_through_its_file() {
+        let path = Path::new("face.material.ron");
+        let skin = MaterialDesc::parse(
+            r#"(
+                template: Skin,
+                base_color: (0.78, 0.6, 0.52, 1.0),
+                roughness: 0.42,
+                diffusion: Some("materials/skin.diffusion.ron"),
+                skin: Some((
+                    micro_strength: 0.6,
+                    fuzz: 0.2,
+                    region_roughness: (0.75, 1.0, 1.15, 1.0),
+                    wrinkles: [
+                        (map: 0, morph: "browInnerUp"),
+                        (map: 1, morph: "noseSneerLeft", gain: 1.2),
+                    ],
+                )),
+                region_map: Some("face/regions.png"),
+                micro_map: Some("face/pores.png"),
+                wrinkle_map: Some("face/wrinkles.png"),
+            )"#,
+            path,
+        )
+        .unwrap();
+        let params = skin.skin.as_ref().unwrap();
+        assert_eq!(params.micro_strength, 0.6);
+        // Everything the file left out is the renderer's own default, not zero.
+        assert_eq!((params.lobe_ratio, params.lobe_mix), (2.5, 0.15));
+        assert_eq!(params.micro_tiling, 24.0);
+        assert_eq!(params.wrinkle_strength, 1.0);
+        // And a drive that says nothing about gain drives at one.
+        assert_eq!(params.wrinkles[0].gain, 1.0);
+        assert_eq!(params.wrinkles[1].morph, "noseSneerLeft");
+        assert_eq!(
+            skin.texture_files()[7..],
+            [
+                Some("face/regions.png"),
+                Some("face/pores.png"),
+                Some("face/wrinkles.png")
+            ]
+        );
+        assert_eq!(MaterialDesc::parse(&skin.to_ron(), path).unwrap(), skin);
+
+        let eye = MaterialDesc::parse(
+            r#"(
+                template: Eye,
+                texture: Some("face/sclera.png"),
+                region_map: Some("face/iris.png"),
+                eye: Some((iris_radius: 0.28, veins: 0.4, pupil_override: Some(0.3))),
+            )"#,
+            path,
+        )
+        .unwrap();
+        let params = eye.eye.as_ref().unwrap();
+        assert_eq!((params.iris_radius, params.veins), (0.28, 0.4));
+        assert_eq!(params.pupil_override, Some(0.3));
+        assert_eq!(params.cornea_ior, 1.376);
+        assert_eq!(MaterialDesc::parse(&eye.to_ron(), path).unwrap(), eye);
+
+        let teeth = MaterialDesc::parse(
+            r#"(template: Teeth, teeth: Some((back_darkening: 0.8)))"#,
+            path,
+        )
+        .unwrap();
+        assert_eq!(teeth.teeth.as_ref().unwrap().gradient, [0.35, 0.95]);
+        assert_eq!(MaterialDesc::parse(&teeth.to_ron(), path).unwrap(), teeth);
+
+        // The two shells around an eye share the eye's parameters and add no maps.
+        for template in ["Tearline", "EyeOcclusion"] {
+            let shell = MaterialDesc::parse(
+                &format!("(template: {template}, eye: Some((occlusion_strength: 0.4)))"),
+                path,
+            )
+            .unwrap();
+            assert!(shell.template.is_eye() && shell.template.is_face());
+            assert_eq!(MaterialDesc::parse(&shell.to_ron(), path).unwrap(), shell);
+        }
+    }
+
+    /// Every one of these is silent at run time, which is why it is loud at parse time.
+    #[test]
+    fn a_face_material_that_cannot_mean_what_it_says_is_refused() {
+        let path = Path::new("wrong.material.ron");
+        let refused = |text: &str, wanted: &str| {
+            let error = MaterialDesc::parse(text, path).unwrap_err().to_string();
+            assert!(error.contains(wanted), "{error}");
+        };
+        refused("(skin: Some(()))", "`skin` is for a `Skin` material");
+        refused("(template: Skin, eye: Some(()))", "`eye` is for a `Eye`");
+        refused(
+            "(template: Lit, teeth: Some(()))",
+            "`teeth` is for a `Teeth`",
+        );
+        refused(
+            r#"(template: Teeth, wrinkle_map: Some("w.png"))"#,
+            "`wrinkle_map` is read by a `Skin` material",
+        );
+        refused(
+            r#"(template: Lit, region_map: Some("r.png"))"#,
+            "`region_map` is read by a `Skin` or `Eye` material",
+        );
+        refused(
+            r#"(template: Skin, wrinkle_map: Some("w.png"),
+                skin: Some((wrinkles: [(map: 3, morph: "browInnerUp")])))"#,
+            "a wrinkle drive names map 3",
+        );
+        refused(
+            r#"(template: Skin, skin: Some((wrinkles: [(map: 0, morph: "browInnerUp")])))"#,
+            "names no `wrinkle_map`",
+        );
+        refused(
+            r#"(template: Skin, wrinkle_map: Some("w.png"),
+                skin: Some((wrinkles: [(map: 0, morph: "")])))"#,
+            "names no morph target",
+        );
+        // The eye's own shells may carry the eye block, and a plain material carries none.
+        assert!(MaterialDesc::parse("(template: Tearline, eye: Some(()))", path).is_ok());
+        assert!(MaterialDesc::parse("(roughness: 0.9)", path).is_ok());
+    }
+
+    /// A material written before any of this existed writes exactly what it wrote before: the
+    /// new sections are all optional and none of them appears until a face asks for one.
+    #[test]
+    fn a_material_without_a_face_says_nothing_about_faces() {
+        let path = Path::new("gold.material.ron");
+        let gold = MaterialDesc::parse("(metallic: 1.0, roughness: 0.25)", path).unwrap();
+        let text = gold.to_ron();
+        for absent in ["skin", "eye", "teeth", "region_map", "micro_map", "wrinkle"] {
+            assert!(!text.contains(absent), "`{absent}` in {text}");
+        }
+        assert_eq!(gold.texture_files()[7..], [None, None, None]);
+        assert_eq!(gold.diffusion_files(), [None, None]);
+    }
+
+    /// The materials the samples ship are the compatibility test that matters: a face template
+    /// nobody asked for must not change a single one of them. Each still parses, and the text
+    /// it serializes to is the text it serialized to before -- which is what a round trip
+    /// through the editor writes back to disk.
+    #[test]
+    fn every_material_the_samples_ship_still_parses_and_writes_the_same_text() {
+        fn material_files(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    material_files(&path, found);
+                } else if path.to_string_lossy().ends_with(".material.ron") {
+                    found.push(path);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+        let mut files = Vec::new();
+        material_files(&root, &mut files);
+        assert!(!files.is_empty(), "no sample materials under {root:?}");
+        for path in files {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let material = MaterialDesc::parse(&text, &path).unwrap();
+            let written = material.to_ron();
+            assert_eq!(
+                MaterialDesc::parse(&written, &path).unwrap(),
+                material,
+                "`{}` does not survive a round trip",
+                path.display()
+            );
+            assert_eq!(
+                MaterialDesc::parse(&written, &path).unwrap().to_ron(),
+                written,
+                "`{}` writes different text the second time",
+                path.display()
+            );
+            // A material that was not authored as a face must not become one, and a face's own
+            // blocks belong to a face's template. The samples ship both kinds now that there is
+            // a portrait among them, so this is a rule about each file rather than about the
+            // list of them.
+            assert!(
+                material.template.is_face() || material.skin.is_none(),
+                "`{}` carries a skin block on a template that is not a face",
+                path.display()
+            );
+        }
     }
 
     const SCENE: &str = r#"(
@@ -3436,6 +4353,229 @@ mod tests {
         );
         let plain = SceneFile::default().to_ron();
         assert!(!plain.contains("anti_aliasing") && !plain.contains("ambient_occlusion"));
+    }
+
+    /// Hair on an entity of its own: everything but the file is optional, everything that is
+    /// left out is left out of the text as well, and a scene with no hair in it writes exactly
+    /// what it wrote before there was any.
+    #[test]
+    fn a_groom_on_an_entity_reads_and_writes_only_what_it_says() {
+        let path = Path::new("level.ron");
+        let scene = SceneFile::parse(
+            r#"(entities: [
+                (name: Some("Wig"), hair: Some((groom: "hair/bob.ackhair"))),
+                (name: Some("Mane"),
+                 hair: Some((
+                    groom: "hair/mane.ackhair",
+                    joint: Some("neck"),
+                    material: Some((root_colour: Some((0.1, 0.06, 0.03)), scatter: 2.0)),
+                    physics: Some((shape: 0.4, substeps: 3)),
+                    simulate: false,
+                 ))),
+            ])"#,
+            path,
+        )
+        .unwrap();
+        let wig = scene.entities[0].hair.as_ref().unwrap();
+        assert_eq!(
+            wig,
+            &HairDesc {
+                groom: "hair/bob.ackhair".into(),
+                ..Default::default()
+            }
+        );
+        assert!(wig.simulate, "a groom swings unless it says not to");
+        let mane = scene.entities[1].hair.as_ref().unwrap();
+        assert_eq!(mane.joint.as_deref(), Some("neck"));
+        assert_eq!(mane.material.unwrap().root_colour, Some([0.1, 0.06, 0.03]));
+        assert_eq!(
+            mane.material.unwrap().cuticle_tilt,
+            -7.5,
+            "the rest defaults"
+        );
+        assert_eq!(mane.physics.unwrap().substeps, 3);
+        assert_eq!(mane.physics.unwrap().damping, 0.4, "the rest defaults");
+        assert!(!mane.simulate);
+
+        let text = scene.to_ron();
+        assert_eq!(SceneFile::parse(&text, path).unwrap(), scene);
+        assert!(
+            !text.contains("joint: Some") || text.matches("joint: Some").count() == 1,
+            "the wig writes no joint it never had:\n{text}"
+        );
+        let plain = SceneFile::parse("(entities: [(name: Some(\"Box\"))])", path).unwrap();
+        assert!(!plain.to_ron().contains("hair"), "{}", plain.to_ron());
+        // A misspelt field in a hair block is a mistake, not a field to be ignored.
+        assert!(
+            SceneFile::parse(
+                "(entities: [(hair: Some((groom: \"a.ackhair\", jiont: Some(\"head\"))))])",
+                path,
+            )
+            .is_err()
+        );
+    }
+
+    /// Every scene and prefab the repository ships still writes the text it parsed from, and a
+    /// scene with no hair, no cloth and no wind writes not a word about any of them.
+    ///
+    /// The fields are all optional and all skipped at their defaults, and the point of this is
+    /// that saying so is checked rather than believed: a `hair:` that crept into a written scene
+    /// would be a diff in every sample the first time anybody opened the editor. A sample that
+    /// really does wear hair says so, which is why the check is on what the scene parsed to
+    /// rather than on the sample list.
+    #[test]
+    fn every_scene_the_samples_ship_writes_the_text_it_parsed_and_invents_no_hair_or_cloth() {
+        fn scenes(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for path in entries {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if path.is_dir() {
+                    if name != "replays" {
+                        scenes(&path, found);
+                    }
+                } else if name == "level.ron"
+                    || dir.file_name().is_some_and(|d| d == "prefabs") && name.ends_with(".ron")
+                {
+                    found.push(path);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+        let mut files = Vec::new();
+        scenes(&root, &mut files);
+        assert!(!files.is_empty(), "no sample scenes under {root:?}");
+        for path in files {
+            let scene = SceneFile::load(&path).unwrap();
+            let written = scene.to_ron();
+            assert_eq!(
+                SceneFile::parse(&written, &path).unwrap(),
+                scene,
+                "`{}` does not survive a round trip",
+                path.display()
+            );
+            // The field spellings rather than the bare words, so that a material file called
+            // `cloth.material.ron` is not mistaken for a garment.
+            for (field, present) in [
+                (
+                    "hair:",
+                    worn(&scene, |e| e.hair.is_some()) || !is_default(&scene.environment.hair),
+                ),
+                (
+                    "cloth:",
+                    worn(&scene, |e| e.cloth.is_some()) || !is_default(&scene.environment.cloth),
+                ),
+                ("wind:", scene.environment.wind.is_some()),
+            ] {
+                assert_eq!(
+                    written.contains(field),
+                    present,
+                    "`{}` writes `{field}` it has none of, or leaves out one it has",
+                    path.display(),
+                );
+            }
+        }
+    }
+
+    /// Whether any entity of a scene, at any depth, answers `yes`.
+    fn worn(scene: &SceneFile, yes: fn(&EntityDesc) -> bool) -> bool {
+        fn any(entity: &EntityDesc, yes: fn(&EntityDesc) -> bool) -> bool {
+            yes(entity) || entity.children.iter().any(|child| any(child, yes))
+        }
+        scene.entities.iter().any(|entity| any(entity, yes))
+    }
+
+    /// The scene-wide choice of which simulation moves the hair, and the promise that a scene
+    /// that does not choose writes nothing about it.
+    #[test]
+    fn a_scene_may_ask_for_the_hair_it_can_hash() {
+        let path = Path::new("level.ron");
+        let scene = SceneFile::parse("(environment: (hair: Cpu))", path).unwrap();
+        assert_eq!(scene.environment.hair, HairModeDesc::Cpu);
+        assert_eq!(SceneFile::parse(&scene.to_ron(), path).unwrap(), scene);
+        assert_eq!(HairModeDesc::default(), HairModeDesc::Auto);
+        assert!(!SceneFile::default().to_ron().contains("hair"));
+    }
+
+    /// Cloth has a mode of its own beside hair's, and a scene that chose one before there was
+    /// cloth still reads as the scene it was: `hair:` alone leaves the cloth on `Auto`.
+    #[test]
+    fn cloth_chooses_its_simulation_without_disturbing_a_scene_that_only_chose_hairs() {
+        let path = Path::new("level.ron");
+        let scene = SceneFile::parse("(environment: (hair: Cpu))", path).unwrap();
+        assert_eq!(scene.environment.hair, SimulationModeDesc::Cpu);
+        assert_eq!(scene.environment.cloth, SimulationModeDesc::Auto);
+
+        let both = SceneFile::parse("(environment: (hair: Gpu, cloth: Cpu))", path).unwrap();
+        assert_eq!(both.environment.cloth, SimulationModeDesc::Cpu);
+        assert_eq!(SceneFile::parse(&both.to_ron(), path).unwrap(), both);
+        assert!(both.to_ron().contains("cloth: Cpu"), "{}", both.to_ron());
+        assert!(!SceneFile::default().to_ron().contains("cloth"));
+    }
+
+    /// The wind the scene starts the weather at: three numbers, skipped when there is no
+    /// weather, and the same three after a round trip.
+    #[test]
+    fn a_scene_may_start_the_wind_blowing() {
+        let path = Path::new("level.ron");
+        let scene =
+            SceneFile::parse("(environment: (wind: Some((3.0, 0.0, -1.5))))", path).unwrap();
+        assert_eq!(scene.environment.wind, Some([3.0, 0.0, -1.5]));
+        assert_eq!(SceneFile::parse(&scene.to_ron(), path).unwrap(), scene);
+        assert!(!SceneFile::default().to_ron().contains("wind"));
+    }
+
+    /// Cloth on an entity of its own: everything but the block itself is optional, everything
+    /// left out is left out of the text as well, and a misspelt parameter is a mistake rather
+    /// than a field to be quietly ignored.
+    #[test]
+    fn an_entity_may_wear_cloth_that_belongs_to_no_character() {
+        let path = Path::new("level.ron");
+        let scene = SceneFile::parse(
+            r#"(entities: [
+                (name: Some("Flag"), mesh: Some(Gltf("flag.glb")), cloth: Some(())),
+                (name: Some("Curtain"), cloth: Some((
+                    part: Some(2),
+                    simulate: false,
+                    blend: 0.5,
+                    params: (stiffness: 0.4, self_collision: true),
+                ))),
+            ])"#,
+            path,
+        )
+        .unwrap();
+        let flag = scene.entities[0].cloth.expect("a flag is cloth");
+        assert_eq!(flag, ClothDesc::default());
+        assert_eq!(flag.blend, 1.0);
+        assert!(flag.simulate);
+        let curtain = scene.entities[1].cloth.expect("so is a curtain");
+        assert_eq!(curtain.part, Some(2));
+        assert_eq!(curtain.params.stiffness, 0.4);
+        assert!(curtain.params.self_collision);
+        // Everything the block did not say is what the renderer would have chosen anyway.
+        assert_eq!(curtain.params.bending, ClothParamsDesc::default().bending);
+
+        let written = scene.to_ron();
+        assert_eq!(SceneFile::parse(&written, path).unwrap(), scene);
+        assert!(
+            written.contains("cloth: Some(())"),
+            "a cloth that says nothing writes nothing: {written}",
+        );
+        assert!(
+            SceneFile::parse("(entities: [(cloth: Some((prat: Some(1))))])", path).is_err(),
+            "a misspelt cloth field is a mistake",
+        );
+        assert!(
+            SceneFile::parse(
+                "(entities: [(cloth: Some((params: (stifness: 0.4))))])",
+                path
+            )
+            .is_err(),
+            "and so is a misspelt parameter",
+        );
     }
 
     #[test]
@@ -3780,6 +4920,54 @@ mod tests {
         let inherited = merge_prefab(instance.clone(), &EntityDesc::default());
         assert_eq!(inherited.ragdoll, instance.ragdoll);
         assert_eq!(inherited.replicated, instance.replicated);
+    }
+
+    /// A character (and a socket) is a section like any other: written only when set, so
+    /// every scene written before they existed round-trips to the bytes it had, and taken
+    /// from the instance when a prefab is placed -- which is how one guard prefab becomes a
+    /// crowd in different outfits.
+    #[test]
+    fn characters_and_sockets_round_trip_and_override() {
+        let scene = "(entities: [(name: Some(\"Box\"), mesh: Some(Cube))])";
+        let file = SceneFile::parse(scene, Path::new("level.ron")).unwrap();
+        assert_eq!(file.entities[0].character, None);
+        assert_eq!(file.entities[0].socket, None);
+        assert!(!file.to_ron().contains("character"));
+
+        let text = "(entities: [(
+            name: Some(\"Guard\"),
+            character: Some((asset: \"characters/guard.character.ron\")),
+            children: [(name: Some(\"Torch\"), socket: Some((joint: \"right_hand\")))],
+        )])";
+        let file = SceneFile::parse(text, Path::new("level.ron")).unwrap();
+        let guard = &file.entities[0];
+        assert_eq!(
+            guard.character,
+            Some(CharacterDesc {
+                asset: "characters/guard.character.ron".into(),
+                variant: None,
+                foot_placement: false,
+            })
+        );
+        assert_eq!(
+            guard.children[0].socket.as_ref().unwrap().rotation,
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        let again = SceneFile::parse(&file.to_ron(), Path::new("level.ron")).unwrap();
+        assert_eq!(again, file);
+
+        let instance = EntityDesc {
+            character: Some(CharacterDesc {
+                asset: "characters/guard.character.ron".into(),
+                variant: Some("Formal".into()),
+                foot_placement: false,
+            }),
+            ..Default::default()
+        };
+        let merged = merge_prefab(guard.without_children(), &instance);
+        assert_eq!(merged.character, instance.character, "the instance's wins");
+        let inherited = merge_prefab(guard.without_children(), &EntityDesc::default());
+        assert_eq!(inherited.character, guard.character);
     }
 
     #[test]

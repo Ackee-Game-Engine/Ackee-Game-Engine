@@ -325,6 +325,8 @@ struct VgMotionTargets {
     @location(1) depth: vec4<f32>,
     // rg: the octahedral shading normal, b: the roughness.
     @location(2) normal: vec4<f32>,
+    // The root of the albedo a scattering surface was shaded with, for the subsurface blur.
+    @location(3) scatter: vec4<f32>,
     // The pre-pass has a depth buffer of its own, and this pass covers the screen: what a
     // rasterizer would have written has to be written by hand.
     @builtin(frag_depth) frag_depth: f32,
@@ -417,9 +419,11 @@ fn fs_vg_motion(@builtin(position) position: vec4<f32>) -> VgMotionTargets {
     out.normal = vec4<f32>(
         octahedral_encode(n),
         clamp(roughness, 0.0, 1.0),
-        // The diffusion profile, as index + 1, for the subsurface blur.
-        material_subsurface_code(),
+        // The diffusion profile, as index + 1, for the subsurface blur. At a point, because an
+        // eye's cornea scatters nothing and the rest of the eyeball does.
+        material_subsurface_code_at(uv),
     );
+    out.scatter = vec4<f32>(material_scatter_albedo(uv, uv1), 1.0);
     return out;
 }
 

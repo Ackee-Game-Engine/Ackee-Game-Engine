@@ -101,6 +101,9 @@ pub(super) fn type_color(kind: &PinKind) -> Color32 {
     match kind {
         PinKind::Exec => Color32::from_gray(235),
         PinKind::Wildcard(_) => Color32::from_gray(150),
+        // Poses get a colour of their own: they are the one thing on an animation canvas
+        // that is a handle rather than a value, and they connect to nothing else.
+        PinKind::Pose => Color32::from_rgb(235, 165, 60),
         PinKind::Value(ty) => match ty {
             TypeDesc::Bool => Color32::from_rgb(200, 70, 70),
             TypeDesc::I32 | TypeDesc::I64 | TypeDesc::U32 | TypeDesc::U64 => {
@@ -504,7 +507,13 @@ pub fn show(
             pin_position(&link.from, PinDir::Out),
             pin_position(&link.to, PinDir::In),
         ) {
-            let width = if kind.is_exec() { 3.0 } else { 2.0 } * frame.zoom.clamp(0.5, 1.5);
+            // A pose wire carries the whole character's motion, so it is drawn as heavily as
+            // an execution wire rather than as one more value.
+            let width = if kind.is_exec() || kind.is_pose() {
+                3.0
+            } else {
+                2.0
+            } * frame.zoom.clamp(0.5, 1.5);
             let highlighted =
                 debug.traced.contains(&link.from.node()) && debug.traced.contains(&link.to.node());
             let color = if highlighted {
@@ -579,6 +588,19 @@ pub fn show(
                     at + vec2(-radius, -radius),
                     at + vec2(radius, 0.0),
                     at + vec2(-radius, radius),
+                ];
+                if wired {
+                    painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+                } else {
+                    painter.add(egui::Shape::closed_line(points, Stroke::new(1.5, color)));
+                }
+            } else if pin.kind.is_pose() {
+                // A diamond, so a pose pin is told from a value pin without reading its colour.
+                let points = vec![
+                    at + vec2(0.0, -radius * 1.3),
+                    at + vec2(radius * 1.3, 0.0),
+                    at + vec2(0.0, radius * 1.3),
+                    at + vec2(-radius * 1.3, 0.0),
                 ];
                 if wired {
                     painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));

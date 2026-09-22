@@ -151,9 +151,15 @@ pub mod labels {
     /// Fixed update, straight after [`WEATHER`]: raises this tick's weather events, for native
     /// components to poll and for graph handlers to run.
     pub const WEATHER_EVENTS: &str = "weather events";
+    /// Fixed update, after [`WEATHER`] and before the hair and the cloth: rebuilds the wind
+    /// field, this tick's global wind and every wind zone standing in the world.
+    pub const WIND_FIELD: &str = "wind field";
     /// Fixed update, after the weather: advances the surface grid (wetness, snow and tracks)
     /// around the camera.
     pub const SURFACE_STATE: &str = "surface state";
+    /// Fixed update, straight after [`SURFACE_STATE`]: grounded characters and resting bodies
+    /// press their tracks into the snow.
+    pub const SURFACE_TRACKS: &str = "surface tracks";
     /// Fixed update: samples animators with `fixed_step` set (before physics).
     pub const ANIMATION_FIXED: &str = "animation fixed";
     /// Fixed update, after the fixed-step animators: evaluates every animation graph and gives
@@ -367,6 +373,29 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
+            parallel_system(
+                crate::surface::surface_tracks_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::surface::update_surface_tracks(view);
+                },
+            )
+            .label(SURFACE_TRACKS)
+            .after(SURFACE_STATE),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Exclusive rather than parallel: the snapshot has to exist before it can be
+            // written and a view cannot insert a resource. The work is a walk of the zones,
+            // of which a level has a handful.
+            system(crate::wind::update_wind_field)
+                .label(WIND_FIELD)
+                .after(WEATHER)
+                // Through the animation, before the hair, the cloth and the particles: what
+                // is blown this tick is blown by this tick's field.
+                .before(ANIMATION_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
             // Exclusive rather than parallel: it runs graph handlers, which are gameplay and
             // may touch anything. It is cheap where nothing happened, which is most ticks.
             system(crate::weather::update_weather_events)
@@ -529,7 +558,10 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                     .reads::<Camera>()
                     .resource::<Time>()
                     .resource::<ackee_render::animation::AnimationLod>()
-                    // The wind the frame's new particles are born into.
+                    // The wind the frame's new particles are born into: this tick's field
+                    // where the fixed stage has made one, and the bare resource where it has
+                    // not (a world that never steps the fixed stage).
+                    .resource::<crate::wind::WindField>()
                     .resource::<crate::simulation::Wind>()
                     .commands(),
                 |view: &mut ackee_ecs::SystemWorld<'_>| {
@@ -807,11 +839,10 @@ pub fn update_particles(
     delta: f32,
 ) {
     let mut finished = Vec::new();
-    // The wind every emitter's next particles are born into. An emitter whose `wind` is zero
+    // The wind every emitter's next particles are born into, sampled where the emitter stands
+    // so that a vent's smoke goes up the vent's own draught. An emitter whose `wind` is zero
     // never looks at it, which is every emitter written before there was weather.
-    let wind = world
-        .resource::<crate::simulation::Wind>()
-        .map_or(ackee_core::math::Vec3::ZERO, |wind| wind.0);
+    let field = crate::wind::field_snapshot(world);
     // Emitters in hierarchies emit from their world transform. Composing one reads the
     // transforms of the parents, which the query never yields, so it runs in its own pass.
     let in_hierarchy: Vec<Entity> = world
@@ -832,8 +863,9 @@ pub fn update_particles(
         .par_map(EMITTER_CHUNK, |chunk| {
             let mut done = Vec::new();
             for (entity, transform, emitter) in chunk {
-                emitter.set_wind(wind);
-                emitter.update(delta, parented.get(&entity).unwrap_or(transform));
+                let place = parented.get(&entity).unwrap_or(transform);
+                emitter.set_wind(field.at(place.translation));
+                emitter.update(delta, place);
                 if emitter.desc.despawn_when_done && emitter.is_finished() {
                     done.push(entity);
                 }
@@ -2008,6 +2040,9 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 fog: fog_from(&volume.fog),
             },
         );
+    }
+    if let Some(zone) = &desc.wind_zone {
+        let _ = world.insert(entity, crate::wind::WindZone::from_desc(zone));
     }
     if let Some(sky) = &desc.sky_atmosphere
         && let Some(renderer) = world.resource_mut::<ackee_render::Renderer>()

@@ -339,6 +339,49 @@ health: i32,
 ACKEE_PROPERTY(std::int32_t, health, ackee::replicated, ackee::notify("on_health")) = 100;
 ```
 
+## Weather
+
+The server owns the weather. A `WEATHER` message on the reliable ordered channel carries the
+whole state — the clock, the place, the precipitation kind, every field's transition (where it
+is, where it started, where it is going and how far through the walk it is), the preset in force
+by name, and the bolts scheduled since the last message. It goes out:
+
+- **at every transition**, meaning whenever gameplay asked the weather for something different:
+  a target set, a preset applied, the clock moved;
+- **once a second** otherwise, as the recovery mechanism for a message that went missing;
+- **immediately to a client that has just been welcomed**, so one joining mid-storm is in the
+  storm on its first frame rather than a second later.
+
+Between messages a client advances the same simulation the server does. That is why so little
+has to be sent: the clock is arithmetic, the transitions are arithmetic and the gust is a hash
+of the scene's seed and the tick, so every machine works out the same numbers for itself. What
+cannot be worked out is what gameplay *decided*, and that is all the message is.
+
+The whole state rather than a delta, because the weather is not acknowledged per client: with
+no baseline to diff against, a delta that went missing would leave a client wrong until the next
+decision, which could be minutes. Every message is a complete correction instead.
+
+**Lightning.** A bolt is the one part of the simulation that is drawn rather than derived, so a
+client draws none of its own: the server's bolts travel in the message with the seed their shape,
+branches and flash are grown from, and every machine builds the same bolt without any geometry
+going over the wire. A bolt carries the tick it was scheduled on, and on a lossy link a message
+routinely arrives after the client has simulated that tick. It is **fired late rather than
+dropped** — a flash a sixth of a second after the server's is a flash both players saw, and the
+alternative is a bolt on one machine and none on the other. The tick travelling with it keeps
+the thunder's delay and the report honest about when it was decided.
+
+**From gameplay.** `weather_set`, `weather_set_preset` and `time_of_day_set` (ABI 1.15, both
+SDKs, and the matching `native.*` graph nodes) work on the server and in a standalone game. On a
+client they answer `false` and warn: a client that set its own weather would be corrected by the
+next message a second later, which looks like a bug rather than like a rule. A client that wants
+the weather changed asks the server with an [RPC](#rpcs). Reading — `weather_get`,
+`time_of_day_get`, `sun_direction`, the weather events — is the same on every machine.
+
+**Not part of the handshake.** The join handshake refuses a client whose terrain hash differs,
+because the two would be walking on different ground. Weather is deliberately in no hash: a
+client that loaded the scene an hour after the server did has an hour-old weather, and the right
+answer is to send it the current one, not to refuse it. Convergence, not agreement up front.
+
 ## Ragdolls
 
 Ragdolls on replicated entities replicate their mode and are either cosmetic (clients repeat

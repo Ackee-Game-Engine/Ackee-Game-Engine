@@ -965,6 +965,124 @@ AckeeStatus fake_wind_get(void*, AckeeVec3* out) {
     return ACKEE_OK;
 }
 
+// ABI 1.15: a world with weather, a clock with authority, two events of this step and a
+// counter of loops, which is all the wrappers can be held to without an engine behind them.
+struct FakeWeather {
+    bool present = true;
+    // This machine may set the weather: a client answers false to every setter, which the
+    // `no_authority` case below turns on.
+    bool authority = true;
+    AckeeWeather state{
+        .time_of_day = 18.5f,
+        .day_length = 600.0f,
+        .latitude = 51.5f,
+        .date = 172,
+        .cloud_cover = 0.4f,
+        .precipitation_kind = ACKEE_PRECIPITATION_RAIN,
+        .precipitation_intensity = 0.2f,
+        .wetness = 0.1f,
+        .snow_cover = 0.0f,
+        .fog_density = 0.05f,
+        .wind_direction = 90.0f,
+        .wind_speed = 6.0f,
+        .wind_gustiness = 0.3f,
+        .lightning_rate = 0.0f,
+        .temperature = 12.0f,
+    };
+    float seconds = 0.0f;
+    std::string preset;
+    float preset_seconds = 0.0f;
+    std::vector<AckeeWeatherEvent> events{
+        AckeeWeatherEvent{.kind = ACKEE_WEATHER_EVENT_CHANGED, .position = {}, .distance = 0.0f, .tick = 40},
+        AckeeWeatherEvent{.kind = ACKEE_WEATHER_EVENT_LIGHTNING,
+                          .position = AckeeVec3{300.0f, 0.0f, -400.0f},
+                          .distance = 500.0f,
+                          .tick = 41},
+    };
+    std::uint32_t next_handle = 1;
+    std::map<std::uint32_t, float> loops;
+    std::vector<std::string> started;
+    std::vector<std::pair<std::uint32_t, float>> stopped;
+};
+FakeWeather g_weather;
+
+bool fake_weather_get(void*, AckeeWeather* out) {
+    if (out == nullptr || !g_weather.present) {
+        return false;
+    }
+    *out = g_weather.state;
+    return true;
+}
+bool fake_weather_set(void*, const AckeeWeather* targets, float seconds) {
+    if (targets == nullptr || !g_weather.present || !g_weather.authority) {
+        return false;
+    }
+    for (const float value : {targets->time_of_day, targets->day_length, targets->latitude,
+                              targets->cloud_cover, targets->precipitation_intensity, targets->wetness,
+                              targets->snow_cover, targets->fog_density, targets->wind_direction,
+                              targets->wind_speed, targets->wind_gustiness, targets->lightning_rate,
+                              targets->temperature}) {
+        if (!std::isfinite(value)) {
+            return false;
+        }
+    }
+    g_weather.state = *targets;
+    g_weather.seconds = seconds;
+    return true;
+}
+bool fake_weather_set_preset(void*, const char* name, std::size_t length, float seconds) {
+    if (!g_weather.present || !g_weather.authority) {
+        return false;
+    }
+    g_weather.preset.assign(name, length);
+    g_weather.preset_seconds = seconds;
+    return g_weather.preset != "nonesuch";
+}
+float fake_time_of_day_get(void*) { return g_weather.present ? g_weather.state.time_of_day : 0.0f; }
+bool fake_time_of_day_set(void* host, float hours) {
+    if (!g_weather.present || !g_weather.authority || !std::isfinite(hours)) {
+        return false;
+    }
+    (void)host;
+    g_weather.state.time_of_day = hours;
+    return true;
+}
+bool fake_sun_direction(void*, AckeeVec3* out) {
+    if (out == nullptr || !g_weather.present) {
+        return false;
+    }
+    // Below the horizon at half past six in the evening, which is what the wrapper's `y` is
+    // there to be able to say.
+    *out = AckeeVec3{0.5f, -0.2f, 0.84f};
+    return true;
+}
+std::uint32_t fake_weather_event_count(void*) {
+    return static_cast<std::uint32_t>(g_weather.events.size());
+}
+bool fake_weather_event(void*, std::uint32_t index, AckeeWeatherEvent* out) {
+    if (out == nullptr || index >= g_weather.events.size()) {
+        return false;
+    }
+    *out = g_weather.events[index];
+    return true;
+}
+std::uint32_t fake_sound_play_loop(void*, const char* path, std::size_t length, float volume) {
+    g_weather.started.emplace_back(path, length);
+    const std::uint32_t handle = g_weather.next_handle++;
+    g_weather.loops[handle] = volume;
+    return handle;
+}
+void fake_sound_set_volume(void*, std::uint32_t handle, float volume) {
+    if (const auto found = g_weather.loops.find(handle); found != g_weather.loops.end()) {
+        found->second = volume;
+    }
+}
+void fake_sound_stop(void*, std::uint32_t handle, float fade_seconds) {
+    if (g_weather.loops.erase(handle) != 0) {
+        g_weather.stopped.emplace_back(handle, fade_seconds);
+    }
+}
+
 // A component of its own, unregistered: every engine call on `ackee::Component` is
 // protected, because only a component's own code has a context to make one with. A derived
 // class is how gameplay reaches them and so is how a test does.
@@ -1019,6 +1137,23 @@ struct CharacterProbe : ackee::Component {
     using ackee::Component::socket_transform;
     using ackee::Component::stop_face;
     using ackee::Component::wind;
+};
+
+// ABI 1.15: every weather, clock and loop wrapper, so the fakes see what the SDK sent.
+struct WeatherProbe : ackee::Component {
+    using ackee::Component::has_weather;
+    using ackee::Component::lightning_struck;
+    using ackee::Component::play_loop;
+    using ackee::Component::set_loop_volume;
+    using ackee::Component::set_time_of_day;
+    using ackee::Component::set_weather;
+    using ackee::Component::set_weather_preset;
+    using ackee::Component::stop_loop;
+    using ackee::Component::sun_direction;
+    using ackee::Component::time_of_day;
+    using ackee::Component::weather;
+    using ackee::Component::weather_changed;
+    using ackee::Component::weather_events;
 };
 
 const AckeeApi g_api{
@@ -1135,7 +1270,7 @@ const AckeeApi g_api{
     fake_setting_get,
     fake_setting_set,
     fake_scene_reload,
-    // ABI 1.14, appended in the order `AckeeApi` declares them.
+    // ABI 1.14 and 1.15, appended in the order `AckeeApi` declares them.
     fake_animation_set_parameter,
     fake_animation_get_parameter,
     fake_animation_play_graph,
@@ -1157,6 +1292,17 @@ const AckeeApi g_api{
     fake_animation_event,
     fake_wind_set,
     fake_wind_get,
+    fake_weather_get,
+    fake_weather_set,
+    fake_weather_set_preset,
+    fake_time_of_day_get,
+    fake_time_of_day_set,
+    fake_sun_direction,
+    fake_weather_event_count,
+    fake_weather_event,
+    fake_sound_play_loop,
+    fake_sound_set_volume,
+    fake_sound_stop,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -1422,6 +1568,91 @@ int main() {
               "a wind that is not finite is refused");
         check(probe.wind() == ackee::Vec3{-0.5f, 0.0f, 2.2f}, "and leaves the wind as it was");
         check(probe.set_wind(ackee::Vec3{}), "and still air is a wind like any other");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.15: the weather, the clock, the sun, this step's events and looping sounds. None
+    // of these takes an entity: there is one weather for the world.
+    {
+        WeatherProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_weather(), "the fake host is ABI 1.15 or newer");
+
+        const std::optional<ackee::Weather> now = probe.weather();
+        check(now.has_value(), "a scene with weather has weather to read");
+        check(now->time_of_day == 18.5f && now->date == 172 && now->latitude == 51.5f,
+              "the clock and the place come through");
+        check(now->precipitation == ackee::Precipitation::Rain && now->wind_speed == 6.0f,
+              "the kind and the fields come through");
+        check(probe.time_of_day() == 18.5f, "time_of_day agrees with the state");
+        check(probe.sun_direction().y < 0.0f, "the sun is below the horizon at half past six");
+
+        // Read, change what the game cares about, set it back.
+        ackee::Weather storm = *now;
+        storm.cloud_cover = 1.0f;
+        storm.wind_speed = 22.0f;
+        storm.precipitation = ackee::Precipitation::Snow;
+        check(probe.set_weather(storm, 90.0f), "the weather is set over ninety seconds");
+        check(g_weather.seconds == 90.0f, "the transition time went through");
+        check(probe.weather()->wind_speed == 22.0f && probe.weather()->cloud_cover == 1.0f,
+              "the fields the game changed are what it reads back");
+        check(probe.weather()->precipitation == ackee::Precipitation::Snow, "and the kind");
+        check(probe.weather()->latitude == 51.5f, "and the ones it did not are unchanged");
+
+        storm.temperature = std::numeric_limits<float>::quiet_NaN();
+        check(!probe.set_weather(storm, 1.0f), "a field that is not a number sets nothing");
+        check(probe.weather()->wind_speed == 22.0f, "and leaves the weather as it was");
+
+        check(probe.set_weather_preset("blizzard", 30.0f) && g_weather.preset == "blizzard" &&
+                  g_weather.preset_seconds == 30.0f,
+              "a preset goes through by name");
+        check(!probe.set_weather_preset("nonesuch", 1.0f), "a preset that will not load is false");
+        check(probe.set_time_of_day(6.25f) && probe.time_of_day() == 6.25f, "the clock moves");
+        check(!probe.set_time_of_day(std::numeric_limits<float>::infinity()),
+              "an hour that is not a number is refused");
+
+        // A client owns none of it and is told so rather than quietly corrected a second later.
+        g_weather.authority = false;
+        check(!probe.set_weather(*now, 1.0f) && !probe.set_weather_preset("storm", 1.0f) &&
+                  !probe.set_time_of_day(1.0f),
+              "without authority every setter is false");
+        check(probe.weather().has_value() && probe.time_of_day() == 6.25f,
+              "but reading is the same on every machine");
+        g_weather.authority = true;
+
+        // The events of this step, polled.
+        const std::vector<ackee::WeatherEvent> events = probe.weather_events();
+        check(events.size() == 2, "both events of the step");
+        check(events[0].kind == ackee::WeatherEventKind::Changed && events[0].tick == 40, "the change");
+        check(events[1].kind == ackee::WeatherEventKind::Lightning &&
+                  events[1].position == ackee::Vec3{300.0f, 0.0f, -400.0f} && events[1].distance == 500.0f &&
+                  events[1].tick == 41,
+              "the bolt, with where it struck and how far off");
+        check(probe.weather_changed(), "weather_changed sees the change");
+        check(probe.lightning_struck().has_value() && *probe.lightning_struck() == 500.0f,
+              "lightning_struck gives the nearest bolt's distance");
+        check(probe.weather_events().size() == 2, "reading takes nothing away");
+
+        // Loops: a handle back at once, changed and stopped by it.
+        const ackee::Sound wind_bed = probe.play_loop("sounds/wind.ogg", 0.4f);
+        check(wind_bed.is_valid() && g_weather.started.back() == "sounds/wind.ogg", "a loop starts");
+        check(g_weather.loops.at(wind_bed.handle) == 0.4f, "at the volume it was given");
+        probe.set_loop_volume(wind_bed, 0.9f);
+        check(g_weather.loops.at(wind_bed.handle) == 0.9f, "and its volume can be changed");
+        probe.set_loop_volume(ackee::Sound{}, 1.0f);
+        check(g_weather.loops.size() == 1, "a handle that names no loop changes nothing");
+        probe.stop_loop(wind_bed, 2.0f);
+        check(g_weather.loops.empty() && g_weather.stopped.back() == std::pair{wind_bed.handle, 2.0f},
+              "and it stops with its fade");
+        probe.stop_loop(wind_bed, 0.0f);
+        check(g_weather.stopped.size() == 1, "stopping twice is safe");
+
+        // A scene with no weather answers as a game with no weather should.
+        g_weather.present = false;
+        check(!probe.weather().has_value() && probe.time_of_day() == 0.0f &&
+                  probe.sun_direction() == ackee::Vec3{} && !probe.set_weather(*now, 1.0f),
+              "a scene with no weather has none to read or set");
+        g_weather.present = true;
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

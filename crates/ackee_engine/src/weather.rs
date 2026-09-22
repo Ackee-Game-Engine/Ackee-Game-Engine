@@ -757,6 +757,39 @@ impl Weather {
         }
     }
 
+    /// Walks the clock and the transitions on by `seconds` without deciding anything.
+    ///
+    /// What a correction is put through after it has been applied: a message describes the
+    /// weather as it was when the server sent it, and by the time it arrives it is one trip's
+    /// latency out of date. Applying it as if it were the present would hold a client a
+    /// sixth of a second behind the server for the whole of a transition, which on the steep
+    /// part of a two-minute storm is a visible difference in how wet the ground is.
+    ///
+    /// It advances nothing that is a decision: no gust is drawn (the gust is a hash of the
+    /// tick, and this machine's tick has not moved) and no bolt is scheduled. It is the walk,
+    /// not the step.
+    pub fn fast_forward(&mut self, seconds: f32) {
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return;
+        }
+        if self.advance_time && self.day_length > 0.0 {
+            self.time_of_day += 24.0 * seconds / self.day_length;
+            while self.time_of_day >= 24.0 {
+                self.time_of_day -= 24.0;
+                self.date = self.date % 366 + 1;
+            }
+        }
+        for transition in &mut self.fields {
+            transition.advance(seconds);
+        }
+        if let Some(active) = self.active.as_mut() {
+            active.elapsed = (active.elapsed + seconds).min(active.duration.max(0.0));
+            if active.progress() >= 1.0 {
+                self.previous = None;
+            }
+        }
+    }
+
     /// Queues a bolt the server drew, to fire on this machine's next tick.
     ///
     /// A strike carries the tick it was scheduled on, and on a lossy link a message for tick T
@@ -1255,10 +1288,15 @@ struct LastChange(u64);
 /// where native components can poll them, and publishes them to the graphs.
 ///
 /// Weather has no entity of its own, so a graph event cannot be delivered to "the entity it
-/// happened to". It is delivered instead to every scripted entity whose graph handles it,
-/// which is the only set that can do anything with it; `Lightning`'s distance is measured from
-/// each of those entities in turn, because a bolt a kilometre from the player is the same bolt
-/// at the player's feet for someone standing under it.
+/// happened to". It is delivered instead to **every scripted entity**: a bolt of lightning has
+/// touched everyone, and the dispatch only runs the handlers that exist, so the cost of an
+/// entity that ignores the weather is one queued event rather than a call. `Lightning`'s
+/// distance is measured from each entity in turn, because a bolt a kilometre from the player
+/// is the same bolt at the feet of whoever is standing under it.
+///
+/// Native Rust and C++ components are **not** delivered to at all: they poll
+/// [`WeatherEvents`], for the reason the animation events are polled and because there is no
+/// entity for a callback to arrive on. See [`ackee_script_api::AckeeApi::weather_event_count`].
 pub fn update_weather_events(world: &mut World) {
     let Some(weather) = world.resource::<Weather>() else {
         world.remove_resource::<WeatherEvents>();
@@ -1300,7 +1338,7 @@ pub fn update_weather_events(world: &mut World) {
         let mut published = Vec::new();
         for event in &events {
             let name = event.kind.name();
-            for entity in host.graph_event_targets(world, WEATHER_EVENTS, name) {
+            for entity in host.scripted_entities(world) {
                 let args = match event.kind {
                     WeatherEventKind::Changed => Vec::new(),
                     WeatherEventKind::Lightning => {

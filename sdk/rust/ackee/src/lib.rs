@@ -47,6 +47,7 @@ mod ragdoll;
 mod reflect;
 mod terrain;
 mod transform;
+mod weather;
 
 use std::ffi::CStr;
 
@@ -66,6 +67,7 @@ pub use reflect::{
 };
 pub use terrain::TerrainLayer;
 pub use transform::Transform;
+pub use weather::{Precipitation, Sound, Weather, WeatherEvent};
 
 /// Raw C ABI types, for advanced use.
 pub mod ffi {
@@ -77,8 +79,9 @@ pub mod prelude {
     pub use crate::{
         AArray, AString, Align, AnimationParameter, AssetPath, Behaviour, CharacterMove, Color,
         Component, Context, Entity, IntoAnimationParameter, JointAxis, Key, LayerMask, LogLevel,
-        Mat4, MouseButton, NetMode, NetOwner, Quat, RagdollMode, RayHit, Rect, Shape, ShapeHit,
-        TerrainLayer, Transform, Value, Vec2, Vec3, Vec4,
+        Mat4, MouseButton, NetMode, NetOwner, Precipitation, Quat, RagdollMode, RayHit, Rect,
+        Shape, ShapeHit, Sound, TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, Weather,
+        WeatherEvent,
     };
 }
 

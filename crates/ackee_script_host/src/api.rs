@@ -12,7 +12,7 @@ use ackee_script_api::*;
 
 use crate::{
     ScriptEvent, ScriptHost, api_characters, api_gameplay, api_hierarchy, api_media, api_net,
-    api_physics, api_ragdoll, api_reflect, api_terrain,
+    api_physics, api_ragdoll, api_reflect, api_terrain, api_weather,
 };
 use crate::{from_abi_entity, to_abi_entity};
 
@@ -151,6 +151,17 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     animation_event: api_characters::animation_event,
     wind_set: api_characters::wind_set,
     wind_get: api_characters::wind_get,
+    weather_get: api_weather::weather_get,
+    weather_set: api_weather::weather_set,
+    weather_set_preset: api_weather::weather_set_preset,
+    time_of_day_get: api_weather::time_of_day_get,
+    time_of_day_set: api_weather::time_of_day_set,
+    sun_direction: api_weather::sun_direction,
+    weather_event_count: api_weather::weather_event_count,
+    weather_event: api_weather::weather_event,
+    sound_play_loop: api_weather::sound_play_loop,
+    sound_set_volume: api_weather::sound_set_volume,
+    sound_stop: api_weather::sound_stop,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.

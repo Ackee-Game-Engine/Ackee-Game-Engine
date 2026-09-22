@@ -1142,6 +1142,13 @@ pub fn process_requests(world: &mut World) {
             }
             Err(error) => ackee_core::log::error!(%error, "reload failed"),
         }
+        // The scene watcher knows the startup scene by the time its file was written, and a
+        // loaded scene is another file with another time: left alone, the watcher took the
+        // next mission for an edit and reloaded it cold half a second in, without the globals
+        // the game had left for it. What it watches now is the file that is loaded.
+        if let Some(watch) = world.resource_mut::<AssetWatch>() {
+            watch.scene_modified = modified(&assets.scene);
+        }
     }
     if let Some(slot) = requests.load {
         let path = assets.save_path(&slot);

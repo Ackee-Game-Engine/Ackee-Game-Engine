@@ -145,6 +145,51 @@ fn starting_a_mission_from_the_list_loads_that_level() {
     );
 }
 
+/// The same, with the scene watcher on, which is how `ackee run` plays. A `load_scene` puts a
+/// different file behind the watcher's baseline, and the watcher took that for an edit: half a
+/// second into the new mission it reloaded the scene cold, without `boot`, and the player was
+/// back at the main menu. Enter at the briefing and a walk forward then happen in the mission
+/// that was loaded, or, on the main menu, start mission one instead.
+#[test]
+fn a_loaded_mission_is_not_taken_for_an_edited_scene() {
+    let dir = support::scratch("breachline", "watched");
+    std::fs::write(
+        dir.join("player_settings.ron"),
+        "{\"campaign_unlocked\": 1.0}",
+    )
+    .expect("the scratch settings can be written");
+    let play = InputRecording {
+        mouse: [
+            click(20, MISSIONS.0, MISSIONS.1),
+            click(50, MISSION_TWO.0, MISSION_TWO.1),
+        ]
+        .concat(),
+        events: [
+            hold(KeyCode::Enter, 130, 132),
+            hold(KeyCode::KeyW, 150, 230),
+        ]
+        .concat(),
+        ..Default::default()
+    };
+    let module = support::rust_module("breachline_rust");
+    let report = support::simulate_watching(&module, &assets(), play, 240, &dir);
+    assert_eq!(
+        report.globals.get("level").copied(),
+        Some(1.0),
+        "the second mission is still the one being played: {:?}",
+        report.globals
+    );
+    let player = report
+        .positions
+        .get("Player")
+        .copied()
+        .expect("the player is in the report");
+    assert!(
+        player.z < -5.0,
+        "and the walk forward happened in it, from its start at z = -4: {player:?}"
+    );
+}
+
 #[test]
 fn applied_options_are_player_settings_and_are_there_next_time() {
     let dir = support::scratch("breachline", "settings");

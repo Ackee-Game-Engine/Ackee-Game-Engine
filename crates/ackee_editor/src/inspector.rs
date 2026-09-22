@@ -55,6 +55,26 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
         .auto_shrink(false)
         .show(ui, |ui| {
             header(ui, editor, state, entity, &desc);
+            let others = editor.selected().len().saturating_sub(1);
+            if others > 0 {
+                egui::Frame::new()
+                    .fill(theme::ACCENT_TINT)
+                    .corner_radius(theme::RADIUS)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(format!(
+                                "Editing {} entities: a change here is made to every selected \
+                                 entity that has the component",
+                                others + 1
+                            ))
+                            .size(11.5)
+                            .color(theme::TEXT_SECONDARY),
+                        );
+                    });
+                ui.add_space(4.0);
+            }
 
             section(ui, "Transform", true, |ui| {
                 transform_ui(ui, &mut desc.transform, editor, entity)
@@ -307,12 +327,29 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
         return;
     }
     if editing {
-        let result = editor.modify(entity, "Inspector", Some("inspector".into()), |target| {
-            // Gameplay components are edited through `set_property`, not this copy.
-            let components = std::mem::take(&mut target.components);
-            *target = desc;
-            target.components = components;
-        });
+        // With several entities selected the same fields change on all of them.
+        let others: Vec<Entity> = editor
+            .selected()
+            .into_iter()
+            .filter(|&e| e != entity && editor.path_of(e).is_some())
+            .collect();
+        let result = if others.is_empty() {
+            editor.modify(entity, "Inspector", Some("inspector".into()), |target| {
+                // Gameplay components are edited through `set_property`, not this copy.
+                let components = std::mem::take(&mut target.components);
+                *target = desc;
+                target.components = components;
+            })
+        } else {
+            editor.modify_many(
+                entity,
+                &shown,
+                &desc,
+                &others,
+                "Inspector",
+                Some("inspector".into()),
+            )
+        };
         state.report(result);
     } else if desc.transform != shown.transform {
         let result = editor.set_transform(entity, desc.transform.to_transform(), None);
@@ -497,20 +534,37 @@ fn section(ui: &mut Ui, title: &str, enabled: bool, add: impl FnOnce(&mut Ui)) {
     );
 }
 
+/// Copied component values: the card's title and the values as JSON. Kept in egui's memory
+/// so any card of the same kind, on any entity, can paste them.
+#[derive(Debug, Clone)]
+struct CopiedComponent {
+    title: String,
+    json: String,
+}
+
 fn optional<T>(
     ui: &mut Ui,
     title: &str,
     value: &mut Option<T>,
     removable: bool,
     add: impl FnOnce(&mut Ui, &mut T),
-) {
+) where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
     let Some(inner) = value.as_mut() else {
         return;
     };
     if filtered_out(ui, title) {
         return;
     }
+    let clipboard_id = egui::Id::new("copied component");
+    let copied: Option<CopiedComponent> = ui.ctx().data(|d| d.get_temp(clipboard_id));
+    let can_paste = copied.as_ref().is_some_and(|c| c.title == title);
     let mut remove = false;
+    let mut copy = false;
+    let mut replace: Option<T> = None;
+    // What "Reset to Defaults" resets to: the value an empty entry in a scene file gives.
+    let default = || serde_json::from_value::<T>(serde_json::json!({})).ok();
     let (icon, tint) = component_icon(title);
     widgets::card(
         ui,
@@ -521,16 +575,56 @@ fn optional<T>(
         // A prefab's own components stay with it: they can be overridden, not removed.
         (!removable).then_some(("PREFAB", theme::BLUE)),
         |ui| {
-            if removable {
-                widgets::kebab_menu(ui, |ui| {
+            widgets::kebab_menu(ui, |ui| {
+                if ui
+                    .button("Copy Values")
+                    .on_hover_text("Paste them into this kind of component on any entity")
+                    .clicked()
+                {
+                    copy = true;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(can_paste, egui::Button::new("Paste Values"))
+                    .clicked()
+                {
+                    replace = copied
+                        .as_ref()
+                        .and_then(|c| serde_json::from_str(&c.json).ok());
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(default().is_some(), egui::Button::new("Reset to Defaults"))
+                    .clicked()
+                {
+                    replace = default();
+                    ui.close();
+                }
+                if removable {
+                    ui.separator();
                     if ui.button("Remove component").clicked() {
                         remove = true;
+                        ui.close();
                     }
-                });
-            }
+                }
+            });
         },
         |ui| add(ui, inner),
     );
+    if copy && let Ok(json) = serde_json::to_string(&*inner) {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                clipboard_id,
+                CopiedComponent {
+                    title: title.to_owned(),
+                    json,
+                },
+            );
+        });
+    }
+    if let Some(replacement) = replace {
+        *inner = replacement;
+    }
     if remove {
         *value = None;
     }
@@ -2298,8 +2392,14 @@ fn property_row(
             })
             .inner;
         if changed {
-            let result = editor.set_property(
-                entity,
+            // With several entities selected, every one with the component changes.
+            let targets = if editor.is_selected(entity) {
+                editor.selected()
+            } else {
+                vec![entity]
+            };
+            let result = editor.set_property_many(
+                &targets,
                 &component.type_name,
                 &property.name,
                 value,

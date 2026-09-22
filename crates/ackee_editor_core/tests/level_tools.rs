@@ -483,3 +483,61 @@ fn bookmarks_and_snapping_to_the_view() {
     editor.clear_bookmark(3);
     assert!(editor.bookmarks().is_empty());
 }
+
+#[test]
+fn editing_several_entities_at_once() {
+    use ackee_engine::scene::format::PointLightDesc;
+
+    let dir = scratch("multi_edit");
+    let mut editor = open(&dir);
+    let crates: Vec<Entity> = ["Crate1", "Crate2", "Crate4"]
+        .iter()
+        .map(|n| find(&editor, n))
+        .collect();
+    let before: Vec<Vec3> = crates
+        .iter()
+        .map(|&e| editor.world_transform(e).unwrap().translation)
+        .collect();
+    let primary = crates[0];
+    let shown = editor.description(primary).unwrap();
+
+    // The inspector moves the primary crate's X to 7 and gives it a point light.
+    let mut edited = shown.clone();
+    edited.transform.translation[0] = 7.0;
+    edited.point_light = Some(PointLightDesc::default());
+    editor
+        .modify_many(primary, &shown, &edited, &crates[1..], "Inspector", None)
+        .unwrap();
+    for (i, name) in ["Crate1", "Crate2", "Crate4"].iter().enumerate() {
+        let entity = find(&editor, name);
+        let at = editor.world_transform(entity).unwrap().translation;
+        assert!((at.x - 7.0).abs() < 1e-5, "{name}'s X follows: {at}");
+        assert!(
+            (at.y - before[i].y).abs() < 1e-5 && (at.z - before[i].z).abs() < 1e-5,
+            "{name}'s Y and Z stay: {at} vs {}",
+            before[i]
+        );
+        assert!(
+            editor.description(entity).unwrap().point_light.is_some(),
+            "{name} has the light too"
+        );
+        assert_eq!(
+            editor.description(entity).unwrap().name.as_deref(),
+            Some(*name),
+            "names are each entity's own"
+        );
+    }
+    editor.undo().unwrap();
+    for (i, name) in ["Crate1", "Crate2", "Crate4"].iter().enumerate() {
+        let entity = find(&editor, name);
+        assert!(
+            editor
+                .world_transform(entity)
+                .unwrap()
+                .translation
+                .abs_diff_eq(before[i], 1e-5),
+            "one undo step puts {name} back"
+        );
+        assert!(editor.description(entity).unwrap().point_light.is_none());
+    }
+}

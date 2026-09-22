@@ -2274,6 +2274,25 @@ impl Editor {
                 })
                 .map_err(|e| e.to_string());
         }
+        let literal = self.property_literal(component, property, &value)?;
+        self.modify(entity, &format!("Set {property}"), merge_key, |desc| {
+            if let Some(c) = desc
+                .components
+                .iter_mut()
+                .find(|c| c.type_name == component)
+            {
+                c.properties.insert(property.to_owned(), literal);
+            }
+        })
+    }
+
+    /// How a property's value is written in the scene (entity references become scene ids).
+    pub(crate) fn property_literal(
+        &self,
+        component: &str,
+        property: &str,
+        value: &PropertyValue,
+    ) -> Result<PropertyLiteral, String> {
         let host = self
             .world
             .resource::<ScriptHost>()
@@ -2286,7 +2305,7 @@ impl Editor {
             .map(|f| f.ty)
             .ok_or_else(|| format!("`{component}` has no property `{property}`"))?;
         let world = &self.world;
-        let literal = PropertyLiteral::from_value_resolving(&value, &ty, &|bits| {
+        PropertyLiteral::from_value_resolving(value, &ty, &|bits| {
             let target = Entity::from_bits(bits);
             world
                 .is_alive(target)
@@ -2300,15 +2319,6 @@ impl Editor {
                 format!("`{property}` can only refer to entities saved in this scene")
             } else {
                 format!("`{property}` can't be stored in a scene")
-            }
-        })?;
-        self.modify(entity, &format!("Set {property}"), merge_key, |desc| {
-            if let Some(c) = desc
-                .components
-                .iter_mut()
-                .find(|c| c.type_name == component)
-            {
-                c.properties.insert(property.to_owned(), literal);
             }
         })
     }

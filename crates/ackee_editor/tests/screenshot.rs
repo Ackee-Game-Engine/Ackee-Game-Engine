@@ -453,3 +453,27 @@ fn hidden_entities_are_not_drawn() {
         "hiding everything empties the view: {before} colors before, {after} after"
     );
 }
+
+/// Three crates selected: the inspector says its edits go to all of them.
+#[test]
+fn the_inspector_shows_a_multiple_selection() {
+    let Some(image) = render(
+        |app| {
+            let crates: Vec<_> = app
+                .editor
+                .hierarchy()
+                .into_iter()
+                .filter(|row| row.label.starts_with("Crate"))
+                .map(|row| row.entity)
+                .collect();
+            assert_eq!(crates.len(), 4);
+            app.editor.set_selection(crates);
+        },
+        4,
+    ) else {
+        return;
+    };
+    save(&image, "editor_multi_select.png");
+    let inspector = distinct_colors(&image, 1010..1270, 100..400);
+    assert!(inspector > 4, "the inspector draws ({inspector} colors)");
+}

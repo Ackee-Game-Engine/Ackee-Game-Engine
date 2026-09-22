@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use ackee_engine::core::math::{Mat4, Vec2, Vec3};
 use ackee_engine::ecs::Entity;
+use ackee_engine::reflect::PropertyValue;
 use ackee_engine::scene::Transform;
 use ackee_engine::scene::format::EntityDesc;
 use serde::{Deserialize, Serialize};
@@ -629,6 +630,121 @@ impl Editor {
         Ok(())
     }
 
+    // ----- Editing several entities ------------------------------------------------------
+
+    /// The inspector's edit of several entities at once: `primary` becomes `after` (its
+    /// gameplay components aside, which [`Editor::set_property_many`] edits), and every
+    /// entity in `others` gets the same fields changed, as one undo step. A field is anything
+    /// down to one number of a vector, so moving the X of three entities' positions leaves
+    /// their Y and Z alone; a component added or removed is added to or removed from all.
+    pub fn modify_many(
+        &mut self,
+        primary: Entity,
+        before: &EntityDesc,
+        after: &EntityDesc,
+        others: &[Entity],
+        label: &str,
+        merge_key: Option<String>,
+    ) -> Result<(), String> {
+        let keep_components = |target: &mut EntityDesc, replacement: EntityDesc| {
+            let components = std::mem::take(&mut target.components);
+            *target = replacement;
+            target.components = components;
+        };
+        let mut edits =
+            vec![self.entity_edit(primary, |target| keep_components(target, after.clone()))?];
+        let (from, to) = (desc_value(before)?, desc_value(after)?);
+        for &other in others {
+            if other == primary {
+                continue;
+            }
+            let Some(desc) = self.description(other) else {
+                continue;
+            };
+            // The whole description: the diff leaves what it doesn't hold alone.
+            let mut value = serde_json::to_value(&desc).map_err(|e| e.to_string())?;
+            carry_changes(&from, &to, &mut value);
+            let patched: EntityDesc = serde_json::from_value(value)
+                .map_err(|e| format!("cannot apply the change to every selected entity: {e}"))?;
+            edits.push(self.entity_edit(other, |target| keep_components(target, patched))?);
+        }
+        self.perform_batch(edits, label, merge_key)
+    }
+
+    /// Sets a gameplay component's property on every entity in `entities` that has the
+    /// component, as one undo step (merging with the drag's other steps by `merge_key`).
+    pub fn set_property_many(
+        &mut self,
+        entities: &[Entity],
+        component: &str,
+        property: &str,
+        value: PropertyValue,
+        merge_key: Option<String>,
+    ) -> Result<(), String> {
+        if let [entity] = entities {
+            return self.set_property(*entity, component, property, value, merge_key);
+        }
+        if !self.is_editing() {
+            for &entity in entities {
+                self.set_property(entity, component, property, value.clone(), None)?;
+            }
+            return Ok(());
+        }
+        let literal = self.property_literal(component, property, &value)?;
+        let mut edits = Vec::new();
+        for &entity in entities {
+            let has = self
+                .description(entity)
+                .is_some_and(|d| d.components.iter().any(|c| c.type_name == component));
+            if !has || self.path_of(entity).is_none() {
+                continue;
+            }
+            edits.push(self.entity_edit(entity, |desc| {
+                if let Some(c) = desc
+                    .components
+                    .iter_mut()
+                    .find(|c| c.type_name == component)
+                {
+                    c.properties.insert(property.to_owned(), literal.clone());
+                }
+            })?);
+        }
+        self.perform_batch(edits, &format!("Set {property}"), merge_key)
+    }
+
+    /// Applies edits as one undo step. Every edit is kept in the step, changed or not, so
+    /// the steps of one drag have the same shape and merge by `merge_key`.
+    fn perform_batch(
+        &mut self,
+        mut edits: Vec<Edit>,
+        label: &str,
+        merge_key: Option<String>,
+    ) -> Result<(), String> {
+        self.require_editing()?;
+        if edits.iter().all(Edit::is_noop) {
+            return Ok(());
+        }
+        if edits.len() == 1 {
+            return self.perform(edits.pop().expect("one edit"), label, merge_key);
+        }
+        let mut applied: Vec<&Edit> = Vec::new();
+        for edit in &edits {
+            if edit.is_noop() {
+                continue;
+            }
+            if let Err(error) = self.apply_edit(edit) {
+                for done in applied.iter().rev() {
+                    self.apply_edit(&done.inverse())
+                        .expect("undoing an edit that was just applied");
+                }
+                return Err(error);
+            }
+            applied.push(edit);
+        }
+        self.history.push(Edit::Batch(edits), label, merge_key);
+        Ok(())
+    }
+
     // ----- Moving several entities -------------------------------------------------------
 
     /// Moves entities to world-space transforms as one undo step. With a `merge_key`, calls
@@ -667,28 +783,7 @@ impl Editor {
                 desc.transform = transform_desc(&desc.transform, &transform);
             })?);
         }
-        if edits.iter().all(Edit::is_noop) {
-            return Ok(());
-        }
-        // Every entity is in the step, moved or not, so the steps of one drag have the same
-        // shape and merge.
-        let mut applied = Vec::new();
-        for edit in &edits {
-            if edit.is_noop() {
-                continue;
-            }
-            if let Err(error) = self.apply_edit(edit) {
-                for done in applied.iter().rev() {
-                    let done: &Edit = done;
-                    self.apply_edit(&done.inverse())
-                        .expect("undoing an edit that was just applied");
-                }
-                return Err(error);
-            }
-            applied.push(edit.clone());
-        }
-        self.history.push(Edit::Batch(edits), label, merge_key);
-        Ok(())
+        self.perform_batch(edits, label, merge_key)
     }
 
     /// The selected entities a transform tool moves: the topmost authored ones (children
@@ -833,6 +928,60 @@ impl Editor {
         }
         self.history.seal();
         Ok(moved)
+    }
+}
+
+/// An entity description as a tree of fields, without what belongs to the entity alone
+/// (its name, id, prefab, children and gameplay components), which a multiple edit never
+/// copies from one entity to another.
+fn desc_value(desc: &EntityDesc) -> Result<serde_json::Value, String> {
+    let mut value = serde_json::to_value(desc).map_err(|e| e.to_string())?;
+    if let Some(fields) = value.as_object_mut() {
+        for own in ["name", "id", "prefab", "children", "components"] {
+            fields.remove(own);
+        }
+    }
+    Ok(value)
+}
+
+/// Makes the same changes to `target` that turned `before` into `after`: fields that differ
+/// are recursed into where all three have the same shape (objects with the key, arrays of
+/// the same length) and replaced where they don't.
+pub(crate) fn carry_changes(
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+    target: &mut serde_json::Value,
+) {
+    use serde_json::Value;
+    if before == after {
+        return;
+    }
+    match (before, after, &mut *target) {
+        (Value::Object(b), Value::Object(a), Value::Object(t)) => {
+            for (key, after_field) in a {
+                let before_field = b.get(key).unwrap_or(&Value::Null);
+                if before_field == after_field {
+                    continue;
+                }
+                match t.get_mut(key) {
+                    Some(target_field) => carry_changes(before_field, after_field, target_field),
+                    None => {
+                        t.insert(key.clone(), after_field.clone());
+                    }
+                }
+            }
+            for key in b.keys().filter(|k| !a.contains_key(*k)) {
+                t.remove(key);
+            }
+        }
+        (Value::Array(b), Value::Array(a), Value::Array(t))
+            if b.len() == a.len() && a.len() == t.len() =>
+        {
+            for ((before_item, after_item), target_item) in b.iter().zip(a).zip(t.iter_mut()) {
+                carry_changes(before_item, after_item, target_item);
+            }
+        }
+        _ => *target = after.clone(),
     }
 }
 

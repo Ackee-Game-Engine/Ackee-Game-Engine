@@ -945,6 +945,15 @@ impl Editor {
         Ok(())
     }
 
+    /// Replaces the document (keeping its file) with contents that count as unsaved.
+    pub(crate) fn replace_document_unsaved(&mut self, scene: SceneFile) {
+        self.stop();
+        self.document = scene;
+        self.after_document_replaced();
+        // Nothing the history holds is the saved state now.
+        self.saved_state = u64::MAX;
+    }
+
     fn after_document_replaced(&mut self) {
         // Every authored entity gets an id, so properties can refer to it. Older scenes
         // gain them on their next save.

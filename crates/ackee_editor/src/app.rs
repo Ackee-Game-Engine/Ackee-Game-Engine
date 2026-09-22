@@ -134,6 +134,8 @@ pub enum ViewCamera {
 pub enum PendingAction {
     NewScene,
     OpenScene(PathBuf),
+    /// Replace the open scene's contents with its autosave, as unsaved changes.
+    RecoverAutosave(PathBuf),
     /// Open a graph file in the graph editor.
     OpenGraph(PathBuf),
     Exit,
@@ -174,7 +176,10 @@ pub enum PendingAction {
 impl PendingAction {
     /// Whether the action throws away the document, so unsaved changes are asked about.
     fn discards_document(&self) -> bool {
-        matches!(self, Self::NewScene | Self::OpenScene(_) | Self::Exit)
+        matches!(
+            self,
+            Self::NewScene | Self::OpenScene(_) | Self::RecoverAutosave(_) | Self::Exit
+        )
     }
 }
 
@@ -197,7 +202,26 @@ pub enum Dialog {
     /// Closing a graph tab with unsaved changes.
     CloseGraph(u32),
     ProjectSettings,
+    /// The editor's own preferences.
+    Preferences,
     About,
+    /// Renaming an asset in the content browser: which, and the name being typed.
+    RenameAsset {
+        path: PathBuf,
+        name: String,
+    },
+    /// Deleting an asset: which, and what refers to it (files, and entities of the open scene).
+    DeleteAsset {
+        path: PathBuf,
+        files: Vec<PathBuf>,
+        in_scene: usize,
+    },
+    /// What refers to an asset.
+    AssetReferences {
+        path: PathBuf,
+        files: Vec<PathBuf>,
+        in_scene: usize,
+    },
 }
 
 /// Where a client world's view is drawn, measured while drawing the UI, and its texture.
@@ -231,6 +255,10 @@ pub struct UiState {
     pub snap: crate::level::SnapSettings,
     /// What the scene view draws over the scene.
     pub show: crate::viewport::ShowFlags,
+    /// The project's editor preferences (`.ackee/editor.ron`).
+    pub prefs: crate::prefs::Preferences,
+    /// When the scene was last autosaved (or the editor opened).
+    pub last_autosave: Instant,
     /// The entity the scene view is piloting: it moves with the view.
     pub pilot: Option<Entity>,
     /// A gizmo drag is in progress (it started this frame or earlier).
@@ -306,6 +334,10 @@ pub struct UiState {
     pub console_collapse: bool,
     /// The content browser lists only this kind of asset (and folders).
     pub content_kind: Option<ackee_editor_core::assets::AssetKind>,
+    /// The content browser's search: what was typed, and the last results (for the query
+    /// and the folder they were found in, and when).
+    pub content_search: String,
+    pub content_results: Option<(String, PathBuf, Instant, Vec<AssetEntry>)>,
     /// The command palette, while it is open.
     pub palette: Option<crate::palette::Palette>,
     /// A graph was stopped at a breakpoint last frame (so the debugger comes forward once).
@@ -456,6 +488,8 @@ impl EditorApp {
                 snapping: false,
                 snap: Default::default(),
                 show: Default::default(),
+                prefs: Default::default(),
+                last_autosave: Instant::now(),
                 pilot: None,
                 gizmo_dragging: false,
                 marquee: None,
@@ -493,6 +527,8 @@ impl EditorApp {
                 console_levels: [true; 4],
                 console_collapse: true,
                 content_kind: None,
+                content_search: String::new(),
+                content_results: None,
                 palette: None,
                 graph_was_paused: false,
                 assistant_edits: Vec::new(),
@@ -510,7 +546,75 @@ impl EditorApp {
             },
         };
         app.load_layout();
+        app.load_preferences();
+        if let Some(autosave) = app.editor.newer_autosave() {
+            app.ui.notify(format!(
+                "{} has edits that were never saved: File > Recover Autosave brings them back",
+                autosave.display()
+            ));
+        }
         app
+    }
+
+    /// Reads the project's editor preferences and puts them to use.
+    fn load_preferences(&mut self) {
+        if let Some(project) = self.editor.project() {
+            self.ui.prefs = crate::prefs::Preferences::load(&project.dir);
+        }
+        if let Some(scene) = self.editor.scene_path().map(std::path::Path::to_path_buf) {
+            self.ui.prefs.opened(&scene);
+        }
+        self.apply_preferences();
+    }
+
+    /// Makes the preferences the snapping, the scene view and the camera's.
+    pub fn apply_preferences(&mut self) {
+        let prefs = &self.ui.prefs;
+        self.ui.snap = prefs.snap;
+        self.ui.snapping = prefs.snapping;
+        self.ui.show = prefs.show;
+        self.editor.camera.speed = prefs.camera_speed;
+        self.editor.camera.fov_y_degrees = prefs.camera_fov;
+    }
+
+    /// Takes what the toolbar and the view were last set to into the preferences and saves
+    /// them with the project.
+    pub fn save_preferences(&mut self) {
+        let prefs = &mut self.ui.prefs;
+        prefs.snap = self.ui.snap;
+        prefs.snapping = self.ui.snapping;
+        prefs.show = crate::viewport::ShowFlags {
+            // Game view is a moment's look, not a way to start the editor.
+            game_view: false,
+            ..self.ui.show
+        };
+        prefs.camera_speed = self.editor.camera.speed;
+        prefs.camera_fov = self.editor.camera.fov_y_degrees;
+        let Some(project) = self.editor.project() else {
+            return;
+        };
+        if let Err(error) = prefs.save(&project.dir) {
+            ackee_engine::core::log::warn!(%error, "cannot save the editor preferences");
+        }
+    }
+
+    /// Writes an autosave when the preferences' interval has passed and there is something
+    /// unsaved.
+    fn autosave(&mut self) {
+        let minutes = self.ui.prefs.autosave_minutes;
+        if minutes == 0
+            || self.ui.last_autosave.elapsed() < Duration::from_secs(u64::from(minutes) * 60)
+        {
+            return;
+        }
+        self.ui.last_autosave = Instant::now();
+        match self.editor.write_autosave() {
+            Ok(Some(path)) => {
+                ackee_engine::core::log::info!(path = %path.display(), "autosaved the scene");
+            }
+            Ok(None) => {}
+            Err(error) => self.ui.error(format!("autosave failed: {error}")),
+        }
     }
 
     /// The window title for the current scene.
@@ -766,6 +870,7 @@ impl EditorApp {
     /// Advances the editor (gameplay while playing) and collects build output.
     pub fn update(&mut self, delta: Duration) {
         self.poll_mcp();
+        self.autosave();
         self.ui.frame_time = delta;
         self.editor.update(delta.min(Duration::from_millis(100)));
         self.poll_bake();
@@ -1051,11 +1156,26 @@ impl EditorApp {
                 let result = self.editor.open_scene(&path);
                 if self.ui.report(result).is_some() {
                     self.ui.content_dir = None;
+                    self.ui.prefs.opened(&path);
+                    self.save_preferences();
                     self.ui.notify(format!("Opened {}", path.display()));
+                    if self.editor.newer_autosave().is_some() {
+                        self.ui.notify(
+                            "This scene has an autosave with unsaved edits: File > Recover \
+                             Autosave",
+                        );
+                    }
+                }
+            }
+            PendingAction::RecoverAutosave(path) => {
+                let result = self.editor.recover_autosave(&path);
+                if self.ui.report(result).is_some() {
+                    self.ui.notify("Recovered the autosave: save to keep it");
                 }
             }
             PendingAction::Exit => {
                 self.save_layout();
+                self.save_preferences();
                 self.ui.exit = true;
             }
             PendingAction::OpenGraph(path) => {
@@ -1482,6 +1602,44 @@ impl EditorApp {
                     }
                 }
             });
+            let recent: Vec<PathBuf> = self
+                .ui
+                .prefs
+                .recent_scenes
+                .iter()
+                .filter(|p| p.is_file() && Some(p.as_path()) != self.editor.scene_path())
+                .cloned()
+                .collect();
+            ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                ui.menu_button("Open Recent", |ui| {
+                    for scene in recent {
+                        let name = scene
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        if ui
+                            .button(name)
+                            .on_hover_text(scene.display().to_string())
+                            .clicked()
+                        {
+                            self.guarded(PendingAction::OpenScene(scene));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            let autosave = self.editor.newer_autosave();
+            if ui
+                .add_enabled(
+                    editing && autosave.is_some(),
+                    egui::Button::new("Recover Autosave"),
+                )
+                .on_hover_text("Bring back edits the editor autosaved but that were never saved")
+                .clicked()
+                && let Some(autosave) = autosave
+            {
+                self.guarded(PendingAction::RecoverAutosave(autosave));
+            }
             ui.separator();
             if ui
                 .add_enabled(editing, egui::Button::new("Save").shortcut_text("Ctrl+S"))
@@ -1568,6 +1726,10 @@ impl EditorApp {
                 .clicked()
             {
                 self.editor.frame_selection();
+            }
+            ui.separator();
+            if ui.button("Editor Preferences...").clicked() {
+                self.ui.dialog = Some(Dialog::Preferences);
             }
         });
         ui.menu_button("Select", |ui| {
@@ -1819,6 +1981,7 @@ impl EditorApp {
                 Command::BakeLighting => self.bake_lighting(),
                 Command::BakeFromDynamicGi => self.bake_from_dynamic_gi(),
                 Command::ProjectSettings => self.ui.dialog = Some(Dialog::ProjectSettings),
+                Command::EditorPreferences => self.ui.dialog = Some(Dialog::Preferences),
                 Command::ResetLayout => self.dock = default_layout(),
                 Command::About => self.ui.dialog = Some(Dialog::About),
             },
@@ -2384,6 +2547,33 @@ impl EditorApp {
                     });
                 });
             }
+            Dialog::Preferences => {
+                let mut open = true;
+                let mut changed = false;
+                egui::Window::new("Editor Preferences")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .pivot(egui::Align2::CENTER_CENTER)
+                    .default_pos(ctx.content_rect().center())
+                    .show(ctx, |ui| {
+                        changed = crate::prefs::preferences_ui(ui, &mut self.ui.prefs);
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(match self.editor.project() {
+                                Some(_) => "Kept with the project in .ackee/editor.ron",
+                                None => "Without a project these last until the editor closes",
+                            })
+                            .size(11.0)
+                            .color(theme::TEXT_TERTIARY),
+                        );
+                    });
+                if changed {
+                    self.apply_preferences();
+                    self.save_preferences();
+                }
+                close = !open;
+            }
             Dialog::ProjectSettings => {
                 let mut open = true;
                 egui::Window::new("Project Settings")
@@ -2394,6 +2584,11 @@ impl EditorApp {
                         crate::settings::project_settings(ui, &mut self.editor, &mut self.ui)
                     });
                 close = !open;
+            }
+            dialog @ (Dialog::RenameAsset { .. }
+            | Dialog::DeleteAsset { .. }
+            | Dialog::AssetReferences { .. }) => {
+                close = crate::content::dialog(ctx, &mut self.editor, &mut self.ui, dialog);
             }
             Dialog::About => {
                 egui::Modal::new(egui::Id::new("ackee_about")).show(ctx, |ui| {

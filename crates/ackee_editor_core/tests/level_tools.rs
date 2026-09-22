@@ -541,3 +541,122 @@ fn editing_several_entities_at_once() {
         assert!(editor.description(entity).unwrap().point_light.is_none());
     }
 }
+
+#[test]
+fn content_browser_file_operations() {
+    use ackee_editor_core::asset_ops;
+
+    let dir = scratch("asset_ops");
+    let mut editor = open(&dir);
+    let root = dir.join("demo_assets");
+
+    let found = asset_ops::search(&root, "CRATE", 10);
+    assert!(
+        found.iter().any(|e| e.path.ends_with("prefabs/crate.ron")),
+        "{found:?}"
+    );
+    assert!(asset_ops::search(&root, "   ", 10).is_empty());
+
+    // What refers to the crate prefab: the level on disk.
+    let refs = asset_ops::references(&root, "prefabs/crate.ron");
+    assert!(refs.iter().any(|p| p.ends_with("level.ron")), "{refs:?}");
+    assert_eq!(editor.scene_references("prefabs/crate.ron"), 4);
+
+    // Renaming it rewrites the open scene in memory (one undo step) and other files on disk.
+    let renamed = editor
+        .rename_asset(&root.join("prefabs/crate.ron"), "box.ron")
+        .unwrap();
+    assert!(renamed.path.ends_with("prefabs/box.ron") && renamed.path.exists());
+    assert!(!root.join("prefabs/crate.ron").exists());
+    assert_eq!(editor.scene_references("prefabs/box.ron"), 4);
+    assert_eq!(editor.scene_references("prefabs/crate.ron"), 0);
+    assert!(editor.is_dirty(), "the open scene changed and wants saving");
+    assert_eq!(editor.history().undo_label(), Some("Update References"));
+    assert!(
+        editor.hierarchy().iter().any(|r| r.label == "Crate1"),
+        "the crates still resolve their prefab"
+    );
+    editor.save().unwrap();
+    assert!(
+        asset_ops::references(&root, "prefabs/box.ron")
+            .iter()
+            .any(|p| p.ends_with("level.ron"))
+    );
+    assert!(
+        asset_ops::rename(&root, &renamed.path, "../escape.ron", &[]).is_err(),
+        "names can't leave the folder"
+    );
+
+    let copy = asset_ops::duplicate(&renamed.path).unwrap();
+    assert!(copy.ends_with("prefabs/box (2).ron"), "{copy:?}");
+    let folder = asset_ops::new_folder(&root).unwrap();
+    assert!(folder.ends_with("New Folder") && folder.is_dir());
+    let again = asset_ops::new_folder(&root).unwrap();
+    assert!(again.ends_with("New Folder (2)"));
+
+    let trashed = asset_ops::move_to_trash(&root, &copy, &editor.trash_dir()).unwrap();
+    assert!(!copy.exists() && trashed.exists());
+    assert!(trashed.ends_with("prefabs/box (2).ron"));
+}
+
+#[test]
+fn autosaves_are_written_and_recovered() {
+    let dir = scratch("autosave");
+    copy_dir(&root().join("samples/demo_graph"), &dir.join("demo_graph"));
+    let project = dir.join("demo_graph");
+    let open = || {
+        Editor::new(
+            World::new(),
+            EditorOptions {
+                project: Some(project.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
+    };
+    let mut editor = open();
+    assert_eq!(
+        editor.write_autosave().unwrap(),
+        None,
+        "nothing unsaved, nothing written"
+    );
+    let crate1 = find(&editor, "Crate1");
+    editor.rename(crate1, "Renamed Crate").unwrap();
+    // The scene file's time can be the same second as the autosave's on some file systems.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let written = editor.write_autosave().unwrap().expect("an autosave");
+    assert!(written.starts_with(project.join(".ackee").join("autosave")));
+    assert!(editor.is_dirty(), "autosaving doesn't save the scene");
+    drop(editor);
+
+    let mut editor = open();
+    assert!(
+        editor
+            .hierarchy()
+            .iter()
+            .all(|r| r.label != "Renamed Crate")
+    );
+    let autosave = editor.newer_autosave().expect("newer than the scene file");
+    editor.recover_autosave(&autosave).unwrap();
+    assert!(
+        editor
+            .hierarchy()
+            .iter()
+            .any(|r| r.label == "Renamed Crate")
+    );
+    assert!(editor.is_dirty(), "recovered edits are unsaved edits");
+    assert!(
+        editor
+            .scene_path()
+            .unwrap()
+            .ends_with("demo_assets/level.ron"),
+        "the scene keeps its own file"
+    );
+    editor.save().unwrap();
+    assert!(!editor.is_dirty());
+    assert_eq!(
+        editor.newer_autosave(),
+        None,
+        "saving makes the autosave old"
+    );
+}

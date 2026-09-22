@@ -22,6 +22,7 @@ mod level;
 mod model;
 mod network;
 mod palette;
+mod prefs;
 mod problems;
 mod profiler;
 mod settings;
@@ -34,7 +35,7 @@ mod window;
 
 use std::time::Duration;
 
-pub use app::{ClientView, EditorApp, GizmoKind, PendingAction, Tab, ViewCamera};
+pub use app::{ClientView, Dialog, EditorApp, GizmoKind, PendingAction, Tab, ViewCamera};
 pub use graph::{GraphTab, GraphTabs, View as GraphView};
 pub use palette::{Action as PaletteAction, Command, Palette};
 pub use window::{run, run_with_mcp};
@@ -86,6 +87,9 @@ pub fn screenshot(
     let mut app = EditorApp::new(editor, log);
     // A picture for the docs shows the editor as it ships, not as its last user left it.
     app.dock = app::default_layout();
+    // And the default preferences, so a project's own don't change the picture.
+    app.ui.prefs = prefs::Preferences::default();
+    app.apply_preferences();
     setup(&mut app);
 
     let context = egui::Context::default();

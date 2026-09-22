@@ -477,3 +477,21 @@ fn the_inspector_shows_a_multiple_selection() {
     let inspector = distinct_colors(&image, 1010..1270, 100..400);
     assert!(inspector > 4, "the inspector draws ({inspector} colors)");
 }
+
+/// The content browser searching every folder, under the Editor Preferences window.
+#[test]
+fn the_content_browser_searches_and_preferences_open() {
+    let Some(image) = render(
+        |app| {
+            app.ui.content_search = "crate".into();
+            app.ui.dialog = Some(ackee_editor::Dialog::Preferences);
+        },
+        // Long enough for the window to have faded in.
+        20,
+    ) else {
+        return;
+    };
+    save(&image, "editor_search_preferences.png");
+    let content = distinct_colors(&image, 400..1000, 560..700);
+    assert!(content > 4, "the search found something ({content} colors)");
+}

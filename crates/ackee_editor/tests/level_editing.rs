@@ -267,3 +267,54 @@ fn right_clicking_the_scene_remembers_the_point_under_the_cursor() {
         "right-clicking an entity selects it"
     );
 }
+
+#[test]
+fn preferences_are_kept_with_the_project() {
+    let dir = root().join("target/ackee-test-scratch/editor-ui/level/prefs");
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(
+        &root().join("samples/demo_assets"),
+        &dir.join("demo_assets"),
+    );
+    copy_dir(&root().join("samples/demo_graph"), &dir.join("demo_graph"));
+    let open = || {
+        let editor = Editor::new(
+            World::new(),
+            EditorOptions {
+                project: Some(dir.join("demo_graph")),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        EditorApp::new(editor, LogBuffer::new(100))
+    };
+    let mut app = open();
+    assert_eq!(
+        app.ui.prefs.recent_scenes.len(),
+        1,
+        "the startup scene is the first recent one"
+    );
+    app.ui.snap.translate = 2.0;
+    app.ui.show.stats = true;
+    app.editor.camera.speed = 4.0;
+    app.save_preferences();
+    drop(app);
+
+    let app = open();
+    assert_eq!(app.ui.snap.translate, 2.0);
+    assert!(app.ui.show.stats);
+    assert_eq!(app.editor.camera.speed, 4.0);
+}
+
+#[test]
+fn the_preferences_window_changes_nothing_by_itself() {
+    let mut h = Harness::new("prefs_window");
+    let camera = h.app.editor.camera;
+    let prefs = h.app.ui.prefs.clone();
+    h.app.ui.dialog = Some(ackee_editor::Dialog::Preferences);
+    for _ in 0..30 {
+        h.run(Vec::new());
+    }
+    assert_eq!(h.app.ui.prefs, prefs);
+    assert_eq!(h.app.editor.camera, camera);
+}

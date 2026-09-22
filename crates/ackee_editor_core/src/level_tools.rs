@@ -714,7 +714,7 @@ impl Editor {
 
     /// Applies edits as one undo step. Every edit is kept in the step, changed or not, so
     /// the steps of one drag have the same shape and merge by `merge_key`.
-    fn perform_batch(
+    pub(crate) fn perform_batch(
         &mut self,
         mut edits: Vec<Edit>,
         label: &str,

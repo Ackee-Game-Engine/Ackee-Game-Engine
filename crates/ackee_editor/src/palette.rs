@@ -58,12 +58,13 @@ pub enum Command {
     BakeLighting,
     BakeFromDynamicGi,
     ProjectSettings,
+    EditorPreferences,
     ResetLayout,
     About,
 }
 
 /// Every command: its name as typed, its shortcut as shown, and its icon.
-const COMMANDS: [(Command, &str, &str, Icon); 46] = [
+const COMMANDS: [(Command, &str, &str, Icon); 47] = [
     (Command::Save, "Save Scene", "Ctrl+S", Icon::File),
     (
         Command::SaveAs,
@@ -180,6 +181,12 @@ const COMMANDS: [(Command, &str, &str, Icon); 46] = [
     (
         Command::ProjectSettings,
         "Project Settings...",
+        "",
+        Icon::Wrench,
+    ),
+    (
+        Command::EditorPreferences,
+        "Editor Preferences...",
         "",
         Icon::Wrench,
     ),

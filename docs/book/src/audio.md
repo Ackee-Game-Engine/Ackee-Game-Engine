@@ -59,6 +59,15 @@ audio::play_delayed(world, "sounds/echo.wav", 0.4, 0.75);
 The delay is counted in fixed ticks, not in wall-clock seconds, so a replay hears it on the
 same tick every time.
 
+A storm does this for itself. Give the scene's `environment.weather` a `thunder` path and every
+bolt sounds it, delayed by how far the strike is from the active camera and dropped in volume
+by `1 / (1 + d / 500)` — so a strike overhead is at full volume, one 500 m off is at a half and
+one a kilometre away is at a third, arriving 2.9 s after the flash. A scene that names no
+`thunder` has a silent storm. There is no pitch variation from the strike's seed, tempting as it
+looks: a one-shot is fired by path and volume through the request queue and has no handle to set
+a rate on (`set_pitch` takes a `SoundHandle`, which only a loop has). Thunder that varies is two
+or three files and a seeded pick between them.
+
 ## Ambience
 
 The `Ambience` resource holds three beds — wind, rain and snow — and the level of each. The

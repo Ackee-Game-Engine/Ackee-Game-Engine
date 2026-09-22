@@ -151,6 +151,9 @@ pub mod labels {
     /// Fixed update, straight after [`WEATHER`]: raises this tick's weather events, for native
     /// components to poll and for graph handlers to run.
     pub const WEATHER_EVENTS: &str = "weather events";
+    /// Fixed update, after [`WEATHER_EVENTS`]: spawns this tick's lightning bolts, retires the
+    /// spent ones and sounds the thunder.
+    pub const LIGHTNING: &str = "lightning";
     /// Fixed update, after [`WEATHER`] and before the hair and the cloth: rebuilds the wind
     /// field, this tick's global wind and every wind zone standing in the world.
     pub const WIND_FIELD: &str = "wind field";
@@ -401,6 +404,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(crate::weather::update_weather_events)
                 .label(WEATHER_EVENTS)
                 .after(WEATHER)
+                .before(ANIMATION_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Exclusive: it spawns and despawns entities and uploads a mesh, which is two
+            // things a declared access cannot say. After the events, so that a graph handler
+            // reacting to `Lightning` has already run by the time the bolt is in the world.
+            system(crate::lightning::update_lightning)
+                .label(LIGHTNING)
+                .after(WEATHER_EVENTS)
                 .before(ANIMATION_FIXED),
         )
         .add_system(

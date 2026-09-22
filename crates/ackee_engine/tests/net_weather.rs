@@ -14,6 +14,7 @@ use ackee_engine::game::{GameAssets, GamePlugin};
 use ackee_engine::net::{LoopbackHub, NetRole, NetworkConditions};
 use ackee_engine::netplay::{ClientSession, ServerSession, start_client, start_server};
 use ackee_engine::prelude::*;
+use ackee_engine::scene::Name;
 use ackee_engine::weather::{LightningStrike, WEATHER_FIELDS, Weather, WeatherField, WeatherState};
 
 /// The link every test here runs over, which is the one the roadmap names.
@@ -137,24 +138,44 @@ fn worst_field(server: &Weather, client: &Weather) -> (WeatherField, f32) {
         .expect("there are fields")
 }
 
+/// Every lightning bolt standing in a world this frame, by name.
+///
+/// `ackee_engine::lightning` names a bolt for the tick the *weather* decided on it, which for
+/// a bolt a client received late is still the server's tick — so the two machines' names are
+/// comparable even though the frames they were spawned on are not.
+fn drawn(game: &Simulation) -> Vec<String> {
+    game.world()
+        .query_ref::<(&Name, &ackee_engine::lightning::LightningBolt)>()
+        .map(|(name, _)| name.0.clone())
+        .collect()
+}
+
 /// Runs a client and a server for `frames`, collecting every bolt each machine fired and
-/// holding the two within tolerance twice a second along the way.
+/// every bolt each machine *drew*, and holding the two within tolerance twice a second along
+/// the way.
 ///
 /// Twice a second rather than every frame because the comparison costs more than the step
-/// does and nothing drifts apart in eight frames that would not still be apart in thirty.
+/// does and nothing drifts apart in eight frames that would not still be apart in thirty. The
+/// bolts drawn are gathered every frame, though: a bolt is on screen for three ticks, so a
+/// check twice a second would miss most of them.
 fn run(
     server: &mut Simulation,
     client: &mut Simulation,
     frames: usize,
     mut each: impl FnMut(usize, &mut Simulation),
-) -> (Vec<LightningStrike>, Vec<LightningStrike>) {
-    let (mut theirs, mut ours) = (Vec::new(), Vec::new());
+) -> (Bolts, Bolts) {
+    let mut theirs = Bolts::default();
+    let mut ours = Bolts::default();
     for frame in 0..frames {
         each(frame, server);
         server.step().unwrap();
-        theirs.extend(weather(server).strikes.iter().copied());
+        theirs
+            .strikes
+            .extend(weather(server).strikes.iter().copied());
+        theirs.drawn.extend(drawn(server));
         client.step().unwrap();
-        ours.extend(weather(client).strikes.iter().copied());
+        ours.strikes.extend(weather(client).strikes.iter().copied());
+        ours.drawn.extend(drawn(client));
         // Every change the script makes below is a target rather than a snap, so no value
         // jumps and the two are comparable on every one of these.
         if frame.is_multiple_of(30) {
@@ -166,6 +187,14 @@ fn run(
         }
     }
     (theirs, ours)
+}
+
+/// What one machine did about lightning over a run: the bolts it fired, and the bolt entities
+/// it put in the world for them.
+#[derive(Debug, Default)]
+struct Bolts {
+    strikes: Vec<LightningStrike>,
+    drawn: std::collections::BTreeSet<String>,
 }
 
 /// A server twenty seconds into a storm that takes a minute to arrive, and a client that has
@@ -313,10 +342,14 @@ fn the_two_stay_together_through_a_two_minute_storm() {
 
     // Every bolt, in the same place, from the same seed. The client's copy may fire a tick or
     // two later than the server's, which is why they are compared by seed rather than by tick.
-    assert!(theirs.len() >= 10, "a storm struck: {} bolts", theirs.len());
+    assert!(
+        theirs.strikes.len() >= 10,
+        "a storm struck: {} bolts",
+        theirs.strikes.len()
+    );
     let mut missing = Vec::new();
-    for strike in &theirs {
-        match ours.iter().find(|ours| ours.seed == strike.seed) {
+    for strike in &theirs.strikes {
+        match ours.strikes.iter().find(|ours| ours.seed == strike.seed) {
             Some(mine) => {
                 assert_eq!(mine.position, strike.position, "the same place");
                 assert_eq!(mine.tick, strike.tick, "and the same tick to name it by");
@@ -330,9 +363,30 @@ fn the_two_stay_together_through_a_two_minute_storm() {
         missing.len()
     );
     assert_eq!(
-        ours.len(),
-        theirs.len(),
+        ours.strikes.len(),
+        theirs.strikes.len(),
         "and the client drew none of its own"
+    );
+
+    // And a bolt that both machines agree on is a bolt both machines *drew*: the same entity,
+    // under the same name, standing in both worlds. The client's copy is up a few frames later
+    // than the server's, so the last bolt of the run may still have been in the post when the
+    // loop ended -- everything before it has to be there.
+    assert!(
+        ours.drawn.is_subset(&theirs.drawn),
+        "the client drew a bolt the server never did: {:?}",
+        &ours.drawn - &theirs.drawn
+    );
+    let late = &theirs.drawn - &ours.drawn;
+    assert!(
+        late.len() <= 1,
+        "{} of the server's bolts were never drawn on the client: {late:?}",
+        late.len()
+    );
+    assert_eq!(
+        theirs.drawn.len(),
+        theirs.strikes.len(),
+        "every bolt the server fired put an entity in its world"
     );
 
     // The beat: a message a second plus one per transition and one per bolt, not one a tick.

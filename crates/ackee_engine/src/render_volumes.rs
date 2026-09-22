@@ -107,6 +107,14 @@ pub fn blended_settings_at(world: &World, viewpoint: Option<Vec3>) -> Option<Act
             settings = blended;
             sources.extend(weather_sources);
         }
+        // And the sky flash, last of all and as a multiplier rather than a value. A bolt has
+        // to be brighter than whatever the storm preset had already pulled the sky down to,
+        // not brighter than a clear noon, and it lasts two ticks -- so it multiplies the
+        // settled value instead of joining the crossfade as a third look.
+        if let Some(flash) = weather.flash() {
+            settings.sky_intensity *=
+                1.0 + crate::weather::FLASH_SKY_GAIN * flash.strength.clamp(0.0, 1.0);
+        }
     }
     if let Some(overrides) = world.resource::<ackee_scene::GraphicsOverrides>() {
         apply_overrides(&mut settings, &base, overrides);

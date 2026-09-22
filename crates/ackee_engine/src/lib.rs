@@ -29,6 +29,7 @@ pub mod faces;
 pub mod game;
 pub mod hair;
 pub mod import_report;
+pub mod lightning;
 pub mod netplay;
 pub mod render_volumes;
 pub mod replication;

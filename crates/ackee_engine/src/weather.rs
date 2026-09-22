@@ -84,6 +84,33 @@ const GUST_PERIOD_TICKS: u64 = 30;
 const DOMAIN_GUST: u64 = 0x5755_5354; // "GUST"
 const DOMAIN_LIGHTNING: u64 = 0x424f_4c54; // "BOLT"
 
+/// Metres a second a strike adds to the wind, on the tick it comes down.
+///
+/// A downdraught rather than a gust: the cold air a storm cell drops arrives with the bolt and
+/// is gone in a couple of seconds, which is the difference between weather that is windy and
+/// weather that is doing something. It is added on top of the gust noise rather than folded
+/// into it, so it survives a lull.
+pub const STRIKE_GUST: f32 = 6.0;
+/// Seconds the strike's gust takes to decay to nothing, linearly.
+pub const STRIKE_GUST_SECONDS: f32 = 2.0;
+/// How much harder it rains for a moment after a strike, on the 0-to-1 intensity.
+pub const STRIKE_RAIN: f32 = 0.2;
+/// Seconds the rain pulse takes to decay to nothing, linearly.
+pub const STRIKE_RAIN_SECONDS: f32 = 3.0;
+/// How much brighter the sky is at the peak of a flash: a multiplier on whatever sky intensity
+/// the volumes and the weather preset had already settled on, scaled by the flash's strength.
+///
+/// A multiplier rather than a value, because a storm preset has already pulled the sky down to
+/// a third and a flash has to be brighter than *that* rather than brighter than a clear noon.
+pub const FLASH_SKY_GAIN: f32 = 6.0;
+/// Kilolux the sun gains at the peak of a flash, over whatever the scene gave it.
+///
+/// The renderer's light unit is the kilolux and a scene's sun sits near 1.15, so a bolt at full
+/// strength is roughly a direct-sunlight sun for two ticks.
+pub const FLASH_INTENSITY: f32 = 90.0;
+/// The linear RGB the sun's colour is mixed towards at the peak of a flash: a cold blue-white.
+pub const FLASH_COLOUR: [f32; 3] = [0.82, 0.88, 1.0];
+
 /// Earth's axial tilt, in degrees: how far the sun swings north and south over a year.
 const AXIAL_TILT_DEGREES: f32 = 23.44;
 
@@ -279,6 +306,26 @@ pub struct LightningStrike {
     pub seed: u64,
 }
 
+/// The light a bolt throws while it is on screen.
+///
+/// It is a *value the weather publishes* rather than something the weather writes into the
+/// lights, and that is the whole design of it: [`update_sun_and_moon`] rewrites the sun's
+/// rotation every frame in `PostUpdate`, so a flash that set the rotation itself would be
+/// overwritten on the very next frame by a system that had never heard of it. Instead the sun
+/// system asks [`Weather::flash`] what is going on and blends the flash in itself, and the
+/// renderer's feed reads the same value for the sky and — later — for lighting the clouds from
+/// inside.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Flash {
+    /// 1 on the tick the bolt came down, falling to 0 as the frames run out.
+    pub strength: f32,
+    /// A unit vector towards the top of the bolt from where the camera stood when it struck,
+    /// which is the direction a directional light standing in for it shines *from*.
+    pub direction: Vec3,
+    /// Fixed ticks left, counting this one. Never zero: a spent flash is `None`.
+    pub frames_left: u32,
+}
+
 /// The whole of the weather as one value: what a server sends and what a client applies.
 ///
 /// Every continuous field travels as its whole [`Transition`] rather than as the value in
@@ -351,8 +398,22 @@ pub struct Weather {
     /// Bolts scheduled this tick, cleared at the start of the next one. The renderer draws
     /// them, the audio sounds them and [`crate::netplay`] sends them to the clients.
     pub strikes: Vec<LightningStrike>,
+    /// How far above the ground a bolt starts, in metres. See
+    /// [`ackee_scene::format::WeatherDesc::cloud_base`].
+    pub cloud_base: f32,
+    /// Fixed ticks a bolt's mesh is drawn for.
+    pub bolt_frames: u32,
+    /// Fixed ticks a flash lasts.
+    pub flash_frames: u32,
+    /// The sound a strike plays, relative to the asset directory. `None` is a silent storm.
+    pub thunder: Option<String>,
     fields: [Transition; WEATHER_FIELDS.len()],
     gust: f32,
+    /// The downdraught the last bolt brought, in metres a second, decaying to nothing.
+    gust_spike: f32,
+    /// The extra rain the last bolt brought, on the 0-to-1 intensity, decaying to nothing.
+    rain_pulse: f32,
+    flash: Option<Flash>,
     seed: u64,
     tick: u64,
     preset_name: Option<String>,
@@ -385,6 +446,10 @@ impl Weather {
             date: desc.date.clamp(1, 366),
             precipitation_kind: desc.precipitation.kind,
             strikes: Vec::new(),
+            cloud_base: desc.cloud_base.max(1.0),
+            bolt_frames: desc.bolt_frames,
+            flash_frames: desc.flash_frames,
+            thunder: desc.thunder.clone(),
             fields: [
                 Transition::settled(desc.cloud_cover),
                 Transition::settled(desc.precipitation.intensity),
@@ -398,6 +463,9 @@ impl Weather {
                 Transition::settled(desc.temperature),
             ],
             gust: 0.0,
+            gust_spike: 0.0,
+            rain_pulse: 0.0,
+            flash: None,
             seed: u64::from(seed),
             tick: 0,
             preset_name: desc.preset.clone(),
@@ -427,7 +495,10 @@ impl Weather {
             cloud_cover: self.cloud_cover(),
             precipitation: PrecipitationDesc {
                 kind: self.precipitation_kind,
-                intensity: self.precipitation_intensity(),
+                // The field, not [`Weather::precipitation_intensity`]: a save caught in the
+                // three seconds after a bolt would otherwise write the pulse down as the
+                // weather, and every load of it would rain a fifth harder than the one before.
+                intensity: self.field(WeatherField::PrecipitationIntensity),
             },
             wetness: self.wetness(),
             snow_cover: self.snow_cover(),
@@ -441,6 +512,10 @@ impl Weather {
                 lightning_rate: self.lightning_rate(),
             },
             temperature: self.temperature(),
+            cloud_base: self.cloud_base,
+            bolt_frames: self.bolt_frames,
+            flash_frames: self.flash_frames,
+            thunder: self.thunder.clone(),
             preset: self.preset_name.clone(),
             preset_applied: self.preset_name.is_some(),
             transitions: WEATHER_FIELDS
@@ -541,8 +616,14 @@ impl Weather {
         self.field(WeatherField::CloudCover)
     }
 
+    /// How hard it is coming down this tick, 0 to 1, including the pulse a bolt brings.
+    ///
+    /// A strike adds [`STRIKE_RAIN`] and it decays to nothing over [`STRIKE_RAIN_SECONDS`].
+    /// The pulse is *over* the transition rather than in it, so the storm goes on arriving at
+    /// the intensity it was sent to while the squall rides on top and the cap at 1 means a
+    /// storm already at full does not get a pulse it has no room for.
     pub fn precipitation_intensity(&self) -> f32 {
-        self.field(WeatherField::PrecipitationIntensity)
+        (self.field(WeatherField::PrecipitationIntensity) + self.rain_pulse).clamp(0.0, 1.0)
     }
 
     pub fn wetness(&self) -> f32 {
@@ -581,8 +662,21 @@ impl Weather {
 
     /// What this tick's gust adds to the speed, in metres a second. Never negative: a gust is
     /// a push above the mean, and a lull is the absence of one.
+    ///
+    /// The value noise plus whatever is left of the last bolt's downdraught
+    /// ([`STRIKE_GUST`], decaying over [`STRIKE_GUST_SECONDS`]).
     pub fn gust(&self) -> f32 {
-        self.gust
+        self.gust + self.gust_spike
+    }
+
+    /// The light a bolt is throwing this tick, or `None` when none is.
+    ///
+    /// Read by [`update_sun_and_moon`], which blends the sun towards it, and by
+    /// [`crate::render_volumes`], which brightens the sky by [`FLASH_SKY_GAIN`] times the
+    /// strength. The renderer's cloud pass is meant to read it too, to light the cloud deck
+    /// from inside; nothing in the engine stops it.
+    pub fn flash(&self) -> Option<Flash> {
+        self.flash
     }
 
     /// The wind every groom, garment, blade of grass and smoke puff feels: the bearing turned
@@ -590,7 +684,7 @@ impl Weather {
     pub fn wind_vector(&self) -> Vec3 {
         let radians = self.wind_direction().to_radians();
         // North is -Z and east is +X, so a bearing clockwise from north is (sin, -cos).
-        Vec3::new(radians.sin(), 0.0, -radians.cos()) * (self.wind_speed() + self.gust)
+        Vec3::new(radians.sin(), 0.0, -radians.cos()) * (self.wind_speed() + self.gust())
     }
 
     /// Sends every field the preset names towards its target over `seconds`, and takes the
@@ -754,6 +848,56 @@ impl Weather {
         self.gust = gust_at(self.seed, tick) * self.wind_gustiness() * self.wind_speed();
         if self.authority {
             self.schedule_lightning(step, tick, camera);
+        }
+        self.advance_storm(step, camera);
+    }
+
+    /// What a bolt leaves behind: the flash counting down, and the gust and rain spikes
+    /// decaying.
+    ///
+    /// All three live in the state rather than beside it, so all three are in
+    /// [`Weather::hash`] and two runs that struck the same bolts are still bit-identical three
+    /// seconds later. A client whose copy of a strike arrived late spikes late — by the trip's
+    /// latency, the same amount its bolt is late by — which is the price of firing a late bolt
+    /// rather than dropping it ([`Weather::receive_strike`]).
+    fn advance_storm(&mut self, step: f32, camera: Vec3) {
+        // Decay first, so the tick a bolt comes down is the tick the spike is whole.
+        let decay =
+            |value: f32, total: f32, seconds: f32| (value - total * step / seconds).max(0.0);
+        self.gust_spike = decay(self.gust_spike, STRIKE_GUST, STRIKE_GUST_SECONDS);
+        self.rain_pulse = decay(self.rain_pulse, STRIKE_RAIN, STRIKE_RAIN_SECONDS);
+        self.flash = self.flash.and_then(|flash| {
+            let frames_left = flash.frames_left.saturating_sub(1);
+            (frames_left > 0).then(|| Flash {
+                strength: frames_left as f32 / self.flash_frames.max(1) as f32,
+                frames_left,
+                ..flash
+            })
+        });
+        // The last bolt of a tick wins the flash. There is at most one (see
+        // [`Weather::schedule_lightning`]) unless a client was handed several at once, and two
+        // flashes in one tick are one flash however they are combined.
+        let Some(&strike) = self.strikes.last() else {
+            return;
+        };
+        self.gust_spike = STRIKE_GUST;
+        self.rain_pulse = STRIKE_RAIN;
+        if self.flash_frames > 0 {
+            let top = strike.position + Vec3::Y * self.cloud_base;
+            // From where the camera stands towards the top of the bolt. A directional light
+            // has no position, so "the light comes from over there" is the most a flash can
+            // say, and the top of the channel rather than its foot is what a sky full of
+            // lightning is lit from.
+            let direction = (top - camera).normalize_or_zero();
+            self.flash = Some(Flash {
+                strength: 1.0,
+                direction: if direction == Vec3::ZERO {
+                    Vec3::Y
+                } else {
+                    direction
+                },
+                frames_left: self.flash_frames,
+            });
         }
     }
 
@@ -950,6 +1094,12 @@ impl Weather {
             PrecipitationKind::Snow => 1,
         });
         eat(u64::from(self.gust.to_bits()));
+        // What the last bolt left behind. These outlive the tick they were set on, so a run
+        // that struck a bolt and a run that did not go on differing for three seconds after
+        // the strike itself has left `strikes` -- which is exactly what a hash is for.
+        eat(u64::from(self.gust_spike.to_bits()));
+        eat(u64::from(self.rain_pulse.to_bits()));
+        eat(u64::from(self.flash.map_or(0, |flash| flash.frames_left)));
         for transition in &self.fields {
             for value in [
                 transition.current,
@@ -1500,26 +1650,89 @@ impl ackee_script_host::WeatherApi for EngineWeather {
     }
 }
 
-/// Turns every light flagged `sun` or `moon` to where the clock puts its body.
+/// The sun's own intensity and colour, kept for as long as a flash is overriding them.
+///
+/// Kept rather than recomputed: a scene is free to animate its sun, and "put it back to what
+/// the scene file said" would quietly undo whatever gameplay had done to it in the two ticks
+/// the flash was in force. What went in comes back out, to the bit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SunBeforeFlash {
+    entity: ackee_ecs::Entity,
+    intensity: f32,
+    color: [f32; 3],
+}
+
+/// Turns every light flagged `sun` or `moon` to where the clock puts its body, and lends the
+/// sun to a bolt of lightning for as long as one is flashing.
 ///
 /// A post-update system, before the transforms are propagated, so that the rotation written
 /// here is the one the frame draws with and the shadow cascades are fitted to. The rotation is
 /// the entity's own: a sun is expected to be a root entity, and one parented to something else
 /// is turned in its parent's space, which is almost certainly not what was meant.
 ///
-/// The colour and the intensity are left exactly as the scene wrote them. What the sun *is*
-/// belongs to the scene; where it is belongs to the clock. Below the horizon the renderer
-/// fades the light out ([`ackee_render::horizon_fade`]) rather than this system zeroing it,
-/// so nothing here has to remember what the intensity was before it set it.
+/// The colour and the intensity are left exactly as the scene wrote them, except while a bolt
+/// is flashing. What the sun *is* belongs to the scene; where it is belongs to the clock.
+/// Below the horizon the renderer fades the light out ([`ackee_render::horizon_fade`]) rather
+/// than this system zeroing it, so nothing here has to remember what the intensity was before
+/// it set it.
+///
+/// # The flash
+///
+/// For [`ackee_scene::format::WeatherDesc::flash_frames`] ticks after a strike the sun stands
+/// in for the bolt: its rotation is slerped from where the clock put it towards the bolt's
+/// direction, its intensity gains [`FLASH_INTENSITY`] and its colour is mixed towards
+/// [`FLASH_COLOUR`], all scaled by [`Flash::strength`]. It is done *here*, from the value
+/// [`Weather::flash`] publishes, rather than by the fixed step writing the light: this system
+/// rewrites the rotation every frame, so anything the fixed step wrote into it would be gone
+/// by the time the frame drew. What the sun was is put back bit for bit on the first frame
+/// after the flash ([`SunBeforeFlash`]).
 pub fn update_sun_and_moon(world: &mut World) {
     let Some(weather) = world.resource::<Weather>() else {
         return;
     };
     let sun = light_rotation(weather.sun_direction());
     let moon = light_rotation(weather.moon_direction());
-    for (transform, light) in world.query::<(&mut Transform, &DirectionalLight)>() {
+    let flash = weather.flash();
+    match (flash, world.resource::<SunBeforeFlash>().copied()) {
+        // The first frame of a flash: remember what it is lending.
+        (Some(_), None) => {
+            let found = world
+                .query_ref::<(ackee_ecs::Entity, &DirectionalLight)>()
+                .find(|(_, light)| light.sun)
+                .map(|(entity, light)| SunBeforeFlash {
+                    entity,
+                    intensity: light.intensity,
+                    color: light.color,
+                });
+            if let Some(found) = found {
+                world.insert_resource(found);
+            }
+        }
+        // The first frame after one: give it back.
+        (None, Some(saved)) => {
+            if let Some(light) = world.get_mut::<DirectionalLight>(saved.entity) {
+                light.intensity = saved.intensity;
+                light.color = saved.color;
+            }
+            world.remove_resource::<SunBeforeFlash>();
+        }
+        _ => {}
+    }
+    let lit = flash.zip(world.resource::<SunBeforeFlash>().copied());
+    for (entity, transform, light) in
+        world.query::<(ackee_ecs::Entity, &mut Transform, &mut DirectionalLight)>()
+    {
         if light.sun {
             transform.rotation = sun;
+            // Only the light the flash borrowed, so a scene with two suns does not have both
+            // of them restored from one saved value.
+            if let Some((flash, before)) = lit.filter(|(_, before)| before.entity == entity) {
+                transform.rotation = sun.slerp(light_rotation(flash.direction), flash.strength);
+                light.intensity = before.intensity + FLASH_INTENSITY * flash.strength;
+                light.color = std::array::from_fn(|i| {
+                    before.color[i] + (FLASH_COLOUR[i] - before.color[i]) * flash.strength
+                });
+            }
         } else if light.moon {
             transform.rotation = moon;
         }

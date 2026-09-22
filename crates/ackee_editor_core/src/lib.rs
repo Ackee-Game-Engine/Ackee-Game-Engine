@@ -24,12 +24,12 @@ pub mod ragdoll;
 mod sandbox;
 pub mod terrain;
 
-pub use camera::EditorCamera;
+pub use camera::{EditorCamera, ViewAngle};
 pub use character_creator::{CreatorSession, CreatorState};
 pub use editor::{
     ComponentView, DropTarget, Editor, EditorOptions, EntityKind, HierarchyRow, PlayState, Preset,
     PropertyRow, transform_desc,
 };
 pub use history::{Edit, EntityPath, History};
-pub use level_tools::{Matching, SceneViewState};
+pub use level_tools::{CameraBookmark, Matching, SceneViewState};
 pub use pie::{NetPlayMode, NetPlaySettings, NetPlayStats};

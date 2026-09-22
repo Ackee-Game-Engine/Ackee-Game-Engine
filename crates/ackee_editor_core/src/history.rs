@@ -397,6 +397,17 @@ impl History {
         }
     }
 
+    /// Renames the last undo step if it has the label `from`. Returns whether it did.
+    pub fn relabel_last_if(&mut self, from: &str, to: impl Into<String>) -> bool {
+        match self.undo.last_mut() {
+            Some(top) if top.label == from => {
+                top.label = to.into();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Renames the last undo step (for an operation built from a smaller one).
     pub fn relabel_last(&mut self, label: impl Into<String>) {
         if let Some(top) = self.undo.last_mut() {

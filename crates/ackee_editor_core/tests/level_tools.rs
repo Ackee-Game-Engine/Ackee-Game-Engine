@@ -430,3 +430,56 @@ fn selecting_in_a_rectangle() {
         "locked entities aren't picked by the rectangle either"
     );
 }
+
+#[test]
+fn bookmarks_and_snapping_to_the_view() {
+    let dir = scratch("bookmarks");
+    copy_dir(&root().join("samples/demo_graph"), &dir.join("demo_graph"));
+    let project = dir.join("demo_graph");
+    let open = || {
+        Editor::new(
+            World::new(),
+            EditorOptions {
+                project: Some(project.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
+    };
+    let mut editor = open();
+    editor.camera.focus = Vec3::new(3.0, 1.0, -2.0);
+    editor.camera.yaw = 0.7;
+    editor.camera.distance = 12.0;
+    let saved = editor.camera;
+    editor.set_bookmark(3);
+    editor.camera.focus = Vec3::ZERO;
+    assert!(editor.recall_bookmark(3));
+    assert_eq!(editor.camera.focus, saved.focus);
+    assert!(!editor.recall_bookmark(4), "nothing saved under 4");
+    drop(editor);
+
+    // Bookmarks are kept with the scene, like hidden entities.
+    let mut editor = open();
+    assert_eq!(editor.bookmarks(), [3]);
+    assert!(editor.recall_bookmark(3));
+    assert!((editor.camera.yaw - 0.7).abs() < 1e-6);
+
+    // Snap Object to View, and back.
+    let camera = find(&editor, "Camera");
+    editor.move_entity_to_view(camera, None).unwrap();
+    let view = editor.camera.transform();
+    let moved = editor.world_transform(camera).unwrap();
+    assert!(moved.translation.abs_diff_eq(view.translation, 1e-4));
+    assert_eq!(editor.history().undo_label(), Some("Snap to View"));
+    editor.camera.focus = Vec3::new(50.0, 0.0, 0.0);
+    assert!(editor.view_from_entity(camera));
+    assert!(
+        editor
+            .camera
+            .transform()
+            .translation
+            .abs_diff_eq(moved.translation, 1e-3)
+    );
+    editor.clear_bookmark(3);
+    assert!(editor.bookmarks().is_empty());
+}

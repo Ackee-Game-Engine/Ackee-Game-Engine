@@ -20,6 +20,46 @@ use crate::theme;
 #[derive(Debug, Clone)]
 pub struct AssetPayload(pub PathBuf);
 
+/// What the scene view draws over the scene (the Show menu).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ShowFlags {
+    pub grid: bool,
+    /// Metres between grid lines; every tenth is brighter.
+    pub grid_size: f32,
+    /// Camera, light and particle markers.
+    pub icons: bool,
+    /// Boxes around the selected entities.
+    pub bounds: bool,
+    /// Light ranges, volumes, colliders, joints and skeletons of the selection.
+    pub gizmos: bool,
+    /// Frame rate, draws and counts in a corner of the view.
+    pub stats: bool,
+    /// Which way the world's axes point, in a corner of the view.
+    pub axes: bool,
+    /// The scene as the game draws it, with none of the above (G).
+    pub game_view: bool,
+}
+
+impl Default for ShowFlags {
+    fn default() -> Self {
+        Self {
+            grid: true,
+            grid_size: 1.0,
+            icons: true,
+            bounds: true,
+            gizmos: true,
+            stats: false,
+            axes: true,
+            game_view: false,
+        }
+    }
+}
+
+impl ShowFlags {
+    pub const GRID_SIZES: [f32; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
+}
+
 /// A camera navigation drag in progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Navigation {
@@ -30,7 +70,7 @@ pub enum Navigation {
 
 /// The strip above the view: which camera it shows, how it is shaded, and what is drawn
 /// over it. These belong to the view, so they live on it rather than in the toolbar.
-fn header(ui: &mut egui::Ui, state: &mut UiState, strip: Rect) {
+fn header(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, strip: Rect) {
     use crate::icons::Icon;
     use crate::widgets;
     ui.painter().rect_filled(strip, 0.0, theme::PANEL);
@@ -39,6 +79,14 @@ fn header(ui: &mut egui::Ui, state: &mut UiState, strip: Rect) {
         strip.bottom() - 0.5,
         Stroke::new(1.0, theme::LINE_DARK),
     );
+    // Left: where the view looks from, what it shows, and the camera.
+    let mut left = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(strip.shrink2(egui::vec2(8.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    view_controls(&mut left, editor, state);
+
     let mut ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(strip.shrink2(egui::vec2(8.0, 0.0)))
@@ -78,11 +126,179 @@ fn header(ui: &mut egui::Ui, state: &mut UiState, strip: Rect) {
     );
 }
 
+/// The view angle, the Show menu and the Camera menu, on the left of the view's strip.
+fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    use ackee_editor_core::ViewAngle;
+    let angle = editor.camera.view_angle();
+    egui::ComboBox::from_id_salt("view_angle")
+        .width(92.0)
+        .selected_text(angle.label())
+        .show_ui(ui, |ui| {
+            for option in ViewAngle::ALL {
+                if ui
+                    .selectable_label(option == angle, option.label())
+                    .clicked()
+                {
+                    editor.camera.set_view_angle(option);
+                }
+            }
+        })
+        .response
+        .on_hover_text(
+            "Perspective, or straight down an axis without perspective. Turning the view \
+             (Alt+drag) goes back to perspective.",
+        );
+
+    ui.menu_button("Show", |ui| {
+        let show = &mut state.show;
+        ui.checkbox(&mut show.game_view, "Game View (G)")
+            .on_hover_text("The scene as the game draws it: nothing of the editor's over it");
+        ui.separator();
+        ui.add_enabled_ui(!show.game_view, |ui| {
+            ui.checkbox(&mut show.grid, "Grid");
+            ui.horizontal(|ui| {
+                ui.add_space(20.0);
+                ui.label("Spacing");
+                egui::ComboBox::from_id_salt("grid_size")
+                    .width(64.0)
+                    .selected_text(format!("{} m", show.grid_size))
+                    .show_ui(ui, |ui| {
+                        for size in ShowFlags::GRID_SIZES {
+                            ui.selectable_value(&mut show.grid_size, size, format!("{size} m"));
+                        }
+                    });
+            });
+            ui.checkbox(&mut show.icons, "Camera and Light Icons");
+            ui.checkbox(&mut show.bounds, "Selection Bounds");
+            ui.checkbox(&mut show.gizmos, "Selection Gizmos")
+                .on_hover_text("Light ranges, volumes, colliders, joints and skeletons");
+            ui.checkbox(&mut state.physics_debug, "Physics Shapes");
+            ui.checkbox(&mut show.axes, "World Axes");
+        });
+        ui.separator();
+        ui.checkbox(&mut show.stats, "Stats")
+            .on_hover_text("Frame rate, draws, lights and entities in the corner of the view");
+    });
+
+    ui.menu_button("Camera", |ui| {
+        ui.label(egui::RichText::new("Fly speed").color(theme::TEXT_SECONDARY));
+        ui.add(
+            egui::Slider::new(&mut editor.camera.speed, 0.05..=16.0)
+                .logarithmic(true)
+                .suffix("×"),
+        )
+        .on_hover_text("Also the mouse wheel while flying (right button held)");
+        ui.label(egui::RichText::new("Field of view").color(theme::TEXT_SECONDARY));
+        ui.add(egui::Slider::new(&mut editor.camera.fov_y_degrees, 20.0..=120.0).suffix("°"));
+        ui.separator();
+        let bookmarks = editor.bookmarks();
+        ui.menu_button("Go to Bookmark", |ui| {
+            if bookmarks.is_empty() {
+                ui.label("Ctrl+1 to Ctrl+9 save the view");
+            }
+            for slot in &bookmarks {
+                if ui
+                    .add(
+                        egui::Button::new(format!("Bookmark {slot}"))
+                            .shortcut_text(slot.to_string()),
+                    )
+                    .clicked()
+                {
+                    editor.recall_bookmark(*slot);
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Save Bookmark", |ui| {
+            for slot in 1..=9u8 {
+                let taken = bookmarks.contains(&slot);
+                let label = if taken {
+                    format!("Bookmark {slot} (replace)")
+                } else {
+                    format!("Bookmark {slot}")
+                };
+                if ui
+                    .add(egui::Button::new(label).shortcut_text(format!("Ctrl+{slot}")))
+                    .clicked()
+                {
+                    editor.set_bookmark(slot);
+                    ui.close();
+                }
+            }
+        });
+        ui.add_enabled_ui(!bookmarks.is_empty(), |ui| {
+            ui.menu_button("Clear Bookmark", |ui| {
+                for slot in &bookmarks {
+                    if ui.button(format!("Bookmark {slot}")).clicked() {
+                        editor.clear_bookmark(*slot);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        ui.separator();
+        let selection = editor.selection();
+        let editing = editor.is_editing();
+        let piloting = state.pilot.is_some();
+        if ui
+            .add_enabled(
+                piloting || (editing && selection.is_some()),
+                egui::Button::new(if piloting {
+                    "Stop Piloting"
+                } else {
+                    "Pilot Selection"
+                })
+                .shortcut_text("Ctrl+Shift+P"),
+            )
+            .on_hover_text("Look through the selected entity; moving the view moves it")
+            .clicked()
+        {
+            match state.pilot.take() {
+                Some(_) => {}
+                None => {
+                    if let Some(entity) = selection {
+                        editor.view_from_entity(entity);
+                        state.pilot = Some(entity);
+                    }
+                }
+            }
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                selection.is_some(),
+                egui::Button::new("Snap View to Selection"),
+            )
+            .on_hover_text("Look from where the selected entity is, the way it faces")
+            .clicked()
+        {
+            if let Some(entity) = selection {
+                editor.view_from_entity(entity);
+            }
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                editing && selection.is_some(),
+                egui::Button::new("Snap Selection to View"),
+            )
+            .on_hover_text("Move the selected entity to the view, facing the way it looks")
+            .clicked()
+        {
+            if let Some(entity) = selection {
+                let result = editor.move_entity_to_view(entity, None);
+                state.report(result);
+            }
+            ui.close();
+        }
+    });
+}
+
 pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let full = ui.available_rect_before_wrap();
     ui.allocate_rect(full, egui::Sense::hover());
     let strip = Rect::from_min_size(full.min, egui::vec2(full.width(), theme::STRIP));
-    header(ui, state, strip);
+    header(ui, editor, state, strip);
     let rect = Rect::from_min_max(egui::pos2(full.left(), strip.bottom()), full.max);
     let pixels_per_point = ui.ctx().pixels_per_point();
     state.viewport_pixels = Some([
@@ -146,13 +362,34 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     }
 
     navigate(ui, editor, state, rect, hovered);
-    draw_grid(&painter, &editor.camera, rect);
-    draw_day_arc(&painter, editor, state, rect);
-    draw_markers(&painter, editor, rect);
-    for entity in editor.selected() {
-        draw_selection(&painter, editor, entity, rect);
-        draw_light_gizmos(&painter, editor, entity, rect);
-        draw_character_gizmos(&painter, editor, state, entity, rect);
+    pilot(ui, editor, state, &painter, rect);
+    let show = state.show;
+    let overlays = !show.game_view;
+    if overlays && show.grid {
+        draw_grid(&painter, &editor.camera, rect, show.grid_size);
+    }
+    if overlays {
+        draw_day_arc(&painter, editor, state, rect);
+    }
+    if overlays && show.icons {
+        draw_markers(&painter, editor, rect);
+    }
+    if overlays {
+        for entity in editor.selected() {
+            if show.bounds {
+                draw_selection(&painter, editor, entity, rect);
+            }
+            if show.gizmos {
+                draw_light_gizmos(&painter, editor, entity, rect);
+                draw_character_gizmos(&painter, editor, state, entity, rect);
+            }
+        }
+    }
+    if overlays && show.axes {
+        draw_axes(&painter, &editor.camera, rect);
+    }
+    if show.stats {
+        draw_stats(&painter, editor, state, rect);
     }
     if let Some(preview) = &state.ragdoll_preview {
         let stroke = Stroke::new(1.5, theme::gizmo::PREVIEW);
@@ -201,11 +438,119 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     context_menu(ui, editor, state, rect);
 
     handle_drop(ui, editor, state, rect, hovered, aspect);
-    overlay_text(
-        &painter,
-        rect,
-        "RMB fly    MMB pan    Alt+LMB orbit    Wheel zoom    F frame    Drag to select",
+    if overlays {
+        overlay_text(
+            &painter,
+            rect,
+            "RMB fly    MMB pan    Alt+LMB orbit    Wheel zoom    F frame    Drag to select",
+        );
+    }
+}
+
+/// Piloting: the entity follows the view, one undo step per stretch of movement, and the
+/// view says what it is piloting.
+fn pilot(
+    ui: &egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    painter: &egui::Painter,
+    rect: Rect,
+) {
+    let Some(entity) = state.pilot else {
+        return;
+    };
+    if !editor.is_editing() || editor.path_of(entity).is_none() {
+        state.pilot = None;
+        return;
+    }
+    if state.navigation.is_some() {
+        let result = editor.move_entity_to_view(entity, Some("pilot".into()));
+        state.report(result);
+    } else if ui.input(|i| i.pointer.any_released()) {
+        editor.end_interaction();
+    }
+    let name = editor
+        .description(entity)
+        .and_then(|d| d.name)
+        .unwrap_or_else(|| "entity".into());
+    let text = format!("Piloting {name}    Ctrl+Shift+P stops");
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), theme::TEXT);
+    let pill = Rect::from_center_size(
+        egui::pos2(rect.center().x, rect.top() + 22.0),
+        galley.size() + egui::vec2(20.0, 10.0),
     );
+    painter.rect_filled(pill, 5.0, theme::STOP.gamma_multiply(0.85));
+    painter.galley(pill.min + egui::vec2(10.0, 5.0), galley, theme::TEXT);
+}
+
+/// The world's axes as the view sees them, in the bottom-right corner.
+fn draw_axes(painter: &egui::Painter, camera: &EditorCamera, rect: Rect) {
+    let centre = egui::pos2(rect.right() - 34.0, rect.bottom() - 34.0);
+    let view = camera.view();
+    let mut axes = [
+        (Vec3::X, theme::AXIS_X, "X"),
+        (Vec3::Y, theme::AXIS_Y, "Y"),
+        (Vec3::Z, theme::AXIS_Z, "Z"),
+    ]
+    .map(|(axis, color, label)| (view.transform_vector3(axis), color, label));
+    // The farthest first, so the nearest draws on top.
+    axes.sort_by(|a, b| a.0.z.total_cmp(&b.0.z));
+    painter.circle_filled(centre, 28.0, theme::WINDOW.gamma_multiply(0.55));
+    for (direction, color, label) in axes {
+        let tip = centre + egui::vec2(direction.x, -direction.y) * 20.0;
+        painter.line_segment([centre, tip], Stroke::new(2.0, color));
+        painter.text(
+            centre + egui::vec2(direction.x, -direction.y) * 25.0,
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::monospace(10.0),
+            color,
+        );
+    }
+}
+
+/// Frame rate, draw counts and entity counts in the top-left corner (Show > Stats).
+fn draw_stats(painter: &egui::Painter, editor: &Editor, state: &UiState, rect: Rect) {
+    let seconds = state.frame_time.as_secs_f32();
+    let mut lines = vec![format!(
+        "{:.0} fps    {:.2} ms",
+        if seconds > 0.0 { 1.0 / seconds } else { 0.0 },
+        seconds * 1000.0
+    )];
+    if let Some(stats) = editor
+        .world()
+        .resource::<ackee_engine::render::Renderer>()
+        .map(ackee_engine::render::Renderer::stats)
+    {
+        lines.push(format!(
+            "{} meshes drawn, {} culled    {} draws    {} shadow draws",
+            stats.visible, stats.culled, stats.forward_draws, stats.shadow_draws
+        ));
+        lines.push(format!(
+            "{} local lights    {} particles{}",
+            stats.local_lights,
+            stats.particles,
+            if stats.gpu_driven {
+                format!("    {} meshlets", stats.meshlets)
+            } else {
+                String::new()
+            }
+        ));
+    }
+    let rows = editor.hierarchy().len();
+    lines.push(format!(
+        "{rows} entities    {} selected    {} hidden",
+        editor.selected().len(),
+        editor.hidden_count()
+    ));
+    let text = lines.join("\n");
+    let galley = painter.layout_no_wrap(text, egui::FontId::monospace(11.0), theme::TEXT);
+    let panel = Rect::from_min_size(
+        rect.left_top() + egui::vec2(10.0, 10.0),
+        galley.size() + egui::vec2(16.0, 10.0),
+    );
+    painter.rect_filled(panel, 5.0, theme::WINDOW.gamma_multiply(0.78));
+    painter.galley(panel.min + egui::vec2(8.0, 5.0), galley, theme::TEXT);
 }
 
 /// Selecting by dragging a rectangle over empty space: what is inside replaces the
@@ -382,9 +727,14 @@ fn navigate(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect,
     let delta = pointer.delta();
     let delta = Vec2::new(delta.x, delta.y);
     match state.navigation {
+        // An axis view has nothing to turn: the right button slides it instead.
+        Some(Navigation::Look) if pointer.secondary_down() && editor.camera.orthographic => {
+            editor.camera.pan(delta, rect.height());
+        }
         Some(Navigation::Look) if pointer.secondary_down() => {
             editor.camera.look(delta);
             let speed = editor.camera.distance.clamp(2.0, 60.0)
+                * editor.camera.speed
                 * if input.modifiers.shift { 3.0 } else { 1.0 }
                 * input.stable_dt.min(0.1);
             let axis = |positive: egui::Key, negative: egui::Key| {
@@ -409,7 +759,13 @@ fn navigate(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect,
     if hovered {
         let scroll = input.smooth_scroll_delta.y;
         if scroll != 0.0 {
-            editor.camera.zoom(scroll / 60.0);
+            // While flying the wheel sets the speed, as it does in Unreal.
+            if state.navigation == Some(Navigation::Look) && !editor.camera.orthographic {
+                editor.camera.speed =
+                    (editor.camera.speed * 1.25f32.powf(scroll / 50.0)).clamp(0.05, 16.0);
+            } else {
+                editor.camera.zoom(scroll / 60.0);
+            }
         }
     }
 }
@@ -438,12 +794,7 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
     let camera = editor.camera;
     let aspect = rect.width() / rect.height().max(1.0);
     // The gizmo expects an OpenGL-style depth range; screen positions are the same.
-    let projection = ackee_engine::core::math::camera::rh::proj::opengl::perspective(
-        camera.fov_y_degrees.to_radians(),
-        aspect,
-        camera.near,
-        camera.far,
-    );
+    let projection = camera.projection_gl(aspect);
     let snapping = state.snapping || ui.input(|i| i.modifiers.command);
     state.gizmo.update_config(GizmoConfig {
         view_matrix: to_dmat4(camera.view()).into(),
@@ -547,7 +898,7 @@ pub(crate) fn project_segment(
 ) -> Option<(Pos2, Pos2)> {
     let view = camera.view();
     let (mut a, mut b) = (view.transform_point3(a), view.transform_point3(b));
-    let near = -camera.near * 1.01;
+    let near = camera.clip_depth();
     if a.z > near && b.z > near {
         return None;
     }
@@ -567,37 +918,54 @@ pub(crate) fn project_segment(
     Some((to_screen(a), to_screen(b)))
 }
 
-fn draw_grid(painter: &egui::Painter, camera: &EditorCamera, rect: Rect) {
-    let extent = 50;
-    for i in -extent..=extent {
-        let major = i % 10 == 0;
-        let alpha = if i == 0 {
-            0
-        } else if major {
-            60
+/// The grid on the ground (or, in the Front, Back and Side views, on the plane facing the
+/// view), `size` metres between lines and every tenth brighter, around where the camera looks.
+/// Seen from far enough away the lines thin out by tens.
+fn draw_grid(painter: &egui::Painter, camera: &EditorCamera, rect: Rect, size: f32) {
+    use ackee_editor_core::ViewAngle;
+    const LINES: i64 = 50;
+    let (u, v) = match camera.view_angle() {
+        ViewAngle::Front | ViewAngle::Back => (Vec3::X, Vec3::Y),
+        ViewAngle::Left | ViewAngle::Right => (Vec3::Z, Vec3::Y),
+        _ => (Vec3::X, Vec3::Z),
+    };
+    let mut step = size.max(0.01);
+    while camera.distance / step > 150.0 {
+        step *= 10.0;
+    }
+    let cell = |axis: Vec3| (camera.focus.dot(axis) / step).round() as i64;
+    let (cu, cv) = (cell(u), cell(v));
+    let extent = LINES as f32 * step;
+    let colour = |axis: Vec3| {
+        if axis == Vec3::X {
+            theme::AXIS_X
+        } else if axis == Vec3::Y {
+            theme::AXIS_Y
         } else {
-            22
-        };
-        if alpha == 0 {
-            continue;
+            theme::AXIS_Z
         }
-        let stroke = Stroke::new(1.0, Color32::from_white_alpha(alpha));
-        let (f, e) = (i as f32, extent as f32);
-        for (a, b) in [
-            (Vec3::new(f, 0.0, -e), Vec3::new(f, 0.0, e)),
-            (Vec3::new(-e, 0.0, f), Vec3::new(e, 0.0, f)),
-        ] {
+    };
+    // Lines along `along`, spread out along `across` around cell `centre`.
+    let lines = |along: Vec3, across: Vec3, centre: i64, middle: i64| {
+        let mid = middle as f32 * step;
+        for k in centre - LINES..=centre + LINES {
+            let offset = across * (k as f32 * step);
+            let a = offset + along * (mid - extent);
+            let b = offset + along * (mid + extent);
+            let stroke = if k == 0 {
+                Stroke::new(1.5, colour(along).gamma_multiply(0.8))
+            } else if k % 10 == 0 {
+                Stroke::new(1.0, Color32::from_white_alpha(60))
+            } else {
+                Stroke::new(1.0, Color32::from_white_alpha(22))
+            };
             if let Some((p, q)) = project_segment(camera, rect, a, b) {
                 painter.line_segment([p, q], stroke);
             }
         }
-    }
-    let e = extent as f32;
-    for (axis, color) in [(Vec3::X, theme::AXIS_X), (Vec3::Z, theme::AXIS_Z)] {
-        if let Some((p, q)) = project_segment(camera, rect, -axis * e, axis * e) {
-            painter.line_segment([p, q], Stroke::new(1.5, color.gamma_multiply(0.8)));
-        }
-    }
+    };
+    lines(u, v, cv, cu);
+    lines(v, u, cu, cv);
 }
 
 fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {

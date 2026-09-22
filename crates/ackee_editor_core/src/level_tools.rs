@@ -7,7 +7,7 @@
 //! kept per scene in the project's user file (`.ackee/user.ron`), by scene id, so they last
 //! across sessions without showing up in the scene file or its diffs.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use ackee_engine::core::math::{Mat4, Vec2, Vec3};
 use ackee_engine::ecs::Entity;
@@ -57,18 +57,32 @@ impl Matching {
 }
 
 /// The editor's view of one scene that the scene file doesn't hold: what is hidden and what
-/// is locked, by scene id.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// is locked, by scene id, and the camera bookmarks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SceneViewState {
     pub hidden: BTreeSet<u64>,
     pub locked: BTreeSet<u64>,
+    /// Saved views, by the number key that recalls them (1 to 9).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bookmarks: BTreeMap<u8, CameraBookmark>,
 }
 
 impl SceneViewState {
     pub fn is_empty(&self) -> bool {
-        self.hidden.is_empty() && self.locked.is_empty()
+        self.hidden.is_empty() && self.locked.is_empty() && self.bookmarks.is_empty()
     }
+}
+
+/// A saved scene view.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CameraBookmark {
+    pub focus: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+    #[serde(default)]
+    pub orthographic: bool,
 }
 
 impl Editor {
@@ -532,6 +546,87 @@ impl Editor {
         if let Err(error) = file.save(&dir) {
             ackee_engine::core::log::error!(%error, "cannot save hidden and locked entities");
         }
+    }
+
+    // ----- Camera bookmarks and piloting -------------------------------------------------
+
+    /// Saves the scene view under a number key (1 to 9).
+    pub fn set_bookmark(&mut self, slot: u8) {
+        let camera = self.camera;
+        self.view_state.bookmarks.insert(
+            slot,
+            CameraBookmark {
+                focus: camera.focus.to_array(),
+                yaw: camera.yaw,
+                pitch: camera.pitch,
+                distance: camera.distance,
+                orthographic: camera.orthographic,
+            },
+        );
+        self.save_view_state();
+    }
+
+    /// Goes to the view saved under a number key. Returns whether there was one.
+    pub fn recall_bookmark(&mut self, slot: u8) -> bool {
+        let Some(bookmark) = self.view_state.bookmarks.get(&slot).copied() else {
+            return false;
+        };
+        self.camera.focus = Vec3::from_array(bookmark.focus);
+        self.camera.yaw = bookmark.yaw;
+        self.camera.pitch = bookmark.pitch;
+        self.camera.distance = bookmark.distance;
+        self.camera.orthographic = bookmark.orthographic;
+        true
+    }
+
+    /// Forgets a saved view.
+    pub fn clear_bookmark(&mut self, slot: u8) {
+        if self.view_state.bookmarks.remove(&slot).is_some() {
+            self.save_view_state();
+        }
+    }
+
+    /// The number keys that have a view saved under them.
+    pub fn bookmarks(&self) -> Vec<u8> {
+        self.view_state.bookmarks.keys().copied().collect()
+    }
+
+    /// Puts the scene view where an entity is, looking the way it faces ("Snap View to
+    /// Object"; piloting a camera starts here).
+    pub fn view_from_entity(&mut self, entity: Entity) -> bool {
+        let Some(world) = self.world_transform(entity) else {
+            return false;
+        };
+        self.camera.look_from(&world);
+        true
+    }
+
+    /// Moves an entity to where the scene view is, facing the way it looks ("Snap Object to
+    /// View"; piloting a camera moves it like this every frame, one undo step per drag with a
+    /// `merge_key`). Its scale stays.
+    pub fn move_entity_to_view(
+        &mut self,
+        entity: Entity,
+        merge_key: Option<String>,
+    ) -> Result<(), String> {
+        let Some(world) = self.world_transform(entity) else {
+            return Ok(());
+        };
+        let view = self.camera.transform();
+        let moved = Transform {
+            translation: view.translation,
+            rotation: view.rotation,
+            scale: world.scale,
+        };
+        if moved.translation.abs_diff_eq(world.translation, 1e-5)
+            && moved.rotation.abs_diff_eq(world.rotation, 1e-6)
+        {
+            return Ok(());
+        }
+        self.set_world_transform(entity, moved, merge_key)?;
+        // A step merged into a pilot drag's keeps that name.
+        self.history.relabel_last_if("Transform", "Snap to View");
+        Ok(())
     }
 
     // ----- Moving several entities -------------------------------------------------------

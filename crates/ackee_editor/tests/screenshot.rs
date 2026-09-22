@@ -391,3 +391,65 @@ fn networked_play_shows_a_view_per_client() {
         "the client's view shows the level ({view} colors)"
     );
 }
+
+/// The scene view looking straight down (the Top view, orthographic) with its stats in the
+/// corner, a crate selected and the north wall hidden.
+#[test]
+fn the_scene_view_looks_down_an_axis_with_its_stats() {
+    let Some(image) = render(
+        |app| {
+            let find = |app: &EditorApp, name: &str| {
+                app.editor
+                    .hierarchy()
+                    .into_iter()
+                    .find(|row| row.label == name)
+                    .map(|row| row.entity)
+                    .unwrap()
+            };
+            let wall = find(app, "WallNorth");
+            app.editor.set_hidden(&[wall], true);
+            let crate1 = find(app, "Crate1");
+            app.editor.select(Some(crate1));
+            app.editor
+                .camera
+                .set_view_angle(ackee_editor_core::ViewAngle::Top);
+            app.editor.camera.focus = ackee_engine::core::math::Vec3::ZERO;
+            app.editor.camera.distance = 40.0;
+            app.ui.show.stats = true;
+        },
+        4,
+    ) else {
+        return;
+    };
+    save(&image, "editor_top_view.png");
+    let viewport = distinct_colors(&image, 360..920, 160..460);
+    assert!(viewport > 20, "the level from above ({viewport} colors)");
+}
+
+/// Hiding everything leaves the scene view with the sky and the grid: the renderer skips
+/// hidden entities rather than only the editor's overlays doing so.
+#[test]
+fn hidden_entities_are_not_drawn() {
+    let shown = render(|_| {}, 4);
+    let Some(shown) = shown else {
+        return;
+    };
+    let hidden = render(
+        |app| {
+            app.editor.select_all();
+            app.editor.hide_selection();
+            app.ui.show.grid = false;
+        },
+        4,
+    )
+    .expect("rendered once already");
+    save(&hidden, "editor_all_hidden.png");
+    let (before, after) = (
+        distinct_colors(&shown, 360..920, 160..460),
+        distinct_colors(&hidden, 360..920, 160..460),
+    );
+    assert!(
+        after * 4 < before,
+        "hiding everything empties the view: {before} colors before, {after} after"
+    );
+}

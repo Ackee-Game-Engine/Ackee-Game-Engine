@@ -229,6 +229,10 @@ pub struct UiState {
     pub snapping: bool,
     /// How far the transform tools step while snapping.
     pub snap: crate::level::SnapSettings,
+    /// What the scene view draws over the scene.
+    pub show: crate::viewport::ShowFlags,
+    /// The entity the scene view is piloting: it moves with the view.
+    pub pilot: Option<Entity>,
     /// A gizmo drag is in progress (it started this frame or earlier).
     pub gizmo_dragging: bool,
     /// Where a rectangle selection in the scene view started, in points.
@@ -451,6 +455,8 @@ impl EditorApp {
                 gizmo_local: false,
                 snapping: false,
                 snap: Default::default(),
+                show: Default::default(),
+                pilot: None,
                 gizmo_dragging: false,
                 marquee: None,
                 context_point: None,
@@ -910,6 +916,7 @@ impl EditorApp {
         let _scope = ackee_engine::core::profile::scope("render scene");
         let game_view = self.ui.view == ViewCamera::Game && self.editor.has_game_camera();
         let scene_camera = (self.editor.camera.transform(), self.editor.camera.camera());
+        let orthographic = self.editor.camera.render_orthographic();
         let editing = self.editor.is_editing();
         let physics_debug = self.ui.physics_debug;
         let world = self.editor.world_mut();
@@ -960,6 +967,7 @@ impl EditorApp {
                 renderer.resize(width, height);
             }
             renderer.set_hidden(hidden);
+            renderer.set_orthographic(if game_view { None } else { orthographic });
             renderer.set_debug_view(debug_view);
             if game_view {
                 renderer.render_world(world)
@@ -1355,6 +1363,36 @@ impl EditorApp {
         if key(Key::Escape) && !game_had_focus {
             self.editor.select(None);
         }
+        if key(Key::G) {
+            self.ui.show.game_view = !self.ui.show.game_view;
+        }
+        if pressed(command_shift(Key::P)) {
+            self.toggle_pilot();
+        }
+        // Number keys go to saved views; with Ctrl they save the view.
+        for (slot, number) in [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let slot = slot as u8 + 1;
+            if pressed(command(number)) {
+                self.editor.set_bookmark(slot);
+                self.ui.notify(format!("Saved the view as bookmark {slot}"));
+            } else if key(number) && !self.editor.recall_bookmark(slot) {
+                self.ui
+                    .notify(format!("No view saved as {slot}: Ctrl+{slot} saves one"));
+            }
+        }
         if key(Key::W) {
             self.ui.gizmo_kind = GizmoKind::Translate;
         }
@@ -1372,6 +1410,26 @@ impl EditorApp {
                 GizmoKind::Scale => GizmoKind::Translate,
             };
         }
+    }
+
+    /// Starts piloting the selected entity (the scene view becomes its point of view and
+    /// moving the view moves it), or stops.
+    pub fn toggle_pilot(&mut self) {
+        if self.ui.pilot.take().is_some() {
+            return;
+        }
+        let Some(entity) = self.editor.selection() else {
+            self.ui.notify("Select an entity to pilot");
+            return;
+        };
+        if !self.editor.is_editing() || self.editor.path_of(entity).is_none() {
+            self.ui
+                .notify("Only an entity of the scene can be piloted, while editing");
+            return;
+        }
+        self.editor.view_from_entity(entity);
+        self.ui.view = ViewCamera::Scene;
+        self.ui.pilot = Some(entity);
     }
 
     fn default_save_name(&self) -> String {

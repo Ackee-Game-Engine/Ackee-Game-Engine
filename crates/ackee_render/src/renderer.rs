@@ -1641,6 +1641,9 @@ pub struct Renderer {
     debug_view: DebugView,
     /// Entities left out of every frame: what an editor has hidden in its scene view.
     hidden: std::collections::HashSet<Entity>,
+    /// Draw a 3D camera orthographically, this many metres above and below its centre: an
+    /// editor's Top, Front and Side views.
+    orthographic: Option<f32>,
     ui: crate::ui::UiRenderer,
     debug_lines: crate::debug_lines::DebugLinesGpu,
     /// Lines for the next frame (see [`Renderer::draw_debug_lines`]).
@@ -2516,6 +2519,7 @@ impl Renderer {
             gpu_driven: caps.gpu_driven,
             debug_view: DebugView::None,
             hidden: std::collections::HashSet::new(),
+            orthographic: None,
             ui,
             debug_lines,
             queued_debug_lines: Vec::new(),
@@ -3022,6 +3026,13 @@ impl Renderer {
     /// game never sets it.
     pub fn set_hidden(&mut self, hidden: std::collections::HashSet<Entity>) {
         self.hidden = hidden;
+    }
+
+    /// Draws the 3D camera orthographically, `half_height` metres above and below the middle
+    /// of the view, as an editor's axis views do; `None` goes back to perspective. It sees
+    /// what the 2D camera does: no local lights, depth of field or motion blur.
+    pub fn set_orthographic(&mut self, half_height: Option<f32>) {
+        self.orthographic = half_height.filter(|h| h.is_finite() && *h > 0.0);
     }
 
     pub fn set_debug_view(&mut self, view: DebugView) {
@@ -6018,6 +6029,31 @@ impl Renderer {
             .map(|(t, g, i, c)| (render_transform(t, g, i, alpha), *c));
 
         let view = match (camera, camera_2d) {
+            (Some((transform, camera)), _) if self.orthographic.is_some() => {
+                let half_height = self.orthographic.unwrap_or(1.0);
+                let half_width = half_height * aspect;
+                let depth = camera.far.max(1.0);
+                let proj = ackee_core::math::camera::rh::proj::directx::orthographic(
+                    -half_width,
+                    half_width,
+                    -half_height,
+                    half_height,
+                    -depth,
+                    depth,
+                );
+                FrameCamera {
+                    view_proj: proj * transform.matrix().inverse(),
+                    projection: proj,
+                    near: 1.0,
+                    far: depth,
+                    perspective: false,
+                    position: transform.translation,
+                    forward: transform.forward(),
+                    right: transform.right(),
+                    up: transform.up(),
+                    clear_color: camera.clear_color,
+                }
+            }
             (Some((transform, camera)), _) => {
                 // wgpu clip space matches DirectX: depth in [0, 1], Y up.
                 let proj = ackee_core::math::camera::rh::proj::directx::perspective(

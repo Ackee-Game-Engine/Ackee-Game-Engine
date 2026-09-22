@@ -534,3 +534,130 @@ fn a_hole_in_the_ground_leaves_its_voxels_empty() {
     let missing = 64 * 64 - clipmap.filled_count();
     assert!((1000..1700).contains(&missing), "{missing} columns empty");
 }
+
+/// The room with more in it: a 60 m deck that crosses every cascade and a 40 m wall leaning
+/// off every axis, both made of triangles far wider than a thread of their own rasterizes,
+/// and a small cube to move about. Returns the world, the cube and the camera.
+fn hangar(renderer: &mut Renderer) -> (World, ackee_ecs::Entity, ackee_ecs::Entity) {
+    let mut world = room(renderer);
+    let camera = world
+        .query::<(ackee_ecs::Entity, &Camera)>()
+        .next()
+        .expect("the room has a camera")
+        .0;
+    let plane = renderer.upload_mesh(&MeshData::plane(1.0, 1.0));
+    let small = renderer.upload_mesh(&MeshData::cube(0.5));
+    let grey = renderer.create_material(MaterialDesc {
+        base_color: [0.5, 0.5, 0.55, 1.0],
+        ..Default::default()
+    });
+    let lamp = renderer.create_material(MaterialDesc {
+        base_color: [0.9, 0.8, 0.2, 1.0],
+        emissive: [2.0, 1.5, 0.5],
+        ..Default::default()
+    });
+    world.spawn_bundle((
+        Transform::from_xyz(3.0, 4.1, 1.0).with_scale(Vec3::new(60.0, 1.0, 60.0)),
+        MeshRenderer {
+            mesh: plane,
+            material: grey,
+        },
+    ));
+    let mut wall = Transform::from_xyz(-4.3, 1.7, 2.2).with_scale(Vec3::new(40.0, 1.0, 9.0));
+    wall.rotate_x(1.1);
+    wall.rotate_y(0.37);
+    wall.rotate_z(0.2);
+    world.spawn_bundle((
+        wall,
+        MeshRenderer {
+            mesh: plane,
+            material: grey,
+        },
+    ));
+    let cube = world.spawn_bundle((
+        Transform::from_xyz(2.3, 0.6, 4.1),
+        MeshRenderer {
+            mesh: small,
+            material: lamp,
+        },
+    ));
+    (world, cube, camera)
+}
+
+/// Every cascade as the last frame left it.
+fn cascades(renderer: &Renderer) -> Vec<VoxelSnapshot> {
+    (0..ackee_render::VOXEL_CASCADES)
+        .map(|cascade| renderer.read_voxels(cascade).expect("a clipmap"))
+        .collect()
+}
+
+#[test]
+fn large_triangles_fill_the_voxels_a_thread_of_their_own_would() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let (world, ..) = hangar(&mut renderer);
+    if voxelize(&mut renderer, &world).is_none() {
+        return;
+    }
+    let by_rows = cascades(&renderer);
+    // The deck crosses the finest cascade, so it fills a whole layer of it.
+    assert!(by_rows[0].filled_count() >= 64 * 64);
+    renderer.set_voxel_row_threads(false);
+    renderer.render_world(&world).unwrap();
+    assert_eq!(cascades(&renderer), by_rows);
+}
+
+#[test]
+fn surfaces_at_rest_are_kept_and_the_voxels_are_the_ones_a_first_frame_gives() {
+    let (Some(mut kept), Some(mut fresh)) = (headless_renderer(), headless_renderer()) else {
+        return;
+    };
+    let (mut world, cube, camera) = hangar(&mut kept);
+    let (mut fresh_world, fresh_cube, fresh_camera) = hangar(&mut fresh);
+    if voxelize(&mut kept, &world).is_none() {
+        return;
+    }
+    // `fresh` never renders a surface for long enough to keep it, so every frame of it
+    // voxelizes the whole scene, and is what `kept` has to go on matching.
+    let settle = |renderer: &mut Renderer, world: &World| {
+        for _ in 0..ackee_render::SETTLE_FRAMES + 2 {
+            renderer.render_world(world).unwrap();
+        }
+    };
+    settle(&mut kept, &world);
+    fresh.render_world(&fresh_world).unwrap();
+    assert_eq!(cascades(&kept), cascades(&fresh), "at rest");
+
+    // A surface that moves leaves the voxels it was in, the frame it moves.
+    let moved = Transform::from_xyz(-1.2, 1.4, 3.3);
+    *world.get_mut::<Transform>(cube).unwrap() = moved;
+    *fresh_world.get_mut::<Transform>(fresh_cube).unwrap() = moved;
+    kept.render_world(&world).unwrap();
+    fresh.render_world(&fresh_world).unwrap();
+    let after_move = cascades(&fresh);
+    assert_eq!(cascades(&kept), after_move, "the frame the cube moved");
+    assert!(!after_move[0].filled(Vec3::new(2.3, 0.6, 4.1)));
+    // And it comes to rest where it stopped, without the clipmap changing.
+    settle(&mut kept, &world);
+    assert_eq!(cascades(&kept), after_move, "after the cube came to rest");
+
+    // A step takes the finest cascade to a new corner and leaves the coarsest where it was.
+    for (world, camera) in [(&mut world, camera), (&mut fresh_world, fresh_camera)] {
+        world.get_mut::<Transform>(camera).unwrap().translation += Vec3::new(0.3, 0.0, -0.6);
+    }
+    kept.render_world(&world).unwrap();
+    fresh.render_world(&fresh_world).unwrap();
+    let after_step = cascades(&fresh);
+    assert_ne!(after_step[0].cascade, after_move[0].cascade);
+    assert_eq!(after_step[2].cascade, after_move[2].cascade);
+    assert_eq!(cascades(&kept), after_step, "the frame the camera stepped");
+    settle(&mut kept, &world);
+    assert_eq!(cascades(&kept), after_step, "after the camera stopped");
+
+    // A surface that goes leaves too.
+    assert!(world.despawn(cube) && fresh_world.despawn(fresh_cube));
+    kept.render_world(&world).unwrap();
+    fresh.render_world(&fresh_world).unwrap();
+    assert_eq!(cascades(&kept), cascades(&fresh), "without the cube");
+}

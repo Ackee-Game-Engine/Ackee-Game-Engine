@@ -42,7 +42,8 @@ for it (`crates/ackee_render/src/voxel.rs`, `shaders/voxel_*.wgsl`).
   default, so a game that traces nothing pays nothing.
 
 ### Filling it
-Four compute passes a frame: **clear**, **voxelize**, **resolve** and the **inject** below.
+Three compute passes a frame: **voxelize**, **resolve** and the **inject** below. (There was a
+**clear** as well until the settled layer, further down, took its place.)
 
 - The voxelize pass runs once per object and cascade the object's bounds reach, a thread per
   triangle, reading the mesh's vertex and index buffers as storage buffers (they gain
@@ -65,6 +66,78 @@ Four compute passes a frame: **clear**, **voxelize**, **resolve** and the **inje
   `Rgba8Snorm` normal texture; the third, `Rgba16Float`, is the radiance the next pass writes.
   The cascades stack along Z in each, so one texture serves all of them; a trace clamps its Z
   within the cascade it is in, and hardware filtering never crosses the seam between two.
+
+### Keeping what stands still (2026-09-21)
+As first built, a frame cleared all three cascades and voxelized every object again. In the
+gi sample that was 2.1 ms; in Breachline, a ship of 350 opaque meshes, it was 5.2 ms of a
+14.2 ms frame on the RTX 4070, more than the forward pass and the ray-traced reflections
+together, and the same whatever the resolution. The profile put all of it in the voxelize
+dispatches (clear, resolve and inject came to 0.1 ms; the 392 dispatches with their threads
+returning at once, 0.2 ms), and four fifths of that in triangles more than 16 voxels wide. A
+deck is two triangles that cross the whole finest cascade, so one thread walked 4096 columns
+while the other 63 of its group sat idle, and the dispatch behind it waited, since two
+dispatches that write one buffer are kept apart. The finest cascade, with 15 objects in it,
+cost 3 ms of the 5.
+
+Two things changed, and neither changes a voxel.
+
+- **The settled layer.** A second packed buffer holds the surfaces that stand still. A surface
+  is its mesh (by an id that is never reused, so a hot-reloaded mesh is a new one), its
+  transform, its colour and its emissive light, compared bit for bit; one given unchanged for
+  `SETTLE_FRAMES` (8) frames in a row is voxelized into the layer once and not again. A frame
+  copies the layer over the buffer it fills, which is what clears it, and voxelizes only what
+  is not in the layer on top. `atomicMax` is what makes this exact: the maximum of the
+  settled surfaces and then the moving ones is the maximum of them all.
+  - A cascade's share of the layer is emptied and voxelized again when the cascade snaps to a
+    new corner, and when a surface in it moves, changes colour or goes, because a voxel cannot
+    be taken back out. A surface that comes to rest is added without any of that.
+  - Eight frames rather than one, because a body the physics steps at 30 Hz stands still for
+    several frames at a time under a fast display, and would otherwise go in and out of the
+    layer, emptying its cascades each time.
+  - A mesh something rewrites in place (a CPU cloth copy) never settles: it looks unchanged
+    from one frame to the next and is not.
+  - The terrain pass still runs every frame, over the copy. It was never the cost, and
+    sculpting changes height samples the key of a surface would not see.
+  - An object past `MAX_DISPATCHES` used to be left out every frame. It is still left out of
+    the frame that had no room, and picked up by a later one once the scene has settled.
+- **A thread per row for large triangles.** A mesh lists its 4096 longest triangles when it is
+  uploaded, longest first, with their longest edges. For an object and a cascade the CPU
+  counts how many of them may have a footprint wider than 16 voxels under the object's
+  transform, and a second entry point, `cs_voxelize_rows`, runs a workgroup per listed
+  triangle and a thread per row of its footprint: 64 columns a thread at most. The thread per
+  triangle leaves alone exactly the triangles the shader itself measures as wider than 16
+  voxels; the CPU's count only bounds that from above (the longest edge, stretched by the
+  matrix's largest axis, plus a margin), so a miscount costs idle threads and never a
+  triangle. A mesh with more large triangles than it lists keeps a thread per triangle.
+  Both entry points call one rasterizer, and `Renderer::set_voxel_row_threads(false)` turns
+  the rows off so that a test can hold the two against each other.
+
+What that bought, on the same RTX 4070 at 1080p, Breachline's first room, its High preset:
+
+| | Before | After |
+|---|---|---|
+| voxelize, camera still | 5.21 ms | 0.42 ms |
+| voxelize, walking (median / 99th percentile) | 5.2 ms | 0.33 ms / 2.2 ms |
+| voxelize, every cascade rebuilt every frame | 5.21 ms | 2.09 ms |
+| frame, D3D12 (no DXC, so the probes march the clipmap) | 11.33 ms | 8.17 ms |
+
+The D3D12 screenshots before and after are the same file byte for byte, which is the check
+that matters: there the probes march the clipmap, so every voxel reaches the picture.
+`tests/voxel.rs` holds the layer against a renderer that never settles anything, through a
+move, a camera step and a despawn, and the rows against threads of their own.
+
+The same profile found the clipmap being built where nothing read it. The game-facing
+`dynamic_gi` graphics setting switched `VoxelSettings::enabled` on as well as the probes, so a
+GPU whose probes trace the acceleration structures (Phase 16) voxelized anyway. It no longer
+does: the renderer already builds the clipmap when the probes are on and something marches
+it. With both, Breachline's High preset on Vulkan went from 14.2 ms to 7.5 ms, against
+5.6 ms with dynamic GI and the traced reflections off.
+
+Not done, because the numbers did not ask for it: updating one cascade a frame in turn
+(it would show a stale cascade two frames in three, and a still camera now costs next to
+nothing to keep fresh), and scrolling a cascade when it snaps instead of rebuilding it, which
+would take the 99th percentile down further at the cost of wrapped addressing in every shader
+that reads the clipmap.
 
 ### The ground
 Terrain never reaches the mesh voxelizer: it has no vertex buffer, only height samples in a
@@ -127,8 +200,9 @@ the voxel a probe or fragment sits in holds that surface. The `Voxels` debug vie
 the DDGI probes will.
 
 ### What it costs and what it leaves out
-- 9.4 MB of packed buffers and 12.6 MB of textures per renderer, and nothing when the
-  clipmap is off (the buffers are still allocated; the passes don't run). A second renderer on
+- 18.9 MB of packed buffers (the frame's and the settled layer's, 9.4 MB each) and 12.6 MB
+  of textures per renderer, and nothing when the clipmap is off (the buffers are still
+  allocated; the passes don't run). A mesh's list of longest triangles is 16 KB at most. A second renderer on
   the same device (the editor's client viewports) has its own.
 - **Skinned meshes are not voxelized.** The voxelizer reads a mesh's vertices as they were
   uploaded, without its joint palette, so a character would stand in its bind pose. Leaving it

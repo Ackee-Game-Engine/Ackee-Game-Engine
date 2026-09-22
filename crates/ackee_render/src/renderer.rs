@@ -94,6 +94,8 @@ pub struct GpuMesh {
     /// constraints and the colours both simulations work through. `None` for everything else,
     /// which is almost every mesh.
     cloth: Option<crate::cloth_pass::ClothMesh>,
+    /// What the voxel clipmap keeps about the mesh (voxel.rs).
+    voxels: crate::voxel::VoxelMesh,
 }
 
 impl GpuMesh {
@@ -153,6 +155,11 @@ impl GpuMesh {
     /// The cloth this mesh is, where anything painted it.
     pub(crate) fn cloth(&self) -> Option<&crate::cloth_pass::ClothMesh> {
         self.cloth.as_ref()
+    }
+
+    /// What the voxel clipmap keeps about the mesh.
+    pub(crate) fn voxels(&self) -> &crate::voxel::VoxelMesh {
+        &self.voxels
     }
 }
 
@@ -2627,6 +2634,16 @@ impl Renderer {
         }
     }
 
+    /// Gives every triangle a voxelizer thread of its own however large it is (`false`), as
+    /// the voxelizer did before large triangles got a thread per row, or goes back to the rows
+    /// (`true`). The voxels are the same either way and only the cost differs; this is for
+    /// testing that they are.
+    pub fn set_voxel_row_threads(&mut self, enabled: bool) {
+        if let Some(voxels) = &mut self.voxels {
+            voxels.set_row_threads(enabled);
+        }
+    }
+
     /// Whether the probes trace the clipmap, and how far apart they sit.
     pub fn probe_settings(&self) -> ProbeSettings {
         self.probes
@@ -3952,6 +3969,12 @@ impl Renderer {
             joint_spheres,
             morph_displacement,
             cloth,
+            voxels: crate::voxel::VoxelMesh::new(
+                &self.device,
+                &mesh.positions,
+                &mesh.indices,
+                self.mesh_storage,
+            ),
         })
     }
 
@@ -4327,6 +4350,8 @@ impl Renderer {
             joint_spheres: Vec::new(),
             morph_displacement: 0.0,
             cloth: None,
+            // The vertices are rewritten every frame, which nothing about the mesh gives away.
+            voxels: crate::voxel::VoxelMesh::rewritten(),
         })
     }
 
@@ -10075,7 +10100,6 @@ struct BuiltShaders {
     probe_classify: String,
     probe_debug: String,
     reflection_probe: String,
-    voxel_clear: String,
     voxel_scene: String,
     voxel_terrain: String,
     voxel_resolve: String,
@@ -10192,7 +10216,6 @@ impl BuiltShaders {
             probe_classify: sources.build("probe_classify.wgsl", defines)?,
             probe_debug: sources.build("probe_debug.wgsl", defines)?,
             reflection_probe: sources.build("reflection_probe.wgsl", defines)?,
-            voxel_clear: sources.build("voxel_clear.wgsl", defines)?,
             voxel_scene: sources.build("voxel_scene.wgsl", defines)?,
             voxel_terrain: sources.build("voxel_terrain.wgsl", defines)?,
             voxel_resolve: sources.build("voxel_resolve.wgsl", defines)?,
@@ -10350,7 +10373,6 @@ impl BuiltShaders {
 
     fn voxels(&self) -> VoxelShaders<'_> {
         VoxelShaders {
-            clear: &self.voxel_clear,
             scene: &self.voxel_scene,
             terrain: &self.voxel_terrain,
             resolve: &self.voxel_resolve,

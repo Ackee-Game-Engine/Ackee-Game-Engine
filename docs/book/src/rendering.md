@@ -778,6 +778,12 @@ clipmap is only built while something needs it, so choosing another view costs n
 
 The ground is in it too, straight from the terrain's height samples, holes and painted layers.
 
+Most of a level never moves, and the clipmap knows it: anything that has stood still for eight
+frames is voxelized once and kept, and a frame only voxelizes what moved on top of that. A
+grid is rebuilt when the camera carries it a whole voxel along, or when something in it that
+was standing still moves, changes colour or disappears. You don't have to mark anything as
+static, and the voxels are exactly the ones a full rebuild would give.
+
 Three things it leaves out for now: characters and other skinned meshes aren't voxelized, grass
 and trees aren't either, and a surface's color comes from its material's base color (or a
 terrain layer's), not from its texture.

@@ -2030,11 +2030,10 @@ fn towards_sun(pitch: f32, yaw: f32) -> [f32; 3] {
 
 /// A sky as an equirectangular panorama, `textures/<stem>.hdr`.
 ///
-/// A painted sky and not the engine's atmosphere, for two reasons. A planet that is not Earth
-/// does not have Earth's air, and these are a dust sky and a blizzard. And the atmosphere's
-/// aerial perspective fills with sunlight inside anything the sun's shadow maps put in shade -
-/// a bunker's floor comes out in lit and unlit squares - so a level with a roof in it cannot
-/// have one.
+/// A painted sky and not the engine's atmosphere: a planet that is not Earth does not have
+/// Earth's air, and these are a dust sky and a blizzard, which the model's clear air cannot be.
+/// (It was also, for a day, the way round the aerial perspective lighting the floor of the
+/// bunker in squares; that is fixed, and the choice stands on the first reason alone.)
 pub fn write_sky(assets: &Path, stem: &str, sky: &Sky) {
     let (width, height) = (1024usize, 512usize);
     let veil = clouds(sky.seed, width, height, 5, 5, (2, 4));

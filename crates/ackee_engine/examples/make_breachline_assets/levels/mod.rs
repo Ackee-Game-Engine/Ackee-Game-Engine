@@ -358,9 +358,8 @@ pub struct Air {
     /// Out of doors: a sun, given as its rotation in degrees, its colour and its strength. The
     /// sky it shines out of is the `skybox`, which `textures::write_sky` paints to match.
     pub sun: Option<(V3, V3, f32)>,
-    /// Whether the sun casts shadows. A low sun over terrain does not get them: the cascades
-    /// draw the ground more coarsely than the camera does, and at a grazing angle the difference
-    /// between the two grounds shows as blotches of shadow all over the nearer one.
+    /// Whether the sun casts shadows. Overcast light comes from the whole sky and casts none
+    /// worth the name, and a sun a few degrees up puts the whole plain in the shadow of the rim.
     pub sun_shadows: bool,
     pub seed: u32,
 }

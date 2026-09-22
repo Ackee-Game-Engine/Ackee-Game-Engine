@@ -78,8 +78,34 @@ pub const RAIN_RADIUS: f32 = 0.02;
 /// A flake's radius, in metres.
 pub const SNOW_RADIUS: f32 = 0.035;
 /// How many seconds of travel a rain streak is drawn as long as: the shutter speed the weather
-/// is photographed at, and the only thing that decides how long a streak looks.
+/// is photographed at, and what decides how long a streak looks until one of the caps below
+/// takes over.
 pub const RAIN_STREAK_SECONDS: f32 = 0.05;
+/// The longest a rain streak is drawn along its velocity, in metres, whatever the shutter
+/// would make it.
+///
+/// A settled storm blows at 22 m/s, and a drop in it travels 1.2 m in a twentieth of a second:
+/// a hundred thousand streaks that long, each as opaque as a still-air drop, close over the
+/// frame as a flat grey sheet. This is the first of three bounds on that (the others are
+/// [`RAIN_STREAK_MAX_PIXELS`] and the fades in `precipitation.wgsl`), and it is the one that
+/// keeps a gale looking like rain in a gale rather than like fog.
+pub const RAIN_STREAK_MAX_METRES: f32 = 0.35;
+/// And the longest it is drawn on the screen, in pixels.
+///
+/// The metre cap alone is a cap in the world, not in the picture: a drop a metre from the lens
+/// crosses the frame whatever its length in metres is. Both apply, and the shorter wins.
+pub const RAIN_STREAK_MAX_PIXELS: f32 = 40.0;
+/// How far a drop is drawn at its full opacity, in metres from the camera, and how far out it
+/// has faded to nothing.
+///
+/// A pixel's cone holds more drops the further along it one looks, and each of them covers
+/// less of the pixel, and the second of those grows more slowly than the first -- so a field
+/// of even density is thickest at its far edge, which is where the sheet begins. The fade is
+/// over the outer half of the box, and past [`RAIN_FADE_END`] -- which is beyond the box's
+/// far corner -- nothing is left to see.
+pub const RAIN_FADE_START: f32 = 14.0;
+/// See [`RAIN_FADE_START`].
+pub const RAIN_FADE_END: f32 = 30.0;
 /// How far a flake flutters to either side of where the wind alone would carry it, in metres.
 pub const SNOW_FLUTTER: f32 = 0.35;
 
@@ -338,6 +364,9 @@ struct FieldUniform {
     seed: [u32; 4],
     /// x: whole boxes the field has fallen through, y: the same one frame ago.
     falls: [i32; 4],
+    /// What bounds a rain streak and what fades it: half of [`RAIN_STREAK_MAX_METRES`], half
+    /// of [`RAIN_STREAK_MAX_PIXELS`], [`RAIN_FADE_START`] and [`RAIN_FADE_END`].
+    streak: [f32; 4],
     occlusion_view_proj: [[f32; 4]; 4],
     view_proj: [[f32; 4]; 4],
 }
@@ -481,7 +510,13 @@ impl Precipitation {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
+                        // Unfilterable float, not depth, and the map is a depth texture: a
+                        // depth format may be bound either way, and this is the only view of
+                        // it that takes the float option. A `textureLoad` from a depth image
+                        // has no GLSL translation (see `precipitation_debug.wgsl`), so the
+                        // depth declaration is what made every Downlevel sample panic while
+                        // creating this pipeline. The texels read are the same.
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -679,6 +714,15 @@ impl Precipitation {
             counts: [drops, 0, frame.kind.code(), SPLASH_SLOTS],
             seed: [frame.seed as u32, (frame.seed >> 32) as u32, 0, 0],
             falls: [falls, falls_before, 0, 0],
+            // Halved here rather than in the shader: the vertex stage works in half-lengths
+            // from the drop's centre, and halving a constant once a frame is cheaper than
+            // halving it once a vertex.
+            streak: [
+                RAIN_STREAK_MAX_METRES * 0.5,
+                RAIN_STREAK_MAX_PIXELS * 0.5,
+                RAIN_FADE_START,
+                RAIN_FADE_END,
+            ],
             occlusion_view_proj: view.view_proj.to_cols_array_2d(),
             view_proj: view_proj.to_cols_array_2d(),
         };

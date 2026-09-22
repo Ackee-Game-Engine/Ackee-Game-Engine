@@ -299,6 +299,21 @@ pub(crate) fn frame_layout_entries(
         };
         entries.push(decal_array(29));
         entries.push(decal_array(30));
+        // What the cloud deck leaves of the sun over each square of ground around the camera
+        // (clouds.rs). The Full tier's alone, and not because the Downlevel tier does not have
+        // clouds -- it does, and it renders the same map -- but because its sixteen sampled
+        // textures a stage are spent (`tests/binding_budget.rs`). Its shading evaluates the
+        // same field the map was made of instead, which costs ALU rather than a binding.
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 32,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        });
     }
     entries
 }
@@ -347,6 +362,10 @@ pub(crate) struct FrameResources<'a> {
     /// the texture exists for the life of the renderer and is all zeroes until a scene feeds
     /// it, and what says there is none is the window in the frame uniform.
     pub surface_state: &'a wgpu::TextureView,
+    /// What the cloud deck leaves of the sun over the ground around the camera (clouds.rs),
+    /// or a 1x1 white where a scene has no clouds. The Full tier only; `None` leaves binding
+    /// 32 out, as the Downlevel layout does.
+    pub cloud_shadow: Option<&'a wgpu::TextureView>,
     /// The frame's decals and the two arrays their images live in. The Full tier only;
     /// `None` leaves bindings 28 to 30 out.
     pub decals: Option<(
@@ -583,6 +602,7 @@ impl ClusterData {
             fog,
             decals,
             surface_state,
+            cloud_shadow,
         } = resources;
         let views;
         let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
@@ -746,6 +766,12 @@ impl ClusterData {
             entries.push(wgpu::BindGroupEntry {
                 binding: 30,
                 resource: wgpu::BindingResource::TextureView(normal),
+            });
+        }
+        if let Some(cloud_shadow) = cloud_shadow {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 32,
+                resource: wgpu::BindingResource::TextureView(cloud_shadow),
             });
         }
         if let Some((probe_frame, atlases)) = probes {

@@ -17,6 +17,7 @@ mod camera_effects;
 mod caps;
 pub mod cloth;
 mod cloth_pass;
+pub mod clouds;
 pub mod clustered;
 mod components;
 pub mod ddgi;
@@ -69,6 +70,11 @@ pub use caps::{RenderCaps, Tier};
 pub use cloth::{
     ClothCapsule, ClothConstraint, ClothParams, ClothRenderer, ClothStats, ClothTopology,
     MAX_CLOTH_CAPSULES, MAX_DOWNLEVEL_CLOTH_VERTICES, build_cloth,
+};
+pub use clouds::{
+    CloudSettings, CloudsFrame, DEFAULT_BOTTOM as CLOUD_DEFAULT_BOTTOM,
+    DEFAULT_DENSITY as CLOUD_DEFAULT_DENSITY, DEFAULT_TOP as CLOUD_DEFAULT_TOP,
+    SHADOW_EXTENT as CLOUD_SHADOW_EXTENT, SHADOW_SIZE as CLOUD_SHADOW_SIZE,
 };
 pub use components::{
     Camera, Camera2d, Decal, DirectionalLight, DiscLight, FogVolume, HORIZON_FADE_DEGREES,

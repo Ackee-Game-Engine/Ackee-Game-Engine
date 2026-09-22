@@ -1,4 +1,4 @@
-# ADR 0046: Rain is a lattice, the ground's state is the CPU's, and the GPU only ever sees a picture of it
+# ADR 0046: Rain is a lattice, the ground's state is the CPU's, and the clouds are a field rather than a texture
 
 - **Status:** Accepted
 - **Date:** 2026-09-22
@@ -8,7 +8,7 @@
 on the fixed step that says it is raining. This record is what that costs to *see* — the drops in
 the air, the ground they land on, and the cloud deck over both.
 
-Three problems, and they are not the same problem.
+Four problems, and they are not the same problem.
 
 **Rain in the air** is the classic case where the obvious design is wrong. A swarm — spawn a
 particle at the top of a box, integrate it down, respawn it when it leaves — needs per-drop state,
@@ -23,12 +23,19 @@ question about the static world that nothing in a frame can answer, because a ro
 terrain knows nothing about and the runtime map around the camera only reaches as far as the
 camera.
 
-**Both** land on a renderer that has been at the Downlevel tier's limit since Phase 19: **sixteen
+**Clouds overhead** are the third, and they arrived a milestone later (21h). A cloud deck is
+the one thing in a weather system that everything else has to agree with: the shading has to
+know the sun is behind one, the ground has to darken where its shadow falls, the ambient light
+has to go flat and grey, the sky-view table has to have it in it, and both tiers have to draw
+the same weather rather than two weathers that look alike. Five shaders, in other words, that
+have to share one answer.
+
+**All three** land on a renderer that has been at the Downlevel tier's limit since Phase 19: **sixteen
 sampled textures in a fragment stage**, counted by `crates/ackee_render/tests/binding_budget.rs`
 without a device so that the next feature has to choose rather than discover
 ([ADR 0015](0015-render-graph-and-tiers.md), and the Phase 19 record at
 [ADR 0040](0040-atmosphere-and-volumetrics.md)). Wet pavements, puddles and snow want a texture,
-and there was not one.
+and there was not one; the clouds want a weather map, and there was still not one.
 
 ## Decision
 
@@ -221,26 +228,153 @@ mismatched client on, and a storm that changed the ground would make every clien
 from the server's within a minute of rain. Wetness reaches physics through the collider's material
 and reaches the shader through a texture; the tiles are read-only in both directions.
 
-<!-- 21h clouds: filled in when built -->
-### Clouds (intent, not yet built)
-Milestone 21h is not in the tree at the time of writing. What is planned, as the roadmap states
-it, and what this record commits to when it lands:
+### Clouds are a field five shaders evaluate, not a texture three of them share
 
-A `volumetric_clouds` entity section on the Full tier. A **weather map** — coverage, type and
-precipitation taken from the `Weather` state and scrolled by the wind — over 3D shape and detail
-noise (Perlin–Worley, generated deterministically at startup or cooked as `ACKVOL`), ray-marched at
-quarter resolution with temporal reprojection and seeded offsets, lit by the sun with a
-multiple-scattering approximation and ambient from the sky-view table, and taking the lightning
-flash that `Weather::flash()` already publishes for exactly this. A **cloud shadow map** — the
-projected coverage — dims the sun in shading and in the volumetrics; the clouds occlude the sun
-disc and feed the sky-view table so the image-based lighting follows. Downlevel draws a 2D cloud
-layer from the same weather map and the same noise under the same shadow map. Debug view
-`CloudShadow`.
+A `volumetric_clouds` section on the scene's environment, on **both** tiers, needing a
+`sky_atmosphere` beside it: a deck hangs in an atmosphere and takes the light on it from the
+sky-view table, and a cube-map sky has neither.
 
-The rules it inherits from the two halves that *are* built: coverage zero must be byte-identical to
-a frame without it, the noise must be a function of a seed rather than of a clock, and whatever the
-Downlevel tier gets must come out of the same weather map rather than being a second model that
-disagrees with the first.
+The design question was the same one the surface state answered and it came out the other way.
+Five shaders have to agree about where the clouds are -- the ray march, the top-down shadow map,
+the Downlevel tier's flat layer, the sky-view table and the forward pass's sun term -- and three
+of those have **no sampled texture left to share one with**. So the *weather map* is a function
+rather than a texture: three octaves of Perlin gradient noise, each turned as well as scaled,
+thresholded by the weather's `cloud_cover` and scrolled by its wind, evaluated wherever it is
+wanted out of vec4s in whichever uniform the shader already has. A field that is evaluated cannot
+disagree with itself, and it is what makes "both tiers' cloud shadows are the same shadow" a fact
+about arithmetic rather than a hope about two models.
+
+*Gradient* noise, not value noise, and that is not a detail either. Value noise is a hashed
+number per lattice point smoothed between them, so every cell has a plateau in the middle of it
+and the plateaus are square; three octaves of that over a sky came out as visible **boxes**.
+Gradient noise is zero at every lattice point and has its extremes inside the cells, so there are
+no plateaus to show.
+
+The **shape and detail volumes** (Perlin-Worley and Worley, 128³ and 32³ of `Rgba8Unorm`) are the half only the march and the flat layer read: they carve the billows out of
+a column the weather map has already called cloudy. They are generated once at startup by a
+**fragment pass a slice at a time**, which is how the aerial-perspective table is filled and for
+the same reason -- the Downlevel tier draws clouds and has no compute pass to build them with.
+They are a function of their texels and of nothing else: no clock, no scene seed, so two runs
+make the same two volumes and a replay of a sky is the sky it recorded. **There is no cooked
+`ACKVOL`**, and there will not be: eight megabytes of noise is faster to make on the GPU than to
+read off a disk, and a file would be one more thing a cook could get out of step with.
+
+### The deck is a flat slab, and the horizon is what that costs
+
+Not a shell around the planet. A shell is the right model at the horizon and is wrong everywhere
+a game is played -- a slab's clouds go on for ever in every direction, which is what a player
+standing on an island sees, and the atmosphere's own tables put the air's curve back in behind
+them. What a slab cannot do is the dense white band a real sky shows where the deck meets the
+horizon: seen edge-on it is tens of kilometres of cloud along one ray, all of it in the thin
+bottom of the deck, which forty steps cannot resolve and which draws as a band of blocks. The
+deck therefore **fades into the sky over the last few degrees above the horizon**, and what shows
+there is the sky the atmosphere had already drawn.
+
+### The march is quarter resolution, reprojected, and does not run twice on one tick
+
+Forty steps through the slab at a quarter of the frame's pixels, striding at double length while
+the weather map says there is no cloud (most of a ray through a broken sky is air), lit by six
+steps up the sun ray with **four** octaves of Hillaire's multiple-scattering approximation over
+it. Four and not the paper's three, with a slow attenuation: the first octave is single
+scattering and is worth almost nothing under a kilometre of stratus, and without the last one --
+a twentieth of the attenuation, scattering almost isotropically -- a solid deck comes out darker
+than the blue sky it replaced, which is the opposite of what an overcast day looks like. The
+ambient is the sky-view table times π, because the table holds radiance and what a cloud takes
+from the sky is the irradiance over the hemisphere around it.
+
+Everything the march reads is a function of the tick: the volumes are a function of their texels,
+the scroll is `seconds * wind`, and the jitter is hashed from the tick itself. The one thing that
+is not is the reprojection's **history**, and the answer to that is not to reproject more
+carefully but **not to march at all**: a frame whose tick, camera and weather all match the last
+march is the same frame, its target already holds the answer, and re-marching it would give a
+*different* one, because the history it would blend with is that answer. Not marching is both the
+exactly repeatable thing and the free one, and it is why a paused game costs nothing here.
+
+### The transmittance is rescaled by the cut-off, after the blend
+
+The sun's disc is why. Its radiance is its irradiance spread over the solid angle it subtends,
+which for a half-degree disc is **fourteen thousand times** the sun's own number -- so a deck
+that has taken forty-nine fiftieths of the light still leaves a disc that blows out the frame. A
+real deck's transmittance there is a millionth, which is far more steps than a quarter-resolution
+march can spend to find out. So the march stops at a fiftieth and what is left is rescaled to
+zero by that same fiftieth, which is continuous -- a thin edge still fades -- and exact where it
+matters.
+
+*After* the reprojection, and that was a bug before it was a decision: a blend of forty zeroes
+and one fiftieth is a thousandth, and a thousandth of the sun's disc is still a white dot. The
+deck had a hole in it at exactly the one place anyone would look.
+
+### The shadow map is a column, and the Downlevel tier computes it rather than reading it
+
+512² of `R8Unorm` over four kilometres of ground around the camera -- eight metres a texel,
+wider than any shadow cascade, snapped to a 64 m cell so it does not swim. One fragment pass, six
+steps up the sun ray through the weather map, and **no shape volume at all**: a cloud's billows
+are half a kilometre above the ground they shade and their edges have been carried away by the
+distance long before they arrive, so what a shadow is made of is the column.
+
+Both tiers render it with the same shader. What differs is how the *shading* reads it: the Full
+tier binds it in the frame group and takes one filtered tap; the Downlevel tier, whose sixteen
+are spent, evaluates the same function per pixel -- six taps of a 2D gradient noise, ALU rather
+than a binding. The tier split is therefore about where the answer comes from and not about what
+the answer is. The Full tier's binding is the twenty-second sampled texture in its frame group
+and the thirty-third in the widest pipeline that binds it, which is why the device now asks for
+forty-eight `max_sampled_textures_per_shader_stage` rather than for exactly thirty-two: a ceiling
+that is exactly the current answer fails the next time anything is added.
+
+It is applied in `shadow_factor` (`common/lighting.wgsl`) rather than in `main_light_shadow`,
+because it belongs to every surface the sun reaches and not only to the ones the forward shader
+draws: the terrain, the lit particles and the fog's froxels all call `shadow_factor` directly,
+and a valley whose ground was in open sun while the hut on it was under a cloud would be worse
+than no cloud shadow at all.
+
+### The deck feeds the sky-view table, and the two do not double-count
+
+The table marches a cheap eight-step cloud term of its own, so that its mips -- which *are* the
+ambient light and the rough reflections -- have the deck in them and an overcast scene goes flat
+and grey without anything being told to. The picture then gets the real marched deck composited
+over the top, and the arithmetic of the composite is what keeps the two from adding up twice:
+`colour * deck.a + deck.rgb` multiplies whatever the table held by the marched deck's own
+transmittance, so wherever the real deck is opaque the cheap one is multiplied away, and wherever
+it is clear both are. The residual is second order, at partial transparency, and is smaller than
+the difference between eight steps and forty.
+
+Compositing there is also, and for nothing, what hides the sun behind a cloud: the disc is added
+to the sky a few lines earlier. There is no code anywhere that knows about "occluding the sun".
+
+### The tiers, as built
+
+| | Full | Downlevel |
+|---|---|---|
+| the deck | 40-step march, quarter resolution, temporally reprojected | one crossing of the slab's middle, quarter resolution |
+| lighting | six steps up the sun ray, four scattering octaves, sky-view ambient | one tap of the weather map towards the sun, as a gradient |
+| shape volume | 128³ | 64³ |
+| detail volume | 32³ | none |
+| shadow map | 512², sampled in the frame group | 512², the same pass, evaluated per pixel in the shading |
+| lightning inside the deck | yes | yes |
+
+### Night, which came with the same milestone
+
+Two things, both in `atmosphere.wgsl`. The **moon's own scattering**: the same integral the sun's
+term takes, at the moon's direction, at half the steps, times what the moon light is putting out
+-- because the sky-view table had only ever had a sun in it, so a night sky was black with a disc
+on it. And a **star field**: cells of direction space, a tenth of them holding a star, with its
+place, its brightness and its twinkle rate all out of the same hash the rest of the engine's
+seeded work uses, faded in by the sun's own elevation and hidden by the deck. A star is drawn a
+fifth of a degree across, a dozen times its true size, because a star at its true size is a
+sub-pixel point even at 1080p and a sub-pixel point sampled once a pixel is a point that
+flickers.
+
+### Two keyframes of baked light, mixed on the CPU
+
+`Renderer::set_light_probes_blend(a, b, t)` closes [ADR 0018](0018-baked-lighting.md)'s "several
+volumes with blending". The mix is per probe **on the CPU on the way into the one volume the GPU
+holds**, rather than two volumes bound and mixed in the shader, for the reason this whole record
+keeps coming back to: the Downlevel tier has no sampled texture to bind a second volume with. A
+keyframe is L1 spherical harmonics -- fourteen floats a probe, and the seasons island's are 6.8
+KB each -- so lerping one and uploading it is under a tenth of a millisecond, and it happens when
+the weight has moved by a sixty-fourth of a segment rather than once a frame. A weight of exactly
+zero writes the first volume's own texels bit for bit, which is what makes the start of a segment
+the frame `set_light_probes(a)` would have drawn.
 
 ## Consequences
 
@@ -265,13 +399,33 @@ same noise the shading uses*, so what is shown is what is shaded. `RainOcclusion
 north up and east right.
 
 **A scene with no weather renders byte for byte what it rendered before.** Every function in
-`surface_state.wgsl` returns nothing when `frame.surface.w` is zero, and the precipitation passes
-are not in the graph.
+`surface_state.wgsl` returns nothing when `frame.surface.w` is zero, every cloud term tests
+`cloud_slab.w`, and neither the precipitation nor the cloud passes are in the graph.
+
+**The clouds cost about 1.5 ms at 1080p on the RTX 4070**, against the 2 ms the roadmap allows:
+1.4 ms of march over a scattered sky, 1.1 ms over an overcast one (an overcast sky is *cheaper* —
+every ray hits cloud on its first step and stops early, while a scattered one strides through
+kilometres of clear air before it finds any), 0.06 ms for the shadow map and 0.07 ms for the
+sky-view table's own cloud term (which takes that pass from 0.27 ms to 0.34). The noise volumes
+are eight megabytes of GPU memory, made once at startup.
+
+**The Full tier's frame group is no longer the tier with slack in it.** The cloud shadow map is
+its twenty-second sampled texture, and the widest pipeline that binds the group needed
+thirty-three where the device had asked for thirty-two. The request is forty-eight now. The
+Downlevel tier's sixteen are what `binding_budget.rs` still counts, and they are untouched.
 
 ## Not done
 
-- **21h: volumetric clouds and the cloud shadow map.** See the section above. Until they land,
-  `cloud_cover` drives the presets' render profiles and the atmosphere, and nothing draws a cloud.
+- **One cloud type, and no band at the horizon.** The weather map carries a coverage and a
+  precipitation and no *type*: a raining column is taller and darker, and that is the whole of it.
+  No cirrus layer over the cumulus, no second deck. And the slab fades into the sky over the last
+  few degrees above the horizon rather than drawing the dense white band a real sky has there,
+  which is what a flat deck costs (see the section above).
+- **Nothing in the world casts a shadow into the deck**, which at a kilometre and a half up is a
+  distinction without a difference, and the deck does not cast into the *froxels* as an occluder
+  either — it dims the sun term there, which is the part that shows.
+- **The march reprojects rather than accumulates.** One history and a fixed blend, not a per-pixel
+  sample count, so a camera that whips round shows a frame or two of a softer deck.
 - **The pre-pass does not know about the weather.** `motion.wgsl` writes the material's own normal
   and roughness rather than the weathered ones, so the screen-space trace aims its rays with the
   dry surface's roughness. A puddle reflects through whichever of the traced reflections, the
@@ -326,3 +480,21 @@ are not in the graph.
   darker hillside, and it changes the terrain's content hash, which is what the join handshake
   refuses a client on. Friction goes through the collider and colour goes through a texture,
   precisely so that the tiles never move.
+- **A weather-map *texture*, as Unreal and HDRP both have.** One 2D texture of coverage, type and
+  precipitation, scrolled by the wind and sampled by everything that needs it. It is the standard
+  design and it costs a binding in the forward pass, which is the one thing there is none of; a
+  field that is evaluated costs a handful of instructions instead and has the property the texture
+  does not, which is that two tiers cannot get out of step over it.
+- **A cooked `ACKVOL` for the noise volumes**, which the roadmap offered as an option. Eight
+  megabytes on disk, a cook step that can get out of date, a loader, and a format — to save a
+  startup pass that measures in milliseconds on a GPU and is a function of its texels.
+- **A shell of cloud around the planet rather than a flat slab.** Right at the horizon, and it
+  makes every ray a quadratic and puts most of the deck below the horizon where a game never looks.
+  The slab's cost is the band at the horizon, which is faded rather than drawn.
+- **Compositing the deck after the aerial perspective and the fog.** Then a cloud would be crisp
+  against a hazed sky, which is backwards: the deck is further away than anything the fog reaches.
+- **Marching the deck at full resolution.** Four times the cost for detail the reprojection is
+  averaging away anyway; the quarter-resolution march plus a history is the technique.
+- **Blending two probe volumes in the shader instead of on the CPU.** A second 3D texture in the
+  frame group, which the Downlevel tier does not have, to save a lerp of a few thousand floats
+  that happens a few times a second.

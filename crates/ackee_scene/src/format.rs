@@ -144,6 +144,19 @@ pub struct EnvironmentDesc {
     /// `wind` is only ever the value the scene loaded with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weather: Option<WeatherDesc>,
+    /// A cloud deck overhead, and what it is made of.
+    ///
+    /// Left out is a sky with nothing in it, which is what every scene written before there
+    /// were clouds is and has to go on being. How much of the deck there is at any moment
+    /// comes from the weather's `cloud_cover` rather than from here: this says how high the
+    /// clouds are, what they are made of and how fast they travel, and the weather says how
+    /// many of them there are today.
+    ///
+    /// It needs a `sky_atmosphere` in the scene. A deck hangs in an atmosphere and takes the
+    /// light on it from the sky-view table; a scene with a cube-map sky, or none, draws no
+    /// clouds however much the weather has covered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volumetric_clouds: Option<VolumetricCloudsDesc>,
     /// Global material parameters the scene starts with: named `vec4`s that materials,
     /// terrain and gameplay share (see [`crate::volume`] for overriding them per volume).
     /// A parameter nobody sets reads one, so naming a parameter changes nothing by itself.
@@ -655,8 +668,59 @@ impl Default for EnvironmentDesc {
             cloth: SimulationModeDesc::default(),
             wind: None,
             weather: None,
+            volumetric_clouds: None,
             parameters: BTreeMap::new(),
             seed: 1,
+        }
+    }
+}
+
+/// A cloud deck overhead ([`EnvironmentDesc::volumetric_clouds`]).
+///
+/// What the deck is *made of*. How much of it there is at any moment is the weather's
+/// `cloud_cover`, which walks between presets; these are the numbers a level designer sets
+/// once and a storm does not change. The Full tier ray-marches the deck and the Downlevel tier
+/// draws a flat layer out of the same weather map, and both of them throw the same shadow on
+/// the ground (see the rendering chapter and [`ackee_render::clouds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct VolumetricCloudsDesc {
+    /// The deck's base and top, in metres above the world's origin. The default is a fair-
+    /// weather cumulus layer: a base at fifteen hundred metres and two and a half kilometres
+    /// of cloud over it.
+    #[reflect(range(100.0, 12000.0))]
+    pub bottom: f32,
+    #[reflect(range(200.0, 16000.0))]
+    pub top: f32,
+    /// How much of the light a metre of solid cloud takes. Higher is a darker, more opaque
+    /// deck; a tenth of the default is high cirrus the sun shows through.
+    #[reflect(range(0.001, 0.05))]
+    pub density: f32,
+    /// How fine the billows are, as a multiple of the default: above one is smaller clouds
+    /// with more of them, below one is a softer, larger sky.
+    #[reflect(range(0.25, 4.0))]
+    pub detail: f32,
+    /// How fast the deck is carried by the weather's wind, as a multiple of it. A cloud a
+    /// kilometre and a half up does not travel at the speed the grass is bending at.
+    #[reflect(range(0.0, 2.0), label = "Wind scale")]
+    pub wind_scale: f32,
+    /// Whether the deck throws a shadow on the ground. On by default; off is for a scene that
+    /// wants the sky without the shading, and it is also what saves the 512-square map.
+    pub shadow: bool,
+}
+
+impl Default for VolumetricCloudsDesc {
+    /// The renderer's own defaults, written out rather than named: this crate knows nothing
+    /// about the renderer (`ackee_scene` is below it), and
+    /// `crates/ackee_engine/tests/seasons.rs` is where the two are held to each other.
+    fn default() -> Self {
+        Self {
+            bottom: 1500.0,
+            top: 4000.0,
+            density: 0.012,
+            detail: 1.0,
+            wind_scale: 0.35,
+            shadow: true,
         }
     }
 }

@@ -10,7 +10,20 @@
 #include "common/precipitation.wgsl"
 
 @group(0) @binding(0) var<uniform> field: PrecipitationField;
-@group(0) @binding(1) var occlusion_map: texture_depth_2d;
+// The occlusion map as a plain float texture rather than as `texture_depth_2d`, although the
+// texture behind it is `Depth32Float` either way.
+//
+// WebGPU lets a depth format be bound as `unfilterable-float`, and this view is the only one
+// of the map that takes that option: naga's GLSL back end has no translation for a
+// `textureLoad` from a depth image -- GLSL's `sampler2DShadow` is a compared sampler and has
+// no `texelFetch` -- so the Downlevel tier could not create this pipeline at all, and every
+// sample under `scripts/downlevel-gl.sh` panicked before it drew a frame. As `texture_2d<f32>`
+// the same fetch is a `texelFetch` on a `sampler2D`, which every target has. The value read is
+// the same depth; only the declaration changed, so the Full tier's picture is unmoved.
+//
+// The simulation's own read (`precipitation_sim.wgsl`) keeps the depth declaration: it is a
+// compute pass, which is a thing the Downlevel tier does not have.
+@group(0) @binding(1) var occlusion_map: texture_2d<f32>;
 
 struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -43,7 +56,7 @@ fn fs_occlusion(in: VertexOut) -> @location(0) vec4<f32> {
     }
     let size = field.depth.w;
     let at = vec2<i32>(clamp(uv * size, vec2<f32>(0.0), vec2<f32>(size - 1.0)));
-    let depth = textureLoad(occlusion_map, at, 0);
+    let depth = textureLoad(occlusion_map, at, 0).x;
     if depth >= 1.0 {
         // Nothing was drawn here: no terrain, no roof, nothing to land on.
         return vec4<f32>(0.0, 0.05, 0.2, 1.0);

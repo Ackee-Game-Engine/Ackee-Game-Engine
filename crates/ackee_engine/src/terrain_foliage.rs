@@ -13,10 +13,11 @@
 //! Tree colliders come with the tile's height field (see `terrain_physics`).
 //!
 //! This is also where the frame's wind reaches the renderer ([`feed_wind`]), what is falling
-//! out of the sky with it ([`feed_precipitation`]) and what all of that has left on the ground
-//! ([`feed_surface_state`]), terrain or no terrain: it is the
+//! out of the sky with it ([`feed_precipitation`]), what is overhead ([`feed_clouds`]) and what
+//! all of that has left on the ground ([`feed_surface_state`]), terrain or no terrain: it is the
 //! one system that runs every frame with the renderer in hand and a clock beside it, and the
-//! wind it feeds is the same wind the foliage sways in and the rain leans in.
+//! wind it feeds is the same wind the foliage sways in, the rain leans in and the clouds
+//! travel on.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -245,6 +246,79 @@ pub fn feed_precipitation(world: &mut World) {
     });
 }
 
+/// Gives the renderer the cloud deck overhead: what the scene says it is made of, and how much
+/// of it the weather has put there today.
+///
+/// Two halves that arrive together. The scene's `volumetric_clouds` section says how high the
+/// deck is, how dense, how fine its billows and how fast it travels; the [`Weather`] says how
+/// much of the sky is covered, how hard it is raining through it, what wind is carrying it and
+/// whether a bolt is lighting it from inside. A scene with no section, or a world with no
+/// weather, or a coverage that has faded to nothing, is fed `None` -- which is the renderer's
+/// whole feature switched off and the frame it drew before there were clouds.
+///
+/// The deck is placed from the weather's own fixed tick, as the precipitation is: the same
+/// tick puts every billow back where it was, so a replay of a sky is the sky it recorded.
+pub fn feed_clouds(world: &mut World, camera: Vec3) {
+    let Some(desc) = world
+        .resource::<crate::game::SceneEnvironment>()
+        .and_then(|environment| environment.0.volumetric_clouds)
+    else {
+        world.resource_scope::<Renderer, _>(|_, renderer| renderer.set_clouds(None));
+        return;
+    };
+    let overhead = world
+        .resource::<crate::weather::Weather>()
+        .and_then(|weather| {
+            let coverage = weather.cloud_cover();
+            (coverage > 0.0).then(|| ackee_render::CloudsFrame {
+                settings: ackee_render::CloudSettings {
+                    bottom: desc.bottom,
+                    top: desc.top,
+                    density: desc.density,
+                    detail: desc.detail,
+                    wind_scale: desc.wind_scale,
+                    shadow: desc.shadow,
+                },
+                coverage,
+                precipitation: weather.precipitation_intensity(),
+                // The same vector the grass leans in and the rain falls through, so the deck
+                // travels the way the weather under it says it is travelling.
+                wind: weather.wind_vector(),
+                // The weather's own clock and not the wall's: the scroll is `seconds * wind`,
+                // and a scroll taken from the frame time would not repeat in a replay.
+                seconds: weather.tick() as f32 * ackee_render::precipitation::TICK_SECONDS as f32,
+                flash: weather
+                    .flash()
+                    .map(|flash| (flash_position(&desc, camera, flash), flash.strength)),
+                seed: weather.seed(),
+                tick: weather.tick(),
+            })
+        });
+    world.resource_scope::<Renderer, _>(|_, renderer| renderer.set_clouds(overhead));
+}
+
+/// Where in the deck a flash is lighting from.
+///
+/// [`Flash`](crate::weather::Flash) publishes a *direction* rather than a place, because what
+/// it was built for is turning the sun towards the bolt. The cloud march wants a point inside
+/// the deck, so the direction is followed out to the middle of the slab, which is where the
+/// light in a real strike comes from -- the bolt below the base is a line, and what a player
+/// sees is the cloud it came out of lighting up.
+fn flash_position(
+    desc: &ackee_scene::format::VolumetricCloudsDesc,
+    camera: Vec3,
+    flash: crate::weather::Flash,
+) -> Vec3 {
+    let middle = (desc.bottom + desc.top) * 0.5;
+    let direction = flash.direction.normalize_or(Vec3::Y);
+    // Out along the direction until it reaches the middle of the slab. A bolt near the horizon
+    // is a long way off and lights the deck over there; one overhead lights the deck overhead,
+    // and the floor on the divisor is what keeps a bolt at the horizon from being placed a
+    // hundred kilometres away.
+    let reach = (middle - camera.y) / direction.y.max(0.15);
+    camera + direction * reach.max(0.0)
+}
+
 /// Gives the renderer a picture of the surface state around the camera: how wet the ground is,
 /// how deep the snow lies on it, what has walked through that snow and where the water pools.
 ///
@@ -373,9 +447,11 @@ pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
             .filter(|source| source.view)
             .map(|source| source.position),
     );
-    // The surface state follows the first view, which is the editor's camera where there is
-    // one and the player's otherwise -- the same view the foliage grows around.
-    feed_surface_state(world, view_positions.first().copied().unwrap_or(Vec3::ZERO));
+    // The surface state and the clouds follow the first view, which is the editor's camera
+    // where there is one and the player's otherwise -- the same view the foliage grows around.
+    let view = view_positions.first().copied().unwrap_or(Vec3::ZERO);
+    feed_surface_state(world, view);
+    feed_clouds(world, view);
     let terrains: Vec<(Entity, Vec3, ackee_core::Handle<ackee_render::GpuFoliage>)> = world
         .query_ref::<(Entity, &TerrainFoliage, &FoliageRenderer)>()
         .filter_map(|(entity, _, renderer)| {

@@ -16,11 +16,17 @@
 //! one of the textures on the wall, and loading them together means the clock can jump --- a
 //! scrubber in the editor, a save restored at dusk --- without a file read in the frame.
 //!
-//! **What the renderer is handed today.** The GPU holds one volume ([`Renderer::set_light_probes`]),
-//! so this module gives it the *nearer* of the two keyframes and swaps at the midpoint between
-//! them: once per keyframe boundary, not once a frame. The pair and the weight are computed
-//! all the same, by [`ProbeKeyframes::current`], and go through [`push_to_renderer`], which is
-//! the one place that has to change when the renderer grows a blend.
+//! **Both of them, mixed.** [`ProbeKeyframes::current`] gives the pair and the weight and
+//! [`push_to_renderer`] hands all three to [`Renderer::set_light_probes_blend`], which mixes
+//! them per probe into the one volume the GPU holds. Until 21j the renderer held a single
+//! keyframe and this module gave it the *nearer* of the two, so a day of baked light was a
+//! series of cuts at the midpoints; it is a fade now.
+//!
+//! **A blend is an upload, so it happens when the weight moves rather than every frame.** The
+//! weight is quantised to [`PUSH_STEPS`] steps of a segment and an hour that has not crossed a
+//! step uploads nothing. A sixty-fourth of a segment is well under what a frame-to-frame
+//! difference can show, and a six-keyframe day at the seasons sample's sixty times speed
+//! crosses a step a few times a second.
 
 use std::path::{Path, PathBuf};
 
@@ -37,6 +43,16 @@ use crate::weather::Weather;
 /// the hour a level designer means by "the lighting". A keyframed volume in such a scene is
 /// therefore the keyframe nearest twelve, chosen once and never changed again.
 pub const DEFAULT_HOUR: f32 = 12.0;
+
+/// Steps a segment between two keyframes is quantised into before the renderer is asked to
+/// blend again.
+///
+/// Sixty-four, because a blend lerps a whole volume and uploads it: for a six-keyframe day
+/// that is a step every four minutes of scene time, and the light between two keyframes never
+/// moves by more than a sixty-fourth of the difference between them in one jump. The
+/// difference over a whole segment is what a sunrise looks like, so a sixty-fourth of it is
+/// below anything the no-pops test can measure.
+pub const PUSH_STEPS: u32 = 64;
 
 /// One baked hour of the day.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,9 +72,12 @@ pub struct Keyframe {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProbeKeyframes {
     frames: Vec<Keyframe>,
-    /// Which keyframe the renderer is holding, so a frame that changes nothing uploads
-    /// nothing.
+    /// The nearer of the two keyframes the renderer was last given, which is the one that
+    /// dominates what it is holding.
     pushed: Option<usize>,
+    /// What was actually uploaded: the pair and the weight, quantised to [`PUSH_STEPS`], so
+    /// that a frame whose hour has barely moved uploads nothing.
+    pushed_blend: Option<(usize, usize, u32)>,
 }
 
 impl ProbeKeyframes {
@@ -72,7 +91,11 @@ impl ProbeKeyframes {
         self.frames.iter().map(|frame| frame.hour)
     }
 
-    /// Which keyframe the renderer is holding, if any.
+    /// The nearer of the two keyframes the renderer was last given, if any.
+    ///
+    /// The renderer holds a *mix* of the pair ([`push_to_renderer`]), so this names which of
+    /// the two the mix is mostly made of rather than which one was uploaded whole. It moves
+    /// at the midpoint of a segment, which is where the two swap places.
     pub fn pushed(&self) -> Option<usize> {
         self.pushed
     }
@@ -156,6 +179,7 @@ pub fn load_probe_keyframes(world: &mut World, asset_root: &Path, desc: &LightPr
     world.insert_resource(ProbeKeyframes {
         frames,
         pushed: None,
+        pushed_blend: None,
     });
     // The clock has not run yet, so this is the hour the scene opens at.
     update_probe_keyframes(world);
@@ -186,6 +210,7 @@ pub fn reload_probe_keyframes(world: &mut World) {
     world.insert_resource(ProbeKeyframes {
         frames,
         pushed: None,
+        pushed_blend: None,
     });
     update_probe_keyframes(world);
 }
@@ -207,8 +232,13 @@ pub fn update_probe_keyframes(world: &mut World) {
         let Some((a, b, t)) = keyframes.current(hours) else {
             return;
         };
-        let nearer = if t < 0.5 { a } else { b };
-        if keyframes.pushed == Some(nearer) {
+        // A blend costs a whole volume of lerping and an upload, so it happens when the
+        // weight has moved rather than once a frame. A sixty-fourth of a segment is under a
+        // percent of the light between two keyframes, which is far below what a frame-to-
+        // frame difference can show, and for a six-keyframe day at sixty times speed it is a
+        // handful of uploads a second.
+        let step = (t * PUSH_STEPS as f32).round() as u32;
+        if keyframes.pushed_blend == Some((a, b, step)) {
             return;
         }
         let Some(renderer) = world.resource_mut::<Renderer>() else {
@@ -220,22 +250,20 @@ pub fn update_probe_keyframes(world: &mut World) {
             &keyframes.frames[b].volume,
             t,
         );
-        keyframes.pushed = Some(nearer);
+        keyframes.pushed_blend = Some((a, b, step));
+        keyframes.pushed = Some(if t < 0.5 { a } else { b });
     });
 }
 
 /// Hands the renderer the light for an hour that lies `t` of the way from keyframe `a` to
 /// keyframe `b`.
 ///
-/// TODO(21j renderer): the renderer holds one probe volume, so this uploads the nearer of the
-/// two and the weight is thrown away, which makes a day of lighting a series of cuts at the
-/// midpoints rather than a fade. Replace the body with
-/// `renderer.set_light_probes_blend(a, b, t)` --- two volumes and a weight, mixed per probe on
-/// the GPU --- once `ackee_render::probes` grows it; nothing else here has to change, because
-/// the pair and the weight are already what [`ProbeKeyframes::current`] computes.
+/// Both of them, and the weight: [`Renderer::set_light_probes_blend`] mixes the pair per probe
+/// on the way into the one volume the GPU holds, so a day of baked light is a fade rather than
+/// a cut at each midpoint. Which is the whole of what this module wanted from the renderer,
+/// and why it is one line.
 pub fn push_to_renderer(renderer: &mut Renderer, a: &ProbeVolumeData, b: &ProbeVolumeData, t: f32) {
-    let nearer = if t < 0.5 { a } else { b };
-    renderer.set_light_probes(Some(nearer));
+    renderer.set_light_probes_blend(a, b, t);
 }
 
 #[cfg(test)]
@@ -258,6 +286,7 @@ mod tests {
                 })
                 .collect(),
             pushed: None,
+            pushed_blend: None,
         }
     }
 

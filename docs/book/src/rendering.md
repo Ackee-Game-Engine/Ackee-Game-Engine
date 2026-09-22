@@ -697,6 +697,18 @@ difference.
 Transparent casters tint rather than block: a green glass panel throws a green shadow, which is
 what light through glass does.
 
+#### A surface that casts nothing
+
+A material can leave the shadow views altogether — the cascades, the rain occlusion map and the
+coloured-shadow layer — with `cast_shadows: false` on its `MaterialDesc`. It is for a surface
+that is a *light source* rather than a thing light falls on: a lightning bolt, a neon tube, a
+muzzle flash. An emissive mesh in a cascade is a hole in the daylight the shape of the lamp,
+which is the opposite of what it is there for.
+
+A material that turns it off takes the classic vertex path even where its mesh carries meshlets,
+for the same reason a swaying one does: the GPU-driven cull picks its casters from the arena and
+has no material to ask. Virtual geometry has no such escape and casts whatever this says.
+
 ## Sky and atmosphere
 
 There are two skies. One is a photograph and one is computed.
@@ -746,8 +758,8 @@ radius and the height of the air over it.
 Whichever directional light casts the shadows is the sun. Point it four degrees above the
 horizon and the whole scene goes orange — the sky, the ambient light, the haze between you and
 the colonnade, and the colour of what the sun is still reaching — because all of it is read from
-the same tables rather than dialled in separately. The second directional light is the moon and
-gets a disc of its own.
+the same tables rather than dialled in separately. The light flagged `moon` (or, in a scene
+written before that flag, the second directional light) is the moon and gets a disc of its own.
 
 **The sky lights the scene.** The reflections and the ambient light are re-derived from the sky
 itself every frame, so a procedural sky needs no bake, and the light in the frame is the light in
@@ -755,6 +767,140 @@ the picture by construction rather than by someone matching them.
 
 Both GPU tiers build it. WebGL2-class ones leave out the aerial-perspective table, so distant
 objects take the haze without the sun's colour bleeding across them.
+
+### Night
+
+A sky with the sun under the horizon is not black, and since 21j it is not drawn as though it
+were. Two things fill it.
+
+**The moon's own scattering.** The same integral the sun's term takes, pointed at the moon and
+multiplied by what the moon light is putting out — so a moonlit sky is a dim blue sky with the
+moon's glow around the disc, rather than a disc on black. It costs half the steps the sun's term
+takes and is skipped entirely in a scene whose moon light is off.
+
+**Stars.** A procedural field: direction space is cut into cells, a tenth of them hold a star,
+and where each one sits, how bright it is and how fast it twinkles all come out of the same hash
+the rest of the engine's seeded work uses. So the sky is the same sky every run and a replay
+records it. The field fades in over the last couple of degrees of the sun's elevation — twilight
+— and a cloud deck hides it, because the stars are added to the sky before the deck is
+composited over it. Both tiers. There is no star *texture* and nothing to author: what a scene
+sets is how dark its night is.
+
+## Clouds
+
+A deck of cloud overhead, on both tiers, through a `volumetric_clouds` section in the scene's
+`environment`:
+
+```ron
+environment: (
+    volumetric_clouds: Some((
+        bottom: 1500.0,    // metres above the world's origin
+        top: 4000.0,
+        density: 0.012,    // what a metre of solid cloud takes out of the light
+        detail: 1.0,       // billow size, as a multiple of the default
+        wind_scale: 0.35,  // how much of the weather's wind carries the deck
+        shadow: true,
+    )),
+),
+```
+
+It needs a `sky_atmosphere` in the scene and a [`weather`](weather.md) section to drive it. The
+deck hangs in the atmosphere and takes the light on it from the sky-view table; how much of it
+there is at any moment is the weather's `cloud_cover`, which walks between presets, so a storm
+rolling in is a storm rolling in without anything here changing. A scene with no section, a
+scene with no procedural sky, or a `cloud_cover` of zero draws no cloud at all and renders the
+frame it rendered before there were any, byte for byte.
+
+**Three things make a cloud, and they are separate on purpose.**
+
+*The weather map* is how much of the sky is cloud over each point of ground: three octaves of
+Perlin gradient noise, each turned as well as scaled, thresholded by `cloud_cover` and scrolled
+by the wind. It is a *function* and holds no texture, which is what lets five shaders — the ray
+march, the shadow map, the flat layer, the sky-view table and the forward pass — all ask it the
+same question and get the same answer, including the ones with no spare binding to read a
+texture with.
+
+*The shape and detail volumes* are Perlin–Worley and Worley, 128³ and 32³ of `Rgba8Unorm`,
+generated once at startup by a fragment pass a slice at a time (the same way the
+aerial-perspective table is filled, and for the same reason: the Downlevel tier draws clouds too
+and has no compute pass). They are a function of their texels and of nothing else — no clock, no
+scene seed — so two runs generate the same two volumes and a replay of a sky is the sky it
+recorded. There is no cooked `ACKVOL` file; eight megabytes of noise is faster to make on the
+GPU than to read from disk.
+
+*The slab* is a flat layer between `bottom` and `top`. Not a shell around the planet: a shell is
+right at the horizon and wrong everywhere a game is played, and the atmosphere's own tables put
+the air's curve back in behind the deck. What a slab cannot do is the dense white band a real
+sky shows at the horizon, so the deck fades out over the last few degrees above it.
+
+### What it costs and what each tier draws
+
+| | Full | Downlevel |
+| --- | --- | --- |
+| The deck | a ray march, 40 steps, quarter resolution, temporally reprojected | one crossing of the slab's middle, quarter resolution |
+| Lighting | six steps up the sun ray, four octaves of multiple scattering, ambient from the sky-view table | a one-tap lit-and-shadowed gradient from the same weather map |
+| Shape volume | 128³ | 64³ |
+| Detail volume | 32³ | none |
+| Cloud shadow map | 512², sampled in the frame group | 512², the same map, evaluated per pixel instead |
+| Lightning inside the deck | yes | yes |
+
+At 1080p on an RTX 4070 (Vulkan), the march costs **1.4 ms** over a scattered sky and **1.1 ms**
+over an overcast one (an overcast sky is *cheaper*: every ray hits cloud on its first step and
+stops early, while a scattered one strides through kilometres of clear air before it finds
+any). The shadow map is **0.06 ms**, and the cloud term the sky-view table marches takes that
+pass from 0.27 ms to 0.34 -- **0.07 ms** -- so the feature is about **1.5 ms** in all against the
+2 ms the phase budgets for it. A clear sky costs
+nothing: the passes are not in the graph.
+`cargo test -p ackee_render --test clouds -- --ignored --nocapture clouds_cost` re-takes it.
+
+### The shadow on the ground
+
+The deck throws a shadow, and it is the part of a cloud a player standing under one actually
+sees. A 512² `R8Unorm` map over four kilometres of ground around the camera — eight metres a
+texel, wider than any shadow cascade — holding what the deck leaves of the sun over each column.
+It is rendered by one fragment pass from the weather map alone: a cloud's billows are half a
+kilometre above the ground they shade and their edges have been carried away by the distance
+long before they arrive, so what the map integrates is the column.
+
+Both tiers render it, with the same shader, which is why the two tiers' shadows are the same
+shadow rather than two models that were meant to match. What differs is how the shading reads
+it: the Full tier binds it in the frame group and takes one filtered tap, and the Downlevel tier
+— whose sixteen sampled textures a stage are spent — evaluates the same function per pixel and
+gets the same answer for some arithmetic instead of a binding. It dims the sun in `shadow_factor`
+(`common/lighting.wgsl`), which is where the forward pass, the terrain, the lit particles *and*
+the fog's froxels all ask, so a shaft of light under a cloud is a shaft of light under a cloud.
+
+`DebugView::CloudShadow` draws the map over the finished scene, north up and east right, as the
+rain occlusion view does.
+
+### Feeding the light back
+
+Two things close the loop, so that an overcast scene goes flat and grey without anything being
+told to.
+
+- **The sky-view table marches a cheap eight-step cloud term**, so the table's mips — which are
+  the ambient light and the rough reflections — have the deck in them. The picture then gets the
+  real marched deck over the top, and the two do not double-count: the composite multiplies
+  whatever the table held by the marched deck's own transmittance, so wherever the real deck is
+  opaque the cheap one is multiplied away.
+- **The deck is composited over the sky before the fog**, which is also, and for free, what hides
+  the sun behind a cloud: the disc is added to the sky first, so a deck that lets nothing through
+  leaves nothing of it.
+
+### What it does not do
+
+- **The horizon.** A flat slab seen edge-on is tens of kilometres of cloud along one ray, all of
+  it in the thin bottom of the deck; forty steps cannot resolve that, so the deck fades into the
+  sky over the last few degrees rather than drawing the white band a real sky has there.
+- **One cloud type.** The weather map carries a coverage and a precipitation and no *type*: a
+  raining column is taller and darker, and that is the whole of it. No cirrus layer above the
+  cumulus, and no separate high deck.
+- **No shadow in the deck from the scene.** Nothing in the world casts into the clouds, which at
+  a kilometre and a half up is a distinction without a difference.
+- **Reprojection, not accumulation.** The march blends with one reprojected history rather than
+  keeping a per-pixel sample count, so a camera that whips round shows a frame or two of a
+  softer deck.
+
 
 ## Global illumination and reflections
 
@@ -1115,6 +1261,14 @@ Rings hashed from a metre lattice at the rain's own rate look the same and cost 
 Drops are alpha-blended after the opaque pass and before the temporal filter, where the
 particles are, so they go out of focus, motion-blur and average into the history like anything
 else at their depth.
+
+**Three things bound how much of the frame a storm can cover**, which is what keeps a gale from
+closing over the image as a grey sheet: a rain streak is capped at **0.35 m and 40 px**, a drop
+fades out over the far half of its box (a pixel's cone holds more drops the further along it one
+looks, and each of them covers less of the pixel — the first grows faster, so an even field is
+thickest at its far edge), and a drop's opacity comes down with its speed, because a streak is
+one drop's light spread over a longer smear. All three are per drop and in the vertex stage;
+snow, which neither stretches nor blows that hard, takes none of them.
 
 At 1080p with 100,000 drops on an RTX 4070 the three passes cost about **0.1 ms** together:
 0.016 ms for the simulation, 0.08 ms for the draw, and 0.003 ms amortised for the occlusion map

@@ -129,15 +129,18 @@ impl Bolts {
 
 /// What a bolt is made of: an emissive that bloom cannot miss, and no shadow.
 ///
-/// [`MaterialTemplate::Transparent`] rather than `Unlit`, and for one reason: it is the only
-/// template the renderer leaves out of the shadow cascades, and a light source that casts a
-/// kilometre-long black line across the terrain is worse than any blending cost. The alpha is
-/// 1, so it composites exactly as an opaque draw would, and it is double sided because the
-/// tube's winding is not worth getting right for a shape that is drawn for a twentieth of a
-/// second.
+/// [`MaterialTemplate::Unlit`] with [`MaterialDesc::cast_shadows`] off. It was `Transparent`
+/// until 21h, and for one reason: `Transparent` was the only template the renderer left out of
+/// the shadow cascades, and a light source that casts a kilometre-long black line across the
+/// terrain is worse than any blending cost. Saying so directly is better than borrowing a
+/// blend mode to say it -- a bolt is opaque, it belongs in the depth buffer so the rain in
+/// front of it draws in front of it, and nothing about it is lit by anything. It is double
+/// sided because the tube's winding is not worth getting right for a shape that is drawn for a
+/// twentieth of a second.
 pub fn bolt_material() -> MaterialDesc {
     MaterialDesc {
-        template: MaterialTemplate::Transparent,
+        template: MaterialTemplate::Unlit,
+        cast_shadows: false,
         double_sided: true,
         base_color: [0.9, 0.93, 1.0, 1.0],
         metallic: 0.0,

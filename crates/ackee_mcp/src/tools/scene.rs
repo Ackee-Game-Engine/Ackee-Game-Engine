@@ -1257,6 +1257,7 @@ fn environment_fields() -> Vec<String> {
         cloth: ackee_engine::scene::format::SimulationModeDesc::Cpu,
         wind: Some([1.0, 0.0, 0.0]),
         weather: Some(ackee_engine::scene::format::WeatherDesc::default()),
+        volumetric_clouds: Some(ackee_engine::scene::format::VolumetricCloudsDesc::default()),
         parameters: std::collections::BTreeMap::from([("probe".to_owned(), [1.0; 4])]),
         seed: 1,
     };

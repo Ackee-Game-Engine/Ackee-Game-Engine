@@ -232,6 +232,11 @@ What it costs, at 1080p on an RTX 4070: about **0.1 ms** for 100,000 drops, ever
 Zero intensity is the feature switched off entirely — no occlusion map, no compute pass, no draw —
 and the frame is byte for byte the one the same scene drew before precipitation existed.
 
+A drop is drawn as a streak along its own velocity, and since 21h the streak is *bounded*: never
+longer than a third of a metre or forty pixels, fading out over the far half of its box, and
+fainter the faster it is going. Before that, a settled storm at twenty-two metres a second drew
+streaks long enough to close over the frame as a grey sheet.
+
 Drops do not fall under a roof. A top-down **rain occlusion map** of the static geometry around the
 camera (64 m, redrawn every eight frames) gives the height of the topmost static surface under any
 point, which is the ground *and* the roof in one fetch; the terrain is in it too. Anything that
@@ -239,6 +244,48 @@ moves is handled by the scene depth instead, which only covers what the camera c
 that opens lets the rain in on the map's next render, within eight frames.
 
 The `RainOcclusion` debug view draws the map, north up and east right.
+
+## Clouds
+
+`cloud_cover` is a number the presets walk between, and what turns it into a sky is a
+`volumetric_clouds` section in the scene's `environment`:
+
+```ron
+environment: (
+    volumetric_clouds: Some((bottom: 1500.0, top: 4000.0, density: 0.012)),
+    weather: Some((time_of_day: 7.0, day_length: 60.0, preset: Some("clear"))),
+),
+```
+
+That section says what the deck is *made of* — how high it is, how dense, how fine its billows,
+how much of the weather's wind carries it and whether it throws a shadow — and the weather says
+how many clouds there are today. So a `storm` preset rolling in raises the coverage, and the
+same deck thickens, darkens, closes over the sun and puts its shadow across the valley without
+anything here changing. `cloud_cover` at zero is no cloud at all and the frame the scene drew
+before there were any, byte for byte.
+
+It needs a [`sky_atmosphere`](rendering.md#a-computed-one) in the scene: the deck hangs in the
+atmosphere and takes the light on it from the sky-view table, so a cube-map sky draws no clouds
+whatever the weather says.
+
+Three things follow from the deck by themselves:
+
+- **The sun goes behind it.** The disc is added to the sky and the deck composited over it, so
+  an overcast noon has no sun in the sky and no sun on the ground.
+- **The ground goes into shadow.** A 512² map over four kilometres around the camera dims the
+  sun in the shading, the terrain, the lit particles *and* the fog's froxels — so a shaft of
+  light under a cloud is a shaft of light under a cloud. `DebugView::CloudShadow` draws it.
+- **The light in the scene follows.** The sky-view table marches a cheap term of the deck, and
+  the table's mips are the ambient light and the rough reflections, so an overcast scene goes
+  flat and grey without anything being told to.
+
+And one more, which is why a storm has a sky worth watching: a **lightning flash lights the deck
+from inside**, as a point of light in the march rather than as another directional term, so the
+bolt is preceded and followed by the cloud it came out of lighting up.
+
+At 1080p on an RTX 4070 the deck costs about **1.5 ms** in all. The tiers draw it differently and
+the table at the end of this chapter says how; [Rendering](rendering.md#clouds) has the
+arithmetic.
 
 ## Wet surfaces, puddles, snow and tracks
 
@@ -298,8 +345,15 @@ together.
 A strike is a **tick, a position and a seed**. Everything else grows out of the seed: a forked
 random-walk channel from `cloud_base` down to where it lands, drawn as an emissive tube for
 `bolt_frames` ticks, and a flash for `flash_frames` ticks in which the `sun`-flagged light is
-slewed towards the bolt, brightened and turned blue-white, and the sky is brightened with it. What
-the sun was is put back bit for bit on the first frame after.
+slewed towards the bolt, brightened and turned blue-white, the sky is brightened with it, and
+the [cloud deck is lit from inside](#clouds) at the point the bolt came out of. What the sun was
+is put back bit for bit on the first frame after.
+
+The bolt's own material is `Unlit` with `cast_shadows: false`. It used to be `Transparent`,
+because that was the one template the renderer left out of the shadow cascades and a light
+source casting a kilometre-long black line across the terrain is worse than any blending cost;
+since 21h a material can say so directly, which puts the bolt back in the depth buffer where it
+belongs.
 
 Each strike also leaves a **downdraught of 6 m/s** and a fifth more rain, decaying over two and
 three seconds, on top of whatever the state says — which is the difference between weather that is
@@ -342,10 +396,17 @@ volume is a few hundred kilobytes — and the runtime follows the clock through 
 through midnight. A scene with no weather has no clock, so a keyframed volume there is the keyframe
 nearest noon, chosen once.
 
-> **Today the runtime hands the renderer the *nearer* of the two keyframes and swaps at the
-> midpoint**, so a day of lighting is a series of cuts rather than a fade. Four keyframes over a
-> day is four swaps. The pair and the weight are already computed; the blend is the renderer's next
-> step. Pick hours so that the cuts fall where the light is changing least.
+The runtime hands the renderer **both** keyframes and the weight between them
+(`Renderer::set_light_probes_blend`), which mixes them per probe on the way into the one volume
+the GPU holds — so a day of baked light is a fade rather than the series of cuts it was before
+21j. A blend is a whole volume lerped and uploaded, so it happens when the weight has moved by a
+sixty-fourth of a segment rather than once a frame: for a four-keyframe day that is a step every
+five minutes of scene time, which is well under what a frame-to-frame difference can show.
+
+The mix is on the CPU on the way in rather than two volumes bound and mixed in the shader, and
+for a reason that is worth knowing: the WebGL2-class tier has no sampled texture left to bind a
+second volume with. A keyframe is kilobytes, so lerping one costs less than a tenth of a
+millisecond.
 
 ## From gameplay
 
@@ -570,16 +631,21 @@ can read and set the same things through `scene.weather_get` and `scene.weather_
 | Puddle ripples | wind and the rain's rings | wind alone |
 | Snow sparkle | yes | no — white and matte |
 | Lightning, thunder, ambience | the same | the same |
-| Volumetric clouds | not built yet | not built yet |
+| The cloud deck | a ray march, 40 steps at quarter resolution, temporally reprojected | one crossing of the slab, at the same quarter resolution |
+| Cloud lighting | six steps up the sun ray, four octaves of multiple scattering | a one-tap gradient from the same weather map |
+| Cloud shape noise | 128³ shape and a 32³ detail volume | 64³ shape, no detail volume |
+| Cloud shadow on the ground | 512², sampled in the frame group | 512², the same map, evaluated per pixel |
+| Lightning inside the deck | yes | yes |
+| Moonlight and stars | the same | the same |
+| Baked probe keyframes | blended | blended |
 
 ## What is not there yet
 
-- **Clouds.** `cloud_cover` drives the presets' looks and the atmosphere; nothing draws a cloud
-  deck, and there is no cloud shadow map. Milestone 21h.
-- **The probe-keyframe blend.** The runtime picks the nearer keyframe and cuts at the midpoint
-  rather than fading between the pair.
-- **Stars and moonlight.** A `moon` light is turned and faded like the sun and the atmosphere draws
-  its disc, but there is no star texture and no seeded twinkle.
+- **One cloud type, and no band at the horizon.** The weather map carries a coverage and a
+  precipitation and no *type*: a raining column is taller and darker, and that is the whole of
+  it. There is no cirrus layer above the cumulus. And the deck is a flat slab, so instead of the
+  dense white band a real sky shows at the horizon it fades into the sky over the last few
+  degrees above it.
 - **One weather for the world.** There is no per-region weather and no `Weather` component. Local
   variation is wind zones and the surface grid's own answer per cell.
 - **`cloud_base`, `bolt_frames`, `flash_frames` and `thunder` are scene settings**, not preset

@@ -242,6 +242,17 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "precipitation_debug.wgsl",
         include_str!("shaders/precipitation_debug.wgsl"),
     ),
+    (
+        "common/clouds.wgsl",
+        include_str!("shaders/common/clouds.wgsl"),
+    ),
+    ("cloud_noise.wgsl", include_str!("shaders/cloud_noise.wgsl")),
+    ("clouds.wgsl", include_str!("shaders/clouds.wgsl")),
+    (
+        "cloud_shadow.wgsl",
+        include_str!("shaders/cloud_shadow.wgsl"),
+    ),
+    ("cloud_debug.wgsl", include_str!("shaders/cloud_debug.wgsl")),
 ];
 
 /// A preprocessing error, with the file and line it happened at.

@@ -42,6 +42,10 @@ struct PrecipitationField {
     seed: vec4<u32>,
     // x: whole boxes the field has fallen through, y: the same one frame ago
     falls: vec4<i32>,
+    // What bounds a rain streak and what fades it: x half its greatest length in metres,
+    // y half its greatest length in pixels, z where the distance fade starts and w where it
+    // has taken everything, both in metres from the camera
+    streak: vec4<f32>,
     // World space into the occlusion map's clip space.
     occlusion_view_proj: mat4x4<f32>,
     // World space into the camera's clip space (what the depth test projects by).

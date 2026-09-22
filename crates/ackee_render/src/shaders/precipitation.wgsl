@@ -12,6 +12,18 @@
 // makes it the soft disc it should be. Both are lit by the frame's main light and the sky,
 // because rain lit by nothing is a grey smear over the image and rain lit by the sun is
 // weather.
+//
+// **Three things bound how much of the frame the rain can cover**, which is what keeps a
+// settled storm -- 22 m/s of wind over a fall of 9 -- from closing over the image as a flat
+// grey sheet:
+//   - the streak's length is capped, in metres (`streak.x`) and in pixels (`streak.y`);
+//   - a drop fades out over the far half of the box (`streak.z` to `streak.w`), because a
+//     pixel's cone holds more drops the further along it one looks;
+//   - a drop's opacity falls with its speed, down to `SPEED_FADE_FLOOR`, because a streak is
+//     one drop's light spread over a longer smear.
+// All three are per drop, in the vertex stage, and none of them touches snow, which neither
+// stretches nor blows hard enough to pile up. The Downlevel tier draws the same field as soft
+// dots down the particle path, where there is no stretch to bound.
 
 #include "common/lighting.wgsl"
 #include "common/precipitation.wgsl"
@@ -50,12 +62,22 @@ fn nowhere() -> vec4<f32> {
     return vec4<f32>(0.0, 0.0, -1.0, 1.0);
 }
 
+// The least of its opacity a drop keeps, however fast the wind is driving it.
+//
+// A streak is one drop smeared over the shutter, so the faster it goes the thinner the smear
+// has to be for the light it deposits to stay the light of one drop. Taken all the way that
+// rule would make a gale invisible, which is the opposite mistake; the floor is where the two
+// meet, and a storm at 22 m/s lands just above it.
+const SPEED_FADE_FLOOR: f32 = 0.35;
+
 struct DropOut {
     @builtin(position) clip_position: vec4<f32>,
     // Where on the quad this pixel is, from -1 to 1: x across the drop, y along it.
     @location(0) corner: vec2<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) world_position: vec3<f32>,
+    // How much of its opacity this drop keeps: the distance fade times the speed fade.
+    @location(3) fade: f32,
 };
 
 @vertex
@@ -89,10 +111,34 @@ fn vs_drop(
         across = normalize(across);
     }
     // A rain streak is as long as the drop travels in `fall.z` seconds; a flake is round.
+    //
+    // With two caps over it, because at a settled storm's 22 m/s the shutter alone draws a
+    // metre-long streak and a hundred thousand of those are a grey sheet rather than rain:
+    // never longer than `streak.x` metres, and never longer than `streak.y` pixels on the
+    // screen. The second is the one that matters near the lens, where a drop that is short in
+    // metres still crosses the frame.
     var half_length = radius;
     if field.counts.z == PRECIPITATION_RAIN {
-        half_length = max(radius, speed * field.fall.z * 0.5);
+        half_length = clamp(speed * field.fall.z * 0.5, radius, field.streak.x);
+        let middle = field.view_proj * vec4<f32>(centre, 1.0);
+        let end = field.view_proj * vec4<f32>(centre + along * half_length, 1.0);
+        if middle.w > 1.0e-4 && end.w > 1.0e-4 {
+            // Clip to normalised device coordinates to pixels: the frame's size is one over
+            // `frame.screen.xy`, and the ndc span of the whole frame is two.
+            let across_screen = (end.xy / end.w - middle.xy / middle.w) * 0.5 / frame.screen.xy;
+            let pixels = length(across_screen);
+            if pixels > field.streak.y {
+                half_length *= field.streak.y / pixels;
+            }
+        }
     }
+    // What is left of the drop's opacity once the far half of the box has thinned out and the
+    // wind has spread the drop over a longer streak. Both are per drop rather than per pixel,
+    // so they cost the fragment stage nothing.
+    let distance_to_camera = length(frame.camera_position.xyz - centre);
+    let far_fade = 1.0 - smoothstep(field.streak.z, field.streak.w, distance_to_camera);
+    let speed_fade = clamp(field.fall.x / speed, SPEED_FADE_FLOOR, 1.0);
+    out.fade = select(far_fade, far_fade * speed_fade, field.counts.z == PRECIPITATION_RAIN);
     let corner = quad_corner(corner_index);
     let world = centre + along * (corner.y * half_length) + across * (corner.x * radius);
     out.clip_position = field.view_proj * vec4<f32>(world, 1.0);
@@ -123,7 +169,9 @@ fn fs_drop(in: DropOut) -> @location(0) vec4<f32> {
     if field.counts.z == PRECIPITATION_SNOW {
         falloff = clamp(1.0 - length(in.corner), 0.0, 1.0);
     }
-    if falloff <= 0.001 {
+    // The vertex stage's own fade is kept out of the squaring below, which shapes the drop
+    // across its width and has nothing to do with how far away or how fast it is.
+    if falloff * in.fade <= 0.001 {
         discard;
     }
     let rain = field.counts.z == PRECIPITATION_RAIN;
@@ -137,7 +185,7 @@ fn fs_drop(in: DropOut) -> @location(0) vec4<f32> {
     let colour = (sun + sky_light(n)) * albedo;
     let view_depth = dot(in.world_position - frame.camera_position.xyz, frame.camera_forward.xyz);
     let fog = fog_at(in.clip_position, in.world_position, view_depth);
-    return vec4<f32>(colour * fog.a + fog.rgb, falloff * falloff * opacity);
+    return vec4<f32>(colour * fog.a + fog.rgb, falloff * falloff * opacity * in.fade);
 }
 
 struct SplashOut {

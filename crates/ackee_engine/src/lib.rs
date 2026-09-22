@@ -31,6 +31,7 @@ pub mod hair;
 pub mod import_report;
 pub mod lightning;
 pub mod netplay;
+pub mod probe_keyframes;
 pub mod render_volumes;
 pub mod replication;
 pub mod rigs;

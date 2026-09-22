@@ -17,7 +17,9 @@
 //!   prefiltered specular mips and the irradiance, so a packaged game doesn't filter them at
 //!   load time (see [`ackee_asset::environment`]).
 //! - Baked light probe volumes (`.probes`, from `ackee bake`) are checked and stored; the
-//!   scene's volumes must have been baked.
+//!   scene's volumes must have been baked. A volume with `light_probes.times` is asked for its
+//!   keyframe files (`<file>.06.00.probes`) rather than for `file`, which a keyframed bake
+//!   never writes.
 //! - Physics material files (`*.physmat.ron`) are parsed. Models that `ConvexHull` colliders
 //!   use get their hull computed once and stored next to them as `<model>.hull`.
 //! - Terrain manifests (`*.terrain.ron`) are loaded with every tile, which checks each tile
@@ -50,6 +52,7 @@
 //! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
 //! paths are relative to, and every load reads from it.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -345,8 +348,9 @@ struct CookContext<'a> {
 }
 
 impl CookContext<'_> {
-    fn check_references(&self, file: &str, references: Vec<&str>) -> Result<(), String> {
+    fn check_references(&self, file: &str, references: Vec<impl AsRef<str>>) -> Result<(), String> {
         for reference in references {
+            let reference = reference.as_ref();
             let inside = pack_name(self.root, Path::new(reference)).map_err(|_| {
                 format!(
                     "`{file}` uses `{reference}`, which is outside the asset directory `{}`",
@@ -509,8 +513,8 @@ fn cook_one(
                     .entities
                     .iter()
                     .flat_map(asset_references)
-                    .chain(scene.environment.skybox.as_deref())
-                    .chain(scene.environment.grading.lut.as_deref())
+                    .chain(scene.environment.skybox.as_deref().map(Cow::Borrowed))
+                    .chain(scene.environment.grading.lut.as_deref().map(Cow::Borrowed))
                     .collect(),
             )?;
             check_inline_materials(name, &scene.entities)?;
@@ -880,7 +884,7 @@ fn sky_exposure_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Ve
         .iter()
         .flat_map(asset_references)
         .filter(|name| name.ends_with(".gltf") || name.ends_with(".glb"))
-        .map(str::to_owned)
+        .map(Cow::into_owned)
         .collect();
     meshes.sort();
     meshes.dedup();
@@ -1230,7 +1234,10 @@ fn check_terrain_texture_sizes(
 /// A character's own list (the model, the levels of detail, the clip libraries, the materials
 /// and the rest) is checked where the character file itself is cooked; what the entity pulls
 /// in is the character file, which then has to exist.
-fn asset_references(entity: &EntityDesc) -> Vec<&str> {
+///
+/// Mostly borrowed from the entity; a probe volume baked by the hour is the one reference that
+/// is spelled rather than stored, which is what the `Cow` is for.
+fn asset_references(entity: &EntityDesc) -> Vec<Cow<'_, str>> {
     let mesh = entity.mesh.as_ref().and_then(MeshDesc::model);
     let character = entity.character.as_ref().map(|c| c.asset.as_str());
     let material = entity.material.as_ref().map_or([None; 13], |m| {
@@ -1249,7 +1256,6 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
     let textures = [
         entity.sprite.as_ref().and_then(|s| s.texture.as_deref()),
         entity.particles.as_ref().and_then(|p| p.texture.as_deref()),
-        entity.light_probes.as_ref().map(|p| p.file.as_str()),
         entity.collider.as_ref().and_then(|c| c.material.as_deref()),
         entity.collider.as_ref().and_then(|c| c.shape.mesh()),
         entity.ragdoll.as_ref().and_then(|r| r.asset.as_deref()),
@@ -1264,11 +1270,27 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
         // are references of the character file and are checked where that is cooked.
         entity.hair.as_ref().map(|hair| hair.groom.as_str()),
     ];
+    // The baked light probes: one file, or one per hour of the day for a volume with
+    // keyframes, in which case the `file` the scene names is never written and must not be
+    // asked for.
+    let probes = entity.light_probes.as_ref().map_or(Vec::new(), |probes| {
+        let hours = probes.keyframe_hours();
+        if hours.is_empty() {
+            vec![Cow::Borrowed(probes.file.as_str())]
+        } else {
+            hours
+                .into_iter()
+                .map(|hour| Cow::Owned(probes.keyframe_file(hour)))
+                .collect()
+        }
+    });
     std::iter::once(mesh)
         .chain(std::iter::once(character))
         .chain(material)
         .chain(textures)
         .flatten()
+        .map(Cow::Borrowed)
+        .chain(probes)
         .collect()
 }
 

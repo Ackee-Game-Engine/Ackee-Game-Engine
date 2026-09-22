@@ -2274,6 +2274,9 @@ impl Default for ReflectionProbeDesc {
 /// A box of light probes centered on the entity, axis-aligned in world space. `ackee bake` (or
 /// the editor's Bake Lighting) traces the scene's light at each probe and writes `file`; the
 /// renderer lights surfaces inside the box with it.
+///
+/// With `times`, the bake writes one file per hour of the day instead and the runtime follows
+/// the clock between them (see the rendering chapter's "Baked lighting").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct LightProbesDesc {
@@ -2292,6 +2295,15 @@ pub struct LightProbesDesc {
     /// Where the baked probes are stored, relative to the asset directory.
     #[reflect(asset)]
     pub file: String,
+    /// Hours of the day to bake a keyframe at, for a scene whose sun moves (`[6.0, 12.0,
+    /// 18.0]`). The bake puts the sun where the time of day, the latitude and the date put it
+    /// and writes one file per hour beside `file` ([`LightProbesDesc::keyframe_file`]); the
+    /// runtime loads them all and follows the clock between them.
+    ///
+    /// Empty -- the default, and what every scene written before the weather has -- is one
+    /// bake into `file` itself with the sun the scene placed by hand, byte for byte as before.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub times: Vec<f32>,
 }
 
 impl Default for LightProbesDesc {
@@ -2302,8 +2314,74 @@ impl Default for LightProbesDesc {
             samples: 256,
             bounces: 2,
             file: "lighting.probes".into(),
+            times: Vec::new(),
         }
     }
+}
+
+impl LightProbesDesc {
+    /// The keyframe hours in the order they are baked and loaded: wrapped into `[0, 24)`,
+    /// quantized to [`KEYFRAME_HOUR_STEP`], sorted and deduplicated.
+    ///
+    /// Sorted because the runtime walks the clock through them and a keyframe out of order is
+    /// a night that happens at lunchtime; deduplicated because two hours that quantize to the
+    /// same name would be two bakes racing for one file. Empty when [`Self::times`] is.
+    pub fn keyframe_hours(&self) -> Vec<f32> {
+        let mut hours: Vec<f32> = self.times.iter().copied().map(quantize_hour).collect();
+        hours.sort_by(f32::total_cmp);
+        hours.dedup();
+        hours
+    }
+
+    /// Where the keyframe for `hour` is stored, relative to the asset directory: [`Self::file`]
+    /// with the hour inserted before its extension, `lighting/yard.probes` at 13.5 becoming
+    /// `lighting/yard.13.50.probes`.
+    ///
+    /// The extension is left last so that everything that dispatches on it -- the cook, which
+    /// decides what a file *is* by its extension, and the pack's list of packable types --
+    /// sees a keyframe as the `.probes` file it is. See [`format_hour`] for the spelling of
+    /// the hour.
+    pub fn keyframe_file(&self, hour: f32) -> String {
+        let hour = format_hour(hour);
+        match self.file.rsplit_once('.') {
+            Some((stem, extension)) if !stem.is_empty() => format!("{stem}.{hour}.{extension}"),
+            _ => format!("{}.{hour}", self.file),
+        }
+    }
+}
+
+/// The finest keyframe hour the file name can spell: a hundredth of an hour, 36 seconds.
+///
+/// A step rather than a free float because the hour is part of a file name, and a name has to
+/// come back out of the scene file as the same name every time it is written. Anything finer
+/// would be a bake whose file the runtime could fail to find by a rounding bit.
+pub const KEYFRAME_HOUR_STEP: f32 = 0.01;
+
+/// A keyframe hour in a file name: two digits, a dot and two more, `06.00`, `12.00`, `13.50`.
+///
+/// Fixed width so that a directory listing of a day's keyframes is in the day's order, and
+/// wrapped into `[0, 24)` so that an hour of 24 or -1 names the same file as 0 or 23.
+pub fn format_hour(hour: f32) -> String {
+    format!("{:05.2}", quantize_hour(hour))
+}
+
+/// Reads back what [`format_hour`] wrote (and any other plain number of hours).
+pub fn parse_hour(text: &str) -> Option<f32> {
+    text.parse::<f32>().ok().filter(|h| h.is_finite())
+}
+
+/// An hour wrapped into `[0, 24)` and snapped to [`KEYFRAME_HOUR_STEP`].
+///
+/// Scaled by a hundred and divided back rather than multiplied by the step, because the step
+/// is not a number `f32` has: `600 * 0.01` is a shade under six and would not compare equal to
+/// the six that reading `06.00` back gives, which is the whole point of quantizing.
+fn quantize_hour(hour: f32) -> f32 {
+    if !hour.is_finite() {
+        return 0.0;
+    }
+    let hour = (hour.rem_euclid(24.0) * 100.0).round() / 100.0;
+    // Rounding up from 23.999 lands on a 24 that no file name may spell.
+    if hour >= 24.0 { 0.0 } else { hour }
 }
 
 /// Terrain ground centered on the entity: the tiles of a `*.terrain.ron` asset spread over

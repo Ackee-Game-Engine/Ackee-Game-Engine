@@ -111,20 +111,6 @@ pub const FLASH_INTENSITY: f32 = 90.0;
 /// The linear RGB the sun's colour is mixed towards at the peak of a flash: a cold blue-white.
 pub const FLASH_COLOUR: [f32; 3] = [0.82, 0.88, 1.0];
 
-/// Earth's axial tilt, in degrees: how far the sun swings north and south over a year.
-const AXIAL_TILT_DEGREES: f32 = 23.44;
-
-/// The day of the year the engine's solar model puts the March equinox on, at noon.
-///
-/// The real one wanders between the 19th and the 21st of March with the leap cycle. Pinning it
-/// makes the declination exactly zero at noon on day 80, which is what lets the elevation
-/// there be exactly 90 degrees minus the latitude -- a number a test can hold the model to,
-/// and a fact a level designer can rely on.
-const EQUINOX_DAY: f32 = 79.5;
-
-/// Days from one new moon to the next.
-const SYNODIC_MONTH: f32 = 29.530_588;
-
 /// One field walking from where it is to where it was told to go.
 ///
 /// `start` is kept beside `current` because the curve is measured from where the walk began,
@@ -1187,87 +1173,12 @@ fn split_mix(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// How far north or south of the equator the sun stands, in radians.
+/// The solar model: where the clock, the latitude and the date put the sun and the moon.
 ///
-/// The textbook approximation: the sun runs round the ecliptic once a year and its declination
-/// is the arcsine of the tilt's sine times the sine of how far round it has got. What this
-/// model leaves out, on purpose:
-///
-/// - **the orbit is a circle.** The real one is slightly eccentric, which moves the solstices
-///   by a day or so and is invisible in a game.
-/// - **there is no equation of time.** Solar noon is 12:00 every day of the year rather than
-///   wandering by a quarter of an hour, which is what "local solar time" in the field's
-///   documentation means.
-/// - **there are no time zones and no longitude.** A scene is at its own solar time.
-/// - **the equinox is pinned to noon on day 80** ([`EQUINOX_DAY`]), so the declination there is
-///   exactly zero.
-///
-/// The error against an almanac is well under a degree, which is smaller than the sun is wide.
-pub fn solar_declination(date: u32, time_of_day: f32) -> f32 {
-    let day = (date.clamp(1, 366) as f32 - 1.0) + time_of_day / 24.0;
-    let ecliptic = std::f32::consts::TAU * (day - EQUINOX_DAY) / 365.24;
-    (AXIAL_TILT_DEGREES.to_radians().sin() * ecliptic.sin()).asin()
-}
-
-/// The hour angle in radians: how far the sky has turned since solar noon.
-fn hour_angle(time_of_day: f32) -> f32 {
-    (time_of_day - 12.0) * 15.0f32.to_radians()
-}
-
-/// A body at this declination and hour angle, as a unit vector from the ground towards it.
-///
-/// Y is up, +X is east and -Z is north, which is the engine's world and the bearing
-/// [`Weather::wind_direction`] is measured in.
-fn celestial_direction(declination: f32, hour_angle: f32, latitude_degrees: f32) -> Vec3 {
-    let phi = latitude_degrees.to_radians();
-    let (sin_phi, cos_phi) = (phi.sin(), phi.cos());
-    let (sin_dec, cos_dec) = (declination.sin(), declination.cos());
-    let (sin_h, cos_h) = (hour_angle.sin(), hour_angle.cos());
-    let sin_elevation = (sin_phi * sin_dec + cos_phi * cos_dec * cos_h).clamp(-1.0, 1.0);
-    let elevation = sin_elevation.asin();
-    // Azimuth clockwise from north. The `atan2` form rather than the `acos` one because the
-    // latter loses the morning-or-afternoon half of the answer and is ill-conditioned at noon.
-    let azimuth = (-sin_h * cos_dec).atan2(sin_dec * cos_phi - sin_phi * cos_dec * cos_h);
-    let cos_elevation = elevation.cos();
-    Vec3::new(
-        cos_elevation * azimuth.sin(),
-        sin_elevation,
-        -cos_elevation * azimuth.cos(),
-    )
-}
-
-/// Where the sun is, as a unit vector from the ground towards it.
-pub fn sun_direction(time_of_day: f32, latitude_degrees: f32, date: u32) -> Vec3 {
-    celestial_direction(
-        solar_declination(date, time_of_day),
-        hour_angle(time_of_day),
-        latitude_degrees,
-    )
-}
-
-/// Where the moon is, as a unit vector from the ground towards it.
-///
-/// A stand-in rather than an ephemeris, and a deliberately crude one: the moon is put opposite
-/// the sun -- half a turn round the sky, at the sun's declination negated, which is where a
-/// full moon is -- and then walked backwards by the synodic lag, 360 degrees over the 29.53
-/// days of a lunar month, so it rises about fifty minutes later each night and the phase
-/// implied by its angle to the sun is the phase the date should have. The epoch is the start
-/// of day 1, which the model therefore makes a full moon.
-///
-/// What that leaves out is everything else: the 5.1-degree inclination of the lunar orbit, its
-/// eccentricity, libration, parallax, and the fact that a real moon's declination does not
-/// simply mirror the sun's away from full. A night sky wants a moon in a plausible place at a
-/// plausible phase, and this puts one there for ten lines of arithmetic.
-pub fn moon_direction(time_of_day: f32, latitude_degrees: f32, date: u32) -> Vec3 {
-    let day = (date.clamp(1, 366) as f32 - 1.0) + time_of_day / 24.0;
-    let lag = std::f32::consts::TAU * day / SYNODIC_MONTH;
-    let angle = hour_angle(time_of_day) + std::f32::consts::PI - lag;
-    celestial_direction(
-        -solar_declination(date, time_of_day),
-        angle,
-        latitude_degrees,
-    )
-}
+/// The arithmetic itself lives in [`ackee_scene::weather`], one crate below this one, because
+/// `ackee_bake` places the sun for a time-of-day probe keyframe and cannot see the engine. It
+/// is re-exported here under the names the engine's callers, the ABI and the book already use.
+pub use ackee_scene::weather::{moon_direction, solar_declination, sun_direction};
 
 /// The rotation a light shining from `direction` wants: it shines along -Z, so its forward is
 /// the way *down* from the body.
@@ -1929,7 +1840,11 @@ mod tests {
         assert!(sun.y < 0.0, "midnight: {sun:?}");
         assert!(moon.y > 0.0, "a full moon is opposite it: {moon:?}");
         // And a fortnight later, at a new moon, it is down with the sun.
-        let new = moon_direction(0.0, 45.0, 1 + (SYNODIC_MONTH / 2.0) as u32);
+        let new = moon_direction(
+            0.0,
+            45.0,
+            1 + (ackee_scene::weather::SYNODIC_MONTH / 2.0) as u32,
+        );
         assert!(new.y < 0.0, "a new moon keeps the sun's hours: {new:?}");
     }
 

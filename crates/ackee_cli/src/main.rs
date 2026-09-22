@@ -637,8 +637,14 @@ fn cmd_bake(args: &[String]) -> Result<(), String> {
     }
     for volume in &baked {
         let [x, y, z] = volume.data.counts;
+        // A keyframed volume is baked once per hour of the day, so the hour is what tells two
+        // lines of this list apart.
+        let at = volume
+            .hour
+            .map(|hour| format!(" at {}", ackee_bake::format_hour(hour)))
+            .unwrap_or_default();
         println!(
-            "baked {}: {x}x{y}x{z} probes -> {}",
+            "baked {}{at}: {x}x{y}x{z} probes -> {}",
             volume.name.as_deref().unwrap_or("light probes"),
             volume.path.display()
         );

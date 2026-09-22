@@ -1,4 +1,4 @@
-//! Weather presets: `*.weather.ron`.
+//! Weather presets (`*.weather.ron`) and the solar model behind the time of day.
 //!
 //! A preset is a named weather -- clear, overcast, drizzle, storm, blizzard, fog -- written as
 //! the targets every field should move to and the look the frame should have while it holds.
@@ -17,9 +17,17 @@
 //! [`preset_candidates`] goes *above* the asset directory to find the engine's own
 //! `content/weather`, and the cook packs the asset directory only: a game that ships the
 //! presets has a `content/weather` of its own inside its assets.
+//!
+//! [`sun_direction`] and [`moon_direction`] are the other half of the module: where the clock,
+//! the latitude and the date put the two bodies. They live this far down the crate graph
+//! because three unrelated customers need the same answer -- `ackee_engine::weather` turns the
+//! lights flagged `sun` and `moon` with them every frame, `ackee_bake` places the sun for a
+//! time-of-day probe keyframe, and the editor draws the day's arc -- and two of those cannot
+//! see the engine. `ackee_engine::weather` re-exports them under the names its callers know.
 
 use std::path::Path;
 
+use ackee_core::math::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::format::{PrecipitationDesc, SceneError, StormDesc, WindDesc};
@@ -169,6 +177,102 @@ pub fn load_preset(asset_root: &Path, name: &str) -> Result<WeatherPreset, Strin
         "no weather preset `{name}`: there is no such file at {}",
         looked.join(", ")
     ))
+}
+
+/// Earth's axial tilt, in degrees: how far the sun swings north and south over a year.
+pub const AXIAL_TILT_DEGREES: f32 = 23.44;
+
+/// The day of the year the engine's solar model puts the March equinox on, at noon.
+///
+/// The real one wanders between the 19th and the 21st of March with the leap cycle. Pinning it
+/// makes the declination exactly zero at noon on day 80, which is what lets the elevation
+/// there be exactly 90 degrees minus the latitude -- a number a test can hold the model to,
+/// and a fact a level designer can rely on.
+pub const EQUINOX_DAY: f32 = 79.5;
+
+/// Days from one new moon to the next.
+pub const SYNODIC_MONTH: f32 = 29.530_588;
+
+/// How far north or south of the equator the sun stands, in radians.
+///
+/// The textbook approximation: the sun runs round the ecliptic once a year and its declination
+/// is the arcsine of the tilt's sine times the sine of how far round it has got. What this
+/// model leaves out, on purpose:
+///
+/// - **the orbit is a circle.** The real one is slightly eccentric, which moves the solstices
+///   by a day or so and is invisible in a game.
+/// - **there is no equation of time.** Solar noon is 12:00 every day of the year rather than
+///   wandering by a quarter of an hour, which is what "local solar time" in the field's
+///   documentation means.
+/// - **there are no time zones and no longitude.** A scene is at its own solar time.
+/// - **the equinox is pinned to noon on day 80** ([`EQUINOX_DAY`]), so the declination there is
+///   exactly zero.
+///
+/// The error against an almanac is well under a degree, which is smaller than the sun is wide.
+pub fn solar_declination(date: u32, time_of_day: f32) -> f32 {
+    let day = (date.clamp(1, 366) as f32 - 1.0) + time_of_day / 24.0;
+    let ecliptic = std::f32::consts::TAU * (day - EQUINOX_DAY) / 365.24;
+    (AXIAL_TILT_DEGREES.to_radians().sin() * ecliptic.sin()).asin()
+}
+
+/// The hour angle in radians: how far the sky has turned since solar noon.
+fn hour_angle(time_of_day: f32) -> f32 {
+    (time_of_day - 12.0) * 15.0f32.to_radians()
+}
+
+/// A body at this declination and hour angle, as a unit vector from the ground towards it.
+///
+/// Y is up, +X is east and -Z is north, which is the engine's world and the bearing
+/// `Weather::wind_direction` is measured in.
+fn celestial_direction(declination: f32, hour_angle: f32, latitude_degrees: f32) -> Vec3 {
+    let phi = latitude_degrees.to_radians();
+    let (sin_phi, cos_phi) = (phi.sin(), phi.cos());
+    let (sin_dec, cos_dec) = (declination.sin(), declination.cos());
+    let (sin_h, cos_h) = (hour_angle.sin(), hour_angle.cos());
+    let sin_elevation = (sin_phi * sin_dec + cos_phi * cos_dec * cos_h).clamp(-1.0, 1.0);
+    let elevation = sin_elevation.asin();
+    // Azimuth clockwise from north. The `atan2` form rather than the `acos` one because the
+    // latter loses the morning-or-afternoon half of the answer and is ill-conditioned at noon.
+    let azimuth = (-sin_h * cos_dec).atan2(sin_dec * cos_phi - sin_phi * cos_dec * cos_h);
+    let cos_elevation = elevation.cos();
+    Vec3::new(
+        cos_elevation * azimuth.sin(),
+        sin_elevation,
+        -cos_elevation * azimuth.cos(),
+    )
+}
+
+/// Where the sun is, as a unit vector from the ground towards it.
+pub fn sun_direction(time_of_day: f32, latitude_degrees: f32, date: u32) -> Vec3 {
+    celestial_direction(
+        solar_declination(date, time_of_day),
+        hour_angle(time_of_day),
+        latitude_degrees,
+    )
+}
+
+/// Where the moon is, as a unit vector from the ground towards it.
+///
+/// A stand-in rather than an ephemeris, and a deliberately crude one: the moon is put opposite
+/// the sun -- half a turn round the sky, at the sun's declination negated, which is where a
+/// full moon is -- and then walked backwards by the synodic lag, 360 degrees over the 29.53
+/// days of a lunar month, so it rises about fifty minutes later each night and the phase
+/// implied by its angle to the sun is the phase the date should have. The epoch is the start
+/// of day 1, which the model therefore makes a full moon.
+///
+/// What that leaves out is everything else: the 5.1-degree inclination of the lunar orbit, its
+/// eccentricity, libration, parallax, and the fact that a real moon's declination does not
+/// simply mirror the sun's away from full. A night sky wants a moon in a plausible place at a
+/// plausible phase, and this puts one there for ten lines of arithmetic.
+pub fn moon_direction(time_of_day: f32, latitude_degrees: f32, date: u32) -> Vec3 {
+    let day = (date.clamp(1, 366) as f32 - 1.0) + time_of_day / 24.0;
+    let lag = std::f32::consts::TAU * day / SYNODIC_MONTH;
+    let angle = hour_angle(time_of_day) + std::f32::consts::PI - lag;
+    celestial_direction(
+        -solar_declination(date, time_of_day),
+        angle,
+        latitude_degrees,
+    )
 }
 
 #[cfg(test)]

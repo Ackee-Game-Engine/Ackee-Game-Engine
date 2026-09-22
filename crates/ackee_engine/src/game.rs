@@ -223,6 +223,9 @@ pub mod labels {
     /// Post-update, before the transforms: turns the lights flagged `sun` and `moon` to where
     /// the time of day, the latitude and the date put their bodies.
     pub const SUN_AND_MOON: &str = "sun and moon";
+    /// Post-update, after the sun and the moon: gives the renderer the baked light probes for
+    /// the hour the clock is at (see [`crate::probe_keyframes`]).
+    pub const PROBE_KEYFRAMES: &str = "probe keyframes";
     /// Post-update: writes the weather's global material parameters to the renderer.
     pub const SURFACE_PARAMETERS: &str = "surface parameters";
     /// Post-update: recomputes `GlobalTransform` of entities in hierarchies.
@@ -631,6 +634,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         Stage::PostUpdate,
         system(crate::weather::update_sun_and_moon)
             .label(SUN_AND_MOON)
+            .before(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::probe_keyframes::update_probe_keyframes)
+            .label(PROBE_KEYFRAMES)
+            .after(SUN_AND_MOON)
             .before(TRANSFORMS),
     );
     schedule.add_system(
@@ -1703,6 +1713,9 @@ fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LightProbes {
     pub path: PathBuf,
+    /// The volume is baked by the hour ([`crate::probe_keyframes`]), so `path` names no file
+    /// on disk and the keyframes beside it are what loads and reloads.
+    pub keyframed: bool,
 }
 
 impl ackee_ecs::Component for LightProbes {}
@@ -1746,8 +1759,10 @@ pub fn load_light_probes(world: &mut World, path: &Path, force: bool) {
 
 /// Reloads the light probe volumes of the entities that have one (after a bake).
 pub fn reload_light_probes(world: &mut World) {
+    crate::probe_keyframes::reload_probe_keyframes(world);
     let paths: Vec<PathBuf> = world
         .query_ref::<&LightProbes>()
+        .filter(|p| !p.keyframed)
         .map(|p| p.path.clone())
         .collect();
     for path in paths {
@@ -1789,6 +1804,7 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
     for &member in family.iter().rev() {
         if world.get::<LightProbes>(member).is_some() {
             world.remove_resource::<LoadedLightProbes>();
+            world.remove_resource::<crate::probe_keyframes::ProbeKeyframes>();
             if let Some(renderer) = world.resource_mut::<Renderer>() {
                 renderer.set_light_probes(None);
             }
@@ -2001,8 +2017,21 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     if let Some(probes) = &desc.light_probes {
         let path = asset_root.join(&probes.file);
-        let _ = world.insert(entity, LightProbes { path: path.clone() });
-        load_light_probes(world, &path, false);
+        let _ = world.insert(
+            entity,
+            LightProbes {
+                path: path.clone(),
+                keyframed: !probes.times.is_empty(),
+            },
+        );
+        if probes.times.is_empty() {
+            load_light_probes(world, &path, false);
+        } else {
+            // A volume baked by the hour: every keyframe is loaded and the clock chooses
+            // between them (see [`crate::probe_keyframes`]). `path` is never written by such
+            // a bake and is kept only as the name the keyframes are spelled from.
+            crate::probe_keyframes::load_probe_keyframes(world, asset_root, probes);
+        }
     }
     if let Some(probe) = &desc.reflection_probe {
         let _ = world.insert(

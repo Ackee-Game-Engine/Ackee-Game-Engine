@@ -295,11 +295,13 @@ the forward and terrain shaders as one picture. [Terrain](terrain.md#surface-sta
 its rates and the queries; [Rendering](rendering.md#surface-state) has the shading. What a game
 author has to do is two things.
 
-**Cook a sky-exposure map.** `ackee cook` bakes `<terrain>.expo` for every terrain the startup
-scene places: how much sky each square metre can see (so rain never wets the barn floor and snow
-never settles there), and where water would stand. It is cached by content hash, written into the
-pack *and* beside the manifest so loose and packaged runs read the same bytes, and a terrain
-without one is simply out in the open everywhere — nothing fails, the barn floor just gets wet.
+**Cook a sky-exposure map.** `ackee cook` bakes `<terrain>.expo` for every terrain any of the
+project's scenes places — the startup scene and every other scene file in the asset directory,
+so a game whose planets are on its third and seventh levels gets both: how much sky each square
+metre can see (so rain never wets the barn floor and snow never settles there), and where water
+would stand. It is cached by content hash, written into the pack *and* beside the manifest so
+loose and packaged runs read the same bytes, and a terrain without one is simply out in the open
+everywhere — nothing fails, the barn floor just gets wet.
 
 ```console
 ackee cook my_game

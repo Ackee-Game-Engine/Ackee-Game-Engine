@@ -27,11 +27,13 @@
 //!   neighbouring tiles share their edges. Tiles (`.tile`) are checked and stored. The
 //!   foliage files the manifest names must exist.
 //! - Foliage layers (`*.foliage.ron`) are parsed, and the meshes they name must exist.
-//! - Every terrain the startup scene places gets its **sky-exposure map** baked (`<terrain>.expo`,
+//! - Every terrain a scene places gets its **sky-exposure map** baked (`<terrain>.expo`,
 //!   `ACKEXPO`): sky visibility and a puddle mask per metre of ground, traced with
-//!   `ackee_bake`'s BVH against the scene's static meshes and the terrain itself. The map goes
-//!   into the pack *and* is written beside the manifest, so a loose run and a packaged run
-//!   read the same bytes and their reports compare. The bake is cached under
+//!   `ackee_bake`'s BVH against the scene's static meshes and the terrain itself. Every scene
+//!   file in the asset directory is looked at, the startup scene first, because a game with
+//!   more than one level keeps its terrains on the levels that have them. The map goes into
+//!   the pack *and* is written beside the manifest, so a loose run and a packaged run read
+//!   the same bytes and their reports compare. The bake is cached under
 //!   [`CookOptions::cache`] by what it depends on, like the virtual geometry DAG.
 //! - A character's side-cars go in with it: grooms of strand hair (`*.ackhair`) are copied as
 //!   they are once their header and length have been checked, and the `*.shapes.ron`,
@@ -836,7 +838,7 @@ fn store_geometry(cache: &Path, key: &str, entries: &[CookedEntry]) {
     }
 }
 
-/// Where a terrain the startup scene places stands, and how big it is.
+/// Where a terrain a scene places stands, and how big it is.
 struct TerrainPlacement {
     /// The manifest's pack name.
     name: String,
@@ -845,12 +847,61 @@ struct TerrainPlacement {
     height_scale: f32,
 }
 
+/// The scenes whose terrains get a sky-exposure map: the startup scene, then every other scene
+/// file in the asset directory in pack-name order, each with its prefabs resolved. Only the
+/// ones that place a terrain are returned.
+///
+/// A game with more than one level keeps its terrains on the levels that have them, and a cook
+/// that looked at the startup scene alone never baked a map for any of those: the packaged run
+/// then had open sky where the loose run, baked by hand, had the shade of a bunker, which is
+/// the parity failure the maps exist to prevent. A scene file is a `.ron` whose stem has no
+/// dot -- `level_03.ron` and not `island.terrain.ron`, `storm.weather.ron` or a character's
+/// side-cars -- outside `prefabs/`, which are fragments the scenes place, and `replays/`.
+fn exposure_scenes(options: &CookOptions, names: &[String]) -> Vec<(String, SceneFile)> {
+    let root = &options.root;
+    let startup = options
+        .scene
+        .as_deref()
+        .and_then(|scene| pack_name(root, scene).ok());
+    let looks_like_a_scene = |name: &String| {
+        name.ends_with(".ron")
+            && !name.starts_with("prefabs/")
+            && !name.starts_with("replays/")
+            && Path::new(name)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| !stem.contains('.'))
+    };
+    let order = startup.iter().cloned().chain(
+        names
+            .iter()
+            .filter(|name| Some(*name) != startup.as_ref() && looks_like_a_scene(name))
+            .cloned(),
+    );
+    order
+        .filter_map(|name| {
+            let path = root.join(&name);
+            let text = std::fs::read_to_string(&path).ok()?;
+            let scene = SceneFile::parse(&text, &path)
+                .ok()?
+                .resolve_prefabs(root)
+                .ok()?;
+            let places_a_terrain = !terrain_placements(&scene.entities, root).is_empty();
+            places_a_terrain.then_some((name, scene))
+        })
+        .collect()
+}
+
 /// Bakes each terrain's sky-exposure map and returns the cooked bytes by manifest pack name.
 ///
 /// Also writes each map beside its manifest in the asset directory. That is a side effect of a
 /// cook, and a deliberate one: a loose-file run has no pack to read the map out of, and a run
 /// that thought the sky was open where the packaged run knew it was not would surface
 /// differently and fail parity. The same reasoning put `ackee bake`'s `.probes` on disk.
+///
+/// A terrain has one map, so the first scene to place it (see [`exposure_scenes`] for the
+/// order) is the one it is baked against; a second scene placing the same terrain under other
+/// buildings is logged and left with the first scene's shade.
 ///
 /// Nothing here is fatal. A terrain that will not load, a scene that will not resolve and a
 /// map that cannot be written are all reported where they belong -- the terrain's own cook
@@ -861,121 +912,119 @@ fn sky_exposure_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Ve
     };
 
     let root = &options.root;
-    let Some(scene) = options.scene.as_deref() else {
-        return Vec::new();
-    };
-    let Ok(scene) = std::fs::read_to_string(scene)
-        .map_err(|e| e.to_string())
-        .and_then(|text| SceneFile::parse(&text, scene).map_err(|e| e.to_string()))
-        .and_then(|scene| scene.resolve_prefabs(root).map_err(|e| e.to_string()))
-    else {
-        return Vec::new();
-    };
-    let placements = terrain_placements(&scene.entities, root);
-    if placements.is_empty() {
-        return Vec::new();
-    }
     let settings = SkyExposureSettings::default();
-    // What the answer depends on, beside the terrain: the geometry that can shade it. The
-    // model files' bytes rather than their triangles, so the key can be computed without
-    // loading a single glTF and a cache hit costs nothing.
-    let mut meshes: Vec<String> = scene
-        .entities
-        .iter()
-        .flat_map(asset_references)
-        .filter(|name| name.ends_with(".gltf") || name.ends_with(".glb"))
-        .map(Cow::into_owned)
-        .collect();
-    meshes.sort();
-    meshes.dedup();
-    let mut scene_key = Vec::new();
-    for mesh in &meshes {
-        scene_key.extend_from_slice(mesh.as_bytes());
-        let hash =
-            std::fs::read(root.join(mesh)).map_or(0, |bytes| ackee_vfs::content_hash(&bytes));
-        scene_key.extend_from_slice(&hash.to_le_bytes());
-    }
-
-    let mut triangles: Option<Vec<ackee_bake::bvh::Triangle>> = None;
+    let mut baked: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
-    for placement in placements {
-        if !names.contains(&placement.name) {
-            continue;
+    for (scene_name, scene) in exposure_scenes(options, names) {
+        let placements = terrain_placements(&scene.entities, root);
+        // What the answer depends on, beside the terrain: the geometry that can shade it. The
+        // model files' bytes rather than their triangles, so the key can be computed without
+        // loading a single glTF and a cache hit costs nothing.
+        let mut meshes: Vec<String> = scene
+            .entities
+            .iter()
+            .flat_map(asset_references)
+            .filter(|name| name.ends_with(".gltf") || name.ends_with(".glb"))
+            .map(Cow::into_owned)
+            .collect();
+        meshes.sort();
+        meshes.dedup();
+        let mut scene_key = Vec::new();
+        for mesh in &meshes {
+            scene_key.extend_from_slice(mesh.as_bytes());
+            let hash =
+                std::fs::read(root.join(mesh)).map_or(0, |bytes| ackee_vfs::content_hash(&bytes));
+            scene_key.extend_from_slice(&hash.to_le_bytes());
         }
-        let Ok(asset) = ackee_terrain::TerrainAsset::load(&root.join(&placement.name)) else {
-            continue;
-        };
-        let layout = ackee_terrain::TerrainLayout {
-            tiles: asset.manifest.tiles,
-            world_size: placement.world_size,
-            height_scale: placement.height_scale,
-        };
-        let mut key = scene_key.clone();
-        key.extend_from_slice(&asset.manifest.content_hash().to_le_bytes());
-        for value in [
-            placement.origin.x,
-            placement.origin.y,
-            placement.origin.z,
-            placement.world_size,
-            placement.height_scale,
-            settings.cell_size,
-            settings.max_distance,
-            settings.eye_height,
-            settings.puddle_margin,
-            settings.puddle_slope_degrees,
-        ] {
-            key.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in [settings.rays, settings.puddle_ring] {
-            key.extend_from_slice(&value.to_le_bytes());
-        }
-        key.extend_from_slice(&settings.seed.to_le_bytes());
-        let key = format!(
-            "{:016x}-expo{}",
-            ackee_vfs::content_hash(&key),
-            ackee_asset::cooked::SKY_EXPOSURE_VERSION
-        );
-        let cached = options
-            .cache
-            .as_deref()
-            .and_then(|cache| std::fs::read(cache.join(&key)).ok())
-            .filter(|bytes| ackee_asset::cooked::decode_sky_exposure(bytes).is_ok());
-        let data = match cached {
-            Some(bytes) => bytes,
-            None => {
-                // The scene's meshes are loaded once, and only when something actually misses.
-                let scene_triangles = triangles.get_or_insert_with(|| {
-                    ackee_bake::scene::gather_triangles(&scene, root).unwrap_or_else(|error| {
-                        ackee_core::log::warn!(
-                            %error,
-                            "the sky-exposure bake cannot read the scene's meshes; \
-                             baking against the terrain alone"
-                        );
-                        Vec::new()
-                    })
-                });
-                let target = TerrainTarget {
-                    origin: placement.origin,
-                    layout,
-                    source: &asset,
-                };
-                let mut occluders = scene_triangles.clone();
-                terrain_occluders(&target, &mut occluders);
-                let map = bake_over(&ackee_bake::bvh::Bvh::new(occluders), &target, &settings);
-                let bytes = ackee_asset::cooked::encode_sky_exposure(&map);
-                if let Some(cache) = options.cache.as_deref()
-                    && std::fs::create_dir_all(cache).is_ok()
-                {
-                    let _ = std::fs::write(cache.join(&key), &bytes);
-                }
-                bytes
+
+        let mut triangles: Option<Vec<ackee_bake::bvh::Triangle>> = None;
+        for placement in placements {
+            if !names.contains(&placement.name) {
+                continue;
             }
-        };
-        let file = ackee_asset::cooked::sky_exposure_name(&placement.name);
-        if let Err(error) = std::fs::write(root.join(&file), &data) {
-            ackee_core::log::warn!(%error, file, "cannot write a terrain's sky-exposure map");
+            if !baked.insert(placement.name.clone()) {
+                ackee_core::log::info!(
+                    terrain = placement.name,
+                    scene = scene_name,
+                    "the terrain's sky-exposure map was baked for an earlier scene; it has one map"
+                );
+                continue;
+            }
+            let Ok(asset) = ackee_terrain::TerrainAsset::load(&root.join(&placement.name)) else {
+                continue;
+            };
+            let layout = ackee_terrain::TerrainLayout {
+                tiles: asset.manifest.tiles,
+                world_size: placement.world_size,
+                height_scale: placement.height_scale,
+            };
+            let mut key = scene_key.clone();
+            key.extend_from_slice(&asset.manifest.content_hash().to_le_bytes());
+            for value in [
+                placement.origin.x,
+                placement.origin.y,
+                placement.origin.z,
+                placement.world_size,
+                placement.height_scale,
+                settings.cell_size,
+                settings.max_distance,
+                settings.eye_height,
+                settings.puddle_margin,
+                settings.puddle_slope_degrees,
+            ] {
+                key.extend_from_slice(&value.to_le_bytes());
+            }
+            for value in [settings.rays, settings.puddle_ring] {
+                key.extend_from_slice(&value.to_le_bytes());
+            }
+            key.extend_from_slice(&settings.seed.to_le_bytes());
+            let key = format!(
+                "{:016x}-expo{}",
+                ackee_vfs::content_hash(&key),
+                ackee_asset::cooked::SKY_EXPOSURE_VERSION
+            );
+            let cached = options
+                .cache
+                .as_deref()
+                .and_then(|cache| std::fs::read(cache.join(&key)).ok())
+                .filter(|bytes| ackee_asset::cooked::decode_sky_exposure(bytes).is_ok());
+            let data = match cached {
+                Some(bytes) => bytes,
+                None => {
+                    // The scene's meshes are loaded once, and only when something actually misses.
+                    let scene_triangles = triangles.get_or_insert_with(|| {
+                        ackee_bake::scene::gather_triangles(&scene, root).unwrap_or_else(|error| {
+                            ackee_core::log::warn!(
+                                %error,
+                                "the sky-exposure bake cannot read the scene's meshes; \
+                                 baking against the terrain alone"
+                            );
+                            Vec::new()
+                        })
+                    });
+                    let target = TerrainTarget {
+                        origin: placement.origin,
+                        layout,
+                        source: &asset,
+                    };
+                    let mut occluders = scene_triangles.clone();
+                    terrain_occluders(&target, &mut occluders);
+                    let map = bake_over(&ackee_bake::bvh::Bvh::new(occluders), &target, &settings);
+                    let bytes = ackee_asset::cooked::encode_sky_exposure(&map);
+                    if let Some(cache) = options.cache.as_deref()
+                        && std::fs::create_dir_all(cache).is_ok()
+                    {
+                        let _ = std::fs::write(cache.join(&key), &bytes);
+                    }
+                    bytes
+                }
+            };
+            let file = ackee_asset::cooked::sky_exposure_name(&placement.name);
+            if let Err(error) = std::fs::write(root.join(&file), &data) {
+                ackee_core::log::warn!(%error, file, "cannot write a terrain's sky-exposure map");
+            }
+            out.push((placement.name, data));
         }
-        out.push((placement.name, data));
     }
     out
 }

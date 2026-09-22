@@ -359,7 +359,9 @@ clock, the presets, the wind and what a game says to change them.
 
 **The sky-exposure map** (`<terrain>.expo`, `ACKEXPO`) is baked by `ackee cook` with the light
 bake's BVH: for every metre of ground, how much of the sky it can see, and whether water would
-stand there.
+stand there. The cook looks at every scene file in the asset directory — the startup scene
+first, then the rest in name order — so a campaign whose terrains sit on its later levels gets
+a map for each of them; a terrain placed by two scenes is baked once, against the first.
 
 - One byte of **exposure** and one of **puddle mask** a cell, on a one-metre grid — two metres
   for a terrain over 4 km across, which the header records. A 2 km terrain is 8 MB.

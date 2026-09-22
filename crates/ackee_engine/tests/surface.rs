@@ -727,6 +727,80 @@ fn cooking_bakes_and_packs_a_terrains_sky_exposure() {
     assert_eq!(std::fs::read(&loose).unwrap(), before);
 }
 
+/// A game with more than one level keeps its terrains on the levels that have them. The cook
+/// bakes for every scene in the asset directory, not the startup scene alone: a plain placed by
+/// `outpost.ron` under its own shed gets a map into the pack and beside its manifest, while the
+/// startup scene, a corridor with no ground in it, contributes nothing. A terrain two scenes
+/// place is baked once.
+#[test]
+fn cooking_bakes_the_terrains_of_every_scene_and_not_the_startup_scene_alone() {
+    use ackee_engine::cook::{CookKind, CookOptions, cook_to_file};
+
+    let dir = scratch("cook_every_scene");
+    flat_terrain()
+        .save(&dir.join("terrain/plain.terrain.ron"))
+        .unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [(name: Some("Corridor"), mesh: Some(Cube))])"#,
+    )
+    .unwrap();
+    let outpost = r#"(entities: [
+            (name: Some("Plain"), terrain: Some((asset: "terrain/plain.terrain.ron",
+             world_size: 64.0, height_scale: 32.0))),
+            (name: Some("Shed"), transform: (translation: (0.0, 1.5, 0.0), scale: (8.0, 3.0, 8.0)),
+             mesh: Some(Cube)),
+        ])"#;
+    std::fs::write(dir.join("outpost.ron"), outpost).unwrap();
+    // The same plain, placed again with nothing on it: it keeps the outpost's map, which sorts
+    // first, and is not baked twice.
+    std::fs::write(
+        dir.join("outpost_open.ron"),
+        r#"(entities: [(name: Some("Plain"), terrain: Some((asset: "terrain/plain.terrain.ron",
+             world_size: 64.0, height_scale: 32.0)))])"#,
+    )
+    .unwrap();
+    // A side-car whose name ends in `.ron` is not a scene, and must not be read as one.
+    std::fs::write(dir.join("dusk.weather.ron"), "(transition: 1.0)").unwrap();
+
+    let options = CookOptions {
+        root: dir.clone(),
+        scene: Some(dir.join("level.ron")),
+        compress_textures: false,
+        cache: Some(dir.join("cache")),
+        ..Default::default()
+    };
+    let pack_path = dir.join("game.ackpak");
+    let report = cook_to_file(&options, &pack_path).unwrap();
+    assert_eq!(
+        report.count(CookKind::SkyExposure),
+        1,
+        "one map for the one terrain"
+    );
+
+    let loose = dir.join("terrain/plain.expo");
+    let map = ackee_asset::cooked::decode_sky_exposure(&std::fs::read(&loose).unwrap()).unwrap();
+    assert_eq!(
+        map.exposure_at(0.0, 0.0),
+        0.0,
+        "baked under the outpost's shed"
+    );
+    assert!(map.exposure_at(28.0, 28.0) > 0.95);
+    let pack = ackee_vfs::Pack::open(&pack_path).unwrap();
+    assert!(
+        pack.entry("terrain/plain.expo").is_some(),
+        "and in the pack"
+    );
+
+    let before = std::fs::read(&loose).unwrap();
+    cook_to_file(&options, &pack_path).unwrap();
+    assert_eq!(
+        std::fs::read(&loose).unwrap(),
+        before,
+        "a re-cook reproduces the bytes"
+    );
+}
+
 /// A terrain with no baked map is simply out in the open: no file, no panic, no puddles.
 #[test]
 fn a_terrain_without_a_baked_map_is_open_sky() {

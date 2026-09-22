@@ -341,6 +341,9 @@ ACKEE_PROPERTY(std::int32_t, health, ackee::replicated, ackee::notify("on_health
 
 ## Weather
 
+[Weather and time of day](weather.md) is the chapter on the state itself; this is what happens to
+it over a link.
+
 The server owns the weather. A `WEATHER` message on the reliable ordered channel carries the
 whole state — the clock, the place, the precipitation kind, every field's transition (where it
 is, where it started, where it is going and how far through the walk it is), the preset in force

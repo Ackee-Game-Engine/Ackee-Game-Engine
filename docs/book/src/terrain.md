@@ -354,6 +354,9 @@ Weather doesn't reach the terrain by changing it — nothing ever writes tile da
 keeps the [terrain check](#terrain-in-a-networked-game) stable through a storm. It reaches it
 through two pieces of data beside the tiles.
 
+[Weather and time of day](weather.md) is the chapter on the state that drives all of this: the
+clock, the presets, the wind and what a game says to change them.
+
 **The sky-exposure map** (`<terrain>.expo`, `ACKEXPO`) is baked by `ackee cook` with the light
 bake's BVH: for every metre of ground, how much of the sky it can see, and whether water would
 stand there.

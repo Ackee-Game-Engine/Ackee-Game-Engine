@@ -67,7 +67,10 @@ particles: Some((rate: 20.0, speed: (0.1, 0.4), size: (0.8, 2.0), additive: fals
 ```
 
 The wind itself is the world's one wind, which the weather drives; a world where nothing sets
-one is still air, and an emitter whose `wind` is zero never looks at it either way.
+one is still air, and an emitter whose `wind` is zero never looks at it either way. An emitter
+standing inside a [wind zone](weather.md#wind-zones) — a fan, a vent, the lee of a wall — is born
+into that zone's wind instead: the field is sampled once per emitter, at where the emitter stands.
+[Weather and time of day](weather.md#wind) is where the wind comes from.
 
 ## Lit particles
 

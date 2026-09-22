@@ -202,7 +202,8 @@ functions; an `entity` pin left empty means the graph's own entity.
 The three weather setters and `set_time_of_day` are **authority only**: on a client they fail
 with an error on the node, because the server owns the weather (see
 [Networking](networking.md#weather)). None of the weather nodes has a `Target` pin, for the
-reason `set_wind` has none: there is one weather for the world.
+reason `set_wind` has none: there is one weather for the world. What each field means, and what a
+preset is, are in [Weather and time of day](weather.md).
 
 Two event nodes go with them, delivered to every graph that handles them:
 

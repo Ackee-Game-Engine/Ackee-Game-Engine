@@ -71,9 +71,10 @@ or three files and a seeded pick between them.
 ## Ambience
 
 The `Ambience` resource holds three beds — wind, rain and snow — and the level of each. The
-weather writes the levels; the engine starts a bed when its level rises, fades it as the level
-changes and stops it when the weather passes, with enough hysteresis that a level hovering
-around the threshold does not start and stop the loop every tick:
+weather writes the levels ([Weather and time of day](weather.md#audio)); the engine starts a bed
+when its level rises, fades it as the level changes and stops it when the weather passes, with
+enough hysteresis that a level hovering around the threshold does not start and stop the loop
+every tick:
 
 ```rust
 let ambience = world.resource_mut::<Ambience>().unwrap();

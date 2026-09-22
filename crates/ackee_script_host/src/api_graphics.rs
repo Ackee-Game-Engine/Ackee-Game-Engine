@@ -86,6 +86,20 @@ fn get(world: &World, name: &str) -> f32 {
 /// every frame, this one included. So the change shows in the frame it was asked for, and
 /// nothing the scene or a volume does later takes it back.
 fn set(world: &mut World, name: &str, value: f32) -> bool {
+    // NaN hands a setting back: the override is removed and the scene, its volumes and the
+    // weather's presets decide again. A game that sets its exposure at every start otherwise
+    // keeps a storm from darkening anything, since the player's choice has the last word and
+    // an override, once made, had no way of being unmade. Only a blended setting can be
+    // handed back; the others are written to the renderer and have nothing to go back to.
+    if value.is_nan() {
+        if !BLENDED.contains(&name) {
+            return false;
+        }
+        if let Some(overrides) = world.resource_mut::<GraphicsOverrides>() {
+            overrides.0.remove(name);
+        }
+        return true;
+    }
     let Some(renderer) = world.resource_mut::<Renderer>() else {
         return false;
     };
@@ -335,4 +349,33 @@ pub(crate) unsafe extern "C" fn scene_load(
             None => ACKEE_ERROR,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nan_hands_a_blended_setting_back_and_nothing_else() {
+        let mut world = World::new();
+        let mut overrides = GraphicsOverrides::default();
+        overrides.0.insert("exposure".to_owned(), 1.4);
+        overrides.0.insert("bloom".to_owned(), 0.3);
+        world.insert_resource(overrides);
+        assert!(set(&mut world, "exposure", f32::NAN));
+        let left = &world.resource::<GraphicsOverrides>().expect("kept").0;
+        assert!(
+            !left.contains_key("exposure"),
+            "the exposure is the scene's again"
+        );
+        assert_eq!(
+            left.get("bloom").copied(),
+            Some(0.3),
+            "and the bloom is still the player's"
+        );
+        // A setting that is written to the renderer has no override to remove.
+        assert!(!set(&mut world, "render_scale", f32::NAN));
+        // Handing back what was never taken is not an error.
+        assert!(set(&mut world, "exposure", f32::NAN));
+    }
 }

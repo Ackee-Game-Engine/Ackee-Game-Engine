@@ -849,7 +849,8 @@ protected:
     /// Sets a named graphics setting, in force from this frame on and over whatever the scene
     /// or a render volume says. False for a name the engine does not know, or a setting this
     /// GPU cannot do - ray tracing without ray queries, or anything but the Full tier for
-    /// global illumination and reflections.
+    /// global illumination and reflections. A NaN hands the setting back: the override is
+    /// removed and the scene, its volumes and the weather's presets decide it again.
     bool set_graphics(std::string_view name, float value) {
         return api().graphics_set(context().host, name.data(), name.size(), value);
     }

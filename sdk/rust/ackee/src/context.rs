@@ -420,6 +420,10 @@ impl<'a> Context<'a> {
     /// Sets a named graphics setting. False for a name the engine doesn't know, or a setting
     /// this GPU can't do — ray tracing without ray queries, or anything but the Full tier for
     /// global illumination and reflections.
+    ///
+    /// A value of `NAN` hands the setting back: the override is removed and the scene, its
+    /// render volumes and the weather's presets decide it again. Only the settings that are
+    /// blended (everything but `virtual_geometry_error` and `render_scale`) can be handed back.
     pub fn set_graphics(&mut self, name: &str, value: f32) -> bool {
         // SAFETY: `name` is valid for its length.
         unsafe { (self.api().graphics_set)(self.raw.host, name.as_ptr().cast(), name.len(), value) }

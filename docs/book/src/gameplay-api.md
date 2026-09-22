@@ -123,6 +123,9 @@ of the scene's `environment` and the [render volumes](rendering.md) the camera i
 is worked out every frame; what `set_graphics` sets is that blend's last layer, so the player's
 choice is on top of whatever the scene and its volumes say. It takes hold in the frame it is
 set in, and it outlives a `load_game`, which brings a scene's own `environment` back with it.
+Setting a blended setting to `NaN` hands it back: the override is removed, and the scene, its
+volumes and the [weather's presets](weather.md#presets) decide it again — which is what a game
+that pins its exposure at every start does on a mission whose storm is meant to darken it.
 
 `render_scale` is the size the scene is rendered at over the size of the window, from 0.25 to
 2. The composite scales the scene to the window and the UI is drawn afterwards at the window's

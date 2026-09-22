@@ -271,6 +271,23 @@ Engine code has these on `Physics` too, plus `gravity_scale` / `set_gravity_scal
 above cover those for gameplay code). Changing any of these wakes the body. Velocity along a
 locked axis is dropped.
 
+**Friction at runtime.** `Physics::friction(entity)` reads a collider's friction and
+`Physics::set_friction(entity, friction)` changes it:
+
+```rust
+// Ice over the whole floor while the spell lasts.
+physics.set_friction(floor, 0.05);
+```
+
+It sets every collider the entity owns — its own, or the one a child contributes to an
+ancestor's body — and wakes the body, since a body that had already fallen asleep would go on
+sliding on the friction it fell asleep with. It returns whether the entity had a collider at
+all. A terrain entity owns its tile colliders too, so one call re-surfaces the whole terrain;
+`Physics::set_terrain_tile_friction(terrain, tile, friction)` does one tile, which is how the
+weather makes wet ground slippery without rebuilding anything (see the terrain chapter's
+[Surface state](terrain.md#surface-state)). Nothing here touches a collider's *shape*, so a
+terrain's hash is unaffected.
+
 **Fast objects.** rapier's predictive contacts stop most fast bodies at walls on their own (a
 5 cm ball at 200 m/s stops at a 5 cm wall even without CCD). Turn on `ccd` for bullets and other
 small fast bodies to be sure, including when they spin; `soft_ccd` is a cheaper middle ground.

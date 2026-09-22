@@ -9,9 +9,14 @@
 //!
 //! [`bake_scene_file`] does all of it for a scene on disk; `ackee bake` and the editor's Bake
 //! Lighting call it.
+//!
+//! The same BVH answers a second question for a different customer:
+//! [`sky_exposure::bake_sky_exposure`] fills a terrain's sky-exposure and puddle map, which
+//! `ackee cook` writes beside the manifest and the weather's surface grid reads.
 
 pub mod bvh;
 pub mod scene;
+pub mod sky_exposure;
 pub mod tracer;
 
 use std::path::{Path, PathBuf};

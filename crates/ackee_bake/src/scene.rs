@@ -151,6 +151,17 @@ impl BakeScene {
     }
 }
 
+/// Just the scene's static triangles, for a bake that needs geometry and nothing else (the
+/// sky-exposure map: it asks whether a ray reaches the sky, not what colour anything is).
+/// Prefabs must already be resolved ([`SceneFile::resolve_prefabs`]).
+pub fn gather_triangles(scene: &SceneFile, asset_root: &Path) -> Result<Vec<Triangle>, String> {
+    let mut gathered = Gathered::default();
+    for entity in &scene.entities {
+        gathered.entity(entity, &Transform::default(), asset_root)?;
+    }
+    Ok(gathered.triangles)
+}
+
 /// Collects a scene's geometry, lights, sky and light probe volumes. Prefabs must already be
 /// resolved ([`SceneFile::resolve_prefabs`]).
 pub fn gather(

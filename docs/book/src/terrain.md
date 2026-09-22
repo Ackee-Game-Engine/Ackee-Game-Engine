@@ -348,3 +348,59 @@ other engine components. They can't be changed at runtime.
 `ackee cook` loads every terrain manifest with its tiles. It fails if a tile is missing, a tile
 doesn't match its recorded hash, or two neighbouring tiles differ along their shared edge.
 Tiles are packed LZ4-compressed, and each pack entry's hash is the one the manifest records.
+
+## Surface state
+Weather doesn't reach the terrain by changing it — nothing ever writes tile data, which is what
+keeps the [terrain check](#terrain-in-a-networked-game) stable through a storm. It reaches it
+through two pieces of data beside the tiles.
+
+**The sky-exposure map** (`<terrain>.expo`, `ACKEXPO`) is baked by `ackee cook` with the light
+bake's BVH: for every metre of ground, how much of the sky it can see, and whether water would
+stand there.
+
+- One byte of **exposure** and one of **puddle mask** a cell, on a one-metre grid — two metres
+  for a terrain over 4 km across, which the header records. A 2 km terrain is 8 MB.
+- Exposure is 32 cosine-weighted rays from 0.3 m above the ground, traced against the scene's
+  static meshes and a coarse mesh of the terrain itself, so a cliff shades the valley under it.
+  The rays are seeded, so two cooks produce the same bytes.
+- The puddle mask marks cells that are flat *and* lie below the mean of the ground three cells
+  out — a dish rather than a ramp — blurred once so a puddle's edge is not a cell's edge.
+- The cook writes the map into the pack **and** beside the manifest, so a loose run and a
+  packaged run read the same bytes. The bake is cached by what it depends on (the manifest's
+  content hash, the terrain's placement and the scene's meshes), so a second cook is free.
+- A terrain with no map is simply out in the open everywhere: nothing fails.
+
+**The surface grid** (`ackee_engine::surface::SurfaceGrid`) is the live state, advanced every
+fixed tick after the weather: 256 × 256 cells of 2 m, so 512 m around the active camera,
+shifted by whole cells so the overlap keeps what it had and only new ground is seeded from the
+weather's own `wetness` and `snow_cover`. Per cell:
+
+| Field | Meaning | How it moves |
+| --- | --- | --- |
+| `wetness` | 0 to 1 | rises with `exposure × rain`, dries faster when it is warm, windy and not in shade |
+| `snow` | depth in metres | gathers with `exposure × snowfall` at or below 0 °C, none above 50° of slope; melts above 0 °C, a full 0.5 m cover gone in two minutes at 5 °C |
+| `track` | depression, 0 to 1 | pressed by `stamp_track`, filled back in by 30 s of full snowfall |
+
+Query it with `wetness_at(x, z)`, `snow_depth_at(x, z)` and `track_at(x, z)` (bilinear; ground
+outside the window answers from the weather's globals). `SurfaceGrid::pack` renders the window
+into one `Rgba8` image — R wetness, G snow over 0.5 m, B track, A the baked puddle mask — which
+is the only thing the GPU sees; nothing is read back. The grid exists only in a scene with
+`environment.weather`, and its hash goes into the report as `surface` beside `weather`, so two
+runs that surfaced differently fail parity.
+
+**Friction.** A terrain's `friction` is the ground's grip when it is dry. `layer_friction` gives
+one per painted layer instead, in the manifest's layer order:
+
+```ron
+terrain: Some((
+    asset: "terrain/island.terrain.ron",
+    friction: 0.7,
+    layer_friction: [0.9, 0.45],   // rock grips, sand does not
+))
+```
+
+A tile takes the friction of whichever layer has the most weight at its centre, scaled down by
+the mean wetness of the grid over that tile: soaked ground keeps half its grip. It is applied
+to the collider rapier already has (`Physics::set_terrain_tile_friction`) and re-applied only
+when it has moved by more than 0.02 — no tile is ever rebuilt and no tile data is read, so
+`layer_friction`, the wetness and the weather are all outside the terrain hash by construction.

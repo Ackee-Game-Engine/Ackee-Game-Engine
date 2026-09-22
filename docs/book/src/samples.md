@@ -487,7 +487,7 @@ What to look for, roughly in the order the phase built it:
 - **One state drives all of it.** `Forecast` calls `set_weather_preset` five times and nothing
   else. The sky, the sun's colour and height, the fog, the exposure, the wind in the reeds and in
   Isla's hair, the rain and then the snow in the air, the wet and then the white on the ground,
-  the strike rate and the volume of the two ambience beds are all read from the weather rather
+  the strike rate and the volume of the three ambience beds are all read from the weather rather
   than set beside it.
 - **The sun and the moon are turned by the clock.** Neither light has an orientation of its own
   after the first tick: the `sun` and `moon` flags hand them to the weather, which puts them where
@@ -504,6 +504,13 @@ What to look for, roughly in the order the phase built it:
   animation graph into a sound chosen by `terrain_layer_at`: sand on the beach, grass above it,
   planks on the pier (which the terrain knows nothing about, so the walk tests the deck's
   rectangle), and snow over all of it once the cover is deep enough.
+- **The ambience is three beds, not one.** `DayCycle` starts `sounds/wind_bed.wav`,
+  `sounds/rain_bed.wav` and `sounds/snow_bed.wav` silent and drives each of them from the weather:
+  the wind against eighteen metres a second, and the rain and the snow each from
+  `precipitation_intensity` when what is falling is theirs. So the shower, the storm and the
+  blizzard are three sounds rather than one sound louder, and the last five seconds are audible
+  and not only drawn. The volumes are quantized to sixteenths, which is what keeps the game
+  report a page rather than a line a tick.
 - **The bolts are seeded.** Two runs with the same scene seed strike at the same ticks and the
   same places, the thunder arrives by distance at 343 m/s, and `Lightning` polls
   `weather_events()` and makes Isla flinch at anything inside three hundred metres.

@@ -1,5 +1,5 @@
 //! Every sound the sample makes, written as samples rather than downloaded: four footsteps,
-//! a thunderclap, and the rain and wind beds the day loops.
+//! a thunderclap, and the rain, wind and snow beds the day loops.
 //!
 //! All of it is filtered noise, which is what rain, wind, a clap and a foot on a plank all are.
 //! The only thing that changes between them is the filter and the envelope, so there is one
@@ -36,14 +36,20 @@ pub fn build() -> BTreeMap<String, Vec<f32>> {
         );
     }
     out.insert("sounds/thunder.wav".to_owned(), thunder());
-    // The beds. Rain is bright and even; wind is dark and breathes.
+    // The beds. Rain is bright and even; wind is dark and breathes; snow is thinner than the
+    // rain, half its level, and wobbles slowly, which is what falling snow sounds like from
+    // inside it -- almost nothing, moving.
     out.insert(
         "sounds/rain_bed.wav".to_owned(),
-        bed(4.0, 0.42, 0.0, 0x1234_5678_9ABC_DEF0),
+        bed(4.0, 0.42, 0.0, 1.0, 0x1234_5678_9ABC_DEF0),
     );
     out.insert(
         "sounds/wind_bed.wav".to_owned(),
-        bed(5.0, 0.035, 0.55, 0x0FED_CBA9_8765_4321),
+        bed(5.0, 0.035, 0.55, 1.0, 0x0FED_CBA9_8765_4321),
+    );
+    out.insert(
+        "sounds/snow_bed.wav".to_owned(),
+        bed(3.0, 0.62, 0.30, 0.5, 0x5EED_1F0D_A7C3_9B11),
     );
     out
 }
@@ -94,9 +100,10 @@ fn thunder() -> Vec<f32> {
 /// phase so the last sample meets the first.
 ///
 /// `brightness` is the low-pass again -- rain passes most of the spectrum, wind almost none --
-/// and `breath` is how much a slow sine swells and lulls it, which is the difference between
-/// wind and a hiss.
-fn bed(seconds: f32, brightness: f32, breath: f32, seed: u64) -> Vec<f32> {
+/// `breath` is how much a slow sine swells and lulls it, which is the difference between wind
+/// and a hiss, and `gain` is the level the whole bed is held at once it has been normalized,
+/// which is how the snow sits under the other two rather than beside them.
+fn bed(seconds: f32, brightness: f32, breath: f32, gain: f32, seed: u64) -> Vec<f32> {
     let count = (seconds * RATE as f32) as usize;
     let mut noise = Noise::new(seed);
     let mut state = 0.0f32;
@@ -123,7 +130,7 @@ fn bed(seconds: f32, brightness: f32, breath: f32, seed: u64) -> Vec<f32> {
             let a = raw[i] * fade;
             let b = raw[(i + half) % count] * (1.0 - fade);
             let swell = 1.0 - breath * 0.5 * (1.0 - (t * std::f32::consts::TAU * 3.0).sin());
-            (a + b) / peak * 0.5 * swell
+            (a + b) / peak * 0.5 * swell * gain
         })
         .collect()
 }

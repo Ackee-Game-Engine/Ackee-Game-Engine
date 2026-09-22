@@ -288,17 +288,18 @@ fn the_beds_are_started_and_driven_from_the_weather() {
         .collect();
     assert_eq!(
         started.len(),
-        2,
-        "the wind and the rain, each started once: {loops:?}"
+        3,
+        "the wind, the rain and the snow, each started once: {loops:?}"
     );
-    assert!(
-        started.iter().any(|line| line.contains("wind_bed.wav"))
-            && started.iter().any(|line| line.contains("rain_bed.wav")),
-        "{started:?}"
-    );
-    // Both are started silent and driven by the weather, so each has to have been turned up and
-    // down again over the day. Quantized to sixteenths by `DayCycle`, so this is tens of lines
-    // rather than one a tick.
+    for bed in ["wind_bed.wav", "rain_bed.wav", "snow_bed.wav"] {
+        assert!(
+            started.iter().any(|line| line.contains(bed)),
+            "{bed} is one of the beds the day starts: {started:?}"
+        );
+    }
+    // All three are started silent and driven by the weather, so each has to have been turned up
+    // and down again over the day. Quantized to sixteenths by `DayCycle`, so this is tens of
+    // lines rather than one a tick.
     let volumes = loops
         .iter()
         .filter(|line| line.contains(" volume "))
@@ -307,6 +308,38 @@ fn the_beds_are_started_and_driven_from_the_weather() {
         (4..200).contains(&volumes),
         "the beds follow the weather without writing a line a tick: {volumes} volume changes"
     );
+    // And the snow bed is the blizzard's: nothing before the last five seconds falls as snow, so
+    // a line of its own above silence is the blizzard being heard rather than only drawn.
+    let snow = handle_of(&loops, "snow_bed.wav");
+    let loudest = loops
+        .iter()
+        .filter_map(|line| volume_of(line, &snow))
+        .fold(0.0f32, f32::max);
+    assert!(
+        loudest > 0.0,
+        "the blizzard drives the snow bed above silence: {loops:?}"
+    );
+}
+
+/// The handle the report gave the loop started from `file`, out of its
+/// `loop <handle> start <bus> <path> <volume>` line.
+fn handle_of(loops: &[&String], file: &str) -> String {
+    loops
+        .iter()
+        .find(|line| line.contains(" start ") && line.contains(file))
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or_else(|| panic!("{file} is never started: {loops:?}"))
+        .to_owned()
+}
+
+/// The level a `loop <handle> volume <level>` line sends `handle` to, if that is what it is.
+fn volume_of(line: &str, handle: &str) -> Option<f32> {
+    let mut parts = line.split_whitespace();
+    let mine = parts.next() == Some("loop")
+        && parts.next() == Some(handle)
+        && parts.next() == Some("volume");
+    mine.then(|| parts.next().and_then(|level| level.parse().ok()))
+        .flatten()
 }
 
 #[test]

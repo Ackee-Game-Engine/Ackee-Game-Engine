@@ -28,7 +28,7 @@ parity run and the terrain's content hash both depend on.
 | `Isla_*.png` | Her skin, head, eye, brow and lash maps. The skin and the eye are the pack's painted CC0 maps, downscaled by the bake; the rest are computed. |
 | `sounds/step_{sand,grass,wood,snow}.wav` | Four footsteps: bursts of filtered noise, dull on sand and bright on planks. |
 | `sounds/thunder.wav` | A crack and three seconds of rumble: the same noise through two filters, added. |
-| `sounds/{rain_bed,wind_bed}.wav` | The two ambience beds, cross-faded with themselves half a loop out of phase so the end meets the start. |
+| `sounds/{rain_bed,wind_bed,snow_bed}.wav` | The three ambience beds, cross-faded with themselves half a loop out of phase so the end meets the start. Rain is bright and even, wind is dark and breathes, and snow is a thin hiss at half the level with a slow wobble over it. |
 
 ## Written by hand, and committed beside it
 

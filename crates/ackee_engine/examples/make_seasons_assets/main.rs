@@ -4,7 +4,7 @@
 //!
 //! Everything here is built by this repository's own code out of arithmetic — the heightfield,
 //! the splat and density maps, the meshes, the character, the clips, the footsteps, the thunder
-//! and the two ambience beds — so nothing in `samples/seasons_assets` was downloaded, recorded
+//! and the three ambience beds — so nothing in `samples/seasons_assets` was downloaded, recorded
 //! or bought, and running this again on any machine writes the same bytes.
 //! `samples/seasons_assets/LICENSES.md` says so file by file.
 //!
@@ -57,7 +57,7 @@ pub const WALK: [[f32; 2]; 7] = [
 
 /// How large `samples/seasons_assets` may be. It is committed, so it has to stay small: Isla's
 /// model is most of it, her maps and the four terrain tiles a couple of megabytes each, and the
-/// rest is the props, three ground textures and seven wavs. Half of what the portrait's
+/// rest is the props, three ground textures and eight wavs. Half of what the portrait's
 /// directory weighs, for a character seen from twenty metres instead of from one and a half.
 const BUDGET: usize = 15 * 1024 * 1024;
 

@@ -5,8 +5,8 @@
 //! What each component is for:
 //!
 //! * [`DayCycle`] reads the clock and the weather and publishes what everything else shows, and
-//!   it owns the two ambience beds — it starts them with `play_loop` and drives their volumes
-//!   from the wind and the rain. The engine has an ambience controller of its own
+//!   it owns the three ambience beds — it starts them with `play_loop` and drives their volumes
+//!   from the wind and from whatever is falling. The engine has an ambience controller of its own
 //!   (`ackee_engine::audio::Ambience`), but nothing sets its paths — there is no scene field for
 //!   them yet — so a scene that wants beds starts them itself, which is also the only way the
 //!   loop half of ABI 1.15 gets exercised by a sample.
@@ -94,11 +94,13 @@ pub struct DayCycle {
     /// How long a bed takes to reach a level it is sent to.
     #[property]
     fade_seconds: f32,
-    /// The two loops, as their handles. Zero before they are started.
+    /// The three loops, as their handles. Zero before they are started.
     #[property]
     wind_loop: u32,
     #[property]
     rain_loop: u32,
+    #[property]
+    snow_loop: u32,
     /// The volume each was last told to go to, in sixteenths. Quantized on purpose: a loop's
     /// volume change is a line in the game report, and a bed that followed the wind to the last
     /// bit would write one every tick and drown the report it is meant to be visible in.
@@ -106,6 +108,8 @@ pub struct DayCycle {
     wind_step: u32,
     #[property]
     rain_step: u32,
+    #[property]
+    snow_step: u32,
 }
 
 impl Default for DayCycle {
@@ -115,8 +119,10 @@ impl Default for DayCycle {
             fade_seconds: 1.2,
             wind_loop: 0,
             rain_loop: 0,
+            snow_loop: 0,
             wind_step: 0,
             rain_step: 0,
+            snow_step: 0,
         }
     }
 }
@@ -128,21 +134,25 @@ impl Behaviour for DayCycle {
             // opens quiet rather than opening on a gale and correcting.
             self.wind_loop = ctx.play_loop("sounds/wind_bed.wav", 0.0).0;
             self.rain_loop = ctx.play_loop("sounds/rain_bed.wav", 0.0).0;
+            self.snow_loop = ctx.play_loop("sounds/snow_bed.wav", 0.0).0;
         }
 
         let Some(weather) = ctx.weather() else {
             return;
         };
-        // The beds. Wind is the steady speed against `full_wind`; rain is the intensity, and
-        // only when what is falling is rain — snow is very nearly silent, and what you hear in a
-        // blizzard is the wind.
+        // The beds. Wind is the steady speed against `full_wind`; the other two are the
+        // intensity of what is falling, one each, so only one of them is ever up. Snow is very
+        // nearly silent and its bed is recorded that way — most of a blizzard is the wind, and
+        // the hiss under it is what says it is snow and not a gale on a dry night.
         let wind = (weather.wind_speed / self.full_wind.max(0.1)).clamp(0.0, 1.0);
-        let rain = match weather.precipitation {
-            Precipitation::Rain => weather.precipitation_intensity.clamp(0.0, 1.0),
-            Precipitation::Snow => 0.0,
+        let falling = weather.precipitation_intensity.clamp(0.0, 1.0);
+        let (rain, snow) = match weather.precipitation {
+            Precipitation::Rain => (falling, 0.0),
+            Precipitation::Snow => (0.0, falling),
         };
         self.wind_step = self.bed(ctx, self.wind_loop, self.wind_step, wind);
         self.rain_step = self.bed(ctx, self.rain_loop, self.rain_step, rain);
+        self.snow_step = self.bed(ctx, self.snow_loop, self.snow_step, snow);
 
         // What the HUD and the tests read.
         ctx.set_global("hour", f64::from(ctx.time_of_day()));

@@ -28,12 +28,13 @@ use ackee_engine::reflect::{FieldMeta, PropertyValue, TypeDesc};
 use ackee_engine::render::{Camera, DirectionalLight, PointLight, SpotLight};
 use ackee_engine::scene::format::{
     CameraDesc, ComponentDesc, EntityDesc, EnvironmentDesc, LightDesc, MaterialDesc, MeshDesc,
-    PropertyLiteral, SceneFile, TransformDesc,
+    PropertyLiteral, SceneFile, TransformDesc, WeatherDesc,
 };
 use ackee_engine::scene::hierarchy;
 use ackee_engine::scene::ids::{self, RUNTIME_IDS_START};
 use ackee_engine::scene::{Globals, Name, SceneEntity, Transform};
 use ackee_engine::script_host::ScriptHost;
+use ackee_engine::weather::Weather;
 use ackee_project::Project;
 
 use crate::camera::EditorCamera;
@@ -2956,6 +2957,192 @@ impl Editor {
         self.world
             .resource::<SceneEnvironment>()
             .map_or_else(|| self.document.environment.clone(), |e| e.0.clone())
+    }
+
+    // ----- Weather ---------------------------------------------------------------------
+
+    /// The weather the scene is running, while it is running one.
+    ///
+    /// Present whenever the world has the resource, which is whenever the scene's
+    /// `environment.weather` asked for it — in play mode *and* in edit mode, because
+    /// [`apply_environment`] puts it in either way so the sun follows the scrubber without
+    /// pressing Play. What the two modes differ in is who owns the state: editing, the
+    /// document does and the resource is rebuilt from it; playing, the resource does and the
+    /// document is not to be touched.
+    pub fn weather(&self) -> Option<&Weather> {
+        self.world.resource::<Weather>()
+    }
+
+    pub fn weather_mut(&mut self) -> Option<&mut Weather> {
+        self.world.resource_mut::<Weather>()
+    }
+
+    /// The running weather as a scene would write it: what the editor's panel edits in play
+    /// mode.
+    pub fn live_weather(&self) -> Option<WeatherDesc> {
+        self.weather().map(Weather::to_desc)
+    }
+
+    /// Every `*.weather.ron` preset this project can name, in the order the panel lists them.
+    ///
+    /// Two kinds of answer, and the difference matters because it is what
+    /// [`ackee_scene::weather::preset_candidates`] will do with the string afterwards: a bare
+    /// `storm` is one of the presets found in a `content/weather` directory beside the assets
+    /// or above them (the engine's own six, or a project's copies of them), and anything else
+    /// is a path relative to the asset root, suffix and all, which is how a one-off preset
+    /// kept beside the scene that uses it is named.
+    pub fn weather_presets(&self) -> Vec<String> {
+        use ackee_scene::weather::PRESET_DIR;
+
+        let root = self.asset_root();
+        let mut named: Vec<String> = Vec::new();
+        for dir in std::iter::once(root)
+            .chain(root.ancestors().skip(1))
+            .map(|base| base.join(PRESET_DIR))
+        {
+            for name in preset_names_in(&dir) {
+                if !named.contains(&name) {
+                    named.push(name);
+                }
+            }
+        }
+        named.sort();
+        // And the loose ones: a preset written beside the scene rather than in a directory
+        // the bare-name search walks, which has to be named by its path or it cannot be found
+        // again.
+        let mut loose = Vec::new();
+        loose_presets(root, root, 0, &mut loose);
+        loose.sort();
+        named.extend(loose);
+        named
+    }
+
+    /// Applies a named preset to the running weather over `seconds`.
+    ///
+    /// Play mode only in spirit: it writes the resource and leaves the document alone, so a
+    /// storm tried out in the viewport is not a change to the scene file.
+    pub fn apply_weather_preset(&mut self, name: &str, seconds: f32) -> Result<(), String> {
+        ackee_engine::weather::apply_preset_named(&mut self.world, name, seconds)
+    }
+
+    /// Pushes a described weather into the running world: every field that differs from what
+    /// is in force becomes a target over `seconds`.
+    ///
+    /// Targets rather than values, because that is what gameplay does and what the network
+    /// sends, and a second way to move the weather is a second thing that can disagree with
+    /// the first. The clock and the switches are set outright — there is nothing to ease
+    /// between two dates, or between rain and snow — and the time of day snaps, because a
+    /// scrubber that eased would fight the hand dragging it.
+    pub fn set_live_weather(&mut self, after: &WeatherDesc, seconds: f32) -> Result<(), String> {
+        use ackee_engine::weather::{WEATHER_FIELDS, WeatherField};
+
+        let Some(before) = self.live_weather() else {
+            return Err("this scene has no weather to set".to_owned());
+        };
+        let targets: [(WeatherField, f32, f32); WEATHER_FIELDS.len()] = [
+            (
+                WeatherField::CloudCover,
+                before.cloud_cover,
+                after.cloud_cover,
+            ),
+            (
+                WeatherField::PrecipitationIntensity,
+                before.precipitation.intensity,
+                after.precipitation.intensity,
+            ),
+            (WeatherField::Wetness, before.wetness, after.wetness),
+            (WeatherField::SnowCover, before.snow_cover, after.snow_cover),
+            (
+                WeatherField::FogDensity,
+                before.fog_density,
+                after.fog_density,
+            ),
+            (
+                WeatherField::WindDirection,
+                before.wind.direction,
+                after.wind.direction,
+            ),
+            (WeatherField::WindSpeed, before.wind.speed, after.wind.speed),
+            (
+                WeatherField::WindGustiness,
+                before.wind.gustiness,
+                after.wind.gustiness,
+            ),
+            (
+                WeatherField::LightningRate,
+                before.storm.lightning_rate,
+                after.storm.lightning_rate,
+            ),
+            (
+                WeatherField::Temperature,
+                before.temperature,
+                after.temperature,
+            ),
+        ];
+        let Some(weather) = self.weather_mut() else {
+            return Err("this scene has no weather to set".to_owned());
+        };
+        for (field, was, now) in targets {
+            if was != now {
+                weather.set_target(field, now, seconds);
+            }
+        }
+        if before.time_of_day != after.time_of_day {
+            weather.set_time_of_day(after.time_of_day);
+        }
+        weather.day_length = after.day_length;
+        weather.advance_time = after.advance_time;
+        weather.latitude = after.latitude;
+        weather.date = after.date;
+        weather.precipitation_kind = after.precipitation.kind;
+        weather.cloud_base = after.cloud_base;
+        weather.bolt_frames = after.bolt_frames;
+        weather.flash_frames = after.flash_frames;
+        weather.thunder = after.thunder.clone();
+        Ok(())
+    }
+}
+
+/// The bare names of the presets in one `content/weather` directory.
+fn preset_names_in(dir: &Path) -> Vec<String> {
+    use ackee_scene::weather::PRESET_SUFFIX;
+
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.strip_suffix(PRESET_SUFFIX).map(str::to_owned)
+        })
+        .collect()
+}
+
+/// Every `*.weather.ron` under the asset root that is not in a `content/weather` directory,
+/// as a path relative to the root with forward slashes.
+///
+/// Bounded in depth because it runs while the panel is drawing: a project deep enough for the
+/// limit to bite keeps its presets where the bare-name search looks.
+fn loose_presets(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
+    use ackee_scene::weather::{PRESET_DIR, PRESET_SUFFIX};
+
+    const MAX_DEPTH: usize = 6;
+    if depth > MAX_DEPTH || dir.ends_with(PRESET_DIR) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            loose_presets(root, &path, depth + 1, out);
+        } else if path.to_string_lossy().ends_with(PRESET_SUFFIX)
+            && let Ok(relative) = path.strip_prefix(root)
+        {
+            out.push(relative.to_string_lossy().replace('\\', "/"));
+        }
     }
 }
 

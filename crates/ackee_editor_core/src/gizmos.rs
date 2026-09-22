@@ -68,6 +68,16 @@ pub enum GizmoShape {
     FootRay,
     /// One guide strand of a groom.
     HairStrand,
+    /// The day's arc: where the sun goes between one midnight and the next.
+    SunPath,
+    /// Where the sun is at the scene's time of day.
+    SunNow,
+    /// The moon's arc over the same day, drawn fainter than the sun's.
+    MoonPath,
+    /// Where the moon is at the scene's time of day.
+    MoonNow,
+    /// The circle the two arcs rise over: the ground plane through the gizmo's centre.
+    Horizon,
 }
 
 /// A world-space line.
@@ -82,6 +92,14 @@ pub struct GizmoLine {
 const CIRCLE_SEGMENTS: usize = 48;
 /// Probes drawn per volume at most.
 const MAX_PROBE_POINTS: usize = 4096;
+/// How often the day's arc is sampled, in hours.
+///
+/// Half-hourly is 48 segments a body, which is the same count a circle is drawn with and is
+/// smooth enough that the arc reads as a curve rather than as a polygon at any radius the
+/// viewport puts it at.
+const DAY_ARC_STEP_HOURS: f32 = 0.5;
+/// How big the marker at a body's current position is, as a share of the arc's radius.
+const BODY_MARKER_SHARE: f32 = 0.05;
 
 fn circle(center: Vec3, u: Vec3, v: Vec3, radius: f32, shape: GizmoShape) -> Vec<GizmoLine> {
     let point = |i: usize| {
@@ -131,6 +149,53 @@ pub fn spot_light_lines(transform: &Transform, light: &SpotLight) -> Vec<GizmoLi
                 });
             }
         }
+    }
+    lines
+}
+
+/// The day's arc: where the sun and the moon go over twenty-four hours at this latitude and
+/// date, with a marker on each at `time_of_day` and the horizon they rise over.
+///
+/// Both bodies are sampled every [`DAY_ARC_STEP_HOURS`] and placed on a sphere of `radius`
+/// around `center`, which is a picture of a direction rather than of a distance: the sun is
+/// not twenty metres away, but the only thing the scene can be told about it is which way it
+/// lies, and an arc the size of the view is how that is said. Half of each arc is below the
+/// horizon circle, which is the half of the day the body is down -- drawn rather than
+/// clipped, because "the sun is still below the horizon at eight in December" is exactly what
+/// someone scrubbing the time of day is looking for.
+pub fn day_arc_lines(
+    center: Vec3,
+    radius: f32,
+    latitude: f32,
+    date: u32,
+    time_of_day: f32,
+) -> Vec<GizmoLine> {
+    type Direction = fn(f32, f32, u32) -> Vec3;
+    let bodies: [(Direction, GizmoShape, GizmoShape); 2] = [
+        (
+            ackee_scene::weather::sun_direction,
+            GizmoShape::SunPath,
+            GizmoShape::SunNow,
+        ),
+        (
+            ackee_scene::weather::moon_direction,
+            GizmoShape::MoonPath,
+            GizmoShape::MoonNow,
+        ),
+    ];
+    let steps = (24.0 / DAY_ARC_STEP_HOURS).round() as usize;
+    let mut lines = circle(center, Vec3::X, Vec3::Z, radius, GizmoShape::Horizon);
+    for (direction, path, marker) in bodies {
+        let at = |hour: f32| center + direction(hour, latitude, date) * radius;
+        for step in 0..steps {
+            let hour = step as f32 * DAY_ARC_STEP_HOURS;
+            lines.push(line(at(hour), at(hour + DAY_ARC_STEP_HOURS), path));
+        }
+        // The marker, and a plumb line down to the ground plane, so how high the body stands
+        // can be read off rather than guessed out of a perspective projection.
+        let now = at(time_of_day);
+        lines.extend(joint_cross(now, radius * BODY_MARKER_SHARE, marker));
+        lines.push(line(now, Vec3::new(now.x, center.y, now.z), path));
     }
     lines
 }
@@ -932,6 +997,37 @@ impl Editor {
             }
         }
         lines
+    }
+
+    /// Whether an entity is a light the weather turns: the sun or the moon.
+    pub fn is_celestial_light(&self, entity: Entity) -> bool {
+        self.world()
+            .get::<ackee_engine::render::DirectionalLight>(entity)
+            .is_some_and(|light| light.sun || light.moon)
+    }
+
+    /// The day's arc for the scene's weather, centred on `at` or on the scene's origin.
+    ///
+    /// Empty when the scene has no weather, which is most scenes: the arc is a picture of a
+    /// clock, and a scene without one has no time of day to draw. The radius follows the
+    /// camera's distance rather than being a number in metres, because the arc is a direction
+    /// and wants to fill the view at any zoom.
+    pub fn day_arc_lines(&self, at: Option<Entity>) -> Vec<GizmoLine> {
+        let clock = match self.weather() {
+            Some(weather) => Some((weather.latitude, weather.date, weather.time_of_day)),
+            None => self
+                .environment()
+                .weather
+                .map(|desc| (desc.latitude, desc.date, desc.time_of_day)),
+        };
+        let Some((latitude, date, time_of_day)) = clock else {
+            return Vec::new();
+        };
+        let center = at
+            .and_then(|entity| self.world_transform(entity))
+            .map_or(Vec3::ZERO, |transform| transform.translation);
+        let radius = (self.camera.distance * 0.45).clamp(4.0, 400.0);
+        day_arc_lines(center, radius, latitude, date, time_of_day)
     }
 
     /// The entity's world matrix, its model and the model-space joint transforms the gizmos

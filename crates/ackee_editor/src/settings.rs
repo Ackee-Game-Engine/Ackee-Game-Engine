@@ -1,16 +1,26 @@
 //! Scene settings (environment and globals, saved in the scene) and project settings
 //! (saved in `ackee.toml`).
 
+use std::path::Path;
+
 use ackee_editor_core::Editor;
 use ackee_engine::render::RenderVolume;
 use ackee_engine::render_volumes::blended_settings_at;
-use ackee_engine::scene::format::{AutoExposureDesc, ExposureModeDesc};
+use ackee_engine::scene::format::{AutoExposureDesc, ExposureModeDesc, WeatherDesc};
 use egui::RichText;
 
 use crate::app::{UiState, scene_files};
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{self, ButtonKind};
+
+/// Seconds a change made while playing takes to arrive, until the panel is told otherwise.
+///
+/// Weather is slow, and everything the engine does to it is a walk rather than a jump -- but
+/// a panel is not gameplay: two seconds is long enough to watch the sky follow the slider and
+/// short enough that dragging one is not chasing a value round the room. A minute, which is
+/// what a preset defaults to, would make the card feel broken.
+pub(crate) const DEFAULT_TRANSITION: f32 = 2.0;
 
 /// What the renderer is actually being given, and why.
 ///
@@ -130,14 +140,16 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
         // of doing it this way -- `tonemapping` and `seed` had been in the format for years
         // and in this panel never.
         //
-        // Two fields are not rows and are drawn below instead: `grading`, which is long
-        // enough to want a section, and `exposure_mode`, an enum carrying a struct.
+        // Three fields are not rows and are drawn elsewhere: `grading`, which is long enough
+        // to want a section; `exposure_mode`, an enum carrying a struct; and `weather`, which
+        // has a card of its own below because it is a dozen dials, a clock and a state the
+        // running game owns instead of the scene.
         crate::inspector::reflected_ui_except(
             ui,
             "environment",
             &mut environment,
             editor.asset_root(),
-            &["grading"],
+            &["grading", "weather"],
         );
         egui::Grid::new("exposure").num_columns(2).show(ui, |ui| {
             ui.label("Exposure").on_hover_text(
@@ -214,6 +226,7 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
         }
     });
 
+    weather_settings(ui, editor, state);
     settings_in_force(ui, editor);
 
     let mut globals = editor.globals();
@@ -283,6 +296,290 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
         let result = editor.set_globals(globals);
         state.report(result);
     }
+}
+
+/// The weather card: the scene's `environment.weather`, or the running world's [`Weather`].
+///
+/// One set of controls over two states, and which one it is holding is the whole design.
+/// Editing, the document owns the weather: every change goes through `Edit::Environment`, is
+/// one step in the History panel, and is written to the scene file. Playing, the resource
+/// owns it: the same sliders set *targets* on the running simulation over a transition, the
+/// scrubber snaps the clock, and the scene file is not touched at all — trying a storm out in
+/// the viewport is not an edit, and the card says so with a `live` tag rather than by going
+/// grey like the rest of the panel does.
+fn weather_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    let editing = editor.is_editing();
+    let live = !editing && editor.weather().is_some();
+    let mut environment = editor.environment();
+    let Some(before) = (match live {
+        true => editor.live_weather(),
+        false => environment.weather.clone(),
+    }) else {
+        no_weather(ui, editor, state, environment, editing);
+        return;
+    };
+
+    let presets = editor.weather_presets();
+    let asset_root = editor.asset_root().to_owned();
+    let mut desc = before.clone();
+    let mut transition = state.weather_transition;
+    let mut remove = false;
+    widgets::card(
+        ui,
+        "scene weather",
+        Icon::Cloud,
+        theme::BLUE,
+        "Weather",
+        live.then_some(("live", theme::LIVE)),
+        |ui| {
+            if !editing {
+                return;
+            }
+            widgets::kebab_menu(ui, |ui| {
+                if ui.button("Remove the weather").clicked() {
+                    remove = true;
+                    ui.close();
+                }
+            });
+        },
+        |ui| {
+            state.weather_shown = Some(std::time::Instant::now());
+            ui.add_enabled_ui(editing || live, |ui| {
+                weather_ui(ui, &mut desc, &presets, &asset_root, live, &mut transition);
+            });
+        },
+    );
+    state.weather_transition = transition;
+
+    if remove {
+        environment.weather = None;
+        let result = editor.set_environment(environment, None);
+        state.report(result);
+        return;
+    }
+    if desc == before {
+        return;
+    }
+    if live {
+        let preset = (desc.preset != before.preset).then(|| desc.preset.clone());
+        let result = editor.set_live_weather(&desc, transition);
+        state.report(result);
+        // After the fields, so that a preset chosen in the same frame as a slider moved wins:
+        // the preset is the coarser instruction and is what was asked for last.
+        match preset {
+            Some(Some(name)) => {
+                let result = editor.apply_weather_preset(&name, transition);
+                state.report(result);
+            }
+            Some(None) => {
+                if let Some(weather) = editor.weather_mut() {
+                    weather.set_preset_name(None);
+                }
+            }
+            None => {}
+        }
+    } else if editing {
+        environment.weather = Some(desc);
+        let result = editor.set_environment(environment, Some("weather".into()));
+        state.report(result);
+    }
+}
+
+/// The card a scene without weather gets: what it would mean, and the button that adds it.
+fn no_weather(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    mut environment: ackee_engine::scene::format::EnvironmentDesc,
+    editing: bool,
+) {
+    let mut add = false;
+    widgets::card(
+        ui,
+        "scene weather",
+        Icon::Cloud,
+        theme::TEXT_TERTIARY,
+        "Weather",
+        None,
+        |_| {},
+        |ui| {
+            ui.label(
+                RichText::new(
+                    "No weather: a static sky, a sun wherever the scene's lights point, and \
+                     no `weather` in the report.",
+                )
+                .size(11.0)
+                .color(theme::TEXT_TERTIARY),
+            );
+            ui.add_space(4.0);
+            add = ui
+                .add_enabled_ui(editing, |ui| {
+                    widgets::button(ui, Some(Icon::Plus), "Add weather", ButtonKind::Normal)
+                })
+                .inner
+                .clicked();
+        },
+    );
+    if add {
+        environment.weather = Some(WeatherDesc::default());
+        let result = editor.set_environment(environment, None);
+        state.report(result);
+    }
+}
+
+/// The controls themselves, over whichever state the mode handed them.
+///
+/// Most of the rows come out of `WeatherDesc`'s own reflection, so a field added to the scene
+/// format turns up here with its label, its tooltip and its range — the same bargain the
+/// Environment card above strikes. What is hand-written is what reflection cannot say: the
+/// preset is a file name and wants the list of files, the time of day is a number that has to
+/// read as a time, and the storm's four settings want a heading of their own rather than four
+/// more rows between the fog and the wind.
+fn weather_ui(
+    ui: &mut egui::Ui,
+    desc: &mut WeatherDesc,
+    presets: &[String],
+    asset_root: &Path,
+    live: bool,
+    transition: &mut f32,
+) {
+    egui::Grid::new("weather clock")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Preset").on_hover_text(
+                "A `*.weather.ron` under `content/weather`, or a path under the assets",
+            );
+            egui::ComboBox::from_id_salt("weather_preset")
+                .selected_text(desc.preset.as_deref().unwrap_or("(none)"))
+                .show_ui(ui, |ui| {
+                    let mut chosen = desc.preset.clone();
+                    ui.selectable_value(&mut chosen, None, "(none)");
+                    for name in presets {
+                        ui.selectable_value(&mut chosen, Some(name.clone()), name);
+                    }
+                    if chosen != desc.preset {
+                        desc.preset = chosen;
+                        // The state is not the preset's yet: it is about to be walked there.
+                        desc.preset_applied = false;
+                    }
+                });
+            ui.end_row();
+
+            ui.label("Time of day")
+                .on_hover_text("Local solar time: noon is when the sun is highest");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Slider::new(&mut desc.time_of_day, 0.0..=24.0)
+                        .show_value(false)
+                        .custom_formatter(|hours, _| clock_label(hours as f32)),
+                );
+                ui.label(
+                    RichText::new(clock_label(desc.time_of_day))
+                        .monospace()
+                        .color(theme::TEXT_SECONDARY),
+                );
+            });
+            ui.end_row();
+
+            ui.label("Advance time")
+                .on_hover_text("Whether the clock runs, and how long a game day takes");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut desc.advance_time, "");
+                ui.add(
+                    egui::DragValue::new(&mut desc.day_length)
+                        .speed(1.0)
+                        .range(0.0..=86_400.0)
+                        .suffix(" s/day"),
+                );
+            });
+            ui.end_row();
+
+            if live {
+                ui.label("Transition").on_hover_text(
+                    "Seconds a change made here takes to arrive in the running game",
+                );
+                ui.add(
+                    egui::DragValue::new(transition)
+                        .speed(0.1)
+                        .range(0.0..=600.0)
+                        .suffix(" s"),
+                );
+                ui.end_row();
+            }
+        });
+
+    crate::inspector::reflected_ui_only(
+        ui,
+        "weather place",
+        desc,
+        asset_root,
+        &["latitude", "date"],
+    );
+
+    sub_heading(ui, "Sky and ground");
+    crate::inspector::reflected_ui_only(
+        ui,
+        "weather sky",
+        desc,
+        asset_root,
+        &[
+            "cloud_cover",
+            "fog_density",
+            "wetness",
+            "snow_cover",
+            "temperature",
+        ],
+    );
+
+    sub_heading(ui, "Precipitation");
+    crate::inspector::reflected_ui(ui, "weather rain", &mut desc.precipitation, asset_root);
+
+    sub_heading(ui, "Wind");
+    crate::inspector::reflected_ui(ui, "weather wind", &mut desc.wind, asset_root);
+
+    egui::CollapsingHeader::new(RichText::new("Storm").strong())
+        .id_salt("weather storm")
+        .default_open(false)
+        .show(ui, |ui| {
+            crate::inspector::reflected_ui(ui, "weather bolts", &mut desc.storm, asset_root);
+            crate::inspector::reflected_ui_only(
+                ui,
+                "weather flash",
+                desc,
+                asset_root,
+                &["cloud_base", "bolt_frames", "flash_frames"],
+            );
+            // `thunder` is `#[reflect(skip)]` — a sound, not a setting — so it gets a row of
+            // its own that takes a drop from the content browser.
+            egui::Grid::new("weather thunder")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label("Thunder")
+                        .on_hover_text("The sound a strike plays, delayed by its distance");
+                    let mut path = desc.thunder.clone().unwrap_or_default();
+                    if crate::inspector::asset_field(ui, &mut path, asset_root) {
+                        desc.thunder = (!path.is_empty()).then_some(path);
+                    }
+                    ui.end_row();
+                });
+        });
+}
+
+/// A heading between two grids inside a card.
+fn sub_heading(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(text)
+            .size(11.0)
+            .color(theme::TEXT_TERTIARY)
+            .strong(),
+    );
+}
+
+/// `14.5` as `14:30`: a time of day in decimal hours is not a time anyone reads.
+fn clock_label(hours: f32) -> String {
+    let minutes = (hours.rem_euclid(24.0) * 60.0).round() as u32;
+    format!("{:02}:{:02}", (minutes / 60) % 24, minutes % 60)
 }
 
 pub fn project_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {

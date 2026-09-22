@@ -381,6 +381,28 @@ weather's own `wetness` and `snow_cover`. Per cell:
 | `snow` | depth in metres | gathers with `exposure × snowfall` at or below 0 °C, none above 50° of slope; melts above 0 °C, a full 0.5 m cover gone in two minutes at 5 °C |
 | `track` | depression, 0 to 1 | pressed by `stamp_track`, filled back in by 30 s of full snowfall |
 
+**Tracks.** A track is a depression *in snow*, so `stamp_track(position, radius, depth)` scales
+what it presses into each cell by the snow lying in that cell and writes nothing at all on bare
+ground — the stamping below costs a walk over a dozen cells and no state on a summer map. A stamp
+is never narrower than a cell, because a boot print taken at its own width would fall between
+cell centres and mark nothing. The `surface tracks` system, straight after `surface state`,
+presses them each fixed tick:
+
+- a **character controller** presses while it is `grounded`, at its collider's capsule radius and
+  a fixed depth of 0.6 — a kinematic capsule has no mass to work one out from;
+- a **dynamic rigid body** presses while it is awake, moving slower than 0.5 m/s up or down, and
+  standing within a quarter of a metre of something below it (a short ray down from its origin,
+  past its own footprint), at its collider's footprint radius and a depth of
+  `clamp(mass / 200, 0.1, 1.0)` — 200 kg presses the full depth and everything lighter presses
+  proportionally, never less than a tenth;
+- either way the position is the entity's world XZ, and each entity presses once per **half metre
+  travelled** (`ackee_engine::surface::TRACK_STRIDE`), so a walk is a line of prints rather than
+  one smeared band. Where each entity last pressed is remembered in the `TrackStamps` resource, a
+  `BTreeMap` so that the order the stamps reach the grid is the same on every machine.
+
+A game that wants something else to leave a mark — a dragged crate, a landing ship — calls
+`SurfaceGrid::stamp_track` itself.
+
 Query it with `wetness_at(x, z)`, `snow_depth_at(x, z)` and `track_at(x, z)` (bilinear; ground
 outside the window answers from the weather's globals). `SurfaceGrid::pack` renders the window
 into one `Rgba8` image — R wetness, G snow over 0.5 m, B track, A the baked puddle mask — which

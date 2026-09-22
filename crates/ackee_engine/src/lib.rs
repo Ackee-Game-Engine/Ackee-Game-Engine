@@ -42,6 +42,7 @@ pub mod terrain_foliage;
 pub mod terrain_physics;
 pub mod terrain_streaming;
 pub mod weather;
+pub mod wind;
 
 pub use app::{App, AppExit, Plugin, Simulation};
 pub use error::EngineError;

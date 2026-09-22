@@ -192,10 +192,10 @@ fn a_hollow_reads_as_a_puddle_and_the_flat_does_not() {
     assert!(image.rgba[middle + 3] > 200);
 }
 
-/// (d) A stamped track is a depression that snowfall fills back in.
+/// (d) A stamped track is a depression in snow that snowfall fills back in.
 #[test]
 fn a_track_fills_back_in_with_snowfall() {
-    let mut grid = SurfaceGrid::default();
+    let mut grid = snowed_grid();
     let open = |_: f32, _: f32| Ground::default();
     // On a cell centre (cells are two metres and the window is centred on the origin), with a
     // radius wide enough to press the cell it stands on.
@@ -224,6 +224,228 @@ fn a_track_fills_back_in_with_snowfall() {
         grid.advance(&snowing, STEP, Vec3::ZERO, &open);
     }
     assert_eq!(grid.track_at(3.0, -1.0), 0.0, "filled in");
+}
+
+/// A window under a full cover of snow: tracks are depressions *in* snow, so nothing presses
+/// into bare ground.
+fn snowed_grid() -> SurfaceGrid {
+    SurfaceGrid::new(
+        &Precipitation {
+            global_snow: 1.0,
+            temperature: -5.0,
+            ..Default::default()
+        },
+        SurfaceSettings::default(),
+    )
+}
+
+/// Bare ground takes no track at all, which is what makes the stamping free on a summer map.
+#[test]
+fn nothing_is_pressed_into_ground_with_no_snow_on_it() {
+    let mut grid = SurfaceGrid::default();
+    grid.stamp_track(Vec3::new(3.0, 0.0, -1.0), 1.0, 1.0);
+    assert_eq!(grid.track_at(3.0, -1.0), 0.0, "no snow, no print");
+    assert_eq!(grid.hash(), SurfaceGrid::default().hash(), "and no state");
+
+    // Half a cover takes half a print: the stamp is scaled by the snow in each cell.
+    let mut half = SurfaceGrid::new(
+        &Precipitation {
+            global_snow: 0.5,
+            ..Default::default()
+        },
+        SurfaceSettings::default(),
+    );
+    half.stamp_track(Vec3::new(3.0, 0.0, -1.0), 1.0, 1.0);
+    let pressed = half.track_at(3.0, -1.0);
+    assert!((pressed - 0.5).abs() < 1e-5, "{pressed}");
+}
+
+/// A floor of fixed ground eighty metres each way.
+fn snow_floor(world: &mut World) -> Entity {
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, -0.5, 0.0),
+        RigidBody(RigidBodyDesc {
+            kind: ackee_engine::scene::format::BodyKind::Fixed,
+            ..Default::default()
+        }),
+        ackee_engine::physics::Collider(ackee_engine::physics::ColliderDesc {
+            shape: ackee_engine::physics::ShapeDesc::Cuboid {
+                half_extents: [40.0, 0.5, 40.0],
+            },
+            ..Default::default()
+        }),
+    ))
+}
+
+/// A world that can stamp: snow on the ground, somewhere to remember the last stamp, physics.
+fn track_world() -> World {
+    let mut world = World::new();
+    world.insert_resource(FixedTime::default());
+    world.insert_resource(snowed_grid());
+    world.insert_resource(ackee_engine::surface::TrackStamps::default());
+    world.insert_resource(Physics::default());
+    snow_floor(&mut world);
+    world
+}
+
+/// One fixed tick as the schedule runs it, as far as these tests care: physics steps, then the
+/// tracks are pressed. `before` is whatever the tick's gameplay would have done -- walking a
+/// character, usually -- and runs with the physics resource in hand.
+fn stamp_step(world: &mut World, before: impl FnOnce(&mut World, &mut Physics)) {
+    world.resource_scope::<Physics, _>(|world, physics| {
+        before(world, physics);
+        physics.step(world, Duration::from_micros(16_667));
+    });
+    ackee_engine::surface::update_surface_tracks(world);
+}
+
+/// (d) A walked replay leaves footprints along its path -- and nothing off it -- and snowfall
+/// fills them in again after the configured time.
+#[test]
+fn a_walked_character_leaves_a_line_of_prints_that_snowfall_fills_in() {
+    use ackee_engine::physics::{CharacterController, ShapeDesc};
+    use ackee_engine::scene::format::CharacterControllerDesc;
+
+    let mut world = track_world();
+    // On a row of cell centres (cells are two metres and the window is centred on the origin),
+    // so that the line the walk presses is a line and not a smear over two rows.
+    let walker = world.spawn_bundle((
+        Transform::from_xyz(-5.0, 1.0, -1.0),
+        ackee_engine::physics::Collider(ackee_engine::physics::ColliderDesc {
+            shape: ShapeDesc::Capsule {
+                half_height: 0.5,
+                radius: 0.4,
+            },
+            ..Default::default()
+        }),
+        CharacterController {
+            desc: CharacterControllerDesc::default(),
+            grounded: false,
+        },
+    ));
+    stamp_step(&mut world, |_, _| {});
+
+    for _ in 0..100 {
+        stamp_step(&mut world, |world, physics| {
+            physics.move_character(world, walker, Vec3::new(3.0 * STEP, -2.0 * STEP, 0.0), STEP);
+        });
+    }
+    let travelled = world.get::<Transform>(walker).unwrap().translation;
+    assert!(
+        world.get::<CharacterController>(walker).unwrap().grounded,
+        "the walker stayed on the ground",
+    );
+    assert!(travelled.x > -1.0, "it walked: {travelled}");
+
+    {
+        let grid = world.resource::<SurfaceGrid>().unwrap();
+        // Prints along the line it walked...
+        for x in [-5.0, -3.0, -1.0] {
+            let pressed = grid.track_at(x, -1.0);
+            assert!(pressed > 0.0, "no print at x = {x}: {pressed}");
+        }
+        // ...and nothing well off it, either side or behind the start.
+        assert_eq!(grid.track_at(-5.0, 21.0), 0.0, "twenty metres off the path");
+        assert_eq!(grid.track_at(-41.0, -1.0), 0.0, "well behind the start");
+    }
+    // One entity, one remembered position: the thinning is per entity.
+    let stamps = world
+        .resource::<ackee_engine::surface::TrackStamps>()
+        .unwrap();
+    assert_eq!(stamps.0.len(), 1, "{stamps:?}");
+
+    // And snowfall fills the whole line back in, in the configured time.
+    let snowing = Precipitation {
+        snow: 1.0,
+        temperature: -5.0,
+        global_snow: 1.0,
+        ..Default::default()
+    };
+    let refill = world
+        .resource::<SurfaceGrid>()
+        .unwrap()
+        .settings()
+        .track_refill_seconds;
+    let grid = world.resource_mut::<SurfaceGrid>().unwrap();
+    for _ in 0..((refill / STEP) as u32 + 2) {
+        grid.advance(&snowing, STEP, Vec3::ZERO, &|_, _| Ground::default());
+    }
+    for x in [-5.0, -3.0, -1.0] {
+        assert_eq!(grid.track_at(x, -1.0), 0.0, "still a print at x = {x}");
+    }
+}
+
+/// (e) A heavy body presses deeper than a light one: the depth is its mass through the
+/// documented curve.
+#[test]
+fn a_heavy_body_presses_a_deeper_track_than_a_light_one() {
+    let mut world = track_world();
+    fn crate_at(world: &mut World, x: f32, mass: f32) -> Entity {
+        world.spawn_bundle((
+            Transform::from_xyz(x, 0.5, -1.0),
+            RigidBody(RigidBodyDesc {
+                mass: Some(mass),
+                ..Default::default()
+            }),
+            ackee_engine::physics::Collider(ackee_engine::physics::ColliderDesc {
+                shape: ackee_engine::physics::ShapeDesc::Cuboid {
+                    half_extents: [0.5; 3],
+                },
+                ..Default::default()
+            }),
+        ))
+    }
+    let heavy = crate_at(&mut world, -9.0, 400.0);
+    let light = crate_at(&mut world, 9.0, 20.0);
+
+    for _ in 0..4 {
+        stamp_step(&mut world, |_, _| {});
+    }
+    let physics = world.resource::<Physics>().unwrap();
+    assert!(physics.mass(heavy).unwrap() > physics.mass(light).unwrap());
+
+    let grid = world.resource::<SurfaceGrid>().unwrap();
+    let under_heavy = grid.track_at(-9.0, -1.0);
+    let under_light = grid.track_at(9.0, -1.0);
+    assert!(
+        under_heavy > under_light,
+        "heavy {under_heavy}, light {under_light}"
+    );
+    // 400 kg is past the full-depth mass and 20 kg is under the floor, so the two are the ends
+    // of the curve: the whole depth, and the least it ever goes to.
+    assert!(under_heavy > 0.9, "{under_heavy}");
+    assert!((0.05..0.2).contains(&under_light), "{under_light}");
+    assert_eq!(grid.track_at(-9.0, 21.0), 0.0, "and nowhere near either");
+}
+
+/// A body in the air presses nothing, however heavy it is.
+#[test]
+fn a_body_off_the_ground_presses_nothing() {
+    let mut world = track_world();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 30.0, -1.0),
+        RigidBody(RigidBodyDesc {
+            mass: Some(800.0),
+            gravity_scale: 0.0,
+            ..Default::default()
+        }),
+        ackee_engine::physics::Collider(ackee_engine::physics::ColliderDesc {
+            shape: ackee_engine::physics::ShapeDesc::Cuboid {
+                half_extents: [0.5; 3],
+            },
+            ..Default::default()
+        }),
+    ));
+    for _ in 0..4 {
+        stamp_step(&mut world, |_, _| {});
+    }
+    let grid = world.resource::<SurfaceGrid>().unwrap();
+    assert_eq!(grid.track_at(0.0, -1.0), 0.0, "it never touched the snow");
+    assert_eq!(
+        grid.hash(),
+        snowed_grid().hash(),
+        "nothing at all was written"
+    );
 }
 
 /// (e) What the friction is for: a ball keeps rolling on wet ground.
@@ -272,20 +494,32 @@ fn a_ball_rolls_farther_on_a_wet_floor() {
 #[test]
 fn the_grid_after_an_hour_of_ticks_hashes_the_same_across_runs_and_thread_counts() {
     fn hash() -> u64 {
-        let mut grid = SurfaceGrid::default();
+        // Under snow rather than rain, so the stamps below press real tracks: a track is a
+        // depression in snow and bare ground takes none.
+        let mut grid = snowed_grid();
+        let blizzard = Precipitation {
+            snow: 1.0,
+            temperature: -5.0,
+            wind: 3.0,
+            global_snow: 1.0,
+            ..Default::default()
+        };
         let probe = |x: f32, _z: f32| Ground {
             up: 1.0,
             sky: if x.abs() < 10.0 { 0.0 } else { 1.0 },
             puddle: 0.0,
         };
+        let mut pressed = 0.0f32;
         for tick in 0..3600u32 {
             // A camera that walks, so the window shifts and the overlap is exercised.
             let camera = Vec3::new(tick as f32 * 0.05, 0.0, tick as f32 * 0.02);
-            grid.advance(&downpour(), STEP, camera, &probe);
+            grid.advance(&blizzard, STEP, camera, &probe);
             if tick % 120 == 0 {
                 grid.stamp_track(camera, 0.5, 0.7);
+                pressed = pressed.max(grid.track_at(camera.x, camera.z));
             }
         }
+        assert!(pressed > 0.0, "the tracks are in the hash");
         grid.hash()
     }
     let first = hash();

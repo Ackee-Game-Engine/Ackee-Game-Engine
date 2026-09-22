@@ -403,6 +403,61 @@ pub struct WindDesc {
     pub gustiness: f32,
 }
 
+/// The shape of a [`WindZoneDesc`]: where the local wind is felt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum WindZoneShapeDesc {
+    /// A box of [`WindZoneDesc::size`] half-extents, centred on the entity and turned with it.
+    #[default]
+    Box,
+    /// A sphere of [`WindZoneDesc::radius`], centred on the entity.
+    Sphere,
+}
+
+/// A `wind_zone` entity section: local wind for a fan, a vent, an alley or the lee of a cliff.
+///
+/// The weather's wind is one vector for the world, and a world is not one wind: the draught a
+/// fan throws is a metre wide and the calm behind a wall is the shape of the wall. A zone is
+/// how a scene says so, and it is placed on an entity rather than given world coordinates so
+/// that moving the fan moves its draught.
+///
+/// The wind is written in the entity's **local** frame and turned into the world by the
+/// entity's rotation, so a vent that blows along its own -Z goes on blowing along its own -Z
+/// however the level is laid out. The extents are local too, which means an entity's scale
+/// scales its zone.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct WindZoneDesc {
+    pub shape: WindZoneShapeDesc,
+    /// Half-extents in metres, in the entity's local frame. A [`WindZoneShapeDesc::Sphere`]
+    /// ignores it.
+    pub size: [f32; 3],
+    /// Radius in metres. A [`WindZoneShapeDesc::Box`] ignores it.
+    #[reflect(range(0.0, 200.0), step = 0.5)]
+    pub radius: f32,
+    /// Metres a second, in the entity's local frame (see the type's docs).
+    pub wind: [f32; 3],
+    /// Metres of blend at the edge: the zone is at full strength this far in from its face and
+    /// fades to nothing across it. Zero is a hard edge, which nothing outdoors wants.
+    #[reflect(range(0.0, 50.0), step = 0.25)]
+    pub falloff: f32,
+    /// Adds to whatever wind is already blowing instead of replacing it. A vent in a gale adds;
+    /// the shelter of a barn replaces.
+    pub additive: bool,
+}
+
+impl Default for WindZoneDesc {
+    fn default() -> Self {
+        Self {
+            shape: WindZoneShapeDesc::Box,
+            size: [5.0; 3],
+            radius: 5.0,
+            wind: [0.0, 0.0, -5.0],
+            falloff: 1.0,
+            additive: false,
+        }
+    }
+}
+
 /// The storm: for now, how often it strikes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
@@ -496,6 +551,27 @@ pub struct WeatherDesc {
     /// Degrees Celsius. Snow settles below zero and melts above it.
     #[reflect(range(-50.0, 60.0), step = 0.5)]
     pub temperature: f32,
+    /// How far above the ground a bolt starts, in metres: the height of the cloud base.
+    ///
+    /// A scene setting rather than a preset override, even though a real storm's base is
+    /// lower than a shower's. A preset is a set of *targets* that the weather walks towards,
+    /// and there is nothing to walk here: the number is only read at the instant a bolt is
+    /// built, so easing it would be easing a value nobody looks at in between.
+    #[reflect(label = "Cloud base (m)", range(100.0, 5000.0), step = 50.0)]
+    pub cloud_base: f32,
+    /// Fixed ticks a bolt's mesh is drawn for. The roadmap's "a few frames".
+    #[reflect(label = "Bolt frames", range(1, 30))]
+    pub bolt_frames: u32,
+    /// Fixed ticks the flash lasts: the sun boosted from the bolt's direction and the sky
+    /// brightened with it. Zero is a bolt with no flash.
+    #[reflect(label = "Flash frames", range(0, 30))]
+    pub flash_frames: u32,
+    /// The sound a strike plays, relative to the asset directory, delayed by how long it takes
+    /// to travel from the bolt. `None` is a silent storm, which is what every scene that says
+    /// nothing gets.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thunder: Option<String>,
     /// A `*.weather.ron` preset applied at load, by name (`storm`) or by a path relative to
     /// the asset directory. Its targets are snapped rather than eased, and its render
     /// overrides are in force on the first frame.
@@ -537,6 +613,10 @@ impl Default for WeatherDesc {
             wind: WindDesc::default(),
             storm: StormDesc::default(),
             temperature: 15.0,
+            cloud_base: 1500.0,
+            bolt_frames: 3,
+            flash_frames: 2,
+            thunder: None,
             preset: None,
             preset_applied: false,
             transitions: Vec::new(),
@@ -684,6 +764,10 @@ pub struct EntityDesc {
     /// Sent from the server to clients in networked play (see the networking chapter).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replicated: Option<ReplicatedDesc>,
+    /// Local wind around the entity: a fan, a vent, the calm behind a wall (see
+    /// [`WindZoneDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wind_zone: Option<WindZoneDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,

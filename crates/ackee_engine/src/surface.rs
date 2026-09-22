@@ -22,14 +22,17 @@
 //! **Determinism.** Flat `Vec<f32>`, fixed loop order, no hash maps and no clock: the state
 //! after N ticks is a pure function of the weather and the camera path, so
 //! [`SurfaceGrid::hash`] goes in the report beside the weather's and two runs on any number of
-//! threads agree. The grid is stepped by one system, [`update_surface`], and nothing else
-//! writes it.
+//! threads agree. The grid is stepped by one system, [`update_surface`], and marked by one
+//! other, [`update_surface_tracks`]; nothing else writes it.
 //!
-//! **What is still owed** (milestone 21g): [`SurfaceGrid::stamp_track`] is here and works, but
-//! nothing calls it yet. Character controllers and dynamic bodies should stamp their own
-//! tracks by mass and radius each tick, which needs the grounded flag and the contact the
-//! character controller already computes; that is 21g's, along with the shading of the snow
-//! and of the tracks.
+//! **Tracks.** A grounded character controller and a dynamic body resting on the ground press
+//! their own footprints into the snow each tick, at their collider's radius and (for a body) a
+//! depth from its mass; see [`update_surface_tracks`] for the rules and the constants around
+//! it. Snowfall fills them back in over [`SurfaceSettings::track_refill_seconds`].
+//!
+//! **What is still owed** (milestone 21g): the shading of the snow and of the tracks -- the
+//! terrain vertex shader lowering the ground where a track lies and meshes showing it as a
+//! normal change -- is the renderer's half of the same milestone.
 
 use std::path::{Path, PathBuf};
 
@@ -435,11 +438,22 @@ impl SurfaceGrid {
     /// Presses a track into the grid: every cell within `radius` metres of `position` takes at
     /// least `depth` (0 to 1) at the centre, fading to nothing at the edge.
     ///
-    /// Called by 21g for character controllers and dynamic bodies; a game may call it for
-    /// anything that should leave a mark.
+    /// **A track is a depression in snow**, so a cell's share is scaled by the snow lying in
+    /// it, `snow / MAX_SNOW_DEPTH` clamped to one: a boot on bare ground leaves nothing, a boot
+    /// in a centimetre of snow leaves a faint mark, and a boot in a full cover leaves the whole
+    /// `depth`. That is what makes the stamping in [`update_surface_tracks`] free on a summer
+    /// map -- it walks a handful of cells and writes none of them -- rather than something that
+    /// has to be switched off.
+    ///
+    /// Called each tick for grounded character controllers and resting dynamic bodies; a game
+    /// may call it for anything else that should leave a mark.
     pub fn stamp_track(&mut self, position: Vec3, radius: f32, depth: f32) {
         let depth = depth.clamp(0.0, 1.0);
-        let radius = radius.max(self.cell_size / 2.0);
+        // Never narrower than a cell. A boot is twenty centimetres across and a cell is two
+        // metres, so a footprint taken at its own width would fall between cell centres and
+        // press nothing at all; a grid this coarse records that something walked here, not the
+        // shape of the sole.
+        let radius = radius.max(self.cell_size);
         if depth <= 0.0 {
             return;
         }
@@ -452,13 +466,17 @@ impl SurfaceGrid {
                 if x < 0 || z < 0 || x >= self.cells as i32 || z >= self.cells as i32 {
                     continue;
                 }
+                let index = (z * self.cells as i32 + x) as usize;
+                let cover = (self.snow[index] / MAX_SNOW_DEPTH).clamp(0.0, 1.0);
+                if cover <= 0.0 {
+                    continue;
+                }
                 let (px, pz) = self.cell_centre(x as u32, z as u32);
                 let distance = ((px - position.x).powi(2) + (pz - position.z).powi(2)).sqrt();
                 if distance > radius {
                     continue;
                 }
-                let index = (z * self.cells as i32 + x) as usize;
-                let pressed = depth * (1.0 - distance / radius);
+                let pressed = depth * cover * (1.0 - distance / radius);
                 self.track[index] = self.track[index].max(pressed);
             }
         }
@@ -729,6 +747,214 @@ pub fn feed_surface_parameters(world: &mut ackee_ecs::World) {
     }
 }
 
+/// How deep a walking character presses the snow, as a share of a full cover: 0.6, scaled by
+/// nothing else.
+///
+/// A constant rather than a figure worked out from the character's mass, because a character
+/// controller is kinematic and has no mass to work it out from -- it is a capsule that is told
+/// where to go. Six tenths is a boot print: deep enough to read against the cover around it and
+/// shallow enough that walking twice over the same ground does not dig a trench (the grid takes
+/// the deeper of the two rather than adding them).
+pub const CHARACTER_TRACK_DEPTH: f32 = 0.6;
+/// The capsule radius a character with no collider of its own is stamped at, in metres.
+pub const DEFAULT_CHARACTER_RADIUS: f32 = 0.3;
+/// The footprint radius a dynamic body with no collider of its own is stamped at, in metres.
+pub const DEFAULT_BODY_RADIUS: f32 = 0.5;
+/// Kilograms of body mass that press a full-depth track. A crate at 200 kg or more leaves the
+/// deepest mark the grid can hold; a bucket at 20 kg leaves a tenth of it.
+pub const TRACK_MASS_FOR_FULL_DEPTH: f32 = 200.0;
+/// The shallowest track a dynamic body leaves, however light it is. Something resting in snow
+/// has made a mark, and a mark that rounds to nothing would flicker in and out as the cover
+/// drifted.
+pub const MIN_BODY_TRACK_DEPTH: f32 = 0.1;
+/// Metres a second of *vertical* speed above which a dynamic body is falling or bouncing rather
+/// than resting on the snow, and leaves nothing.
+pub const TRACK_RESTING_SPEED: f32 = 0.5;
+/// How far below a dynamic body's origin the ground may be for it to count as standing on it,
+/// in metres, on top of its own footprint radius.
+pub const TRACK_GROUND_PROBE: f32 = 0.25;
+/// Metres an entity must travel before it stamps again.
+///
+/// Without it a character walking at 3 m/s stamps sixty times over five centimetres of ground
+/// and the trail is one smeared band; with it the trail is a line of prints half a metre apart,
+/// which at a two-metre cell is one print a cell. It is measured on the XZ plane, so a lift
+/// does not count as travel.
+pub const TRACK_STRIDE: f32 = 0.5;
+
+/// Where each entity last pressed a track, so that a thing standing still stamps once and a
+/// thing walking stamps a print a stride.
+///
+/// A [`BTreeMap`](std::collections::BTreeMap) and not a hash map: the iteration order reaches
+/// the grid through the order the stamps are applied, and an order that depended on a hash seed
+/// would be an order that changed between runs. The key is [`Entity::to_bits`] rather than the
+/// entity, because that is the ordering the rest of the engine sorts entities by and
+/// [`Entity`] is not itself ordered. Entities that are no longer stamping are dropped each
+/// tick, so a level that spawns and despawns for an hour does not grow it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TrackStamps(pub std::collections::BTreeMap<u64, Vec3>);
+
+/// What the fixed-step track system touches.
+pub fn surface_tracks_access() -> SystemAccess {
+    SystemAccess::new()
+        .reads::<Transform>()
+        .reads::<ackee_scene::Parent>()
+        .reads::<ackee_physics::CharacterController>()
+        .reads::<ackee_physics::Collider>()
+        .reads::<ackee_physics::RigidBody>()
+        .resource::<ackee_physics::Physics>()
+        .resource_mut::<SurfaceGrid>()
+        .resource_mut::<TrackStamps>()
+}
+
+/// Presses this tick's tracks into the grid, straight after [`update_surface`].
+///
+/// **Who stamps.** A character controller stamps while it is `grounded`, at its collider's
+/// capsule radius and [`CHARACTER_TRACK_DEPTH`]. A rigid body stamps while it is dynamic, awake,
+/// moving slower than [`TRACK_RESTING_SPEED`] up or down, and standing within
+/// [`TRACK_GROUND_PROBE`] metres of something below it, at its collider's footprint radius and
+/// a depth of `clamp(mass / `[`TRACK_MASS_FOR_FULL_DEPTH`]`, `[`MIN_BODY_TRACK_DEPTH`]`, 1)`.
+/// A body in the air leaves nothing, and nor does one still bouncing: a crate that has come to
+/// rest has pressed the snow, a crate mid-flight has not.
+///
+/// **Where.** The entity's world XZ, and only into cells that have snow in them --
+/// [`SurfaceGrid::stamp_track`] scales each cell by its own cover, so this is a walk of a dozen
+/// cells and no writes at all on ground with no snow on it.
+///
+/// **How often.** Once per [`TRACK_STRIDE`] metres travelled, remembered per entity in
+/// [`TrackStamps`], so a walk is a line of prints rather than a smear and a thing standing still
+/// presses its mark once.
+pub fn update_surface_tracks(view: &mut (impl WorldView + Hierarchy)) {
+    if view.resource::<SurfaceGrid>().is_none() {
+        return;
+    }
+    if view.resource::<TrackStamps>().is_none() {
+        // Nothing to remember into yet. The grid is inserted with the weather and this is its
+        // companion, so this only happens in a world assembled by hand.
+        return;
+    }
+
+    // Who is a candidate, in entity order: the query is walked first because composing a world
+    // transform reads entities the query never yielded, and because the grid wants its stamps
+    // applied in an order that does not depend on the archetype walk.
+    let mut candidates: Vec<Entity> = view
+        .query_filtered::<Entity, ackee_ecs::With<ackee_physics::CharacterController>>()
+        .collect();
+    candidates.extend(view.query_filtered::<Entity, ackee_ecs::With<ackee_physics::RigidBody>>());
+    candidates.sort_unstable_by_key(|entity| entity.to_bits());
+    candidates.dedup();
+    if candidates.is_empty() {
+        if let Some(stamps) = view.resource_mut::<TrackStamps>() {
+            stamps.0.clear();
+        }
+        return;
+    }
+
+    // What each of them would press, worked out before the grid is borrowed.
+    let mut wanted: Vec<(Entity, Vec3, f32, f32)> = Vec::new();
+    for entity in candidates {
+        let Some(placed) = world_transform(view, entity) else {
+            continue;
+        };
+        let spread = placed.scale.x.abs().max(placed.scale.z.abs()).max(1e-3);
+        let collider = view.get::<ackee_physics::Collider>(entity).cloned();
+        if let Some(controller) = view.get::<ackee_physics::CharacterController>(entity) {
+            if !controller.grounded {
+                continue;
+            }
+            let radius = collider
+                .as_ref()
+                .map_or(DEFAULT_CHARACTER_RADIUS, |c| footprint_radius(&c.0));
+            wanted.push((
+                entity,
+                placed.translation,
+                radius * spread,
+                CHARACTER_TRACK_DEPTH,
+            ));
+            continue;
+        }
+        let Some(body) = view.get::<ackee_physics::RigidBody>(entity) else {
+            continue;
+        };
+        if body.0.kind != ackee_scene::format::BodyKind::Dynamic {
+            continue;
+        }
+        let Some(physics) = view.resource::<ackee_physics::Physics>() else {
+            continue;
+        };
+        if physics.is_sleeping(entity) != Some(false) {
+            continue;
+        }
+        if physics
+            .linear_velocity(entity)
+            .is_none_or(|velocity| velocity.y.abs() > TRACK_RESTING_SPEED)
+        {
+            continue;
+        }
+        let radius = collider
+            .as_ref()
+            .map_or(DEFAULT_BODY_RADIUS, |c| footprint_radius(&c.0))
+            * spread;
+        // A short ray straight down from inside the body: a crate held in the air by a crane is
+        // resting and still leaves nothing.
+        let reach = radius + TRACK_GROUND_PROBE;
+        if physics
+            .raycast(placed.translation, Vec3::NEG_Y, reach, Some(entity))
+            .is_none()
+        {
+            continue;
+        }
+        let depth = (physics.mass(entity).unwrap_or(0.0) / TRACK_MASS_FOR_FULL_DEPTH)
+            .clamp(MIN_BODY_TRACK_DEPTH, 1.0);
+        wanted.push((entity, placed.translation, radius, depth));
+    }
+
+    let stride = TRACK_STRIDE * TRACK_STRIDE;
+    let mut stamped: std::collections::BTreeMap<u64, Vec3> = Default::default();
+    let previous = view
+        .resource::<TrackStamps>()
+        .map(|stamps| stamps.0.clone())
+        .unwrap_or_default();
+    if let Some(grid) = view.resource_mut::<SurfaceGrid>() {
+        for (entity, position, radius, depth) in wanted {
+            let bits = entity.to_bits();
+            let moved = previous.get(&bits).is_none_or(|last| {
+                let (dx, dz) = (position.x - last.x, position.z - last.z);
+                dx * dx + dz * dz >= stride
+            });
+            if moved {
+                grid.stamp_track(position, radius, depth);
+                stamped.insert(bits, position);
+            } else if let Some(last) = previous.get(&bits) {
+                stamped.insert(bits, *last);
+            }
+        }
+    }
+    if let Some(stamps) = view.resource_mut::<TrackStamps>() {
+        stamps.0 = stamped;
+    }
+}
+
+/// How wide a mark a collider makes on the ground it stands on, in metres.
+///
+/// The round shapes give their radius and the boxes the mean of their two horizontal half
+/// extents, which is the radius of a circle of about the same footprint; a mesh or a height
+/// field is not a thing that stands on snow and takes the default.
+fn footprint_radius(collider: &ackee_physics::ColliderDesc) -> f32 {
+    use ackee_physics::ShapeDesc;
+    match &collider.shape {
+        ShapeDesc::Ball { radius }
+        | ShapeDesc::Capsule { radius, .. }
+        | ShapeDesc::Cylinder { radius, .. }
+        | ShapeDesc::Cone { radius, .. } => radius.abs(),
+        ShapeDesc::Cuboid { half_extents } => (half_extents[0].abs() + half_extents[2].abs()) * 0.5,
+        ShapeDesc::RoundCuboid {
+            half_extents,
+            border_radius,
+        } => (half_extents[0].abs() + half_extents[2].abs()) * 0.5 + border_radius.abs(),
+        _ => DEFAULT_BODY_RADIUS,
+    }
+}
+
 /// Puts a surface grid in the world, seeded from the weather already there.
 pub fn insert_surface_grid(world: &mut ackee_ecs::World) {
     let weather = world
@@ -736,6 +962,7 @@ pub fn insert_surface_grid(world: &mut ackee_ecs::World) {
         .map(Precipitation::from_weather)
         .unwrap_or_default();
     world.insert_resource(SurfaceGrid::new(&weather, SurfaceSettings::default()));
+    world.insert_resource(TrackStamps::default());
 }
 
 #[cfg(test)]
@@ -755,6 +982,18 @@ mod tests {
             wind: 3.0,
             ..Default::default()
         }
+    }
+
+    /// A window that already has a full cover of snow on it. A track is a depression *in* snow,
+    /// so anything that stamps has to start from ground that has some.
+    fn snowed() -> SurfaceGrid {
+        SurfaceGrid::new(
+            &Precipitation {
+                global_snow: 1.0,
+                ..Default::default()
+            },
+            SurfaceSettings::default(),
+        )
     }
 
     #[test]
@@ -832,7 +1071,7 @@ mod tests {
 
     #[test]
     fn a_track_is_stamped_and_snowfall_fills_it_in() {
-        let mut grid = SurfaceGrid::default();
+        let mut grid = snowed();
         grid.stamp_track(Vec3::new(1.0, 0.0, 1.0), 1.0, 1.0);
         assert!(grid.track_at(1.0, 1.0) > 0.4, "{}", grid.track_at(1.0, 1.0));
         assert_eq!(grid.track_at(40.0, 40.0), 0.0);
@@ -864,9 +1103,17 @@ mod tests {
 
     #[test]
     fn packing_writes_the_channels_the_renderer_expects() {
-        let mut grid = SurfaceGrid::default();
+        // Sleet at freezing: wet ground that keeps its snow, which is the one weather in which
+        // all three of the first channels have something to say at once.
+        let mut grid = snowed();
+        let sleet = Precipitation {
+            rain: 1.0,
+            temperature: 0.0,
+            wind: 3.0,
+            ..Default::default()
+        };
         for _ in 0..1800 {
-            grid.advance(&rain(), STEP, Vec3::ZERO, &open);
+            grid.advance(&sleet, STEP, Vec3::ZERO, &open);
         }
         grid.stamp_track(Vec3::ZERO, 4.0, 1.0);
         let image = grid.pack(Vec3::ZERO, 64.0, 32);
@@ -875,7 +1122,11 @@ mod tests {
         assert_eq!(image.origin, [-32.0, -32.0]);
         let middle = ((16 * 32) + 16) * 4;
         assert!(image.rgba[middle] > 240, "wetness {}", image.rgba[middle]);
-        assert_eq!(image.rgba[middle + 1], 0);
+        assert!(
+            image.rgba[middle + 1] > 240,
+            "snow {}",
+            image.rgba[middle + 1]
+        );
         assert!(image.rgba[middle + 2] > 0);
         // No baked map, so the puddle channel is empty rather than full: an unbaked game has
         // no hollows, not hollows everywhere.
@@ -884,8 +1135,8 @@ mod tests {
 
     #[test]
     fn the_hash_follows_the_state_and_not_the_ground() {
-        let mut a = SurfaceGrid::default();
-        let mut b = SurfaceGrid::default();
+        let mut a = snowed();
+        let mut b = snowed();
         for _ in 0..120 {
             a.advance(&rain(), STEP, Vec3::ZERO, &open);
             b.advance(&rain(), STEP, Vec3::ZERO, &open);

@@ -988,6 +988,7 @@ struct FakeWeather {
         .wind_gustiness = 0.3f,
         .lightning_rate = 0.0f,
         .temperature = 12.0f,
+        ._reserved = {},
     };
     float seconds = 0.0f;
     std::string preset;

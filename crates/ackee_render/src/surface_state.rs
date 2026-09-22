@@ -181,10 +181,10 @@ impl SurfaceStateGpu {
             self.window = [0.0; 4];
             return;
         }
-        if !(frame.origin[0].is_finite() && frame.origin[1].is_finite())
-            || !frame.cell_size.is_finite()
-            || frame.cell_size <= 0.0
-        {
+        let window_is_finite = frame.origin[0].is_finite()
+            && frame.origin[1].is_finite()
+            && frame.cell_size.is_finite();
+        if !window_is_finite || frame.cell_size <= 0.0 {
             ackee_core::log::warn!(
                 origin = ?frame.origin,
                 cell_size = frame.cell_size,

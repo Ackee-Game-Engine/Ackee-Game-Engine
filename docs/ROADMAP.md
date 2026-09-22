@@ -73,6 +73,7 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] Console with engine log and build output; Build button runs `ackee build` and the module hot-reloads
 - [x] `ackee edit <project>`; headless editor screenshots (`--screenshot`) used by tests and CI
 - [x] Multi-selection and parenting (done in Phase 6, with the transform hierarchy)
+- [x] Level-editing pass after Unreal's level editor (2026-09-22): entity copy/cut/paste and Paste Here, select all/inverse/children/matching, rectangle selection, hide/isolate/lock, snap to floor, group transforms and Alt-drag copies, snap sizes, orthographic axis views, camera speed, bookmarks and piloting, a Show menu with stats, multi-entity inspector edits and component copy/paste/reset, content browser search/rename/duplicate/delete/references, editor preferences, recent scenes and autosave
 - [ ] Verified on Linux (CI)
 
 **Done when:**

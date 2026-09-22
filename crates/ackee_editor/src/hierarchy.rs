@@ -87,6 +87,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
             state.collapsed.remove(&p);
             parent = editor.parent_of(p);
         }
+        state.hierarchy_scroll = Some((entity, 10));
     }
     let mut dropped = None;
     let mut shown = 0;
@@ -110,11 +111,28 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 }
                 let depth = if filter.is_empty() { row.depth } else { 0 };
                 shown += 1;
+                let top = ui.cursor().top();
                 if let Some(drop) = show_row(ui, editor, state, row, depth, editing) {
                     dropped = Some(drop);
                 }
-                if follow == Some(row.entity) {
-                    ui.scroll_to_cursor(None);
+                // Scroll a newly selected row into sight, only as far as that takes.
+                if let Some((entity, tries)) = state.hierarchy_scroll
+                    && entity == row.entity
+                {
+                    let rect = egui::Rect::from_x_y_ranges(
+                        ui.max_rect().x_range(),
+                        top..=ui.cursor().top(),
+                    );
+                    state.hierarchy_scroll = if ui.clip_rect().contains_rect(rect) || tries == 0 {
+                        None
+                    } else {
+                        ui.scroll_to_rect_animation(
+                            rect,
+                            None,
+                            egui::style::ScrollAnimation::none(),
+                        );
+                        Some((entity, tries - 1))
+                    };
                 }
             }
             if shown == 0 {

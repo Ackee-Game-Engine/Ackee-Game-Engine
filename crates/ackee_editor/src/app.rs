@@ -320,6 +320,9 @@ pub struct UiState {
     /// The primary selection the hierarchy last scrolled to: when the selection changes
     /// (a click in the scene view), the hierarchy opens the entity's parents and shows it.
     pub hierarchy_follow: Option<Entity>,
+    /// A row the hierarchy is scrolling into sight, and how many more frames it tries (the
+    /// list's height is only known once it has been laid out).
+    pub hierarchy_scroll: Option<(Entity, u8)>,
     pub renaming: Option<(Entity, String)>,
     /// Hierarchy rows whose children are hidden.
     pub collapsed: std::collections::HashSet<Entity>,
@@ -519,6 +522,7 @@ impl EditorApp {
                 thumbnails: Default::default(),
                 hierarchy_filter: String::new(),
                 hierarchy_follow: None,
+                hierarchy_scroll: None,
                 renaming: None,
                 collapsed: Default::default(),
                 name_buffer: None,

@@ -55,6 +55,21 @@ The sky-view table's u axis is a cosine, so `Repeat` wraps µ = 1 (straight up) 
 perfectly plausible at every other hour, which is the worst kind of wrong. Every axis of every
 atmosphere table clamps.
 
+### The planet ends the sky's rays and nobody else's
+The model's planet is a smooth ball, and a ray of the sky-view table that meets it stops there
+and takes the ball's sunlit ground. The aerial perspective table shares the march and must not
+share that: the ray in front of a surface is ended by the scene, which has already been shaded
+and shadowed, and the ball's ground knows nothing of either. It did share it, and the light
+landed on the floor of a closed room — in froxel-sized squares, because a scene near the origin
+puts the camera at sea level, *on* the ball, where the distance to the ground is zero and was
+computed as `−rµ − √(r²(µ² − 1) + R²)`: the difference of two numbers near forty million, which
+is a metre of rounding either way and differs by backend. So the aerial march ignores the
+planet, and the distance to the ground is the product of the roots over the farther one,
+`(r − R)(r + R) / (−rµ + √…)`, which is exactly zero on the ground — where a ray that travels
+no distance still sees the ground, rather than nothing. The same rounding had striped the
+sky-view table black under the horizon, which a wet floor reflects. The CPU model takes both
+changes, as it must.
+
 ### Fog is a froxel volume, and the Full tier's
 Wronski's form: 160×90×64 froxels over the frustum out to 200 m, filled by injecting the sun
 through the cascades, the clustered lights through their shadows and the height fog, then

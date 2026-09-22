@@ -491,6 +491,144 @@ fn distance_turns_a_surface_the_colour_of_the_air_in_front_of_it() {
     );
 }
 
+/// The brightest and the dimmest pixel of the rows from `top` down, as the sum of the channels.
+fn spread(image: &ImageData, top: u32) -> (u32, u32) {
+    let mut range = (u32::MAX, 0);
+    for y in top..SIZE {
+        for x in 0..SIZE {
+            let level = image.pixel(x, y)[..3].iter().map(|&c| u32::from(c)).sum();
+            range = (range.0.min(level), range.1.max(level));
+        }
+    }
+    range
+}
+
+/// A few metres of air in a closed room add nothing anyone can see, and above all no sunlight.
+///
+/// The aerial-perspective froxels used to be marched as though each were a pixel of the sky:
+/// a ray that met the model's planet ended there and took the planet's sunlit ground with it.
+/// That is right for the sky and wrong for the air in front of a surface, whose ray the scene
+/// ends -- and the planet's ground knows nothing of the scene's shadows, so the light landed
+/// on the floor of a room with a metre of roof over it. It landed in squares, too: a camera
+/// at sea level stands on the planet, the distance to the ground under it was rounding, and
+/// each froxel took the whole term or none of it as its own rounding fell.
+#[test]
+fn the_air_in_a_closed_room_brings_no_sunlight_in_with_it() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != ackee_render::Tier::Full {
+        eprintln!("skipping: aerial perspective needs the Full tier");
+        return;
+    }
+    // A hazy day, which is what made the squares bright enough to report.
+    renderer.set_atmosphere(Some(AtmosphereSettings {
+        air: Atmosphere {
+            mie_scattering: 4.0e-3,
+            mie_anisotropy: 0.76,
+            ..Default::default()
+        },
+        sun_angular_diameter: 0.6,
+        ..Default::default()
+    }));
+    let cube = renderer.upload_mesh(&MeshData::cube(1.0));
+    let grey = renderer.create_material(MaterialDesc {
+        base_color: [0.6, 0.6, 0.6, 1.0],
+        roughness: 1.0,
+        metallic: 0.0,
+        ..Default::default()
+    });
+
+    let mut world = World::new();
+    // Standing in the room and looking down at its floor, which fills the lower half of the
+    // frame: every ray there points below the horizon, which is where the rounding was.
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 1.7, 2.0).looking_at(Vec3::new(0.0, 0.0, -1.0), Vec3::Y),
+        Camera {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.46, -0.67, -0.59), Vec3::Y),
+        DirectionalLight {
+            color: [1.0; 3],
+            intensity: 3.0,
+            ambient: [0.0; 3],
+            shadows: true,
+            ..Default::default()
+        },
+    ));
+    // A floor, a roof a metre thick and four walls, overlapping at every edge so that no
+    // sunlight gets in by a crack.
+    for (centre, size) in [
+        (Vec3::new(0.0, -0.1, 0.0), Vec3::new(10.0, 0.2, 10.0)),
+        (Vec3::new(0.0, 3.5, 0.0), Vec3::new(10.6, 1.0, 10.6)),
+        (Vec3::new(5.15, 1.5, 0.0), Vec3::new(0.3, 3.0, 10.6)),
+        (Vec3::new(-5.15, 1.5, 0.0), Vec3::new(0.3, 3.0, 10.6)),
+        (Vec3::new(0.0, 1.5, 5.15), Vec3::new(10.6, 3.0, 0.3)),
+        (Vec3::new(0.0, 1.5, -5.15), Vec3::new(10.6, 3.0, 0.3)),
+    ] {
+        world.spawn_bundle((
+            Transform::from_translation(centre).with_scale(size),
+            MeshRenderer {
+                mesh: cube,
+                material: grey,
+            },
+        ));
+    }
+
+    // The floor is one material under one ambient light and no sun, so it is one colour give
+    // or take the reflection's falloff. The squares were nearly two hundred levels apart,
+    // summed over the three channels.
+    let (dimmest, brightest) = spread(&render(&mut renderer, &world), SIZE / 2);
+    assert!(
+        brightest - dimmest <= 24,
+        "the floor of a closed room is evenly lit: its pixels run from {dimmest} to {brightest}"
+    );
+}
+
+/// From sea level, the sky under the horizon is the ground, and all of it is.
+///
+/// The same rounding as above, seen directly: where the distance to the ground came out as
+/// nothing the ray was given nothing, so the lower half of the sky-view table was striped
+/// black row by row. A wet floor reflects that half and a ceiling is lit by it.
+#[test]
+fn the_sky_under_the_horizon_is_the_ground_and_not_stripes_of_it() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    renderer.set_atmosphere(Some(AtmosphereSettings::default()));
+    // Forty-five degrees down with nothing in the scene: the top of the frame is still well
+    // under the horizon, so every pixel is the sky's idea of the ground.
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 1.7, 0.0).looking_to(Vec3::new(0.0, -1.0, -1.0), Vec3::Y),
+        Camera {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(-sun_at(42.0), Vec3::Y),
+        DirectionalLight {
+            color: [1.0; 3],
+            intensity: 3.0,
+            ambient: [0.0; 3],
+            shadows: false,
+            ..Default::default()
+        },
+    ));
+    let (dimmest, brightest) = spread(&render(&mut renderer, &world), 0);
+    assert!(dimmest > 0, "there is ground under the horizon: {dimmest}");
+    assert!(
+        brightest - dimmest <= 24,
+        "and it is lit the same all over: its pixels run from {dimmest} to {brightest}"
+    );
+}
+
 #[test]
 fn turning_the_sky_off_gives_back_the_frame_it_had() {
     let _guard = gpu_lock();

@@ -402,8 +402,14 @@ pub fn summary(report: &CookReport, pack: &Path) -> String {
         0 => String::new(),
         n => format!(", {n} character{}", if n == 1 { "" } else { "s" }),
     };
+    // Likewise the baked sky exposure: a pack with no terrain never mentions it, and one with
+    // terrain should say that the slowest thing in its cook happened.
+    let exposure = match report.count(CookKind::SkyExposure) {
+        0 => String::new(),
+        n => format!(", {n} sky-exposure map{}", if n == 1 { "" } else { "s" }),
+    };
     format!(
-        "{} files ({}, {}, {}{characters}{meshlets}{clusters}): {} -> {} in {}",
+        "{} files ({}, {}, {}{characters}{exposure}{meshlets}{clusters}): {} -> {} in {}",
         report.files.len(),
         count(CookKind::Model, "model"),
         count(CookKind::Texture, "texture"),

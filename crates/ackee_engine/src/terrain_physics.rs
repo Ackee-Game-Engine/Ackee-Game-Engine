@@ -34,6 +34,14 @@ pub const BODY_COLLIDER_RADIUS: f32 = 4.0;
 /// How much farther than its reach a source keeps a tile's collider.
 pub const COLLIDER_HYSTERESIS: f32 = 16.0;
 
+/// How much of its grip soaked ground loses: a tile at wetness 1 has half the friction it has
+/// dry. Half rather than all of it because water on soil is slippery, not frictionless -- a
+/// number that took a surface to zero would make a wet hillside a slide.
+pub const WET_FRICTION_LOSS: f32 = 0.5;
+/// A tile's friction is only written again when it has moved this far, so a drizzle does not
+/// touch every collider in the world sixty times a second.
+pub const FRICTION_STEP: f32 = 0.02;
+
 /// Somewhere terrain is needed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Source {
@@ -90,7 +98,39 @@ pub fn terrain_collider_access() -> ackee_ecs::SystemAccess {
         .reads::<RigidBody>()
         .reads::<ackee_scene::Transform>()
         .reads::<ackee_scene::Parent>()
+        .resource::<crate::surface::SurfaceGrid>()
         .resource_mut::<Physics>()
+}
+
+/// The friction a terrain tile should be wearing: the dry friction of the layer with the most
+/// weight at the tile's *centre*, lowered by the mean wetness of the grid over the tile.
+///
+/// The centre rather than a mean over the tile's splat, because friction is one number for a
+/// height field of 65,536 cells however it is chosen, and the middle of the tile is the honest
+/// answer to "what is this tile mostly made of". Wetness, on the other hand, is meant to vary
+/// -- a tile half under a roof is half dry -- so that one is a mean, over a fixed four-by-four
+/// pattern of samples.
+fn tile_friction(
+    terrain: &Terrain,
+    layout: &ackee_terrain::TerrainLayout,
+    stream: &ackee_terrain::TerrainStreamer,
+    origin: Vec3,
+    tile: (u32, u32),
+    grid: Option<&crate::surface::SurfaceGrid>,
+) -> f32 {
+    let [centre_x, centre_z] = layout.tile_center(tile.0, tile.1);
+    let query = ackee_terrain::TerrainQuery::new(*layout, stream);
+    let dry = match query.layer_at(centre_x, centre_z) {
+        Some(layer) => terrain.friction_of_layer(layer),
+        None => terrain.friction,
+    };
+    let wetness = grid.map_or(0.0, |grid| {
+        grid.mean_wetness_over(
+            origin + Vec3::new(centre_x, 0.0, centre_z),
+            layout.tile_size() / 2.0,
+        )
+    });
+    dry * (1.0 - WET_FRICTION_LOSS * wetness.clamp(0.0, 1.0))
 }
 
 /// Adds and removes terrain tile colliders for the current streaming sources.
@@ -185,6 +225,18 @@ pub fn update_terrain_colliders(world: &mut (impl WorldView + Hierarchy)) {
                 if let Err(error) = physics.insert_terrain_trees(entity, (x, z), &capsules, &surface)
                 {
                     ackee_core::log::warn!(%error, x, z, "cannot build a terrain tile's tree colliders");
+                }
+            }
+
+            // And the weather's share of it: every tile the terrain has, re-surfaced when the
+            // wetness under it has moved far enough to be worth a write. This never rebuilds a
+            // collider and never reads tile data, so `terrain_hash` is exactly what it was.
+            let grid = world.resource::<crate::surface::SurfaceGrid>();
+            for tile in physics.terrain_tiles(entity) {
+                let wanted = tile_friction(terrain, layout, stream, origin, tile, grid);
+                let current = physics.terrain_tile_friction(entity, tile);
+                if current.is_none_or(|current| (current - wanted).abs() > FRICTION_STEP) {
+                    physics.set_terrain_tile_friction(entity, tile, wanted);
                 }
             }
         }

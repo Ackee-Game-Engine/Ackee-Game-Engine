@@ -42,7 +42,16 @@ struct AtmosphereParams {
     camera: vec4<f32>,
     // xy: one over the frame's width and height, z: 1 when there is fog to look through
     fog: vec4<f32>,
+    // The cloud deck (clouds.rs), as `common/clouds.wgsl` unpacks it.
+    cloud_slab: vec4<f32>,
+    cloud_weather: vec4<f32>,
+    cloud_detail: vec4<f32>,
+    // x: which of the two cloud targets this frame's march wrote, y: 1 when there is a deck to
+    // composite over the sky, z: how bright the stars are, w: the seconds they twinkle at
+    cloud_view: vec4<f32>,
 };
+
+#include "common/clouds.wgsl"
 
 @group(0) @binding(0) var<uniform> air: AtmosphereParams;
 @group(0) @binding(1) var lut_sampler: sampler;
@@ -56,6 +65,11 @@ struct AtmosphereParams {
 @group(0) @binding(4) var sky_view_lut: texture_2d<f32>;
 // The volumetric fog, at the far end of its froxels: the sky is behind all of it.
 @group(0) @binding(5) var fog_volume: texture_3d<f32>;
+// The cloud deck at quarter resolution (clouds.rs): rgb what it scattered towards the eye, a
+// what is left of what is behind it. Both targets of the march's ping-pong are bound and
+// `air.cloud_view.x` says which one this frame wrote, which saves a bind group a frame.
+@group(0) @binding(6) var cloud_layer_a: texture_2d<f32>;
+@group(0) @binding(7) var cloud_layer_b: texture_2d<f32>;
 #endif
 
 const PI: f32 = 3.14159265;
@@ -351,12 +365,82 @@ fn sky_radiance(r: f32, view: vec3<f32>, sun: vec3<f32>, steps: u32, max_distanc
     return vec4<f32>(luminance, dot(path, vec3<f32>(1.0 / 3.0)));
 }
 
+// How many steps of the cloud deck the sky-view table marches (see `fs_sky_view`).
+const SKY_CLOUD_STEPS: u32 = 8u;
+
+// The deck as the *table* sees it: a cheap eight-step march of the weather map alone, with no
+// shape volume and no light ray.
+//
+// This is the clouds feeding the image-based lighting, which is what makes an overcast scene
+// go flat and grey without anything being told to: the table's mips are the ambient light and
+// the rough reflections, so a deck in the table is a deck in every surface in the frame.
+//
+// The picture gets the real deck over the top of this (`fs_background`), and the two do not
+// double-count: the composite multiplies whatever the table held by the marched deck's own
+// transmittance, so wherever the real deck is opaque the cheap one is multiplied away, and
+// wherever it is clear both are.
+//
+// Returns the light the deck adds and, in `a`, what is left of the sky behind it.
+fn sky_cloud_term(origin: vec3<f32>, view: vec3<f32>, sun_light: vec3<f32>) -> vec4<f32> {
+    let f = cloud_field(air.cloud_slab, air.cloud_weather, air.cloud_detail);
+    let hit = cloud_slab_hit(f, origin, view);
+    let enter = hit.x;
+    let exit = min(hit.y, enter + 8000.0);
+    if enter >= exit {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let thickness = f.top - f.bottom;
+    let step = (exit - enter) / f32(SKY_CLOUD_STEPS);
+    // One phase term for the whole ray: a table this size cannot show the difference and the
+    // silver lining is the picture's business, not the ambient light's.
+    let phase = mix(
+        cloud_phase(dot(view, air.sun.xyz), 0.6),
+        cloud_phase(dot(view, air.sun.xyz), -0.24),
+        0.4,
+    );
+    var luminance = vec3<f32>(0.0);
+    var transmittance = 1.0;
+    for (var i = 0u; i < SKY_CLOUD_STEPS; i++) {
+        let p = origin + view * (enter + (f32(i) + 0.5) * step);
+        let coverage = cloud_coverage(f, p.xz);
+        if coverage <= 0.0 {
+            continue;
+        }
+        let height = clamp((p.y - f.bottom) / thickness, 0.0, 1.0);
+        if height > cloud_thickness(f, coverage) {
+            continue;
+        }
+        let density = pow(coverage, 1.5) * f.density * CLOUD_COLUMN_FILL;
+        let lit = cloud_sun_transmittance(f, p, air.sun.xyz);
+        let segment = exp(-density * step);
+        luminance += transmittance * sun_light * lit * phase * (1.0 - segment);
+        transmittance *= segment;
+    }
+    return vec4<f32>(luminance, transmittance);
+}
+
 @fragment
 fn fs_sky_view(in: FullscreenOut) -> @location(0) vec4<f32> {
     let r = planet_radius() + max(air.planet.z, 0.0);
     let view = sky_view_direction(in.uv);
     let sky = sky_radiance(r, view, air.sun.xyz, SCATTERING_STEPS, 1e9, true);
-    return vec4<f32>(sky.rgb * air.sun_colour.rgb, 1.0);
+    var colour = sky.rgb * air.sun_colour.rgb;
+    // The moon's own scattering, so that a night sky is a night sky and not a black one.
+    //
+    // The same integral at the moon's direction, at half the steps, times what the moon is
+    // putting out -- which is the sun's light off a grey ball and is four or five orders of
+    // magnitude down, so it shows only once the sun's own term has gone. A scene with no moon
+    // light has a zero colour here and the branch costs nothing.
+    let moonlight = air.moon_colour.r + air.moon_colour.g + air.moon_colour.b;
+    if moonlight > 0.0 {
+        let moon = sky_radiance(r, view, air.moon.xyz, SCATTERING_STEPS / 2u, 1e9, true);
+        colour += moon.rgb * air.moon_colour.rgb;
+    }
+    if has_clouds(air.cloud_slab) {
+        let deck = sky_cloud_term(air.camera.xyz, view, air.sun_colour.rgb);
+        colour = colour * deck.a + deck.rgb;
+    }
+    return vec4<f32>(colour, 1.0);
 }
 
 // One slice of the aerial-perspective table: what the air between the camera and a point that
@@ -406,12 +490,76 @@ fn vs_sky_background(@builtin(vertex_index) index: u32) -> FullscreenOut {
     return out;
 }
 
+// How many cells of direction space a star field is cut into on each axis, what fraction of
+// them hold a star, and how wide a star is drawn as a fraction of its cell.
+//
+// A cell is about two thirds of a degree and a star about a fifth of one, which is a dozen
+// times a real star's size. Deliberately: a star drawn at its true size is a *sub-pixel* point
+// even at 1080p, and a sub-pixel point sampled once a pixel is a point that flickers as the
+// camera turns and that no test at any sane resolution can find. A fifth of a degree is three
+// pixels at 1080p, which is about what a photograph of a bright star comes out as anyway.
+//
+// A tenth of the cells holding one puts a few thousand stars in the sky, which is the order a
+// dark night shows.
+const STAR_CELLS: f32 = 80.0;
+const STAR_FRACTION: f32 = 0.10;
+const STAR_RADIUS: f32 = 0.3;
+
+// Three well-spread numbers from a cell of that lattice. The same finalizer the rest of the
+// engine's seeded work uses, so a star's place is a function of where it is and nothing else:
+// the sky is the same sky every run, and a replay records it.
+fn star_hash(cell: vec3<f32>) -> vec3<f32> {
+    var x = u32(i32(cell.x)) * 0x9e3779b9u
+        ^ u32(i32(cell.y)) * 0x85ebca6bu
+        ^ u32(i32(cell.z)) * 0xc2b2ae35u;
+    x ^= x >> 16u;
+    x *= 0x7feb352du;
+    x ^= x >> 15u;
+    x *= 0x846ca68bu;
+    x ^= x >> 16u;
+    return vec3<f32>(
+        f32(x & 0x3ffu) * (1.0 / 1023.0),
+        f32((x >> 10u) & 0x3ffu) * (1.0 / 1023.0),
+        f32((x >> 20u) & 0x3ffu) * (1.0 / 1023.0),
+    );
+}
+
+// How bright the star in this direction is, twinkling at `seconds`.
+//
+// One cell is looked at rather than its neighbours too: a star is drawn well inside its own
+// cell, so nothing crosses a boundary and a single hash is the whole field. The twinkle is a
+// sine whose rate and phase come out of the same hash, so every star flickers at its own speed
+// and the sky repeats tick for tick.
+fn star_field(direction: vec3<f32>, seconds: f32) -> f32 {
+    let p = direction * STAR_CELLS;
+    let cell = floor(p);
+    let h = star_hash(cell);
+    if h.z < 1.0 - STAR_FRACTION {
+        return 0.0;
+    }
+    // Where in the cell it sits, kept away from the walls.
+    let centre = vec3<f32>(h.x, h.y, fract(h.x + h.y)) * 0.5 + 0.25;
+    let falloff = 1.0 - smoothstep(0.0, STAR_RADIUS, length(p - cell - centre));
+    // A magnitude distribution: most stars are faint and a few are not.
+    let magnitude = pow(fract(h.z * 41.0), 3.0);
+    let twinkle = 0.6 + 0.4 * sin(seconds * (1.5 + h.x * 6.0) + h.y * 6.28318531);
+    return falloff * falloff * magnitude * twinkle;
+}
+
 @fragment
 fn fs_background(in: FullscreenOut) -> @location(0) vec4<f32> {
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     let far = air.inverse_view_proj * vec4<f32>(ndc, 1.0, 1.0);
     let view = normalize(far.xyz / far.w - air.camera.xyz);
     var colour = textureSampleLevel(sky_view_lut, lut_sampler, sky_view_uv(view), 0.0).rgb;
+
+    // The stars, behind everything else in the sky and before the deck that hides them. Their
+    // brightness is faded out by the sun's own elevation on the way in, so this is zero for
+    // most of the day and the branch is skipped.
+    if air.cloud_view.z > 0.0 && view.y > -0.05 {
+        let star = star_field(view, air.cloud_view.w);
+        colour += vec3<f32>(0.82, 0.88, 1.0) * star * air.cloud_view.z;
+    }
 
     let r = planet_radius() + max(air.planet.z, 0.0);
     // The sun, if it is up and this pixel is on it. Its own light has to come through the air
@@ -429,6 +577,19 @@ fn fs_background(in: FullscreenOut) -> @location(0) vec4<f32> {
         let through = sample_transmittance(r, max(air.moon.xyz.y, 0.0));
         let solid_angle = max(2.0 * PI * (1.0 - cos(air.moon.w * 0.5)), 1e-9);
         colour += air.moon_colour.rgb * through * moon_disc / solid_angle;
+    }
+    // The cloud deck over the sky, the stars and both discs.
+    //
+    // This is also, and for nothing, what hides the sun behind a cloud: the disc was added a
+    // few lines up, so a deck that lets a hundredth of the light through leaves a hundredth of
+    // the disc. It goes on *before* the fog below, so a cloud a kilometre up takes the same
+    // haze the sky behind it does.
+    if air.cloud_view.y > 0.0 {
+        var deck = textureSampleLevel(cloud_layer_a, lut_sampler, in.uv, 0.0);
+        if air.cloud_view.x > 0.5 {
+            deck = textureSampleLevel(cloud_layer_b, lut_sampler, in.uv, 0.0);
+        }
+        colour = colour * deck.a + deck.rgb;
     }
     // And the fog in front of all of it, which is where a shaft of light is seen.
     if air.fog.z > 0.0 {

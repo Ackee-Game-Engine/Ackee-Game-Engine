@@ -535,7 +535,7 @@ impl<'a> Context<'a> {
         unsafe { (self.api().scene_reload)(self.raw.host) };
     }
 
-    /// Replaces the scene with another scene file, at the end of the frame (ABI 1.15): a game
+    /// Replaces the scene with another scene file, at the end of the frame (ABI 1.16): a game
     /// with more than one level going from one to the next. `path` is relative to the asset
     /// directory, like every path in a scene.
     ///
@@ -544,7 +544,7 @@ impl<'a> Context<'a> {
     /// arriving what the player is carrying; and the file becomes the scene `reload_scene`
     /// puts back, so "restart" restarts the level being played.
     ///
-    /// False on a host older than ABI 1.15, which has no such call, and for an empty path. A
+    /// False on a host older than ABI 1.16, which has no such call, and for an empty path. A
     /// file that is missing or does not parse is only found out at the end of the frame: the
     /// engine logs it and leaves the scene as it was.
     pub fn load_scene(&mut self, path: &str) -> bool {

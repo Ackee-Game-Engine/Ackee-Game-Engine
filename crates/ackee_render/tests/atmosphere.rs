@@ -672,3 +672,284 @@ fn turning_the_sky_off_gives_back_the_frame_it_had() {
         "and taking it away gives back the frame byte for byte"
     );
 }
+
+// ----- The time of day -----------------------------------------------------------------------
+
+/// A night sky with a moon in it: a moonlit sky, a moon to see, and stars around it.
+///
+/// Until 21j this frame was black. The atmosphere drew a moon disc and the moon's *scattering*
+/// was not in the table at all, so the sky around it was exactly zero, and there was no star
+/// texture and no twinkle. All three are here now: the same integral the sun's term takes,
+/// pointed at the moon and multiplied by what the moon is putting out, and a procedural star
+/// field faded in by the sun's own elevation.
+#[test]
+fn midnight_shows_the_moon_and_the_stars() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    renderer.set_atmosphere(Some(AtmosphereSettings {
+        // A moon four times its own width, so that a sixty-four-pixel frame thirty degrees
+        // across has a disc to measure rather than a sub-pixel dot.
+        moon_angular_diameter: 2.0,
+        ..Default::default()
+    }));
+    // The moon eight degrees up and the sun fifteen degrees under, which is the middle of the
+    // night rather than twilight.
+    let moon = sun_at(8.0);
+    let night = |renderer: &mut Renderer, with_moon: bool| {
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 0.0, 0.0).looking_to(moon, Vec3::Y),
+            Camera {
+                fov_y_radians: 30f32.to_radians(),
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(-sun_at(-15.0), Vec3::Y),
+            DirectionalLight {
+                color: [1.0; 3],
+                intensity: 1.0,
+                ambient: [0.0; 3],
+                shadows: false,
+                sun: true,
+                ..Default::default()
+            },
+        ));
+        if with_moon {
+            world.spawn_bundle((
+                Transform::default().looking_to(-moon, Vec3::Y),
+                DirectionalLight {
+                    color: [0.75, 0.8, 1.0],
+                    // A full moon is about a four-hundred-thousandth of the sun. Raised well
+                    // above that here, as every game does, so that a night is a night a player
+                    // can see rather than a black frame.
+                    intensity: 0.02,
+                    ambient: [0.0; 3],
+                    shadows: false,
+                    moon: true,
+                    ..Default::default()
+                },
+            ));
+        }
+        render(renderer, &world)
+    };
+
+    let moonless = night(&mut renderer, false);
+    let moonlit = night(&mut renderer, true);
+    let sky = |image: &ImageData, x: u32, y: u32| {
+        let pixel = image.pixel(x, y);
+        f64::from(pixel[0]) + f64::from(pixel[1]) + f64::from(pixel[2])
+    };
+    // The moon is in the middle of the frame, and the sky an eighth of the way in is not.
+    let disc = sky(&moonlit, SIZE / 2, SIZE / 2);
+    assert!(
+        disc > sky(&moonless, SIZE / 2, SIZE / 2) + 30.0,
+        "the moon should be visible where it is: {disc}",
+    );
+    let around = sky(&moonlit, SIZE / 8, SIZE / 8);
+    assert!(
+        around > sky(&moonless, SIZE / 8, SIZE / 8),
+        "the sky around the moon should be moonlit rather than black: {around}",
+    );
+
+    // And the stars: bright points scattered over the sky, which a moonless night shows too.
+    let points = |image: &ImageData| {
+        let mut count = 0;
+        for y in 1..SIZE - 1 {
+            for x in 1..SIZE - 1 {
+                let here = sky(image, x, y);
+                let neighbours = sky(image, x - 1, y)
+                    .max(sky(image, x + 1, y))
+                    .max(sky(image, x, y - 1))
+                    .max(sky(image, x, y + 1));
+                if here > neighbours + 12.0 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+    let stars = points(&moonless);
+    assert!(
+        stars >= 3,
+        "a moonless midnight should have stars in it: {stars} bright points",
+    );
+}
+
+/// Noon under a clock is the noon a hand-placed sun draws.
+///
+/// The night machinery is what is being checked. A scene whose sun is turned by a clock also
+/// carries a `moon`-flagged light, faded to nothing at noon, and the star field is faded out
+/// by the sun's own elevation; neither may leave a trace in a daylit frame. A scene that
+/// gained a clock has to render the frame it rendered before it had one.
+#[test]
+fn a_noon_with_a_clock_is_the_noon_without_one() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    renderer.set_atmosphere(Some(AtmosphereSettings::default()));
+    let noon = |renderer: &mut Renderer, clock: bool| {
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 0.0, 0.0).looking_to(Vec3::new(0.0, 0.3, -1.0), Vec3::Y),
+            Camera {
+                fov_y_radians: 60f32.to_radians(),
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(-sun_at(72.0), Vec3::Y),
+            DirectionalLight {
+                color: [1.0; 3],
+                intensity: 1.0,
+                ambient: [0.0; 3],
+                shadows: false,
+                sun: clock,
+                ..Default::default()
+            },
+        ));
+        if clock {
+            // The moon the weather goes on turning all day, faded out by the horizon.
+            world.spawn_bundle((
+                Transform::default().looking_to(-sun_at(-60.0), Vec3::Y),
+                DirectionalLight {
+                    color: [0.75, 0.8, 1.0],
+                    intensity: 0.0,
+                    ambient: [0.0; 3],
+                    shadows: false,
+                    moon: true,
+                    ..Default::default()
+                },
+            ));
+        }
+        render(renderer, &world)
+    };
+    let hand_placed = noon(&mut renderer, false);
+    let clocked = noon(&mut renderer, true);
+    assert_eq!(
+        hand_placed.rgba8, clocked.rgba8,
+        "a clock at noon draws the noon a hand-placed sun does, byte for byte",
+    );
+}
+
+/// A day run at sixty times speed has no pops in it.
+///
+/// Two hundred and forty frames through twenty-four hours -- six minutes of scene time a frame
+/// -- with the sun and the moon turning and a deck of cloud overhead. What is being looked for
+/// is a *step*: a frame that jumps away from the one before it, which is what a cut between
+/// two baked keyframes, or a table rebuilt from a different argument, looks like.
+///
+/// The threshold is on the mean absolute difference over the frame, in eight-bit levels, and
+/// there are two of them, because one number cannot say what is wanted here.
+///
+/// **Twelve over the whole day.** Six minutes at sunrise is the sun moving nearly two degrees,
+/// and the sky at that hour genuinely changes that much: the worst frame of the day measures
+/// about eight, and every one of them is within twenty minutes of a horizon crossing. That is
+/// a sunrise, not a pop.
+///
+/// **Two and a half away from those crossings** -- more than thirty degrees of sun either side
+/// of them -- where the sky is settled and the same six minutes moves it by well under one
+/// level (the mean over the whole day is under a level). This is the assertion that bites: a
+/// cut between two baked keyframes, or a table rebuilt from a different argument, moves a
+/// frame by far more than two levels at *any* hour, and here there is nowhere for it to hide.
+#[test]
+fn a_fast_day_does_not_pop() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    renderer.set_atmosphere(Some(AtmosphereSettings::default()));
+    let frames = 240u32;
+    let mut previous: Option<ImageData> = None;
+    let mut worst = (0.0f64, 0u32);
+    // And the same away from the two horizon crossings (more than thirty degrees of sun either
+    // side of them), where what the difference is made of is the sun's own movement through a
+    // settled sky rather than anything a cut would show.
+    let mut settled = (0.0f64, 0u32);
+    let mut total = 0.0f64;
+    for frame in 0..frames {
+        // Midnight to midnight, with the moon opposite the sun.
+        let hours = frame as f32 * 24.0 / frames as f32;
+        let elevation = -(hours / 24.0 * std::f32::consts::TAU).cos() * 65.0;
+        let sun = sun_at(elevation);
+        let moon = sun_at(-elevation);
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 1.0, 0.0).looking_to(Vec3::new(0.3, 0.35, -1.0), Vec3::Y),
+            Camera {
+                fov_y_radians: 60f32.to_radians(),
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(-sun, Vec3::Y),
+            DirectionalLight {
+                color: [1.0; 3],
+                intensity: 1.0,
+                ambient: [0.0; 3],
+                shadows: false,
+                sun: true,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(-moon, Vec3::Y),
+            DirectionalLight {
+                color: [0.75, 0.8, 1.0],
+                intensity: 0.02,
+                ambient: [0.0; 3],
+                shadows: false,
+                moon: true,
+                ..Default::default()
+            },
+        ));
+        let tick = u64::from(frame) * 60;
+        renderer.set_clouds(Some(ackee_render::CloudsFrame {
+            coverage: 0.5,
+            wind: Vec3::new(5.0, 0.0, 0.0),
+            seconds: tick as f32 / 60.0,
+            seed: 0x0ace_ed09,
+            tick,
+            ..Default::default()
+        }));
+        let image = render(&mut renderer, &world);
+        if let Some(previous) = previous.as_ref() {
+            let difference: f64 = previous
+                .rgba8
+                .iter()
+                .zip(&image.rgba8)
+                .map(|(a, b)| f64::from(a.abs_diff(*b)))
+                .sum::<f64>()
+                / previous.rgba8.len() as f64;
+            total += difference;
+            if difference > worst.0 {
+                worst = (difference, frame);
+            }
+            if elevation.abs() > 30.0 && difference > settled.0 {
+                settled = (difference, frame);
+            }
+        }
+        previous = Some(image);
+    }
+    let mean = total / f64::from(frames - 1);
+    assert!(
+        settled.0 < 2.5,
+        "away from sunrise and sunset a six-minute step should barely show: {:.2} levels at \
+         frame {} (mean over the day {mean:.2})",
+        settled.0,
+        settled.1,
+    );
+    assert!(
+        worst.0 < 12.0,
+        "a day at sixty times speed should have no step in it: the worst frame-to-frame \
+         difference was {:.2} levels at frame {} (mean {mean:.2})",
+        worst.0,
+        worst.1,
+    );
+}

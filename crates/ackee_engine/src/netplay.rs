@@ -11,7 +11,10 @@
 //! - a client applies spawns, despawns and snapshots to its own world through the
 //!   [`ReplicationRegistry`], and acknowledges the newest snapshot tick;
 //! - calls to RPC-flagged gameplay functions go where their flags say (see the `rpc`
-//!   module): a server checks and runs what clients call, a client what the server calls.
+//!   module): a server checks and runs what clients call, a client what the server calls;
+//! - the server owns the weather and sends it whole at every transition, on every bolt and
+//!   once a second (see the `weather` module), and a client advances the same simulation
+//!   between messages.
 //!
 //! A server holds clients to the protocol: a message of a kind clients do not send, over
 //! its kind's size limit ([`wire::max_from_client`]), malformed, over the RPC rate limit, or
@@ -87,6 +90,7 @@ impl ackee_ecs::Component for RemoteBody {}
 mod lag;
 mod ragdoll;
 mod rpc;
+mod weather;
 
 pub use lag::{LagStats, raycast_as_seen_by, view_tick_of};
 
@@ -149,6 +153,8 @@ pub struct SessionStats {
     pub input_acks: u64,
     /// Ragdoll commands sent to clients (server) or repeated (client).
     pub ragdoll_commands: u64,
+    /// Weather messages sent (server, counted once per client) or applied (client).
+    pub weather_messages: u64,
     /// Messages from clients a server judged misbehavior (see [`Offense`]), and messages from
     /// the server a client dropped for their kind or size.
     pub offenses: u64,
@@ -235,6 +241,8 @@ pub struct ServerSession {
     pub teleport_distance: f32,
     /// The first snapshot tick that carried each entity's teleport mark.
     teleport_marks: HashMap<Entity, u64>,
+    /// What the clients have yet to be told about the weather (see the `weather` module).
+    weather: weather::WeatherSync,
 }
 
 impl ServerSession {
@@ -560,8 +568,11 @@ pub fn start_server(
         positions: HashMap::new(),
         teleport_distance: TELEPORT_DISTANCE,
         teleport_marks: HashMap::new(),
+        weather: weather::WeatherSync::default(),
     });
     world.insert_resource(role);
+    // A server decides what the weather does, which is what it was already doing standalone.
+    set_weather_authority(world, true);
     set_input_source(world, true);
     rpc::set_function_router(world, true);
     Ok(())
@@ -612,7 +623,17 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
     world.insert_resource(NetRole::Client);
     set_input_source(world, true);
     rpc::set_function_router(world, true);
+    // The server owns the weather from here: this machine goes on advancing the same
+    // simulation between messages, but it stops drawing bolts of its own.
+    set_weather_authority(world, false);
     Ok(())
+}
+
+/// Says whether this machine decides what the weather does, where it has any.
+fn set_weather_authority(world: &mut World, authority: bool) {
+    if let Some(weather) = world.resource_mut::<crate::weather::Weather>() {
+        weather.set_authority(authority);
+    }
 }
 
 /// Serves the current world over UDP at `bind` (port 0 picks a free one) as `role`, with the
@@ -672,6 +693,9 @@ pub fn stop(world: &mut World) {
     rpc::set_function_router(world, false);
     world.remove_resource::<ackee_net::LocalClient>();
     world.insert_resource(NetRole::Standalone);
+    // Standalone play decides for itself again, so a client that has left goes on having
+    // weather rather than being stuck in whatever the server last said.
+    set_weather_authority(world, true);
 }
 
 fn frame_delta(world: &World) -> Duration {
@@ -792,6 +816,11 @@ pub fn net_tick(world: &mut World) {
         lag::record(world);
         detect_teleports(world);
         ragdoll::capture(world, tick, tick_rate);
+        // This step's bolts, before the next step clears them.
+        if let Some(mut session) = world.remove_resource::<ServerSession>() {
+            weather::capture(world, &mut session);
+            world.insert_resource(session);
+        }
         return;
     }
     let Some(tick) = world
@@ -927,6 +956,11 @@ fn server_receive(world: &mut World) {
                 send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
             }
         }
+    }
+    // And the weather, so a client that joins mid-storm is in the storm on its first frame
+    // rather than at the next beat.
+    if !joined.is_empty() {
+        weather::send_to_joined(world, &mut session, &joined);
     }
     let mut calls = Vec::new();
     'peers: for peer in session.session.clients() {
@@ -1199,6 +1233,8 @@ fn server_send(world: &mut World) {
     }
     // What gameplay did to cosmetic ragdolls, after this frame's spawns and snapshots.
     ragdoll::send_commands(world, &mut session);
+    // The weather, at every transition, whenever a bolt struck, and once a second regardless.
+    weather::send_if_due(world, &mut session);
     // Tell each client how far ahead its commands run.
     for peer in session.session.clients() {
         let buffered = session
@@ -1287,6 +1323,7 @@ fn client_receive(world: &mut World) {
         /// Decoded when its turn comes, so it can name entities spawned just before it.
         Rpc(Vec<u8>),
         Ragdoll(Vec<u8>),
+        Weather(Vec<u8>),
     }
     let mut reliable = Vec::new();
     while let Some(bytes) = session
@@ -1315,6 +1352,7 @@ fn client_receive(world: &mut World) {
             },
             Some(wire::RPC) => reliable.push(Reliable::Rpc(bytes)),
             Some(wire::RAGDOLL) => reliable.push(Reliable::Ragdoll(bytes)),
+            Some(wire::WEATHER) => reliable.push(Reliable::Weather(bytes)),
             _ => {}
         }
     }
@@ -1331,6 +1369,7 @@ fn client_receive(world: &mut World) {
                 apply_ownership(world, ownership, my_id);
             }
             Reliable::Ragdoll(bytes) => ragdoll::apply(world, &mut session, &bytes),
+            Reliable::Weather(bytes) => weather::apply(world, &mut session, &bytes),
             Reliable::Rpc(bytes) => {
                 // The call runs gameplay code, which may use the session.
                 world.insert_resource(session);

@@ -132,3 +132,33 @@ frames = 500
 replay = "portrait_assets/replays/portrait.ron"
 simulate_frames = 1200
 package = true
+
+[[sample]]
+# The seasons island. The day runs at sixty times and the forecast walks through clear, rain,
+# storm, clearing and snow, so which frame is compared is the whole question. At 405 -- six and
+# three quarter seconds in, a quarter to one in the afternoon -- the storm is three quarters of a
+# second old and arriving: the sky is down, the rain is streaking hard, the wind is nine metres a
+# second with the reeds and the hut's banner laid over in it, the ground is two thirds wet, and
+# Isla is out on the pier.
+#
+# It is the storm arriving rather than the storm settled, and the *reason* changed in 21h. It
+# used to be that the settled storm could not be looked at: the precipitation field stretched
+# each drop along its velocity with nothing bounding it, and at twenty-two metres a second the
+# streaks closed over the frame as a grey sheet with the hut a smudge in it. That is fixed --
+# the stretch is capped at a third of a metre and forty pixels, drops fade over the far half of
+# the box and their opacity comes down with their speed -- and frame 660 is now a readable
+# picture of a gale, with the hut, the pier, the beach and Isla all in it.
+#
+# What keeps it from being the compared frame is a different thing, and one this milestone did
+# not fix: **frame 660 does not repeat**. Two runs of the same packaged binary differ there by
+# up to three levels on about one pixel in eighty, scattered over the whole frame -- which is
+# what a difference smeared by the temporal filter looks like, and which points at something
+# that races rather than at anything in the weather (the splash claims are an `atomicMax` and
+# are order-independent by construction; the likeliest suspect is which foliage patches the
+# streaming workers have finished by a given frame). At 405 the camera has moved less and the
+# run repeats. Move this to 660 when a run of the settled storm is reproducible.
+name = "seasons"
+frames = 405
+replay = "seasons_assets/replays/day.ron"
+simulate_frames = 1800
+package = true

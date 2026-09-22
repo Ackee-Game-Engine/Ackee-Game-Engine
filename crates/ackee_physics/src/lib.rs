@@ -1219,6 +1219,58 @@ impl Physics {
             .is_some()
     }
 
+    /// The friction of the entity's own collider, if it has one.
+    pub fn friction(&self, entity: Entity) -> Option<f32> {
+        let handle = self.own_colliders(entity).first().copied()?;
+        self.world.colliders.get(handle).map(|c| c.friction())
+    }
+
+    /// Sets the friction of every collider the entity owns, and returns whether it had any.
+    ///
+    /// "Owns" is the entity's own collider and, for a child whose collider is part of an
+    /// ancestor's body, that one; a parent's other children keep theirs. A terrain entity owns
+    /// its tile colliders too, so one call re-surfaces a whole terrain -- which is the blunt
+    /// version of what the weather does, and the weather instead calls
+    /// [`Physics::set_terrain_tile_friction`] per tile because wetness is not the same
+    /// everywhere.
+    ///
+    /// Friction changes on the collider, never by rebuilding it: rebuilding a terrain tile
+    /// would touch tile data, and tile data is what the network handshake hashes.
+    pub fn set_friction(&mut self, entity: Entity, friction: f32) -> bool {
+        let friction = friction.max(0.0);
+        let mut handles = self.own_colliders(entity);
+        let tiles: Vec<(u32, u32)> = self.terrain_tiles(entity);
+        for tile in tiles {
+            self.set_terrain_tile_friction(entity, tile, friction);
+        }
+        handles.retain(|handle| match self.world.colliders.get_mut(*handle) {
+            Some(collider) => {
+                collider.set_friction(friction);
+                true
+            }
+            None => false,
+        });
+        // A sleeping body keeps the contacts it fell asleep with, so it would slide on the old
+        // friction until something else woke it.
+        if !handles.is_empty()
+            && let Some(body) = self.body_mut(entity)
+        {
+            body.wake_up(true);
+        }
+        !handles.is_empty()
+    }
+
+    /// The colliders an entity owns itself: its body's own, or the one it contributes to an
+    /// ancestor's body. Terrain tiles are not among them (they are keyed by tile).
+    fn own_colliders(&self, entity: Entity) -> Vec<ColliderHandle> {
+        self.records
+            .get(&entity)
+            .and_then(|record| record.collider)
+            .into_iter()
+            .chain(self.attached.get(&entity).map(|record| record.collider))
+            .collect()
+    }
+
     pub fn gravity_scale(&self, entity: Entity) -> Option<f32> {
         self.body(entity).map(|b| b.gravity_scale())
     }

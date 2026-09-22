@@ -193,6 +193,24 @@ functions; an `entity` pin left empty means the graph's own entity.
 | `set_face_weight`, `play_face_performance`, `stop_face` | An ARKit shape held over what is playing; a `*.facecap.ron`; back to blinking |
 | `set_character_variant` | Wears one of the model's material variants |
 | `set_wind`, `wind` | The wind every groom and every garment feels, in metres a second, world space. Neither has a `Target` pin: wind is weather, so there is one of it for the world |
+| `weather_field`, `weather_set_field` | One field of the weather (an enum pin: `CloudCover`, `WindSpeed`, `Temperature`…), read, and sent towards a value over `seconds`. Setting one field asks every other for what it already has, so a walk in flight elsewhere ends where it has got to; a storm rolling in is a preset, not a field at a time |
+| `weather_set_preset` | Applies a `*.weather.ron` by name (`storm`, `blizzard`) over `seconds` |
+| `time_of_day`, `set_time_of_day` | Local solar time in hours, 0 to 24. The clock cuts rather than easing |
+| `sun_direction` | A unit vector towards the sun; its `y` is negative below the horizon, which is how to tell night from day |
+| `sound_play_loop`, `sound_set_volume`, `sound_stop` | Starts a looping sound and hands back its handle; changes its volume; stops it with a fade |
+
+The three weather setters and `set_time_of_day` are **authority only**: on a client they fail
+with an error on the node, because the server owns the weather (see
+[Networking](networking.md#weather)). None of the weather nodes has a `Target` pin, for the
+reason `set_wind` has none: there is one weather for the world. What each field means, and what a
+preset is, are in [Weather and time of day](weather.md).
+
+Two event nodes go with them, delivered to every graph that handles them:
+
+| Event | Outputs |
+|---|---|
+| `event.WeatherChanged` | — (raised when a target is set, a preset applied or the clock moved, not every tick) |
+| `event.Lightning` | `Position` (where the bolt struck) and `Distance` (metres from *this* entity, so a bolt is near for whoever is standing under it) |
 
 Settings change a node's shape:
 

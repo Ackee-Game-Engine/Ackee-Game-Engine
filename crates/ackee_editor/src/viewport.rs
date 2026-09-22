@@ -147,6 +147,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
 
     navigate(ui, editor, state, rect, hovered);
     draw_grid(&painter, &editor.camera, rect);
+    draw_day_arc(&painter, editor, state, rect);
     draw_markers(&painter, editor, rect);
     for entity in editor.selected() {
         draw_selection(&painter, editor, entity, rect);
@@ -511,6 +512,38 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
         }
         GizmoShape::HairStrand => {
             Stroke::new(1.0, Color32::from_rgba_unmultiplied(220, 180, 140, 120))
+        }
+        GizmoShape::SunPath => Stroke::new(1.2, theme::gizmo::LIGHT.gamma_multiply(0.55)),
+        GizmoShape::SunNow => Stroke::new(2.2, theme::gizmo::LIGHT),
+        GizmoShape::MoonPath => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(150, 180, 230, 90))
+        }
+        GizmoShape::MoonNow => Stroke::new(1.8, Color32::from_rgb(180, 200, 240)),
+        GizmoShape::Horizon => Stroke::new(1.0, Color32::from_white_alpha(60)),
+    }
+}
+
+/// The day's arc over the scene: drawn while the Weather card is on screen, and whenever a
+/// light the weather turns is selected, which are the two moments someone is asking where the
+/// sun goes.
+fn draw_day_arc(painter: &egui::Painter, editor: &Editor, state: &UiState, rect: Rect) {
+    /// How long after the weather card was last drawn the arc stays up. Longer than a frame
+    /// at any frame rate the editor runs at, short enough to go away when the tab does.
+    const LINGER: std::time::Duration = std::time::Duration::from_millis(400);
+
+    let light = editor
+        .selected()
+        .into_iter()
+        .find(|&entity| editor.is_celestial_light(entity));
+    let asked = state
+        .weather_shown
+        .is_some_and(|shown| shown.elapsed() < LINGER);
+    if !asked && light.is_none() {
+        return;
+    }
+    for line in editor.day_arc_lines(light) {
+        if let Some((p, q)) = project_segment(&editor.camera, rect, line.from, line.to) {
+            painter.line_segment([p, q], gizmo_stroke(line.shape));
         }
     }
 }

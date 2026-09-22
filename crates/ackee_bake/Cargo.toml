@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 ackee_asset.workspace = true
 ackee_scene.workspace = true
+ackee_terrain.workspace = true
 glam.workspace = true
 ackee_core.workspace = true
 rayon.workspace = true

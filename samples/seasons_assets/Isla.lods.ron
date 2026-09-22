@@ -1,0 +1,5 @@
+(
+    levels: [
+        (level: 0, meshes: ["Body", "Brows", "Eyes", "Head", "Lashes", "Teeth", "Tongue", "dress", "skirt"], screen_height: 1.0),
+    ],
+)

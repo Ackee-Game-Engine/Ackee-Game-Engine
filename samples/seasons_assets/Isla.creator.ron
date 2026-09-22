@@ -1,0 +1,28 @@
+(
+    name: "Isla",
+    sliders: {
+        "cheekbones": 0.3,
+        "eyeSize": 0.2,
+        "height": 0.05,
+        "jawWidth": -0.2,
+        "lipFullness": 0.3,
+        "noseWidth": -0.15,
+        "shoulderWidth": -0.1,
+        "weight": -0.05,
+    },
+    skin: (
+        preset: "tan",
+        roughness: Some(0.46),
+    ),
+    eyes: (
+        colour: "brown",
+    ),
+    hair: Some((
+        groom: "bob",
+        root: Some((0.055, 0.032, 0.021)),
+        tip: Some((0.14, 0.086, 0.052)),
+    )),
+    outfits: [
+        "dress",
+    ],
+)

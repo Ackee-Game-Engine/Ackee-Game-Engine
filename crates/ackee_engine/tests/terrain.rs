@@ -58,6 +58,7 @@ fn scenes_place_terrains_and_cooking_packs_them() {
             height_scale: 80.0,
             layer: "default".into(),
             friction: 0.7,
+            layer_friction: Vec::new(),
             load_radius: 500.0,
             tile_budget: 36,
         })

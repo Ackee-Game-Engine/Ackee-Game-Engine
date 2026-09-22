@@ -1063,7 +1063,7 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
-        Actor
+        Actor, Weatherman
     ]
 );
 
@@ -1071,6 +1071,126 @@ ackee::module!(
 ackee::module!(
     "probe_rust",
     [
-        Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor
+        Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
+        Weatherman
     ]
 );
+
+/// Every ABI 1.15 weather, clock and looping-sound call from gameplay code. `CppWeather` in the
+/// C++ probe does exactly the same, in the same order, so the two report the same numbers about
+/// the same weather.
+#[derive(Component, Debug, Default)]
+pub struct Weatherman {
+    /// What `read` saw of the state in force.
+    #[property]
+    cloud: f32,
+    #[property]
+    wind_speed: f32,
+    #[property]
+    temperature: f32,
+    #[property]
+    hours: f32,
+    #[property]
+    date: i32,
+    #[property]
+    snowing: bool,
+    /// The sun's direction, and whether it is up.
+    #[property]
+    sun_x: f32,
+    #[property]
+    sun_y: f32,
+    #[property]
+    sun_z: f32,
+    /// What the setters answered.
+    #[property]
+    set_ok: bool,
+    #[property]
+    preset_ok: bool,
+    #[property]
+    clock_ok: bool,
+    /// Whether a field that is not a number was refused, and a preset that is not there.
+    #[property]
+    refused: bool,
+    /// The loop `listen` started, and what its volume and stop answered.
+    #[property]
+    loop_started: bool,
+    #[property]
+    loop_handle: i32,
+    /// This step's events, as a component that flinches at thunder counts them.
+    #[property]
+    changes: i32,
+    #[property]
+    strikes: i32,
+    #[property]
+    nearest_strike: f32,
+    #[property]
+    strike_tick: i32,
+}
+
+#[ackee::functions]
+impl Weatherman {
+    /// Reads the state, the clock and the sun. Every machine may do this, client or not.
+    #[function]
+    fn read(&mut self, ctx: &mut Context<'_>) {
+        let weather = ctx.weather().unwrap_or_default();
+        self.cloud = weather.cloud_cover;
+        self.wind_speed = weather.wind_speed;
+        self.temperature = weather.temperature;
+        self.date = weather.date as i32;
+        self.snowing = weather.precipitation == Precipitation::Snow;
+        self.hours = ctx.time_of_day();
+        let sun = ctx.sun_direction();
+        (self.sun_x, self.sun_y, self.sun_z) = (sun.x, sun.y, sun.z);
+    }
+
+    /// Asks for a storm: reads the state, changes the four fields a storm is, and sets it back
+    /// over `seconds`. The fields it says nothing about ask for what they already have.
+    #[function]
+    fn brew(&mut self, ctx: &mut Context<'_>, seconds: f32) {
+        let mut weather = ctx.weather().unwrap_or_default();
+        weather.cloud_cover = 1.0;
+        weather.precipitation_intensity = 0.8;
+        weather.wind_speed = 18.0;
+        weather.lightning_rate = 240.0;
+        self.set_ok = ctx.set_weather(&weather, seconds);
+        // A field that is not a number sets nothing at all, rather than half of it.
+        weather.temperature = f32::NAN;
+        let nan_refused = !ctx.set_weather(&weather, seconds);
+        let nonesuch_refused = !ctx.set_weather_preset("nonesuch", 1.0);
+        self.refused = nan_refused && nonesuch_refused;
+    }
+
+    /// Applies a preset by name and moves the clock.
+    #[function]
+    fn settle(&mut self, ctx: &mut Context<'_>, preset: &str, hours: f32) {
+        self.preset_ok = ctx.set_weather_preset(preset, 0.0);
+        self.clock_ok = ctx.set_time_of_day(hours);
+    }
+
+    /// Polls this step's weather events the way a component that flinches at thunder does.
+    #[function]
+    fn watch_sky(&mut self, ctx: &mut Context<'_>) {
+        for event in ctx.weather_events() {
+            match event {
+                WeatherEvent::Changed => self.changes += 1,
+                WeatherEvent::Lightning { distance, tick, .. } => {
+                    self.strikes += 1;
+                    self.nearest_strike = distance;
+                    self.strike_tick = tick as i32;
+                }
+            }
+        }
+    }
+
+    /// Starts an ambience loop, turns it down and stops it with a fade.
+    #[function]
+    fn listen(&mut self, ctx: &mut Context<'_>) {
+        let bed = ctx.play_loop("wind.wav", 0.4);
+        self.loop_started = bed.is_valid();
+        self.loop_handle = bed.0 as i32;
+        ctx.set_loop_volume(bed, 0.9);
+        ctx.stop_loop(bed, 1.5);
+    }
+}
+
+impl Behaviour for Weatherman {}

@@ -93,7 +93,29 @@ pub fn blended_settings_at(world: &World, viewpoint: Option<Vec3>) -> Option<Act
             }
         })
         .collect();
-    let (mut settings, sources) = blend(&base, &volumes);
+    let (mut settings, mut sources) = blend(&base, &volumes);
+    // The weather goes on top of the volumes rather than among them. A volume says what it is
+    // like *here*; the weather says what it is like *now*, and now applies inside the tunnel
+    // as much as outside it -- so a storm darkens the exposure the interior volume chose
+    // rather than losing to it on priority. It is the same blend either way: the preset being
+    // left is laid down whole and the one arriving is mixed in by how far its transition has
+    // come, which is a straight crossfade between the two looks.
+    if let Some(weather) = world.resource::<crate::weather::Weather>() {
+        let presets = weather.profile_volumes();
+        if !presets.is_empty() {
+            let (blended, weather_sources) = blend(&settings, &presets);
+            settings = blended;
+            sources.extend(weather_sources);
+        }
+        // And the sky flash, last of all and as a multiplier rather than a value. A bolt has
+        // to be brighter than whatever the storm preset had already pulled the sky down to,
+        // not brighter than a clear noon, and it lasts two ticks -- so it multiplies the
+        // settled value instead of joining the crossfade as a third look.
+        if let Some(flash) = weather.flash() {
+            settings.sky_intensity *=
+                1.0 + crate::weather::FLASH_SKY_GAIN * flash.strength.clamp(0.0, 1.0);
+        }
+    }
     if let Some(overrides) = world.resource::<ackee_scene::GraphicsOverrides>() {
         apply_overrides(&mut settings, &base, overrides);
     }

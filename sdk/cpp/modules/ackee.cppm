@@ -48,6 +48,13 @@ using ackee::AnimationEvent;
 using ackee::AnimationParameter;
 using ackee::SocketTransform;
 
+// The weather, the clock and looping sounds (ABI 1.15).
+using ackee::Precipitation;
+using ackee::Sound;
+using ackee::Weather;
+using ackee::WeatherEvent;
+using ackee::WeatherEventKind;
+
 // Physics (ABI 1.5), ragdolls (ABI 1.6), networking (ABI 1.7) and terrain (ABI 1.8).
 using ackee::JointAxis;
 using ackee::net_server;

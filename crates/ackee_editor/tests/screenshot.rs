@@ -15,11 +15,20 @@ fn demo_scene() -> PathBuf {
 }
 
 fn render(setup: impl FnOnce(&mut EditorApp), frames: u32) -> Option<ImageData> {
+    render_sized([1280, 720], setup, frames)
+}
+
+/// The same at another window size, for a panel too long to fit in 720 pixels.
+fn render_sized(
+    size: [u32; 2],
+    setup: impl FnOnce(&mut EditorApp),
+    frames: u32,
+) -> Option<ImageData> {
     let options = EditorOptions {
         scene: Some(demo_scene()),
         ..Default::default()
     };
-    match ackee_editor::screenshot(options, [1280, 720], frames, LogBuffer::new(100), setup) {
+    match ackee_editor::screenshot(options, size, frames, LogBuffer::new(100), setup) {
         Ok(image) => Some(image),
         Err(error)
             if error.contains("no suitable GPU adapter")
@@ -171,6 +180,53 @@ fn overrides_are_marked_and_textures_show_themselves() {
         return;
     };
     save(&image, "editor_overrides.png");
+}
+
+/// Scene Settings with a weather card, and the day's arc over the viewport.
+///
+/// The demo level has no `environment.weather`, which is the point of giving it one here: the
+/// card's empty state is what most scenes get, and the one picture worth keeping is of a scene
+/// that has weather, with the sun's path drawn because the card is on screen.
+#[test]
+fn the_weather_card_draws_with_the_days_arc() {
+    use ackee_editor::Tab;
+    use ackee_engine::scene::format::WeatherDesc;
+
+    // Taller than the usual shot: the environment's two dozen rows come first in the panel,
+    // and at 720 the weather card is below the fold in the picture (though not in the editor,
+    // which scrolls). The assertion below is about the band the card lands in, so the height
+    // and that band go together.
+    let Some(image) = render_sized(
+        [1280, 1600],
+        |app| {
+            let mut environment = app.editor.environment();
+            environment.weather = Some(WeatherDesc {
+                time_of_day: 8.5,
+                cloud_cover: 0.35,
+                wetness: 0.2,
+                ..Default::default()
+            });
+            app.editor.set_environment(environment, None).unwrap();
+            assert!(
+                app.editor.weather().is_some(),
+                "the scene's weather reaches the world"
+            );
+            let scene = app
+                .dock
+                .find_tab(&Tab::Scene)
+                .expect("Scene Settings is docked");
+            let _ = app.dock.set_active_tab(scene);
+        },
+        // Two would do: the first frame draws the card, the arc follows it. Four leaves room
+        // for the panel's own layout to settle.
+        4,
+    ) else {
+        return;
+    };
+    save(&image, "editor_weather.png");
+    // The Scene Settings panel, on the right of the default layout, has the card in it.
+    let panel = distinct_colors(&image, 960..1270, 1040..1560);
+    assert!(panel > 4, "the weather card drew ({panel} colors)");
 }
 
 /// The command palette draws over the editor, and its rows do what they say.

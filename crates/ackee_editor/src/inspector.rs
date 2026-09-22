@@ -14,7 +14,7 @@ use ackee_engine::scene::format::{
     JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MaterialTemplate, MeshDesc,
     ParticlesDesc, PhysicalCameraDesc, PointLightDesc, RagdollDesc, RagdollModeDesc,
     RagdollNetworkDesc, ReplicatedDesc, RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc,
-    StreamingSourceDesc, TerrainDesc, TransformDesc,
+    StreamingSourceDesc, TerrainDesc, TransformDesc, WindZoneDesc,
 };
 use ackee_engine::scene::volume::{RenderProfile, RenderVolumeDesc, VolumeShapeDesc};
 use egui::{Color32, RichText, Ui};
@@ -244,6 +244,16 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                 );
                 optional(
                     ui,
+                    "Wind Zone",
+                    &mut desc.wind_zone,
+                    !inherited(|t| t.wind_zone.is_some()),
+                    |ui, zone| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.wind_zone.as_ref()));
+                        reflected_ui(ui, "wind zone", zone, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
                     "Animator",
                     &mut desc.animator,
                     !inherited(|t| t.animator.is_some()),
@@ -451,6 +461,7 @@ fn component_icon(title: &str) -> (Icon, Color32) {
         "Replicated" => (Icon::Network, theme::BLUE),
         "Sprite" => (Icon::Image, Color32::from_rgb(0xF0, 0x96, 0x6E)),
         "Particles" => (Icon::Particles, Color32::from_rgb(0xFF, 0x96, 0x3C)),
+        "Wind Zone" => (Icon::Wind, theme::BLUE),
         _ => (Icon::Box, theme::TEXT_SECONDARY),
     }
 }
@@ -907,7 +918,7 @@ fn meshlet_summary(mesh: &MeshDesc, asset_root: &Path) -> Option<(usize, usize)>
 }
 
 /// A path field that accepts drops from the content browser.
-fn asset_field(ui: &mut Ui, path: &mut String, asset_root: &Path) -> bool {
+pub(crate) fn asset_field(ui: &mut Ui, path: &mut String, asset_root: &Path) -> bool {
     asset_field_of(ui, path, asset_root, None)
 }
 
@@ -2031,6 +2042,31 @@ pub(crate) fn reflected_ui_except<T: Reflect>(
     asset_root: &Path,
     except: &[&str],
 ) {
+    reflected_ui_filtered(ui, id, target, asset_root, &|name| !except.contains(&name));
+}
+
+/// The same, with *only* the named fields, in the order the description declares them.
+///
+/// The settings panel's weather card uses it: the storm's three fields belong under their own
+/// heading rather than in the grid with the clock, and splitting a description across two
+/// grids is cheaper than hand-writing either of them.
+pub(crate) fn reflected_ui_only<T: Reflect>(
+    ui: &mut Ui,
+    id: &str,
+    target: &mut T,
+    asset_root: &Path,
+    only: &[&str],
+) {
+    reflected_ui_filtered(ui, id, target, asset_root, &|name| only.contains(&name));
+}
+
+fn reflected_ui_filtered<T: Reflect>(
+    ui: &mut Ui,
+    id: &str,
+    target: &mut T,
+    asset_root: &Path,
+    keep: &dyn Fn(&str) -> bool,
+) {
     let env = WidgetEnv {
         asset_root,
         entity_name: &|_| None,
@@ -2057,7 +2093,7 @@ pub(crate) fn reflected_ui_except<T: Reflect>(
             let Some(field) = desc.fields.iter().find(|f| &f.name == name) else {
                 continue;
             };
-            if field.meta.flags.contains(FieldFlags::HIDDEN) || except.contains(&name.as_str()) {
+            if field.meta.flags.contains(FieldFlags::HIDDEN) || !keep(name.as_str()) {
                 continue;
             }
             let prefab_value = baseline
@@ -2537,7 +2573,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 21] = [
+        let engine: [(&str, bool, AddComponent); 22] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -2592,6 +2628,9 @@ fn add_component_menu(
             }),
             ("Particles", desc.particles.is_some(), |d| {
                 d.particles = Some(ParticlesDesc::default())
+            }),
+            ("Wind Zone", desc.wind_zone.is_some(), |d| {
+                d.wind_zone = Some(WindZoneDesc::default())
             }),
             ("Animator", desc.animator.is_some(), |d| {
                 d.animator = Some(AnimatorDesc::default())

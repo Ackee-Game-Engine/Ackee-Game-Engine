@@ -243,6 +243,17 @@ pub struct UiState {
     pub character: crate::character::CharacterPanel,
     /// The inspector's Model section: the inspection it is showing and the preview's forms.
     pub model: crate::model::ModelPanel,
+    /// Seconds a weather change made in Scene Settings takes to arrive while playing.
+    pub weather_transition: f32,
+    /// When the weather card was last on screen, which is when the viewport draws the day's
+    /// arc.
+    ///
+    /// A timestamp rather than a flag because the panels are drawn in whatever order the dock
+    /// puts them in: a flag set by the card and cleared by the frame would be read by the
+    /// viewport before or after it was set depending on the layout, and would flicker or
+    /// never show at all. "The card was there a moment ago" is the question worth asking, and
+    /// it answers itself when the tab goes away.
+    pub weather_shown: Option<Instant>,
     /// The viewport's size in physical pixels, measured while drawing the UI.
     pub viewport_pixels: Option<[u32; 2]>,
     /// The viewport's rectangle in window pixels: left, top, width, height.
@@ -431,6 +442,8 @@ impl EditorApp {
                 terrain: Default::default(),
                 character: Default::default(),
                 model: Default::default(),
+                weather_transition: crate::settings::DEFAULT_TRANSITION,
+                weather_shown: None,
                 viewport_pixels: None,
                 viewport_rect: None,
                 viewport_texture: None,

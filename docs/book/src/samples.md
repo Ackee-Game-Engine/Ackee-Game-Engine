@@ -21,6 +21,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Villa (photoreal) | `samples/villa_rust` | `samples/villa_cpp` | A terrace at golden hour under a computed sky: volumetric shafts through a colonnade, soft and contact shadows from a four-degree sun, the glTF material extensions one prop at a time, a rect panel and an IES downlight indoors, a render volume that takes two stops off on the way in, and a physical camera pulling focus |
 | Character studio | `samples/character_rust` | `samples/character_cpp` | A skinned figure under portrait lighting: a procedural body and face with baked base colour, normal, roughness and occlusion maps, alpha-cut hair, image-based lighting from a studio HDR, three shadowing spot lights, ambient occlusion and TAA, and a turntable camera |
 | Portrait (digital humans) | `samples/portrait_rust` | `samples/portrait_cpp` | A character built in the creator and baked into the repository: a synthesised facial performance, a look-at that keeps her head and eyes on the lens, a wardrobe of material variants, a stroll onto a sloped lawn with foot IK and footstep notifies, strand hair simulated on the CPU, a cloth-painted dress and a ragdoll knockdown that ends in a get-up |
+| Seasons (weather and time of day) | `samples/seasons_rust` | `samples/seasons_cpp` | A day on an island at sixty times: a scripted forecast of clear, rain, storm, clearing and snow through the `*.weather.ron` presets, a sun and a moon turned by the clock, keyframed light probes blended across the day, volumetric rain and snow, wet ground and settling snow, a wind field with a lee behind the hut that the hair and the skirt drop in, seeded bolts with thunder delayed by distance, looping ambience beds driven by the state, and footsteps chosen by what is underfoot |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, a campaign of ten missions - a freighter, a wreck in free fall, two planets' surfaces, a mine, a foundry, a tower in low gravity - with seven kinds of objective, nine kinds of machine and two bosses, a HUD with a compass, checkpoints |
 
 ## Demo
@@ -466,6 +467,76 @@ says where each file came from, file by file.
 Components: `PortraitCamera`, `Performance`, `LookAt`, `Wardrobe`, `Knockdown`, `Stroll`,
 `FanSpin`.
 Assets: `samples/portrait_assets`.
+
+## Seasons
+
+```bash
+target/debug/ackee run samples/seasons_rust
+```
+
+![The seasons island](images/seasons.png)
+
+Nothing to press. The island drives itself: the clock runs at sixty times, so one game day takes
+twenty-four seconds and a thirty-second run is a sunrise, a noon, a sunset, a night and the next
+morning. Over the same run `Forecast` walks the weather through five states -- clear at the start,
+rain at two seconds, a storm at six, clearing at sixteen and snow at twenty-one -- and everything
+in the frame follows from that one state.
+
+What to look for, roughly in the order the phase built it:
+
+- **One state drives all of it.** `Forecast` calls `set_weather_preset` five times and nothing
+  else. The sky, the sun's colour and height, the fog, the exposure, the wind in the reeds and in
+  Isla's hair, the rain and then the snow in the air, the wet and then the white on the ground,
+  the strike rate and the volume of the three ambience beds are all read from the weather rather
+  than set beside it.
+- **The sun and the moon are turned by the clock.** Neither light has an orientation of its own
+  after the first tick: the `sun` and `moon` flags hand them to the weather, which puts them where
+  the hour, the latitude (18° N) and the date (the June solstice) say. Watch the shadows swing the
+  length of the pier between noon and five.
+- **The indirect light is keyframed.** A baked probe volume is right for one hour and wrong for
+  every other, so the volume over the hut is baked at midnight, six, noon and six again
+  (`light_probes.times`) and the runtime blends the two nearest as the clock runs.
+- **The lee behind the hut.** A `wind_zone` that *replaces* rather than adds, with two metres of
+  falloff, sits off the hut's downwind corner. Isla's skirt and the bob stream in the storm and
+  drop while she crosses it -- and because both are simulated on the CPU (`hair: Cpu`,
+  `cloth: Cpu`) that is a number in the report rather than a claim in this paragraph.
+- **The footsteps know what is under them.** `Walker` turns each `Footstep` notify from the
+  animation graph into a sound chosen by `terrain_layer_at`: sand on the beach, grass above it,
+  planks on the pier (which the terrain knows nothing about, so the walk tests the deck's
+  rectangle), and snow over all of it once the cover is deep enough.
+- **The ambience is three beds, not one.** `DayCycle` starts `sounds/wind_bed.wav`,
+  `sounds/rain_bed.wav` and `sounds/snow_bed.wav` silent and drives each of them from the weather:
+  the wind against eighteen metres a second, and the rain and the snow each from
+  `precipitation_intensity` when what is falling is theirs. So the shower, the storm and the
+  blizzard are three sounds rather than one sound louder, and the last five seconds are audible
+  and not only drawn. The volumes are quantized to sixteenths, which is what keeps the game
+  report a page rather than a line a tick.
+- **The bolts are seeded.** Two runs with the same scene seed strike at the same ticks and the
+  same places, the thunder arrives by distance at 343 m/s, and `Lightning` polls
+  `weather_events()` and makes Isla flinch at anything inside three hundred metres.
+
+Everything in it is generated: the island, the hut, the pier, the banner, the plants, the ground
+textures, Isla herself, her graph and every wav. There is nothing to download.
+[`samples/seasons_assets/LICENSES.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/samples/seasons_assets/LICENSES.md)
+says where every file came from, which is: here, except for the CC0 MakeHuman library that Isla is
+baked out of.
+
+At 1920×1080 on an RTX 4070 the settled storm — the deck closed over the sun, the rain at 0.9 and
+twenty-two metres a second of wind — runs at a mean of **9.6 ms** a frame, of which the weather's
+own passes are at most 1.0 ms; the breakdown and the other two moments of the day are in
+[docs/perf.md](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md).
+
+Two things the sample does not do yet, written down rather than hidden:
+
+- The snow underfoot is the **weather's** `snow_cover`, not the surface grid's. The grid is the
+  authoritative per-cell state and ABI 1.15 has no call for it, so a walk through the hut's
+  doorway in a blizzard would still crunch. Nothing in this sample walks indoors.
+- No material here sets `weather: false` or a `porosity` of its own. The flag and the dial both
+  exist, but nothing in this scene is indoors and nothing in it is glass or polished stone, so
+  every surface takes the default: the weather touches it, and it darkens by half when it is wet.
+
+Components: `DayCycle`, `Forecast`, `Walker`, `Lightning`, `SeasonsHud`.
+Assets: `samples/seasons_assets`.
 
 ## Breachline
 

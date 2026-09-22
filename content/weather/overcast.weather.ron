@@ -1,0 +1,20 @@
+// Overcast: the sky is a lid. No rain yet, and the sun is a direction rather than a disc.
+//
+// The sky intensity carries most of this: an overcast day is not darker so much as flatter,
+// and dimming the image-based lighting while leaving the exposure alone is what flat looks
+// like.
+(
+    transition: 90.0,
+    cloud_cover: Some(0.85),
+    precipitation: Some((kind: Rain, intensity: 0.0)),
+    wetness: Some(0.1),
+    fog_density: Some(0.004),
+    wind: Some((direction: 250.0, speed: 5.0, gustiness: 0.3)),
+    storm: Some((lightning_rate: 0.0)),
+    temperature: Some(12.0),
+    profile: (
+        sky_intensity: Some(0.75),
+        bloom_intensity: Some(0.25),
+        fog: Some((density: 0.004, height: 20.0, falloff: 0.08, albedo: (0.78, 0.8, 0.84), anisotropy: 0.25)),
+    ),
+)

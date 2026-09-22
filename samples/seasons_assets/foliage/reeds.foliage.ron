@@ -1,0 +1,19 @@
+// Reeds in the sand along the waterline, where the grass stops.
+//
+// Taller and thinner than the grass and bent further by the same wind, which is what makes the
+// gusts readable from the camera: the meadow ripples and the reeds lie over.
+(
+    version: 1,
+    lods: [
+        (mesh: "models/reed.gltf", distance: 34.0),
+        (mesh: "models/reed_far.gltf", distance: 70.0),
+    ],
+    density: 1.6,
+    scale: (0.8, 1.4),
+    random_yaw: true,
+    max_tilt: 9.0,
+    align_to_ground: 0.3,
+    slope: (0.0, 18.0),
+    cull_distance: 90.0,
+    wind: (strength: 0.34, frequency: 0.7),
+)

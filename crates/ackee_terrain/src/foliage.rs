@@ -92,6 +92,12 @@ pub struct FoliageLod {
 
 /// How foliage sways: tops move up to `strength` meters (per meter of height), `frequency`
 /// times a second.
+///
+/// The direction is the world's, not the layer's: one wind blows across a whole scene, and
+/// `strength` is what a layer scales it by -- a birch bends where a fir barely moves. The
+/// meters are quoted at the reference wind speed (ten meters a second with no gust, which is
+/// the wind a scene with no weather in it has), and a harder wind or a gust bends the layer
+/// further without changing this number.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct FoliageWind {

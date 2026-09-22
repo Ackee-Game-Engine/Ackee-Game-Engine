@@ -1,0 +1,8 @@
+// The seasons sample drives itself: the day, the forecast and the walk are all functions of the
+// elapsed time, so there is nothing to press and the map is empty. It exists because a project
+// with a `[game] input` is a project whose replays are comparable, and because a sample with no
+// map at all is a sample the editor cannot open a binding panel for.
+(
+    actions: {},
+    axes: {},
+)

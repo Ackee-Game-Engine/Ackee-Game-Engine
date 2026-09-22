@@ -1,0 +1,23 @@
+(
+    template: Eye,
+    base_color: (0.6, 0.6, 0.6, 1.0),
+    texture: Some("Isla_eye.png"),
+    metallic: 0.0,
+    roughness: 0.22,
+    emissive: (0.0, 0.0, 0.0),
+    eye: Some((
+        iris_depth: 0.14,
+        cornea_ior: 1.376,
+        iris_centre: (0.5, 0.5),
+        iris_radius: 0.2,
+        limbus_width: 0.022,
+        texture_pupil: 0.315534,
+        pupil_min: 0.26,
+        pupil_max: 0.44,
+        pupil_override: Some(0.315534),
+        caustic: 0.15,
+        veins: 0.0,
+        occlusion_strength: 0.6,
+    )),
+    region_map: Some("Isla_eye.png"),
+)

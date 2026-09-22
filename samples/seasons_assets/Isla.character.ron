@@ -1,0 +1,45 @@
+(
+    model: "Isla.glb",
+    ragdoll: Some("Isla.ragdoll.ron"),
+    animation_graph: Some("seasons.animgraph.ron"),
+    rig: Some("Isla.rig.ron"),
+    retarget: Some("Isla.retarget.ron"),
+    events: {
+        "Walk": [
+            (
+                time: 0.04,
+                name: "Footstep",
+            ),
+            (
+                time: 0.54,
+                name: "Footstep",
+            ),
+        ],
+    },
+    hair: [
+        (
+            groom: "Isla.bob.ackhair",
+            joint: "head",
+            simulate: Some(true),
+        ),
+    ],
+    cloth: [
+        "Isla.cloth.ron",
+    ],
+    materials: {
+        "Brows": "Isla.Brows.material.ron",
+        "Eyes": "Isla.Eyes.material.ron",
+        "Head": "Isla.Head.material.ron",
+        "Lashes": "Isla.Lashes.material.ron",
+        "Skin": "Isla.Skin.material.ron",
+        "Teeth": "Isla.Teeth.material.ron",
+        "Tongue": "Isla.Tongue.material.ron",
+    },
+    face: Some((
+        jaw: Some("jaw"),
+        left_eye: Some("eye.L"),
+        right_eye: Some("eye.R"),
+    )),
+    recipe: Some("Isla.creator.ron"),
+    shapes: Some("Isla.shapes.ron"),
+)

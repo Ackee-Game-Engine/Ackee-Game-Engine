@@ -113,6 +113,12 @@ fn debug_color(in: VertexOut, albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
             }
             return vec3<f32>(1.0, 0.15, 0.1) * (0.4 + 0.6 * luminance(albedo));
         }
+        case 21u: {
+            return surface_exposure_debug(in.world_position);
+        }
+        case 22u: {
+            return surface_wetness_debug(in.world_position);
+        }
         default: {
             return albedo;
         }
@@ -416,6 +422,28 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         n = painted.normal;
     }
 #endif
+    // The weather on the surface: how wet it is here, what has pooled in it, and what snow is
+    // lying on it (`common/surface_state.wgsl`). After the decals, because a decal is a change
+    // to the surface and the weather is on top of whatever the surface has become; before the
+    // debug views, so that Albedo and Normals show what is really being shaded.
+    //
+    // A material opts out with `weather: false`, and skin, eyes, teeth and hair never take it.
+    // A scene with no surface state gets a function that returns its arguments.
+    let weather = weather_surface(
+        in.world_position,
+        geometry_normal,
+        n,
+        albedo.rgb,
+        roughness,
+        metallic,
+        to_eye,
+        normalize(-frame.light_direction.xyz),
+        material_porosity(),
+    );
+    albedo = vec4<f32>(weather.albedo, albedo.a);
+    roughness = weather.roughness;
+    metallic = weather.metallic;
+    n = weather.normal;
     if frame.debug.x != 0u {
         return vec4<f32>(debug_color(in, albedo.rgb, n), albedo.a);
     }
@@ -430,6 +458,8 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // The cavity darkens the reflection rather than the light: a pore is a hole the highlight
     // does not reach into, and dimming F0 is how that is said.
     var f0 = material_f0(albedo.rgb, metallic) * cavity;
+    // Water's Fresnel over the material's, where the weather put water on it.
+    f0 = weathered_f0(f0, weather);
     let film = material_iridescence(layer_map);
     if film.x > 0.0 {
         let n_dot_v_film = max(dot(n, v), 1e-4);
@@ -545,6 +575,14 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     }
 
     var color = direct * PI + ambient + material_emissive_factor() * emissive_map;
+    // Snow on top: the light that went into the crystals and came back out around the
+    // terminator, and the facets catching the sun. Both are light the surface adds rather than
+    // reflects, so they go on the colour and not into the lobes.
+    if weather.snow > 0.0 {
+        color += snow_wrap(n, l, frame.light_color.rgb, weather.snow)
+            * main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
+        color += frame.light_color.rgb * weather.sparkle;
+    }
     var alpha = albedo.a;
 
     // Transmission: what is behind the surface, refracted, dimmed by Beer-Lambert over the

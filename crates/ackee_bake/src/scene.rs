@@ -151,18 +151,126 @@ impl BakeScene {
     }
 }
 
+/// Just the scene's static triangles, for a bake that needs geometry and nothing else (the
+/// sky-exposure map: it asks whether a ray reaches the sky, not what colour anything is).
+/// Prefabs must already be resolved ([`SceneFile::resolve_prefabs`]).
+pub fn gather_triangles(scene: &SceneFile, asset_root: &Path) -> Result<Vec<Triangle>, String> {
+    let mut gathered = Gathered::default();
+    for entity in &scene.entities {
+        gathered.entity(entity, &Transform::default(), asset_root)?;
+    }
+    Ok(gathered.triangles)
+}
+
+/// An hour of a day, for a bake that places the sun itself rather than taking it from the
+/// scene's transforms: the time-of-day keyframes of
+/// [`LightProbesDesc::times`](ackee_scene::format::LightProbesDesc::times).
+///
+/// The place is part of it because an hour on its own says nothing about where the sun is:
+/// nine in the morning is high summer sun in Nairobi and twilight in Tromsø.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkyTime {
+    /// Local solar time in hours, 0 at midnight and 12 at solar noon.
+    pub hour: f32,
+    /// Degrees north of the equator; negative is south.
+    pub latitude: f32,
+    /// Day of the year, 1 to 366.
+    pub date: u32,
+}
+
+impl SkyTime {
+    /// Where a scene with no `environment.weather` is: 45 degrees north, day 172.
+    ///
+    /// The June solstice at the middle latitude of the northern temperate zone -- the long
+    /// bright day a scene lit for "a day" is usually lit for, and a date whose sun is high
+    /// enough at noon and low enough at six that keyframes an hour apart actually differ.
+    pub const DEFAULT_LATITUDE: f32 = 45.0;
+    /// The day of the year [`Self::DEFAULT_LATITUDE`] goes with: the June solstice.
+    pub const DEFAULT_DATE: u32 = 172;
+
+    /// The hour at the scene's own latitude and date, or at the defaults above when the scene
+    /// has no `environment.weather` section.
+    pub fn from_scene(scene: &SceneFile, hour: f32) -> Self {
+        let weather = scene.environment.weather.as_ref();
+        Self {
+            hour,
+            latitude: weather.map_or(Self::DEFAULT_LATITUDE, |w| w.latitude),
+            date: weather.map_or(Self::DEFAULT_DATE, |w| w.date),
+        }
+    }
+
+    /// A unit vector from the ground towards the sun.
+    pub fn sun(&self) -> Vec3 {
+        ackee_scene::weather::sun_direction(self.hour, self.latitude, self.date)
+    }
+
+    /// A unit vector from the ground towards the moon.
+    pub fn moon(&self) -> Vec3 {
+        ackee_scene::weather::moon_direction(self.hour, self.latitude, self.date)
+    }
+}
+
+/// Degrees above the horizon at which a sun or moon light reaches its full intensity.
+///
+/// A copy of `ackee_render::HORIZON_FADE_DEGREES`, because the baker cannot see the renderer
+/// (it would drag wgpu into a CPU path tracer). `crates/ackee_engine/tests/probe_keyframes.rs`
+/// holds the two to each other from the one crate that sees both.
+pub const HORIZON_FADE_DEGREES: f32 = 4.0;
+
+/// How much of a sun or moon light survives at this elevation: 0 at and below the horizon,
+/// smoothly to 1 by [`HORIZON_FADE_DEGREES`] above it. `forward` is the direction the light
+/// shines *along*, so the body it comes from is at `-forward`.
+///
+/// The same curve as `ackee_render::horizon_fade`, so a probe baked at seven in the evening is
+/// lit by the sun the frame at seven in the evening draws with and not by a brighter one.
+pub fn horizon_fade(forward: Vec3) -> f32 {
+    let elevation = -forward.normalize_or_zero().y;
+    let full = HORIZON_FADE_DEGREES.to_radians().sin();
+    let t = (elevation / full).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Collects a scene's geometry, lights, sky and light probe volumes. Prefabs must already be
 /// resolved ([`SceneFile::resolve_prefabs`]).
 pub fn gather(
     scene: &SceneFile,
     asset_root: &Path,
 ) -> Result<(BakeScene, Vec<VolumeRequest>), String> {
-    let mut gathered = Gathered::default();
+    gather_at(scene, asset_root, None)
+}
+
+/// [`gather`], with the lights flagged `sun` and `moon` turned to where `time` puts their
+/// bodies and faded out at the horizon, exactly as `ackee_engine::weather` turns them at run
+/// time. `None` leaves every light where the scene's transforms put it.
+///
+/// Everything downstream follows from the light: the atmosphere takes its sun direction and
+/// colour from the shadow-casting sun, and the hemisphere fallback takes its ambient from the
+/// same light, so placing the sun here is the whole of what makes a keyframe an hour of the
+/// day rather than a copy of noon.
+pub fn gather_at(
+    scene: &SceneFile,
+    asset_root: &Path,
+    time: Option<SkyTime>,
+) -> Result<(BakeScene, Vec<VolumeRequest>), String> {
+    let mut gathered = Gathered {
+        time,
+        ..Default::default()
+    };
     for entity in &scene.entities {
         gathered.entity(entity, &Transform::default(), asset_root)?;
     }
 
     let environment = &scene.environment;
+    // Which light the sky is built from: the one flagged `sun` when the clock is placing the
+    // lights (the moon must not stand in for the sun in the atmosphere, however early in the
+    // scene it was written), and otherwise the renderer's own choice, the first light with
+    // shadows or else the first light at all.
+    let main = gathered
+        .sun_index
+        .filter(|_| gathered.time.is_some())
+        .and_then(|index| gathered.suns.get(index))
+        .or_else(|| gathered.suns.iter().find(|(_, shadows)| *shadows))
+        .or(gathered.suns.first());
     // A procedural sky wins over a cube map: a scene that has both is one that was given an
     // atmosphere and kept its old skybox, and the atmosphere is the one the renderer draws.
     let atmosphere = scene
@@ -171,12 +279,7 @@ pub fn gather(
         .find_map(|entity| entity.sky_atmosphere.as_ref());
     let sky = match (&environment.skybox, atmosphere) {
         (_, Some(sky)) => {
-            let sun = gathered
-                .suns
-                .iter()
-                .find(|(_, shadows)| *shadows)
-                .or(gathered.suns.first());
-            let (direction, colour) = sun.map_or((Vec3::Y, Vec3::ONE), |((sun, _), _)| {
+            let (direction, colour) = main.map_or((Vec3::Y, Vec3::ONE), |((sun, _), _)| {
                 (-sun.direction, sun.radiance)
             });
             Sky::Atmosphere {
@@ -211,14 +314,8 @@ pub fn gather(
                 .unwrap_or(loaded.skybox);
             Sky::Environment(cube, environment.sky_intensity)
         }
-        // The renderer's main light, the first with shadows or else the first, gives the
-        // ambient light.
-        (None, None) => gathered
-            .suns
-            .iter()
-            .find(|(_, shadows)| *shadows)
-            .or(gathered.suns.first())
-            .map_or(Sky::None, |(sun, _)| Sky::Hemisphere(sun.1)),
+        // The main light gives the ambient light.
+        (None, None) => main.map_or(Sky::None, |(sun, _)| Sky::Hemisphere(sun.1)),
     };
     let scene = BakeScene {
         bvh: Bvh::new(gathered.triangles),
@@ -238,6 +335,10 @@ struct Gathered {
     suns: Vec<((DirectionalLight, Vec3), bool)>,
     local: Vec<LocalLight>,
     volumes: Vec<VolumeRequest>,
+    /// The hour the lights flagged `sun` and `moon` are placed at, if any.
+    time: Option<SkyTime>,
+    /// Where in `suns` the first light flagged `sun` is.
+    sun_index: Option<usize>,
 }
 
 impl Gathered {
@@ -252,12 +353,29 @@ impl Gathered {
             self.mesh(mesh, desc.material.as_ref(), &transform, asset_root)?;
         }
         if let Some(light) = &desc.directional_light {
-            let sun = DirectionalLight {
-                direction: transform.forward(),
-                radiance: Vec3::from(light.color) * light.intensity,
+            // A keyframe bake places the two flagged lights itself and fades them at the
+            // horizon; every other light, and every light in an ordinary bake, shines along
+            // the entity's forward at the intensity the scene wrote.
+            let body = self.time.filter(|_| light.sun || light.moon);
+            let direction = match body {
+                Some(time) if light.sun => -time.sun(),
+                Some(time) => -time.moon(),
+                None => transform.forward(),
             };
+            let fade = if body.is_some() {
+                horizon_fade(direction)
+            } else {
+                1.0
+            };
+            let sun = DirectionalLight {
+                direction,
+                radiance: Vec3::from(light.color) * light.intensity * fade,
+            };
+            if light.sun && self.sun_index.is_none() {
+                self.sun_index = Some(self.suns.len());
+            }
             self.suns
-                .push(((sun, Vec3::from(light.ambient)), light.shadows));
+                .push(((sun, Vec3::from(light.ambient) * fade), light.shadows));
         }
         if let Some(light) = &desc.point_light {
             self.local.push(LocalLight {

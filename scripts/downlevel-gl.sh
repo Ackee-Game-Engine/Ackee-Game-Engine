@@ -24,9 +24,20 @@ target=${CARGO_TARGET_DIR:-target}
 # The villa is here for the tier split Phase 19 made: it is the sample whose analytic fog, PCF
 # and wrapped lighting stand in for a froxel volume, PCSS and a screen-space blur, and it has
 # no replay because it drives itself from the elapsed time.
+#
+# The seasons island is **not** here, and not because of anything Phase 21 did. wgpu-hal's GL
+# backend numbers texture units across every bind group at once, whatever stage each binding
+# belongs to, and its table is sixteen long; the forward pipeline with a morph group bound is
+# 9 + 7 + 1 = 17, so creating it panics with `index out of bounds: the len is 16 but the index
+# is 16`. Seasons is the only Downlevel sample with a blendshape character in it (Isla), so it
+# is the only one that reaches that pipeline, and the limit is in wgpu-hal rather than in
+# anything here. `lights`, `terrain` and `villa` still cover the Downlevel tier on GL.
 SAMPLES=(lights terrain villa)
-declare -A FRAMES=([lights]=60 [terrain]=45 [villa]=60)
-declare -A REPLAYS=([terrain]=samples/terrain_assets/replays/walk.ron)
+# `seasons` keeps its row so it can still be named on the command line -- 120 frames are two
+# seconds, which at sixty times is two hours of the day, enough for the sun to move and for the
+# first preset change -- but it is not in SAMPLES and a plain run does not reach it.
+declare -A FRAMES=([lights]=60 [terrain]=45 [villa]=60 [seasons]=120)
+declare -A REPLAYS=([terrain]=samples/terrain_assets/replays/walk.ron [seasons]=samples/seasons_assets/replays/day.ron)
 
 samples=("$@")
 if [[ ${#samples[@]} -eq 0 ]]; then

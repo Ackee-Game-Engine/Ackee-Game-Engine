@@ -85,3 +85,16 @@ the renderer's own probes, is what turned it up. Fixed in `tracer::trace_path`, 
 test beside the sky one: a white floor under a sun of radiance 1 leaves at 1/π, which is what
 the shader would draw on it. Baked volumes from before that need re-baking; the two in
 `samples/` were.
+
+## Extended in Phase 21
+"Several volumes with blending" is half done, along the axis a day needs it: a volume with
+`light_probes.times: [hours]` is baked once per hour of the day, with the sun and moon where
+the clock puts them (`ackee_bake::bake_scene_at`), into one file per keyframe
+(`lighting/yard.06.00.probes`). `ackee_engine::probe_keyframes` loads the day and picks the two
+keyframes the time of day falls between, with the weight along the segment.
+
+What is still open is the blend itself: the GPU holds one probe texture, so the runtime uploads
+the *nearer* keyframe and cuts at each midpoint. The pair and the weight already exist at
+`ProbeKeyframes::current`, and `probe_keyframes::push_to_renderer` is the one function that
+changes when `Renderer` grows `set_light_probes_blend(a, b, t)`. Several volumes *in space* —
+two boxes overlapping, blended by where the camera is — is untouched and still later work.

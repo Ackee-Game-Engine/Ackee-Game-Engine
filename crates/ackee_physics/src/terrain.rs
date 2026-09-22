@@ -66,6 +66,10 @@ pub(crate) struct TerrainTileRecord {
     pub layer: String,
     /// The tile's trees, when it has any with colliders.
     pub trees: Option<ColliderHandle>,
+    /// The friction its colliders currently have. Kept here so the weather can ask what a tile
+    /// is wearing without reaching into rapier, and so that a tick which changes nothing costs
+    /// one comparison.
+    pub friction: f32,
 }
 
 impl Physics {
@@ -143,6 +147,7 @@ impl Physics {
                 collider: handle,
                 layer: surface.layer.clone(),
                 trees: None,
+                friction: surface.friction,
             },
         );
         Ok(())
@@ -191,9 +196,15 @@ impl Physics {
             })
             .collect();
         let layer = self.layer_index(terrain, &surface.layer);
+        // The friction the tile is wearing, which the weather may have lowered since it was
+        // built; trees and ground on one tile are one surface.
+        let friction = self
+            .terrain_tiles
+            .get(&(terrain, tile))
+            .map_or(surface.friction, |record| record.friction);
         let collider = ColliderBuilder::new(SharedShape::compound(parts))
             .collision_groups(self.layers.groups(layer))
-            .friction(surface.friction)
+            .friction(friction)
             .restitution(surface.restitution)
             .active_events(ActiveEvents::COLLISION_EVENTS)
             .user_data(u128::from(terrain.to_bits()));
@@ -203,6 +214,41 @@ impl Physics {
             record.trees = Some(handle);
         }
         Ok(())
+    }
+
+    /// The friction a terrain tile's colliders are wearing.
+    pub fn terrain_tile_friction(&self, terrain: Entity, tile: (u32, u32)) -> Option<f32> {
+        self.terrain_tiles
+            .get(&(terrain, tile))
+            .map(|record| record.friction)
+    }
+
+    /// Sets the friction of one terrain tile's ground and trees, and returns whether the tile
+    /// is there.
+    ///
+    /// This is how wet ground gets slippery. It changes the collider rapier already has --
+    /// nothing is rebuilt and no tile data is read, let alone written, so the terrain hash the
+    /// network handshake compares is exactly what it was before it started raining.
+    pub fn set_terrain_tile_friction(
+        &mut self,
+        terrain: Entity,
+        tile: (u32, u32),
+        friction: f32,
+    ) -> bool {
+        let friction = friction.max(0.0);
+        let Some(record) = self.terrain_tiles.get_mut(&(terrain, tile)) else {
+            return false;
+        };
+        record.friction = friction;
+        let handles: Vec<ColliderHandle> = std::iter::once(record.collider)
+            .chain(record.trees)
+            .collect();
+        for handle in handles {
+            if let Some(collider) = self.world.colliders.get_mut(handle) {
+                collider.set_friction(friction);
+            }
+        }
+        true
     }
 
     /// Whether a terrain tile has tree colliders.

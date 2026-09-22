@@ -22,6 +22,11 @@ struct MotionView {
     // This frame's and last frame's view-projection without jitter.
     current: mat4x4<f32>,
     previous: mat4x4<f32>,
+    // The frame's wind, as the frame uniform carries it (MotionView in screen_space.rs).
+    wind: vec4<f32>,
+    // x: this frame's wind time in seconds, y: last frame's. A swaying surface stands still in
+    // both matrices, so the difference these two make is the whole of its motion vector.
+    wind_time: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> view: MotionView;
@@ -118,9 +123,19 @@ fn vs_motion(
 ) -> MotionOut {
     let object = objects[instance];
     let local = vec4<f32>(position, 1.0);
+    // The unskinned path is the one that sways (common/object.wgsl), and it sways twice: this
+    // frame's time for where the vertex is and last frame's for where it was.
+    let placed = object.model * local;
+    let placed_before = previous_model(instance) * local;
     return motion_out(
-        object.model * local,
-        previous_model(instance) * local,
+        vec4<f32>(
+            wind_sway(object, placed.xyz, view.wind, view.wind_time.x),
+            placed.w,
+        ),
+        vec4<f32>(
+            wind_sway(object, placed_before.xyz, view.wind, view.wind_time.y),
+            placed_before.w,
+        ),
         uv,
         uv1,
         (object.normal_matrix * vec4<f32>(normal, 0.0)).xyz,

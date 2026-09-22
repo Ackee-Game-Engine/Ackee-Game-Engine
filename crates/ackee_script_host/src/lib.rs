@@ -27,6 +27,7 @@ mod api_physics;
 mod api_ragdoll;
 mod api_reflect;
 mod api_terrain;
+mod api_weather;
 mod error;
 mod graph;
 mod module;
@@ -131,6 +132,8 @@ pub struct ScriptHost {
     function_router: Option<Box<dyn FunctionRouter>>,
     /// Answers the ABI 1.14 character calls (see [`CharacterApi`]).
     character_api: Option<Box<dyn CharacterApi>>,
+    /// Answers the ABI 1.15 weather, clock and looping-sound calls (see [`WeatherApi`]).
+    weather_api: Option<Box<dyn WeatherApi>>,
     /// Function libraries of graph modules, by name.
     graph_libraries: HashMap<String, Arc<ackee_graph::vm::Program>>,
     /// The assets of loaded graph modules by the name graphs use for them, with their module.
@@ -303,6 +306,130 @@ pub trait CharacterApi: Send + Sync + std::fmt::Debug {
     fn wind(&self, world: &World) -> [f32; 3];
 }
 
+/// One field of the weather, in the order [`WeatherApi`] and the ABI's `AckeeWeather` carry
+/// them.
+///
+/// A copy of `ackee_engine::weather::WeatherField` under the name this crate can see, in the
+/// same spirit as [`CharacterParameter`]: the engine's enum is defined below this crate in the
+/// dependency graph, and a shared crate to hold ten names in would cost more than the ten
+/// names do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WeatherField {
+    CloudCover,
+    PrecipitationIntensity,
+    Wetness,
+    SnowCover,
+    FogDensity,
+    WindDirection,
+    WindSpeed,
+    WindGustiness,
+    LightningRate,
+    Temperature,
+}
+
+impl WeatherField {
+    /// Every field, in the order the ABI and the graph nodes name them.
+    pub const ALL: [WeatherField; 10] = [
+        Self::CloudCover,
+        Self::PrecipitationIntensity,
+        Self::Wetness,
+        Self::SnowCover,
+        Self::FogDensity,
+        Self::WindDirection,
+        Self::WindSpeed,
+        Self::WindGustiness,
+        Self::LightningRate,
+        Self::Temperature,
+    ];
+
+    /// The name a graph pin and a log line give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::CloudCover => "CloudCover",
+            Self::PrecipitationIntensity => "PrecipitationIntensity",
+            Self::Wetness => "Wetness",
+            Self::SnowCover => "SnowCover",
+            Self::FogDensity => "FogDensity",
+            Self::WindDirection => "WindDirection",
+            Self::WindSpeed => "WindSpeed",
+            Self::WindGustiness => "WindGustiness",
+            Self::LightningRate => "LightningRate",
+            Self::Temperature => "Temperature",
+        }
+    }
+
+    /// The field an index names, for the enum pin a graph passes as an `i32`.
+    pub fn from_index(index: i32) -> Option<Self> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| Self::ALL.get(i))
+            .copied()
+    }
+}
+
+/// The weather as the ABI 1.15 calls carry it: the ten continuous fields, the clock and where
+/// the scene is. Rain is `false` for snow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeatherValues {
+    pub time_of_day: f32,
+    pub day_length: f32,
+    pub latitude: f32,
+    pub date: u32,
+    /// Rain rather than snow.
+    pub rain: bool,
+    /// Every field of [`WeatherField::ALL`], in that order.
+    pub fields: [f32; 10],
+}
+
+/// One thing the weather did this fixed step, for the polling calls.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeatherEventValues {
+    /// An `ACKEE_WEATHER_EVENT_*` constant.
+    pub kind: u32,
+    pub position: [f32; 3],
+    pub distance: f32,
+    pub tick: u64,
+}
+
+/// Answers the ABI 1.15 weather, clock and looping-sound calls.
+///
+/// A second bridge beside [`CharacterApi`] rather than more methods on it, and deliberately:
+/// the wind is on that trait because what it blows on is a character's hair, but a `Weather`
+/// resource, the solar clock and the audio request queue are three mechanisms of their own
+/// that a character knows nothing about. The two traits are installed the same way and for the
+/// same reason — the systems behind them live in `ackee_engine`, which depends on this crate
+/// to run scripts at all — but they are not the same mechanism wearing two names.
+///
+/// Without one installed, every call answers as it does in a scene that has no weather:
+/// `false`, zero, nothing. A host that cannot reach the weather systems must not look
+/// different from a game that has no weather, because that is a real and supported thing for a
+/// game to be.
+///
+/// Everything here works on the simulation alone. None of it may read the renderer, so a
+/// `--simulate` run and a windowed one do the same thing.
+pub trait WeatherApi: Send + Sync + std::fmt::Debug {
+    /// The weather in force. `None` in a scene that has no weather.
+    fn weather(&self, world: &World) -> Option<WeatherValues>;
+    /// Sends every field towards `targets` over `seconds`; the clock and the place snap.
+    /// False in a scene with no weather and on a machine without authority.
+    fn set_weather(&self, world: &mut World, targets: &WeatherValues, seconds: f32) -> bool;
+    /// Applies a `*.weather.ron` preset by name over `seconds`. False on the same terms, and
+    /// for a preset that will not load.
+    fn set_preset(&self, world: &mut World, name: &str, seconds: f32) -> bool;
+    /// Moves the clock. False on the same terms as [`WeatherApi::set_weather`].
+    fn set_time_of_day(&self, world: &mut World, hours: f32) -> bool;
+    /// A unit vector towards the sun. `None` in a scene with no weather.
+    fn sun_direction(&self, world: &World) -> Option<[f32; 3]>;
+    /// This fixed step's weather events. Reading takes nothing away.
+    fn weather_events(&self, world: &World) -> Vec<WeatherEventValues>;
+    /// Starts a looping sound and returns its handle; zero means it was not started.
+    fn play_loop(&self, world: &mut World, path: &str, volume: f32) -> u32;
+    /// Sets a loop's volume at once. A handle that names no loop is ignored.
+    fn set_loop_volume(&self, world: &mut World, handle: u32, volume: f32);
+    /// Stops a loop, fading out over `seconds` first.
+    fn stop_loop(&self, world: &mut World, handle: u32, seconds: f32);
+}
+
 /// Whether `desc` is flagged as any kind of RPC.
 pub fn is_rpc(desc: &FunctionDesc) -> bool {
     let rpc =
@@ -398,6 +525,7 @@ impl ScriptHost {
             input_source: None,
             function_router: None,
             character_api: None,
+            weather_api: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
             graph_events: Vec::new(),
@@ -450,6 +578,17 @@ impl ScriptHost {
 
     pub fn character_api(&self) -> Option<&dyn CharacterApi> {
         self.character_api.as_deref()
+    }
+
+    /// Answers the ABI 1.15 weather calls through `api` (see [`WeatherApi`]). The engine
+    /// installs one once, when it starts the scripts; `None` makes every one of those calls
+    /// answer as it does in a scene that has no weather.
+    pub fn set_weather_api(&mut self, api: Option<Box<dyn WeatherApi>>) {
+        self.weather_api = api;
+    }
+
+    pub fn weather_api(&self) -> Option<&dyn WeatherApi> {
+        self.weather_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {
@@ -594,6 +733,32 @@ impl ScriptHost {
                 out.push((entity, ty.qualified_name.clone()));
             }
         }
+        out
+    }
+
+    /// Every entity carrying a script component of any kind, in a stable order.
+    ///
+    /// What it is for is an engine event that belongs to no entity — the weather's, which
+    /// happens to the world rather than to a thing in it. Physics publishes a contact to the
+    /// two entities that touched; a bolt of lightning has touched everyone, so it goes to
+    /// everyone who is running code. The alternative, delivering only to entities whose graph
+    /// declares a handler for that exact event, would be cheaper and is what the dispatch does
+    /// anyway — but it would make [`ScriptHost::subscribe`] and [`ScriptHost::take_events`]
+    /// silently see nothing in a scene with no graphs in it, which is a worse surprise than a
+    /// few events nobody reads.
+    ///
+    /// The order is by entity bits rather than by the order the types were loaded in, so two
+    /// runs of the same scene deliver in the same order.
+    pub fn scripted_entities(&self, world: &World) -> Vec<Entity> {
+        let mut out = Vec::new();
+        for &ty_ptr in &self.types {
+            // SAFETY: type records are never freed.
+            let ty = unsafe { ty_ptr.as_ref() };
+            out.extend(world.entities_with(ty.component_id));
+        }
+        // An entity with two script components on it is one entity.
+        out.sort_by_key(|entity| entity.to_bits());
+        out.dedup();
         out
     }
 

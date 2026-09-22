@@ -421,6 +421,59 @@ pub const TOOLS: &[ToolDesc] = &[
         long_running: false,
     },
     ToolDesc {
+        name: "scene.weather_get",
+        title: "Read the weather",
+        summary: "The scene's weather and time of day, or the running game's while it plays.",
+        details: "`live` says which: attached to a game that is playing, the state is the \
+                  running simulation's and includes every field's target and how long it has \
+                  left to get there; otherwise it is what the scene file says. A scene \
+                  without an `environment.weather` section has no weather at all, and says \
+                  so rather than reporting a default one.",
+        permission: Permission::Read,
+        params: &[],
+        result: "whether the scene has weather, whether the state is live, the preset in \
+                 force, the whole state as the scene format writes it, and, while playing, \
+                 each field's current value, target and seconds remaining.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.weather_set",
+        title: "Set the weather",
+        summary: "Applies a weather preset, changes fields of the weather, or both.",
+        details: "`weather` holds only the fields to change and the rest are kept, as \
+                  `scene.set_environment` does: `time_of_day`, `cloud_cover`, \
+                  `precipitation`, `wetness`, `snow_cover`, `fog_density`, `wind`, `storm`, \
+                  `temperature`, `latitude`, `date`, `day_length` and `advance_time`. While \
+                  a game is playing this sets targets on the running weather over \
+                  `transition` seconds and does not touch the scene file; while editing it \
+                  changes `environment.weather` as one undo step and `transition` is \
+                  ignored, because a scene opens in its weather rather than easing into it. \
+                  A preset is named the way the engine names one: `storm`, or a path to a \
+                  `*.weather.ron` under the asset root.",
+        permission: Permission::Edit,
+        params: &[
+            Param::optional(
+                "preset",
+                ParamType::Text,
+                "A preset to apply, such as `storm`",
+            ),
+            Param::optional(
+                "weather",
+                ParamType::Any,
+                "The fields to change, as an object",
+            ),
+            Param::optional(
+                "transition",
+                ParamType::Number,
+                "Seconds the change takes while playing; 0 is at once",
+            ),
+        ],
+        result: "the weather afterwards, in `scene.weather_get`'s shape.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
         name: "scene.set_globals",
         title: "Scene globals",
         summary: "Replaces the scene's named numbers, which gameplay and graphs read.",
@@ -502,6 +555,8 @@ impl ToolSet for SceneTools {
             "scene.assign_material" => assign(session, args, true),
             "scene.assign_texture" => assign(session, args, false),
             "scene.set_environment" => set_environment(session, args),
+            "scene.weather_get" => Ok(ToolOutput::json(weather_json(session.editor()))),
+            "scene.weather_set" => weather_set(session, args),
             "scene.set_globals" => set_globals(session, args),
             other => Err(ToolError::new(format!("`{other}` has no handler"))),
         }
@@ -1201,6 +1256,8 @@ fn environment_fields() -> Vec<String> {
         hair: ackee_engine::scene::format::SimulationModeDesc::Cpu,
         cloth: ackee_engine::scene::format::SimulationModeDesc::Cpu,
         wind: Some([1.0, 0.0, 0.0]),
+        weather: Some(ackee_engine::scene::format::WeatherDesc::default()),
+        volumetric_clouds: Some(ackee_engine::scene::format::VolumetricCloudsDesc::default()),
         parameters: std::collections::BTreeMap::from([("probe".to_owned(), [1.0; 4])]),
         seed: 1,
     };
@@ -1212,6 +1269,175 @@ fn environment_fields() -> Vec<String> {
                 .map(|object| object.keys().cloned().collect())
         })
         .unwrap_or_default()
+}
+
+// ----- Weather -------------------------------------------------------------------------------
+
+/// Whether the weather a call reads or writes is the running game's rather than the scene's.
+///
+/// Playing, the simulation owns the state and the scene file is not to be touched; editing,
+/// the document owns it. The presence of the resource on its own is not the test: the editor
+/// keeps one in edit mode too, rebuilt from the document every time it changes, so that the
+/// sun follows the scrubber without anyone pressing Play.
+fn weather_is_live(editor: &Editor) -> bool {
+    !editor.is_editing() && editor.weather().is_some()
+}
+
+/// The weather in force, as both tools report it.
+fn weather_json(editor: &Editor) -> Value {
+    let live = weather_is_live(editor);
+    let state = match live {
+        true => editor.live_weather(),
+        false => editor.document().environment.weather.clone(),
+    };
+    let Some(state) = state else {
+        return json!({ "weather": false });
+    };
+    compact([
+        ("weather", json!(true)),
+        ("live", json!(live)),
+        ("preset", maybe(state.preset.clone())),
+        ("state", serde_json::to_value(&state).unwrap_or(Value::Null)),
+        (
+            "fields",
+            if live {
+                weather_fields_json(editor)
+            } else {
+                Value::Null
+            },
+        ),
+    ])
+}
+
+/// Every transitioned field's value, where it is going and how long it has left.
+///
+/// Only while a game is playing: a scene file's weather is settled by definition, and a
+/// target equal to a value for ten fields is ten rows of nothing.
+fn weather_fields_json(editor: &Editor) -> Value {
+    let Some(weather) = editor.weather() else {
+        return Value::Null;
+    };
+    let mut fields = Map::new();
+    for field in ackee_engine::weather::WEATHER_FIELDS {
+        let transition = weather.transition(field);
+        fields.insert(
+            weather_field_name(field).to_owned(),
+            json!({
+                "value": transition.current(),
+                "target": transition.target(),
+                "remaining": transition.remaining(),
+            }),
+        );
+    }
+    Value::Object(fields)
+}
+
+/// What a field is called in the `weather` object, which is where it lives in the scene
+/// format rather than what the enum's variant is spelled: a client that reads `wind.speed`
+/// out of a result knows what to send back.
+fn weather_field_name(field: ackee_engine::weather::WeatherField) -> &'static str {
+    use ackee_engine::weather::WeatherField as F;
+    match field {
+        F::CloudCover => "cloud_cover",
+        F::PrecipitationIntensity => "precipitation.intensity",
+        F::Wetness => "wetness",
+        F::SnowCover => "snow_cover",
+        F::FogDensity => "fog_density",
+        F::WindDirection => "wind.direction",
+        F::WindSpeed => "wind.speed",
+        F::WindGustiness => "wind.gustiness",
+        F::LightningRate => "storm.lightning_rate",
+        F::Temperature => "temperature",
+    }
+}
+
+fn weather_set(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let preset = args.opt_text("preset")?.map(str::to_owned);
+    let seconds = args.opt_number("transition")?.unwrap_or(0.0) as f32;
+    let changes = args.object("weather")?.cloned();
+    if preset.is_none() && changes.is_none() {
+        return Ok(ToolOutput::json(weather_json(session.editor())));
+    }
+
+    let live = weather_is_live(session.editor());
+    let editing = session.editor().is_editing();
+    let current = match live {
+        true => session.editor().live_weather(),
+        false => session.editor().document().environment.weather.clone(),
+    };
+    if !live && !editing {
+        return Err(ToolError::new(
+            "the game is playing and this scene has no weather to set; stop it first, or \
+             give the scene an `environment.weather` section",
+        ));
+    }
+    // A scene with no weather gains it: the section is what turns the system on, so a call
+    // that sets the weather of a scene that has none means to add it rather than to fail.
+    let mut desc = current.unwrap_or_default();
+    if let Some(changes) = &changes {
+        let mut merged =
+            serde_json::to_value(&desc).map_err(|error| ToolError::new(error.to_string()))?;
+        let object = merged
+            .as_object_mut()
+            .ok_or_else(|| ToolError::new("the weather is not an object"))?;
+        let known = weather_fields();
+        for (key, value) in changes {
+            if !known.iter().any(|name| name == key) {
+                return Err(ToolError::new(format!(
+                    "the weather has no `{key}`; it has {}",
+                    known.join(", ")
+                )));
+            }
+            object.insert(key.clone(), value.clone());
+        }
+        desc = serde_json::from_value(merged)
+            .map_err(|error| ToolError::new(format!("invalid weather: {error}")))?;
+    }
+    if let Some(preset) = &preset {
+        desc.preset = Some(preset.clone());
+        // The state is not the preset's: it is about to be walked, or snapped, there.
+        desc.preset_applied = false;
+    }
+
+    if live {
+        failed(session.editor_mut().set_live_weather(&desc, seconds))?;
+        if let Some(preset) = &preset {
+            failed(session.editor_mut().apply_weather_preset(preset, seconds))?;
+        }
+    } else {
+        let mut environment = session.editor().document().environment.clone();
+        environment.weather = Some(desc);
+        failed(session.editor_mut().set_environment(environment, None))?;
+    }
+    Ok(ToolOutput::json(weather_json(session.editor())))
+}
+
+/// Every field name the `weather` object takes.
+///
+/// Read off a probe, as [`environment_fields`] is, and for the same reason: a field at its
+/// default is still serialized (the struct's `serde(default)` governs reading, not writing),
+/// so the only names missing from a default value are the four that are skipped when unset.
+/// Three of those are set on the probe. The fourth, `transitions`, is left out on purpose: it
+/// is a save's record of what it caught in flight, not a setting, and a client that wrote one
+/// would be telling the engine a lie about a change it never made.
+fn weather_fields() -> Vec<String> {
+    let probe = ackee_engine::scene::format::WeatherDesc {
+        thunder: Some("probe".into()),
+        preset: Some("probe".into()),
+        preset_applied: true,
+        ..Default::default()
+    };
+    serde_json::to_value(&probe)
+        .ok()
+        .and_then(|value| {
+            value
+                .as_object()
+                .map(|object| object.keys().cloned().collect::<Vec<String>>())
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|name| name != "transitions")
+        .collect()
 }
 
 fn set_globals(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {

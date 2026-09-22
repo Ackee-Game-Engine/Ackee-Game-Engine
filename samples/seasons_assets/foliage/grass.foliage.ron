@@ -1,0 +1,19 @@
+// Grass on the island above the beach: scattered from the density map, never stored.
+//
+// `wind` is a multiplier on whatever the weather is doing, not a wind of its own, so the same
+// meadow is still on a clear morning and laid flat in the storm.
+(
+    version: 1,
+    lods: [
+        (mesh: "models/grass_tuft.gltf", distance: 26.0),
+        (mesh: "models/grass_tuft_far.gltf", distance: 55.0),
+    ],
+    density: 3.0,
+    scale: (0.7, 1.35),
+    random_yaw: true,
+    max_tilt: 14.0,
+    align_to_ground: 0.6,
+    slope: (0.0, 30.0),
+    cull_distance: 70.0,
+    wind: (strength: 0.22, frequency: 0.9),
+)

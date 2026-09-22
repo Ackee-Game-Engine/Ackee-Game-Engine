@@ -28,7 +28,13 @@ struct VertexIn {
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
     let object = objects[in.instance];
-    let world = object.model * vec4<f32>(in.position, 1.0);
+    // The only path that sways: a skinned or morphing mesh is already being moved by
+    // something that knows what it is (common/object.wgsl).
+    let placed = object.model * vec4<f32>(in.position, 1.0);
+    let world = vec4<f32>(
+        wind_sway(object, placed.xyz, frame.wind, frame.wind_time.x),
+        placed.w,
+    );
     var out: VertexOut;
     out.clip_position = frame.view_proj * world;
     out.world_position = world.xyz;

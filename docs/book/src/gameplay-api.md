@@ -62,7 +62,7 @@ A focus pull is `set_camera_focus` called every tick with a number that moves; a
 | `ctx.quit()` | `quit()` | Closes the game at the end of the frame (ABI 1.12) |
 | `ctx.setting(name)` / `ctx.set_setting(name, v)` / `ctx.clear_setting(name)` | `setting(name)` / `set_setting(name, v)` / `clear_setting(name)` | Player settings: numbers kept between runs, apart from any save (ABI 1.13) |
 | `ctx.reload_scene()` | `reload_scene()` | Puts the startup scene back as its file has it, at the end of the frame (ABI 1.13) |
-| `ctx.load_scene(path)` | `load_scene(path)` | Replaces the scene with another scene file, at the end of the frame, and makes it the one `reload_scene` puts back (ABI 1.15) |
+| `ctx.load_scene(path)` | `load_scene(path)` | Replaces the scene with another scene file, at the end of the frame, and makes it the one `reload_scene` puts back (ABI 1.16) |
 | `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `exposure`, `virtual_geometry_error`, `render_scale` (ABI 1.11) |
 | `ctx.resolution()` / `ctx.set_resolution(w, h)` | `resolution()` / `set_resolution(w, h)` | The window, in physical pixels; a change applies at the end of the frame (ABI 1.11) |
 | `ctx.set_status(text)` | `set_status(text)` | Status line (shown in the window title) |

@@ -137,7 +137,9 @@ pub struct GpuFoliage {
     layers: Vec<LayerGpu>,
     /// This frame's and last frame's time, in seconds.
     time: (f32, f32),
-    wind_direction: Vec3,
+    /// The wind the whole frame is drawn in ([`crate::Renderer::set_wind`]), which is what
+    /// says which way the layers lean and how far; a layer's own `wind_strength` scales it.
+    wind: crate::WindFrame,
 }
 
 impl GpuFoliage {
@@ -581,7 +583,7 @@ impl FoliageGpu {
             patches: HashMap::new(),
             layers,
             time: (0.0, 0.0),
-            wind_direction: Vec3::X,
+            wind: crate::WindFrame::default(),
         }
     }
 
@@ -690,7 +692,7 @@ impl FoliageGpu {
                 patches,
                 layers,
                 time,
-                wind_direction,
+                wind,
             } = set;
             let mut keys: Vec<&u64> = patches.keys().collect();
             keys.sort_unstable();
@@ -701,13 +703,16 @@ impl FoliageGpu {
                 if lods == 0 {
                     continue;
                 }
-                let direction = wind_direction.normalize_or(Vec3::X);
+                let direction = wind.direction.normalize_or(Vec3::X);
                 queue.write_buffer(
                     &layer.wind,
                     0,
                     bytemuck::bytes_of(&WindUniform {
                         wind: [
-                            layer_desc.wind_strength,
+                            // The layer says how far its tops move at the reference wind
+                            // speed; the frame's wind says how much of that this frame is
+                            // worth, which is one for the wind a scene without weather has.
+                            layer_desc.wind_strength * wind.sway_scale(),
                             layer_desc.wind_frequency,
                             time.0,
                             time.1,
@@ -1181,10 +1186,10 @@ pub(crate) fn reset_buffers(foliage: &mut GpuFoliage) {
     }
 }
 
-/// Sets the wind's direction and the time foliage sways at (seconds, rising every frame).
-pub(crate) fn set_wind(foliage: &mut GpuFoliage, seconds: f32, direction: Vec3) {
+/// Sets the time foliage sways at (seconds, rising every frame) and the wind it sways in.
+pub(crate) fn set_wind(foliage: &mut GpuFoliage, seconds: f32, wind: crate::WindFrame) {
     foliage.time = (seconds, foliage.time.0);
-    foliage.wind_direction = direction;
+    foliage.wind = wind;
 }
 
 #[cfg(test)]

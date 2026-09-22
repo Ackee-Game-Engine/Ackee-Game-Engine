@@ -18,6 +18,7 @@
 
 pub mod animation_graph;
 mod app;
+pub mod audio;
 pub mod character_api;
 pub mod characters;
 pub mod cloth;
@@ -28,7 +29,9 @@ pub mod faces;
 pub mod game;
 pub mod hair;
 pub mod import_report;
+pub mod lightning;
 pub mod netplay;
+pub mod probe_keyframes;
 pub mod render_volumes;
 pub mod replication;
 pub mod rigs;
@@ -36,9 +39,12 @@ mod runner;
 pub mod schedule;
 mod scripting;
 pub mod simulation;
+pub mod surface;
 pub mod terrain_foliage;
 pub mod terrain_physics;
 pub mod terrain_streaming;
+pub mod weather;
+pub mod wind;
 
 pub use app::{App, AppExit, Plugin, Simulation};
 pub use error::EngineError;
@@ -49,7 +55,9 @@ pub use scripting::{
 
 pub use ackee_anim as anim;
 pub use ackee_asset as asset;
-pub use ackee_audio as audio;
+// `audio` is a module of this crate (the engine's side of the audio: loops through the request
+// queue, delays, ambience) and it re-exports `ackee_audio` whole, so `ackee_engine::audio::Audio`
+// and `ackee_engine::audio::write_wav` are what they always were.
 pub use ackee_core as core;
 pub use ackee_ecs as ecs;
 pub use ackee_graph as graph;

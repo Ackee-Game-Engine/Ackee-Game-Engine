@@ -145,6 +145,24 @@ pub mod labels {
     pub const INTERPOLATION: &str = "interpolation";
     /// Fixed update: gameplay `on_fixed_tick` callbacks.
     pub const SCRIPTS_FIXED: &str = "scripts fixed";
+    /// Fixed update, before the animation: advances the weather and the time of day, and
+    /// writes the wind every soft body reads.
+    pub const WEATHER: &str = "weather";
+    /// Fixed update, straight after [`WEATHER`]: raises this tick's weather events, for native
+    /// components to poll and for graph handlers to run.
+    pub const WEATHER_EVENTS: &str = "weather events";
+    /// Fixed update, after [`WEATHER_EVENTS`]: spawns this tick's lightning bolts, retires the
+    /// spent ones and sounds the thunder.
+    pub const LIGHTNING: &str = "lightning";
+    /// Fixed update, after [`WEATHER`] and before the hair and the cloth: rebuilds the wind
+    /// field, this tick's global wind and every wind zone standing in the world.
+    pub const WIND_FIELD: &str = "wind field";
+    /// Fixed update, after the weather: advances the surface grid (wetness, snow and tracks)
+    /// around the camera.
+    pub const SURFACE_STATE: &str = "surface state";
+    /// Fixed update, straight after [`SURFACE_STATE`]: grounded characters and resting bodies
+    /// press their tracks into the snow.
+    pub const SURFACE_TRACKS: &str = "surface tracks";
     /// Fixed update: samples animators with `fixed_step` set (before physics).
     pub const ANIMATION_FIXED: &str = "animation fixed";
     /// Fixed update, after the fixed-step animators: evaluates every animation graph and gives
@@ -177,6 +195,15 @@ pub mod labels {
     /// the renderer's two compute solvers are advanced by one call: whichever system runs first
     /// makes it, and the second makes it only on a tick where the first did not.
     pub const CLOTH: &str = "cloth";
+    /// Fixed update, last: plays the one-shots whose delay has run out (thunder, a shot heard
+    /// across a valley).
+    ///
+    /// It is registered at the end of the stage rather than with an `after` edge, because what
+    /// it must follow is whatever wrote this tick's state — the weather, when there is one —
+    /// and insertion order already puts it after every system in the stage.
+    pub const AUDIO_DELAYED: &str = "audio delayed";
+    /// Fixed update, after the delayed sounds: starts, fades and stops the ambience beds.
+    pub const AMBIENCE: &str = "ambience";
     /// Update: gameplay `on_begin_play` / `on_tick` callbacks (and module hot reload).
     pub const SCRIPTS: &str = "scripts";
     /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
@@ -193,6 +220,14 @@ pub mod labels {
     pub const RENDER_ASSET_RELOAD: &str = "asset hot reload";
     /// Update: reloads the scene file when it changes (hot reload only, player only).
     pub const SCENE_RELOAD: &str = "scene hot reload";
+    /// Post-update, before the transforms: turns the lights flagged `sun` and `moon` to where
+    /// the time of day, the latitude and the date put their bodies.
+    pub const SUN_AND_MOON: &str = "sun and moon";
+    /// Post-update, after the sun and the moon: gives the renderer the baked light probes for
+    /// the hour the clock is at (see [`crate::probe_keyframes`]).
+    pub const PROBE_KEYFRAMES: &str = "probe keyframes";
+    /// Post-update: writes the weather's global material parameters to the renderer.
+    pub const SURFACE_PARAMETERS: &str = "surface parameters";
     /// Post-update: recomputes `GlobalTransform` of entities in hierarchies.
     pub const TRANSFORMS: &str = "transforms";
     /// Post-update, after transforms: blends the render volumes the camera is inside.
@@ -317,6 +352,76 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         .add_system(
             Stage::FixedUpdate,
             parallel_system(
+                crate::weather::weather_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::weather::update_weather(view);
+                },
+            )
+            .label(WEATHER)
+            // Before the animation, and through it before the hair, the cloth and the
+            // physics: everything that is blown by the wind should be blown by this tick's
+            // wind rather than by last tick's.
+            .before(ANIMATION_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            parallel_system(
+                crate::surface::surface_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::surface::update_surface(view);
+                },
+            )
+            .label(SURFACE_STATE)
+            .after(WEATHER)
+            // Before the terrain colliders, so a tile built this tick is built with the
+            // friction this tick's wetness asks for rather than last tick's.
+            .before(TERRAIN_COLLIDERS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            parallel_system(
+                crate::surface::surface_tracks_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::surface::update_surface_tracks(view);
+                },
+            )
+            .label(SURFACE_TRACKS)
+            .after(SURFACE_STATE),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Exclusive rather than parallel: the snapshot has to exist before it can be
+            // written and a view cannot insert a resource. The work is a walk of the zones,
+            // of which a level has a handful.
+            system(crate::wind::update_wind_field)
+                .label(WIND_FIELD)
+                .after(WEATHER)
+                // Through the animation, before the hair, the cloth and the particles: what
+                // is blown this tick is blown by this tick's field.
+                .before(ANIMATION_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Exclusive rather than parallel: it runs graph handlers, which are gameplay and
+            // may touch anything. It is cheap where nothing happened, which is most ticks.
+            system(crate::weather::update_weather_events)
+                .label(WEATHER_EVENTS)
+                .after(WEATHER)
+                .before(ANIMATION_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Exclusive: it spawns and despawns entities and uploads a mesh, which is two
+            // things a declared access cannot say. After the events, so that a graph handler
+            // reacting to `Lightning` has already run by the time the bolt is in the world.
+            system(crate::lightning::update_lightning)
+                .label(LIGHTNING)
+                .after(WEATHER_EVENTS)
+                .before(ANIMATION_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            parallel_system(
                 SystemAccess::new()
                     .writes::<ackee_render::animation::Animator>()
                     .resource::<FixedTime>(),
@@ -415,6 +520,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .after(RAGDOLL_READBACK),
         )
         .add_system(
+            Stage::FixedUpdate,
+            system(crate::audio::update_delayed_sounds).label(AUDIO_DELAYED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::audio::update_ambience)
+                .label(AMBIENCE)
+                .after(AUDIO_DELAYED),
+        )
+        .add_system(
             Stage::Update,
             system(move |world: &mut World| {
                 if world.resource::<ScriptHost>().is_some() {
@@ -459,6 +574,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                     .reads::<Camera>()
                     .resource::<Time>()
                     .resource::<ackee_render::animation::AnimationLod>()
+                    // The wind the frame's new particles are born into: this tick's field
+                    // where the fixed stage has made one, and the bare resource where it has
+                    // not (a world that never steps the fixed stage).
+                    .resource::<crate::wind::WindField>()
+                    .resource::<crate::simulation::Wind>()
                     .commands(),
                 |view: &mut ackee_ecs::SystemWorld<'_>| {
                     let seconds = view.resource::<Time>().map_or(0.0, Time::delta_secs);
@@ -510,6 +630,25 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(reload_changed_render_assets).label(RENDER_ASSET_RELOAD),
         );
     }
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::weather::update_sun_and_moon)
+            .label(SUN_AND_MOON)
+            .before(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::probe_keyframes::update_probe_keyframes)
+            .label(PROBE_KEYFRAMES)
+            .after(SUN_AND_MOON)
+            .before(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::surface::feed_surface_parameters)
+            .label(SURFACE_PARAMETERS)
+            .before(TRANSFORMS),
+    );
     schedule.add_system(
         Stage::PostUpdate,
         system(ackee_scene::hierarchy::propagate_transforms).label(TRANSFORMS),
@@ -668,6 +807,8 @@ impl GamePlugin {
         } else {
             Audio::silent()
         });
+        world.insert_resource(crate::audio::DelayedSounds::default());
+        world.insert_resource(crate::audio::Ambience::default());
         world.insert_resource(Globals::default());
         world.insert_resource(EngineRequests::default());
         world.insert_resource(save_peeker(self.assets.clone()));
@@ -721,6 +862,10 @@ pub fn update_particles(
     delta: f32,
 ) {
     let mut finished = Vec::new();
+    // The wind every emitter's next particles are born into, sampled where the emitter stands
+    // so that a vent's smoke goes up the vent's own draught. An emitter whose `wind` is zero
+    // never looks at it, which is every emitter written before there was weather.
+    let field = crate::wind::field_snapshot(world);
     // Emitters in hierarchies emit from their world transform. Composing one reads the
     // transforms of the parents, which the query never yields, so it runs in its own pass.
     let in_hierarchy: Vec<Entity> = world
@@ -741,7 +886,9 @@ pub fn update_particles(
         .par_map(EMITTER_CHUNK, |chunk| {
             let mut done = Vec::new();
             for (entity, transform, emitter) in chunk {
-                emitter.update(delta, parented.get(&entity).unwrap_or(transform));
+                let place = parented.get(&entity).unwrap_or(transform);
+                emitter.set_wind(field.at(place.translation));
+                emitter.update(delta, place);
                 if emitter.desc.despawn_when_done && emitter.is_finished() {
                     done.push(entity);
                 }
@@ -896,6 +1043,9 @@ pub fn process_requests(world: &mut World) {
             audio.play(assets.root.join(path), volume);
         }
     }
+    // After the one-shots, so that a frame's sound record reads in the order the report prints
+    // it: the one-shot lines, then the loop and bus lines.
+    crate::audio::apply_requests(world, &assets.root, requests.audio);
     for prefab in requests.prefabs {
         let desc = EntityDesc {
             prefab: Some(prefab.path.clone()),
@@ -943,7 +1093,7 @@ pub fn process_requests(world: &mut World) {
             Err(error) => ackee_core::log::error!(%error, "save failed"),
         }
     }
-    // Another scene file in this one's place (ABI 1.15), which from then on is the scene a
+    // Another scene file in this one's place (ABI 1.16), which from then on is the scene a
     // reload puts back. A reload asked for in the same frame is of the scene that is leaving,
     // and there is nothing left of that to put back: the new file is what is read, once.
     let mut assets = assets;
@@ -1227,6 +1377,20 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
     // load into the next level.
     if let Some(wind) = environment.wind {
         crate::simulation::set_wind(world, Vec3::from(wind));
+    }
+    // And the weather, which owns the wind from here on. A scene without the section has no
+    // weather at all, and says so by taking away any the previous scene left: the resource's
+    // absence is what keeps the report, the sun and the render settings exactly as they were
+    // before there was weather.
+    match &environment.weather {
+        Some(weather) => {
+            crate::weather::insert_weather(world, weather, environment.seed, asset_root);
+            crate::surface::insert_surface_grid(world);
+        }
+        None => {
+            world.remove_resource::<crate::weather::Weather>();
+            world.remove_resource::<crate::surface::SurfaceGrid>();
+        }
     }
     world.insert_resource(SceneEnvironment(environment));
     // And *not* `ActiveRenderSettings`. Seeding it here with `base` used to look like a
@@ -1565,6 +1729,9 @@ fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LightProbes {
     pub path: PathBuf,
+    /// The volume is baked by the hour ([`crate::probe_keyframes`]), so `path` names no file
+    /// on disk and the keyframes beside it are what loads and reloads.
+    pub keyframed: bool,
 }
 
 impl ackee_ecs::Component for LightProbes {}
@@ -1608,8 +1775,10 @@ pub fn load_light_probes(world: &mut World, path: &Path, force: bool) {
 
 /// Reloads the light probe volumes of the entities that have one (after a bake).
 pub fn reload_light_probes(world: &mut World) {
+    crate::probe_keyframes::reload_probe_keyframes(world);
     let paths: Vec<PathBuf> = world
         .query_ref::<&LightProbes>()
+        .filter(|p| !p.keyframed)
         .map(|p| p.path.clone())
         .collect();
     for path in paths {
@@ -1651,6 +1820,7 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
     for &member in family.iter().rev() {
         if world.get::<LightProbes>(member).is_some() {
             world.remove_resource::<LoadedLightProbes>();
+            world.remove_resource::<crate::probe_keyframes::ProbeKeyframes>();
             if let Some(renderer) = world.resource_mut::<Renderer>() {
                 renderer.set_light_probes(None);
             }
@@ -1796,6 +1966,8 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 shadows: light.shadows,
                 temperature: light.temperature,
                 angular_diameter: light.angular_diameter,
+                sun: light.sun,
+                moon: light.moon,
             },
         );
     }
@@ -1861,8 +2033,21 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     if let Some(probes) = &desc.light_probes {
         let path = asset_root.join(&probes.file);
-        let _ = world.insert(entity, LightProbes { path: path.clone() });
-        load_light_probes(world, &path, false);
+        let _ = world.insert(
+            entity,
+            LightProbes {
+                path: path.clone(),
+                keyframed: !probes.times.is_empty(),
+            },
+        );
+        if probes.times.is_empty() {
+            load_light_probes(world, &path, false);
+        } else {
+            // A volume baked by the hour: every keyframe is loaded and the clock chooses
+            // between them (see [`crate::probe_keyframes`]). `path` is never written by such
+            // a bake and is kept only as the name the keyframes are spelled from.
+            crate::probe_keyframes::load_probe_keyframes(world, asset_root, probes);
+        }
     }
     if let Some(probe) = &desc.reflection_probe {
         let _ = world.insert(
@@ -1914,6 +2099,9 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             },
         );
     }
+    if let Some(zone) = &desc.wind_zone {
+        let _ = world.insert(entity, crate::wind::WindZone::from_desc(zone));
+    }
     if let Some(sky) = &desc.sky_atmosphere
         && let Some(renderer) = world.resource_mut::<ackee_render::Renderer>()
     {
@@ -1947,6 +2135,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             height_scale: terrain.height_scale,
             layer: terrain.layer.clone(),
             friction: terrain.friction,
+            layer_friction: terrain.layer_friction.clone(),
             load_radius: terrain.load_radius,
             tile_budget: terrain.tile_budget,
         };
@@ -4090,6 +4279,9 @@ fn build_material_desc(
             teeth: m.teeth.as_ref().map(teeth_params).unwrap_or_default(),
             alpha_cutoff: m.alpha_cutoff,
             double_sided: m.double_sided,
+            weather: m.weather,
+            porosity: m.porosity,
+            sway: m.sway,
             base_color: m.base_color,
             metallic: m.metallic,
             roughness: m.roughness,
@@ -4642,10 +4834,19 @@ pub fn capture_scene(world: &World) -> SceneFile {
         .collect();
 
     SceneFile {
-        environment: world
-            .resource::<SceneEnvironment>()
-            .map(|e| e.0.clone())
-            .unwrap_or_default(),
+        environment: {
+            let mut environment = world
+                .resource::<SceneEnvironment>()
+                .map(|e| e.0.clone())
+                .unwrap_or_default();
+            // A save is a scene file, so the weather has to be written as one: the live state
+            // rather than the one the scene loaded with, or saving in a storm and loading
+            // back would put the player out in the sunshine.
+            if let Some(weather) = world.resource::<crate::weather::Weather>() {
+                environment.weather = Some(weather.to_desc());
+            }
+            environment
+        },
         globals: world
             .resource::<Globals>()
             .map(|g| g.0.clone())
@@ -4687,6 +4888,22 @@ pub struct GameReport {
     ///
     /// The CPU path only, for the same reason hair's is.
     pub cloth: std::collections::BTreeMap<String, u64>,
+    /// A hash of the whole weather state and the tick it was last advanced on, or `None` in a
+    /// scene that has no weather.
+    ///
+    /// One number rather than a field per field: the weather is one state that moves together,
+    /// and a report that listed the cloud cover beside the wind speed would compare no better
+    /// and read a great deal worse. `None` is not zero and is left out of the JSON entirely --
+    /// every report written before Phase 21 has to go on comparing byte for byte.
+    pub weather: Option<u64>,
+    /// A hash of the surface grid's window and every cell's wetness, snow and track, or
+    /// `None` in a scene that has no weather (and so no grid).
+    ///
+    /// Beside the weather's rather than folded into it: the weather is one global state and
+    /// the grid is a quarter of a million numbers derived from it and from where the camera
+    /// has been, and a parity failure that says which of the two moved is worth two fields.
+    /// Left out of the JSON when absent, on the same terms.
+    pub surface: Option<u64>,
 }
 
 impl GameReport {
@@ -4719,19 +4936,27 @@ impl GameReport {
                 .collect(),
             hair: crate::hair::hair_hashes(world),
             cloth: crate::cloth::cloth_hashes(world),
+            weather: world
+                .resource::<crate::weather::Weather>()
+                .map(crate::weather::Weather::hash),
+            surface: world
+                .resource::<crate::surface::SurfaceGrid>()
+                .map(crate::surface::SurfaceGrid::hash),
+            // The one-shots as they have always been printed, then the loop, fade and bus
+            // lines. In that order rather than in time order, because a run without loops must
+            // write exactly the bytes it wrote before loops existed, and this way it does:
+            // there is nothing to append.
             sounds: world
                 .resource::<Audio>()
                 .map(|a| {
-                    a.played()
-                        .iter()
-                        .map(|s| {
-                            s.path
-                                .strip_prefix(&root)
-                                .unwrap_or(&s.path)
-                                .to_string_lossy()
-                                .replace('\\', "/")
-                        })
-                        .collect()
+                    let one_shots = a.played().iter().map(|s| {
+                        s.path
+                            .strip_prefix(&root)
+                            .unwrap_or(&s.path)
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                    });
+                    one_shots.chain(a.event_lines(&root)).collect()
                 })
                 .unwrap_or_default(),
         }
@@ -4763,8 +4988,16 @@ impl GameReport {
         let poses = hashes("poses", &self.poses);
         let hair = hashes("hair", &self.hair);
         let cloth = hashes("cloth", &self.cloth);
+        // And the weather, on the same terms: a scene without any writes the bytes it always
+        // did, which is what makes every parity report from before Phase 21 still compare.
+        let weather = self
+            .weather
+            .map_or_else(String::new, |hash| format!(",\n  \"weather\": {hash}"));
+        let surface = self
+            .surface
+            .map_or_else(String::new, |hash| format!(",\n  \"surface\": {hash}"));
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -4772,7 +5005,9 @@ impl GameReport {
             ragdolls,
             poses,
             hair,
-            cloth
+            cloth,
+            weather,
+            surface
         )
     }
 }

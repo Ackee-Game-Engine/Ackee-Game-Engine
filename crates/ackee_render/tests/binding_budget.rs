@@ -39,6 +39,14 @@ fn the_downlevel_forward_pass_fits_in_sixteen_sampled_textures() {
 ///
 /// If a change frees one, say so here and in the tier's documentation rather than letting the
 /// next feature take it without anyone deciding to.
+///
+/// Phase 21f freed one and spent it in the same commit, which is what that rule is for. The
+/// Downlevel tier's cluster lists were two integer textures: one of offsets and counts, one of
+/// light indices. A cluster's offset is its index times a fixed stride and needed no table at
+/// all, and its count now rides in the high sixteen bits of the first slot of its run
+/// (`common/lighting.wgsl`), so the two became one. The freed slot went to the surface state --
+/// wetness, snow depth, tracks and the puddle mask -- which is why this tier draws the same wet
+/// pavements, puddles and snow the Full one does. The totals are therefore unchanged.
 #[test]
 fn the_downlevel_budget_is_where_phase_19_left_it() {
     assert_eq!(
@@ -48,9 +56,9 @@ fn the_downlevel_budget_is_where_phase_19_left_it() {
         ),
         (9, 7),
         "the frame group holds the two shadow arrays, the environment cube, the BRDF table, \
-         the light probes, the two cluster tables, ambient occlusion and the sky-view table; \
-         the material group holds base colour, normal, metallic-roughness, occlusion, \
-         emissive, clearcoat and sheen",
+         the light probes, the one cluster table, ambient occlusion, the sky-view table \
+         and the surface state; the material group holds base colour, normal, \
+         metallic-roughness, occlusion, emissive, clearcoat and sheen",
     );
 }
 
@@ -81,7 +89,9 @@ fn the_vertex_stage_spends_one_texture_on_blendshapes_and_the_fragment_stage_non
             vertex_sampled_textures(MATERIAL_GROUP)
         ),
         (0, 0),
-        "the frame and material groups are the fragment stage's alone",
+        "the frame and material groups are the fragment stage's alone -- the terrain's own \
+         group is where the vertex stage reads the surface state a footprint is lowered by, \
+         and that group is not the forward pass's",
     );
     let vertex = vertex_sampled_textures(FRAME_GROUP)
         + vertex_sampled_textures(MATERIAL_GROUP)

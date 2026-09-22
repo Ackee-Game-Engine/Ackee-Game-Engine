@@ -987,3 +987,258 @@ device**, not a real WebGL2 driver, so what it measures is the techniques the ti
 and not that driver's costs. The packaged run is not timed separately, since a pack changes where
 bytes are read from and not what is drawn. And the frame times above are taken with the profiler
 recording, which is what the per-pass tables need; a run without `--profile` is a little faster.
+
+## The seasons at 1080p (Phase 21)
+
+Target, as the roadmap writes it: "The seasons sample in a storm at 1080p on the RTX 4070 renders
+in at most 16.6 ms with every Phase 19 and 20 feature on, weather's share at most 5 ms (clouds
+2 ms, precipitation 1 ms, surface state 0.5 ms)".
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player -p seasons_rust
+# The settled storm: frame 660, sixteen fifty-nine, the rain at 0.9, twenty-two metres a second
+# of wind and the deck closed over the sun. Timed over the 150 frames after it settled.
+target/release/ackee_player --module target/release/seasons_rust.dll \
+    --scene samples/seasons_assets/level.ron --input samples/seasons_assets/input.ron \
+    --replay samples/seasons_assets/replays/day.ron --mute --no-hot-reload \
+    --headless-size 1920x1080 --frames 660 --frame-times 510 \
+    --profile storm.json --screenshot storm.png
+# The clear morning, ten to eight: coverage 0.05, nothing falling, the ground dry.
+target/release/ackee_player ... --frames 110 --frame-times 40 \
+    --profile clear.json --screenshot clear.png
+# The blizzard, half past nine the next morning: snow at the full rate over a covered island.
+target/release/ackee_player ... --frames 1650 --frame-times 1500 \
+    --profile blizzard.json --screenshot blizzard.png
+# And the settled storm again from a scratch copy of the level with the `volumetric_clouds`
+# section taken out, for what the deck costs. The committed scene keeps its deck.
+target/release/ackee_player ... --scene <copy>/level.ron --frames 660 --frame-times 510 \
+    --profile storm_nodeck.json --screenshot storm_nodeck.png
+```
+
+The day is one scripted run and every weather in it is a range of frame numbers, so those three
+lines are the same replay stopped in three places rather than three scenes. `--frame-times` waits
+for the GPU after every headless frame, so its mean is the whole frame, CPU and GPU end to end;
+the per-pass tables below are the GPU scopes of the same run's trace, summed over the timed frames
+and divided by them.
+
+**A word about the warm-up, because it is shorter here than anywhere else in this file.** The
+villa and the portrait had two hundred frames of it. Here the timed window has to sit *inside* the
+weather it is measuring, and the clear spell is the first two seconds of the run -- a hundred and
+twenty frames all told -- so the clear row is timed over frames 41-110 after forty of warm-up. The
+storm's warm-up is five hundred frames and the blizzard's fifteen hundred, which is more than any
+other sample in this file gets. The clear row is the one to read with a raised eyebrow, and it is
+also the cheapest of the three, so nothing rests on it.
+
+Measured 2026-09-22 on Windows 11 with an **NVIDIA GeForce RTX 4070 on Vulkan** at the **Full**
+tier -- the player's own line is `adapter=NVIDIA GeForce RTX 4070 backend=Vulkan tier="full"
+ray_query=true` -- with a release build.
+
+### The scene
+
+The island: a hut, a pier, a beach and a field of reeds on a streamed heightfield, with Isla
+walking out to the pier and back. One scripted day runs at sixty times, so the sun comes up,
+crosses and sets inside twenty-four seconds, and a `Forecast` walks the weather through clear,
+rain, storm, clearing and snow. Soft shadows, the contact march, ambient occlusion, TAA, the
+atmosphere, volumetric fog, AgX grading, subsurface scattering on Isla, keyframed light probes,
+foliage on the terrain tiles, and `hair: Cpu` and `cloth: Cpu` -- the strands and the skirt stepped
+on the fixed tick, which is what makes the sample comparable across two languages.
+
+The weather's own work is all of it: the volumetric deck and its shadow map, the precipitation
+lattice and its draw, the rain occlusion map, the surface grid and the surface-state texture, the
+wind field, and a storm that schedules strikes.
+
+What is **not** in it matters for reading the target, and is set out under "what this does not
+measure" below: this scene has no depth of field, no motion blur, no dynamic GI, no ray-traced
+reflections and no virtual geometry, so "with every Phase 19 and 20 feature on" is not literally
+what was measured.
+
+### The three moments
+
+| Moment | Timed frames | Frame (mean) | Median | 99th percentile | Worst | GPU total |
+|---|---|---|---|---|---|---|
+| The clear morning, 07:50 | 41-110 | 8.13 ms | 7.20 ms | 11.70 ms | 12.60 ms | 3.07 ms |
+| The settled storm, 16:59 | 511-660 | **9.64 ms** | 8.64 ms | **13.94 ms** | 14.68 ms | 4.02 ms |
+| The blizzard, 09:29 | 1501-1650 | 10.93 ms | 9.96 ms | 15.04 ms | 15.14 ms | 4.57 ms |
+
+**The 16.6 ms target is met at every moment and at every percentile taken**, including the worst
+single frame of the worst of the three, which is 15.14 ms. That is the first frame-time line in
+this file that is met at the tail as well as at the mean, and the reason is not that this frame is
+cheap -- it is the most expensive sample in the repository -- but that 16.6 ms is a sixty-hertz
+budget where the villa and the portrait were given six and ten.
+
+**The frame is CPU-bound, and not by the weather.** The CPU's own `frame` scope in the storm
+window is 5.43 ms against the GPU's 4.02 ms, and the 9.64 ms wall clock is very nearly their sum,
+because `--frame-times` waits for the GPU after each headless frame instead of letting the next
+frame's simulation overlap it. The largest single line on that CPU side is `hair` at **1.74 ms**:
+the deterministic strand solver, exactly as in the portrait and for exactly the same reason --
+`hair: Cpu` is what lets C++ and Rust be held to the same hair. `render` is 1.80 ms of it and
+`terrain foliage` 1.03 ms. Every weather system together is a third of a millisecond.
+
+### The GPU passes
+
+Per frame, in milliseconds, over the windows above:
+
+| Pass | Clear | Storm | Blizzard |
+|---|---|---|---|
+| forward pass | 1.355 | 1.297 | 1.818 |
+| cloud march (`clouds`) | 0.157 | 0.739 | 0.757 |
+| atmosphere (four tables) | 0.318 | 0.343 | 0.362 |
+| volumetric fog | -- | 0.295 | 0.289 |
+| temporal anti-aliasing | 0.198 | 0.175 | 0.172 |
+| ambient occlusion | 0.190 | 0.174 | 0.180 |
+| precipitation draw | -- | 0.138 | 0.077 |
+| contact shadows | 0.144 | 0.128 | 0.134 |
+| shadow cascades | 0.120 | 0.131 | 0.149 |
+| post-processing | 0.130 | 0.120 | 0.138 |
+| depth and motion | 0.120 | 0.116 | 0.119 |
+| subsurface scattering | 0.079 | 0.072 | 0.071 |
+| depth pyramid | 0.057 | 0.053 | 0.056 |
+| cloud shadow map | 0.055 | 0.050 | 0.052 |
+| meshlet cull | 0.047 | 0.051 | 0.057 |
+| skinning (with the blendshape accumulation) | 0.046 | 0.045 | 0.048 |
+| coloured shadows | 0.014 | 0.038 | 0.030 |
+| precipitation (the compute step) | -- | 0.017 | 0.016 |
+| everything else | 0.043 | 0.038 | 0.049 |
+| **GPU total** | **3.074** | **4.022** | **4.573** |
+
+Three things in that table are worth saying out loud.
+
+**The cloud march is the second most expensive pass in a storm**, at 0.739 ms against the forward
+pass's 1.297 ms, and it costs almost five times what it costs on a clear morning (0.157 ms). That
+is the march doing its job: at a coverage of 0.05 most rays leave the deck in the first few steps
+and at 1.0 none of them do. The shadow map does not follow it -- 0.050 ms against 0.055 ms --
+because a 512-square projection of the weather map costs what it costs however much cloud there is.
+
+**The forward pass is half a millisecond dearer in the blizzard than in the storm** (1.818 ms
+against 1.297 ms), and the snow is only part of it. The blizzard is at half past nine in the
+morning with a low sun and a white ground, so the snow overlay, its sparkle term and a great deal
+more lit terrain are all in the same pass.
+
+**`precipitation` and `precipitation draw` are two different sizes of small.** The compute step is
+0.017 ms because the lattice is a closed form and nothing is simulated; the draw is 0.138 ms in
+rain and 0.077 ms in snow, because a stretched drop covers more pixels than a flake does.
+
+### Against the budget
+
+The roadmap's weather budget, line by line. The rain occlusion map is amortised over the window --
+it redraws every eighth frame and costs 0.003 ms in rain and 0.009 ms in snow when it does -- and
+the surface state is quoted rather than re-derived, because it has no pass of its own: what it
+costs is a branch inside the forward pass and the terrain shader.
+
+| Weather's share | Clear | Storm | Blizzard |
+|---|---|---|---|
+| cloud march | 0.157 | 0.739 | 0.757 |
+| cloud shadow map | 0.055 | 0.050 | 0.052 |
+| precipitation (compute) | -- | 0.017 | 0.016 |
+| precipitation draw | -- | 0.138 | 0.077 |
+| rain occlusion (amortised) | -- | 0.000 | 0.001 |
+| **measured passes** | **0.212** | **0.944** | **0.903** |
+| the surface state, inside the forward pass | at most +0.093 | at most +0.093 | at most +0.093 |
+| **weather, all of it** | **at most 0.31** | **at most 1.04** | **at most 1.00** |
+
+| Budget | Allowed | Storm | Blizzard | Verdict |
+|---|---|---|---|---|
+| clouds | 2 ms | **0.789 ms** | 0.809 ms | met, with a millisecond and a fifth to spare |
+| precipitation | 1 ms | **0.155 ms** | 0.094 ms | met |
+| surface state | 0.5 ms | **at most 0.093 ms** | at most 0.093 ms | met |
+| weather, all of it | 5 ms | **at most 1.04 ms** | at most 1.00 ms | met, at a fifth of the budget |
+| the frame | 16.6 ms | **9.64 ms** mean, **13.94 ms** at the 99th | 10.93 ms, 15.04 ms | met at both |
+
+**Every line is met, and the weather's share is met by a factor of five.** The honest reading of
+that is not that the weather turned out cheap but that the budget was written before the design
+was: a lattice placed by a closed form costs a fraction of what a hundred thousand simulated drops
+would, a quarter-resolution march with temporal reprojection costs a fraction of a full-resolution
+one, and the surface state is a 256-square texture and a branch rather than a pass. Each of those
+three is recorded in [ADR 0046](adr/0046-precipitation-surface-state-and-clouds.md) as a decision,
+and this table is what the decisions bought.
+
+**The 0.093 ms surface-state figure is a bound, not a measurement of these frames.** It comes from
+`crates/ackee_render/tests/surface_state.rs` (`cargo test -p ackee_render --test surface_state --
+--ignored --nocapture`), and it is written up in [the rendering chapter](book/src/rendering.md):
+at 1080p with the whole screen covered by a floor that is wet, snowy and puddled at once -- every
+branch of `weather_surface` taken in every pixel -- the Full tier's forward pass goes from 0.267 ms
+to 0.360 ms. No frame in the three windows above does that, and the clear morning's ground is dry
+and takes the cheapest branch there is. So the row is the most the surface state can be costing
+rather than what it is costing, which is the right way round for a budget check and the wrong way
+round for a breakdown.
+
+### The weather's CPU systems
+
+The profiler's own fixed-tick scopes, per frame, in milliseconds:
+
+| CPU system | Clear | Storm | Blizzard |
+|---|---|---|---|
+| `surface state` (the grid, and the pack every fourth frame) | 0.356 | 0.350 | 0.361 |
+| `lightning` | 0.001 | 0.019 | 0.001 |
+| `wind field` | 0.001 | 0.002 | 0.002 |
+| `weather` (the state itself) | 0.001 | 0.001 | 0.002 |
+| `surface tracks` | 0.001 | 0.001 | 0.001 |
+| `weather events` | 0.001 | 0.001 | 0.001 |
+| **all of it** | **0.361** | **0.374** | **0.368** |
+
+**The weather state costs a microsecond and the grid costs three hundred and fifty.** `Weather` is
+a couple of dozen numbers walking towards their targets; the surface grid is 65,536 cells advanced
+from exposure, precipitation, temperature and drying every tick, packed and uploaded every fourth.
+That ratio is the whole shape of the CPU side, and it is why `surface state` is the only weather
+system with a number worth writing down.
+
+`lightning` is nineteen microseconds in the storm against one everywhere else, which is the strike
+schedule being drawn and nothing more: **no bolt is drawn in the storm window** -- the HUD's bolt
+count still reads zero at frame 660 -- so what a bolt costs to draw is not in any of these numbers.
+It would not have had a line of its own if it were: a bolt is a `Transparent` mesh in the forward
+pass rather than a pass.
+
+### What taking these numbers found
+
+- **The sample had no cloud deck at all.** `samples/seasons_assets/level.ron` carried a `weather`
+  section whose `cloud_cover` the presets walked all day, and no `volumetric_clouds` section for
+  it to walk *on*: the storm's sky was the atmosphere alone, darkened by the preset's exposure
+  override. The renderer was right, the ADR was right and the book showed the RON; the one scene
+  in the repository whose whole subject is weather did not have the section in it. It has one now,
+  and the deck's base is the weather's own `cloud_base` (900 m) rather than the default 1500 m, so
+  a bolt built from the ground up to the cloud base ends in cloud rather than six hundred metres
+  under it.
+- **The deck is most of what a storm costs on the GPU, and the rest of the weather is not.** The
+  same run against a copy of the level with the section taken back out is the measurement: without
+  it the two passes do not run at all -- `feed_clouds` hands the renderer `None` and the feature is
+  off rather than cheap -- and the storm's GPU total is **3.263 ms** against **4.022 ms** with the
+  deck, its frame **8.70 ms** against **9.64 ms**. So the whole sky costs 0.759 ms of GPU work, of
+  which 0.739 ms is the march. Everything else the weather does on the GPU in that frame -- the
+  precipitation compute and draw, the occlusion map and the surface state's branch -- comes to
+  about a third of the deck alone.
+
+### What this does not measure
+
+- **The Downlevel tier, at all.** `scripts/downlevel-gl.sh` does not run the seasons island, and
+  the reason is older than this phase and is not in this repository: wgpu-hal's GL backend numbers
+  texture units across every bind group at once, whatever stage each binding belongs to, and its
+  table is sixteen long, while the forward pipeline with a morph group bound is 9 + 7 + 1 = 17.
+  Creating it panics with `index out of bounds: the len is 16 but the index is 16`. Seasons is the
+  only Downlevel sample with a blendshape character in it, so it is the only one that reaches that
+  pipeline, and `lights`, `terrain` and `villa` cover the tier instead. There is therefore no
+  llvmpipe figure and no Full-against-Downlevel comparison for this sample; the tier's own cloud
+  layer, CPU emitter path and 4 m surface lookup are covered by `crates/ackee_render/tests/`'s
+  `clouds.rs`, `precipitation.rs` and `surface_state.rs` directly.
+- **The storm frame timed here is not the frame parity compares.** Parity's frame is 405, the
+  storm *arriving*; this is 660, the storm settled, which is the frame the roadmap's budget is
+  about. They are different frames on purpose, and `samples/parity.toml` says why: **frame 660
+  does not repeat.** Two runs of the same packaged binary differ there by up to three levels on
+  about one pixel in eighty, scattered over the whole frame -- a difference smeared by the
+  temporal filter, which points at something that races rather than at anything in the weather. A
+  frame that is not bit-reproducible is still a perfectly good frame to *time*, since no timing is
+  bit-reproducible either; it is not a good frame to compare pixels in, which is why parity stays
+  at 405.
+- **"Every Phase 19 and 20 feature on" is not what was measured.** The seasons scene has no depth
+  of field, no motion blur, no dynamic GI, no ray-traced reflections and no virtual geometry in it
+  -- the villa and the gallery are the samples for those, and their sections above are where those
+  costs live. What it does have on is the list under "the scene". Puddles are worth naming on
+  their own: with neither Phase 16's reflections nor Phase 13's SSR in this scene, a puddle falls
+  back to the sky and the probes, so the reflective path ADR 0046 describes is not in these
+  numbers.
+- **The windowed player.** Every row is a headless run that waits for the GPU after each frame,
+  which is what makes a mean comparable; a windowed frame overlaps the next simulation with the
+  present and would read differently.
+- **D3D12**, and the packaged build, which changes where bytes are read from and not what is
+  drawn.
+- And, as everywhere else in this file, the frame times are taken **with the profiler recording**,
+  which is what the per-pass tables need; a run without `--profile` is a little faster.

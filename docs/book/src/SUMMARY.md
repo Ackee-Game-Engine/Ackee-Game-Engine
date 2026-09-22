@@ -30,6 +30,7 @@
 - [Hair and cloth](hair-and-cloth.md)
 - [The character creator](character-creator.md)
 - [Terrain](terrain.md)
+- [Weather and time of day](weather.md)
 - [Networking](networking.md)
 - [Visual scripting](visual-scripting.md)
 - [In-game UI](ui.md)

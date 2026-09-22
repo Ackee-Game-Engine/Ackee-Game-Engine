@@ -42,8 +42,11 @@
 //! quitting, and 1.13 player settings and reloading the startup scene. 1.14 adds characters:
 //! animation-graph parameters and states, the clip events a graph fired, rigs (inverse kinematics,
 //! look-at and foot placement), socket transforms, blendshape weights, facial performances,
-//! character variants, and the wind their hair and clothes feel. 1.15 adds loading another scene
-//! file in the running one's place: a game with more than one level.
+//! character variants, and the wind their hair and clothes feel. 1.15 adds the weather and the
+//! clock: reading and setting the whole state, presets by name, the time of day, where the sun
+//! is, the weather events of the tick, and looping sounds with their volume and their stop.
+//! 1.16 adds loading another scene file in the running one's place: a game with more than
+//! one level.
 
 #![allow(non_camel_case_types)]
 
@@ -52,14 +55,19 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 15;
+pub const ACKEE_API_VERSION_MINOR: u32 = 16;
 /// The first minor version with [`AckeeApi::scene_load`].
-pub const ACKEE_SCENE_LOAD_MINOR: u32 = 15;
+pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 
 /// First minor version with the character calls (animation graphs, rigs, sockets, blendshapes,
 /// faces and variants). A module that may be loaded by an older host checks
 /// [`AckeeApi::abi_minor`] against this before calling them; the SDKs do it for you.
 pub const ACKEE_CHARACTERS_MINOR: u32 = 14;
+
+/// First minor version with the weather calls (the state, presets, the clock, the sun, the
+/// weather events of the tick and looping sounds). Checked the same way
+/// [`ACKEE_CHARACTERS_MINOR`] is, and by the same SDK helpers.
+pub const ACKEE_WEATHER_MINOR: u32 = 15;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
@@ -1628,9 +1636,96 @@ pub struct AckeeApi {
     /// The wind in force, which is still air where nothing has set any. Fails only for a null
     /// `out`.
     pub wind_get: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeVec3) -> AckeeStatus,
+    // ----- ABI 1.15: the weather, the clock and looping sounds ----------------------------
+    /// The weather in force, as [`AckeeWeather`]: the values this tick, not the targets.
+    ///
+    /// False for a scene with no weather (`environment.weather` absent) and for a null `out`,
+    /// which are the same answer a game should give either way — nothing is raining.
+    pub weather_get: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeWeather) -> bool,
+    /// Sends the weather towards `targets` over `seconds`, every field at once.
+    ///
+    /// Each of the ten continuous fields becomes the target of a transition; the clock, the
+    /// latitude and the date are not weather but where and when the scene is, so they snap.
+    /// Passing zero seconds snaps everything, which is what a load and a cutscene cut want.
+    /// The usual way to use it is to read the state, change the fields the game cares about
+    /// and pass it back, so that the ones it does not care about ask for what they already
+    /// have and do not move.
+    ///
+    /// **Authority only.** A client gets `false` and a warning: the server owns the weather
+    /// and a client that set its own would be corrected by the next message a second later,
+    /// which looks like a bug rather than like a rule. Gameplay that wants weather from a
+    /// client asks the server for it through an RPC.
+    ///
+    /// Also false for a scene with no weather, a null pointer, and any field that is not
+    /// finite — in which case nothing at all is set, rather than half of it.
+    pub weather_set:
+        unsafe extern "C" fn(host: *mut c_void, targets: *const AckeeWeather, seconds: f32) -> bool,
+    /// Applies a `*.weather.ron` preset by name (`"storm"`, `"blizzard"`) over `seconds`,
+    /// which sends the fields it names towards its values and blends its look in over the
+    /// same time. Fields the preset does not name are left alone.
+    ///
+    /// Authority only, on the same terms as [`AckeeApi::weather_set`]. Also false for a
+    /// scene with no weather and for a preset that will not load, which is logged.
+    pub weather_set_preset: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        seconds: f32,
+    ) -> bool,
+    /// Local solar time in hours, 0 to 24; zero in a scene with no weather.
+    pub time_of_day_get: unsafe extern "C" fn(host: *mut c_void) -> f32,
+    /// Moves the clock, wrapping anything outside the day. The time of day cuts rather than
+    /// eases: "it is now dusk" is a cut.
+    ///
+    /// Authority only, on the same terms as [`AckeeApi::weather_set`]; also false for a scene
+    /// with no weather and for an hour that is not finite.
+    pub time_of_day_set: unsafe extern "C" fn(host: *mut c_void, hours: f32) -> bool,
+    /// A unit vector from the ground towards the sun, where the clock, the latitude and the
+    /// date put it. Below the horizon its `y` is negative, which is how to tell night from
+    /// day without a second call. False for a scene with no weather and a null `out`.
+    pub sun_direction: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeVec3) -> bool,
+    /// How many weather events this fixed step raised: a change of what the weather is being
+    /// asked for, and a bolt for each strike.
+    ///
+    /// **Polled, not delivered**, for exactly the reasons the clip events are (see
+    /// [`AckeeApi::animation_event_count`]): a callback would reach the modules in whatever
+    /// order they were loaded in, and a count and an index are the same in every language and
+    /// on every run, which is what a replay and a `--simulate` run are made of. There is a
+    /// second reason here: the weather happens to the world rather than to an entity, so there
+    /// is no entity to call a callback *on*. Anything that cares polls.
+    ///
+    /// The list stands for the whole fixed step, whatever reads it, and is rebuilt at the
+    /// start of the next one, so every component sees the same events in the same order.
+    /// Gameplay's fixed tick runs before the weather of that same step, so a component polling
+    /// in `on_fixed_tick` sees the step before's events. Zero in a scene with no weather.
+    pub weather_event_count: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// One of those events, by its place in the order they were raised. False for an index at
+    /// or past [`AckeeApi::weather_event_count`] and for a null `out`; nothing is then written.
+    pub weather_event:
+        unsafe extern "C" fn(host: *mut c_void, index: u32, out: *mut AckeeWeatherEvent) -> bool,
+    /// Starts a looping sound on the effects bus and returns the handle to change it with.
+    /// `path` is relative to the asset directory, as a one-shot's is. Zero means the loop was
+    /// not started — a path that is not valid UTF-8, or a world with no audio at all — and is
+    /// a handle nothing will ever answer to, so passing it on is harmless.
+    ///
+    /// The loop starts at the end of the frame, with every other audio change, in the order
+    /// they were asked for; the handle comes back at once so that gameplay can fade what it
+    /// just started in the next line it writes. Loops, their volumes and their stops are all
+    /// recorded in the game report, so a `--simulate` run says what it played.
+    pub sound_play_loop: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+        volume: f32,
+    ) -> u32,
+    /// Sets a loop's volume at once. A handle that names no loop is ignored.
+    pub sound_set_volume: unsafe extern "C" fn(host: *mut c_void, handle: u32, volume: f32),
+    /// Stops a loop, fading out over `fade_seconds` first (zero stops at once). A handle that
+    /// names no loop is ignored, so stopping twice is safe.
+    pub sound_stop: unsafe extern "C" fn(host: *mut c_void, handle: u32, fade_seconds: f32),
 
-    // ----- ABI 1.15 -------------------------------------------------------------------------
-    /// Replaces the scene with another scene file, at the end of the frame (ABI 1.15): a game
+    // ----- ABI 1.16 -------------------------------------------------------------------------
+    /// Replaces the scene with another scene file, at the end of the frame (ABI 1.16): a game
     /// with more than one level going from one to the next. `path` is UTF-8 (pointer and
     /// length, not NUL-terminated) and relative to the asset directory, as every path in a
     /// scene is.
@@ -1695,6 +1790,77 @@ pub struct AckeeShapeHit {
     pub started_inside: bool,
 }
 
+/// Rain, for [`AckeeWeather::precipitation_kind`].
+pub const ACKEE_PRECIPITATION_RAIN: u32 = 0;
+/// Snow, for [`AckeeWeather::precipitation_kind`].
+pub const ACKEE_PRECIPITATION_SNOW: u32 = 1;
+
+/// [`AckeeWeatherEvent::kind`]: what the weather is being asked for changed — a target set, a
+/// preset applied, the clock moved. Raised on the edge, not every tick.
+pub const ACKEE_WEATHER_EVENT_CHANGED: u32 = 0;
+/// [`AckeeWeatherEvent::kind`]: a bolt came down.
+pub const ACKEE_WEATHER_EVENT_LIGHTNING: u32 = 1;
+
+/// The whole weather, for [`AckeeApi::weather_get`] and [`AckeeApi::weather_set`].
+///
+/// One struct rather than a getter and a setter per field, because the weather moves together:
+/// a storm is cloud, rain, wind and lightning arriving over the same two minutes, and eleven
+/// calls to say so would be eleven transitions of eleven different lengths. Read it, change
+/// what the game cares about, pass it back.
+///
+/// Reading fills in the values **in force this tick**, not the targets, so a game that reads
+/// and writes without changing anything asks for what it already has. `_reserved` is zero;
+/// later minors may name some of it, and a module that writes anything else there may find a
+/// later host disagreeing with it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeWeather {
+    /// Local solar time in hours, 0 to 24. Snaps rather than easing.
+    pub time_of_day: f32,
+    /// Real seconds one game day takes; zero freezes the clock. Snaps.
+    pub day_length: f32,
+    /// Degrees north of the equator, negative south. Snaps.
+    pub latitude: f32,
+    /// Day of the year, 1 to 366. Snaps.
+    pub date: u32,
+    pub cloud_cover: f32,
+    /// `ACKEE_PRECIPITATION_RAIN` or `ACKEE_PRECIPITATION_SNOW`. A switch, not a dial: there
+    /// is nothing between rain and snow to walk through, so it too snaps.
+    pub precipitation_kind: u32,
+    pub precipitation_intensity: f32,
+    pub wetness: f32,
+    pub snow_cover: f32,
+    pub fog_density: f32,
+    /// Degrees clockwise from north of where the wind blows *towards*.
+    pub wind_direction: f32,
+    /// The steady wind in metres a second, before the gust.
+    pub wind_speed: f32,
+    pub wind_gustiness: f32,
+    /// Strikes a minute a storm is aiming for.
+    pub lightning_rate: f32,
+    /// Degrees Celsius, which is what decides whether snow settles or melts.
+    pub temperature: f32,
+    pub _reserved: [u32; 5],
+}
+
+/// One thing the weather did this step, for [`AckeeApi::weather_event`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeWeatherEvent {
+    /// An `ACKEE_WEATHER_EVENT_*` constant.
+    pub kind: u32,
+    /// Where a bolt came down, in world space; the origin for a change, which happens nowhere
+    /// in particular.
+    pub position: AckeeVec3,
+    /// Metres from the active camera, which is where the thunder is heard from. A component
+    /// that wants the distance from its own entity works it out from `position`, because this
+    /// call takes no entity: the event did not happen to one.
+    pub distance: f32,
+    /// The fixed tick the weather decided on it — for a bolt a client is replaying late, the
+    /// tick the server scheduled it on rather than the tick it flashed on.
+    pub tick: u64,
+}
+
 /// Result of [`AckeeApi::ragdoll_get_state`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -1721,6 +1887,15 @@ const _: () = {
     assert!(size_of::<AckeeShape>() == 24);
     assert!(size_of::<AckeeShapeHit>() == 40);
     assert!(size_of::<AckeeRagdollState>() == 16);
+    assert!(size_of::<AckeeWeather>() == 80);
+    assert!(std::mem::offset_of!(AckeeWeather, cloud_cover) == 16);
+    assert!(std::mem::offset_of!(AckeeWeather, temperature) == 56);
+    assert!(std::mem::offset_of!(AckeeWeather, _reserved) == 60);
+    assert!(size_of::<AckeeWeatherEvent>() == 32);
+    assert!(align_of::<AckeeWeatherEvent>() == 8);
+    assert!(std::mem::offset_of!(AckeeWeatherEvent, position) == 4);
+    assert!(std::mem::offset_of!(AckeeWeatherEvent, distance) == 16);
+    assert!(std::mem::offset_of!(AckeeWeatherEvent, tick) == 24);
     assert!(size_of::<AckeeVec2>() == 8);
     assert!(size_of::<AckeeColor>() == 16);
     assert!(size_of::<AckeeRect>() == 16);

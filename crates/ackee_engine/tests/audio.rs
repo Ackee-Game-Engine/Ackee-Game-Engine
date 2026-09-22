@@ -1,0 +1,182 @@
+//! Loops, delays and ambience in a real headless run.
+//!
+//! No device and no GPU: the game plugin inserts a silent [`Audio`], which records everything
+//! and plays nothing, so what these tests read is exactly what a report on a machine with
+//! speakers would hold.
+
+use std::path::{Path, PathBuf};
+
+use ackee_engine::audio::{Ambience, AmbienceLayer, Audio, Bus, write_wav};
+use ackee_engine::game::{GameAssets, GamePlugin, GameReport};
+use ackee_engine::{App, Simulation};
+
+/// A fresh asset directory with a scene, a save folder and a one-second tone to play.
+fn assets(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ackee-test-scratch/audio")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("saves")).unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [(name: Some("Camera"), camera: Some(()))])"#,
+    )
+    .unwrap();
+    let samples: Vec<f32> = (0..44_100).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    for sound in ["thunder.wav", "rain.wav", "wind.wav"] {
+        write_wav(&dir.join("sounds").join(sound), 44_100, &samples).unwrap();
+    }
+    dir
+}
+
+/// The scene above, started and handed back to be stepped a frame at a time (one fixed tick a
+/// frame, at a sixtieth).
+fn run(name: &str) -> Simulation {
+    let dir = assets(name);
+    let mut app = App::new();
+    app.add_plugin(GamePlugin {
+        assets: GameAssets {
+            root: dir.clone(),
+            scene: dir.join("level.ron"),
+            save_dir: dir.join("saves"),
+        },
+        input_map: None,
+        audio_output: false,
+        hot_reload: false,
+        physics_layers: Default::default(),
+        net: Default::default(),
+    });
+    app.into_simulation().expect("the scene starts")
+}
+
+fn played(sim: &Simulation) -> usize {
+    sim.world().resource::<Audio>().unwrap().played().len()
+}
+
+/// A loop started in a stepped run reaches the report, with everything done to it after.
+#[test]
+fn a_loop_and_its_volume_changes_are_in_the_report() {
+    let mut sim = run("loop_in_the_report");
+    let rain =
+        ackee_engine::audio::play_loop_on(sim.world_mut(), Bus::Ambience, "sounds/rain.wav", 0.5);
+    sim.step().unwrap();
+    ackee_engine::audio::set_volume(sim.world_mut(), rain, 0.8);
+    sim.step().unwrap();
+    ackee_engine::audio::fade_to(sim.world_mut(), rain, 0.2, 2.0);
+    ackee_engine::audio::set_bus_volume(sim.world_mut(), Bus::Ambience, 0.6);
+    sim.step().unwrap();
+    ackee_engine::audio::stop(sim.world_mut(), rain, 0.0);
+    sim.step().unwrap();
+
+    let report = GameReport::capture(sim.world());
+    assert_eq!(
+        report.sounds,
+        [
+            "loop 1 start ambience sounds/rain.wav 0.5",
+            "loop 1 volume 0.8",
+            "loop 1 fade 0.2 2",
+            "bus ambience 0.6",
+            "loop 1 stop",
+        ]
+    );
+    assert!(
+        report.to_json().contains("\"loop 1 start ambience"),
+        "the lines reach the JSON parity compares:\n{}",
+        report.to_json()
+    );
+}
+
+/// A run that only fires one-shots writes exactly what it wrote before loops existed.
+#[test]
+fn a_run_without_loops_reports_what_it_always_did() {
+    let mut sim = run("no_loops");
+    sim.world_mut()
+        .resource_mut::<Audio>()
+        .unwrap()
+        .play(Path::new("sounds/thunder.wav"), 1.0);
+    sim.step().unwrap();
+    let report = GameReport::capture(sim.world());
+    assert_eq!(report.sounds, ["sounds/thunder.wav"]);
+}
+
+/// Thunder from a strike a kilometre away: 1000 / 343 is 2.915 s, which at a sixtieth is tick
+/// 175. It must arrive on that tick and not a frame either side of it.
+#[test]
+fn thunder_a_kilometre_away_arrives_after_three_seconds() {
+    let mut sim = run("thunder");
+    ackee_engine::audio::play_thunder(sim.world_mut(), "sounds/thunder.wav", 1.0, 1000.0);
+    let mut heard = None;
+    for frame in 1..=200 {
+        sim.step().unwrap();
+        if heard.is_none() && played(&sim) > 0 {
+            heard = Some(frame);
+        }
+    }
+    let heard = heard.expect("the thunder was played");
+    assert!(
+        (174..=176).contains(&heard),
+        "thunder landed on tick {heard}, not 175"
+    );
+    assert_eq!(played(&sim), 1, "and it was played once");
+    let report = GameReport::capture(sim.world());
+    assert_eq!(report.sounds, ["sounds/thunder.wav"]);
+}
+
+/// The ambience beds follow their inputs: up starts them, down stops them, and every step is
+/// in the report, so a storm replays.
+#[test]
+fn ambience_beds_start_and_stop_with_their_inputs() {
+    let mut sim = run("ambience");
+    {
+        let ambience = sim.world_mut().resource_mut::<Ambience>().unwrap();
+        ambience.loops.rain = Some("sounds/rain.wav".into());
+        ambience.loops.wind = Some("sounds/wind.wav".into());
+    }
+    sim.step().unwrap();
+    assert!(
+        sim.world()
+            .resource::<Ambience>()
+            .unwrap()
+            .handle(AmbienceLayer::Rain)
+            .is_none(),
+        "a still, dry scene plays nothing"
+    );
+
+    // The storm comes up.
+    {
+        let ambience = sim.world_mut().resource_mut::<Ambience>().unwrap();
+        ambience.inputs.rain = 0.7;
+        ambience.inputs.wind = 0.4;
+    }
+    sim.step().unwrap();
+    let ambience = sim.world().resource::<Ambience>().unwrap();
+    assert!(ambience.handle(AmbienceLayer::Wind).is_some());
+    assert!(ambience.handle(AmbienceLayer::Rain).is_some());
+    assert!(ambience.handle(AmbienceLayer::Snow).is_none(), "no snow");
+
+    // And blows over.
+    {
+        let ambience = sim.world_mut().resource_mut::<Ambience>().unwrap();
+        ambience.inputs.rain = 0.0;
+        ambience.inputs.wind = 0.0;
+    }
+    sim.step().unwrap();
+    assert!(
+        sim.world()
+            .resource::<Ambience>()
+            .unwrap()
+            .handle(AmbienceLayer::Rain)
+            .is_none()
+    );
+
+    let report = GameReport::capture(sim.world());
+    assert_eq!(
+        report.sounds,
+        [
+            "loop 1 start ambience sounds/wind.wav 0.4",
+            "loop 2 start ambience sounds/rain.wav 0.7",
+            "loop 1 stop 1.5",
+            "loop 2 stop 1.5",
+        ]
+    );
+}

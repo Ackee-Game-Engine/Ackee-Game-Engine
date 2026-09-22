@@ -1,0 +1,21 @@
+// Clear: a high sun, a light breeze and nothing in the air.
+//
+// The one preset that mostly turns things off, which is what makes it the one to come back to.
+// Its render overrides are the neutral ones on purpose: a scene clearing after a storm has to
+// be told to stop being dark, and a silence here would leave the storm's exposure in force.
+(
+    transition: 120.0,
+    cloud_cover: Some(0.05),
+    precipitation: Some((kind: Rain, intensity: 0.0)),
+    wetness: Some(0.0),
+    fog_density: Some(0.0),
+    wind: Some((direction: 90.0, speed: 3.0, gustiness: 0.15)),
+    storm: Some((lightning_rate: 0.0)),
+    temperature: Some(18.0),
+    profile: (
+        sky_intensity: Some(1.0),
+        exposure: Some(1.0),
+        bloom_intensity: Some(0.35),
+        fog: Some((density: 0.0, height: 0.0, falloff: 0.1, albedo: (1.0, 1.0, 1.0), anisotropy: 0.3)),
+    ),
+)

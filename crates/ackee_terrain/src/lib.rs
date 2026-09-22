@@ -51,6 +51,13 @@ pub struct Terrain {
     /// The collision layer of the terrain's height fields.
     pub layer: String,
     pub friction: f32,
+    /// Friction per painted layer, in the manifest's layer order; a layer past the end of the
+    /// list, and an empty list, means `friction`. A tile takes the friction of the layer with
+    /// the most weight at its centre, which the weather then lowers by how wet the ground is.
+    ///
+    /// Deliberately **not** part of the terrain hash: the friction a tile is wearing changes
+    /// every time it rains, and a handshake that compared it would fail on the weather.
+    pub layer_friction: Vec<f32>,
     /// Around cameras, tiles within this many meters stream in.
     pub load_radius: f32,
     /// Tiles loaded at most.
@@ -82,6 +89,16 @@ impl Default for StreamingSource {
 impl ackee_ecs::Component for StreamingSource {}
 
 impl Terrain {
+    /// The dry friction of a painted layer: [`Terrain::layer_friction`] where it says, and
+    /// [`Terrain::friction`] where it does not.
+    pub fn friction_of_layer(&self, layer: usize) -> f32 {
+        self.layer_friction
+            .get(layer)
+            .copied()
+            .filter(|f| f.is_finite() && *f >= 0.0)
+            .unwrap_or(self.friction)
+    }
+
     /// Where this terrain's tiles lie, given its manifest's grid.
     pub fn layout(&self, manifest: &TerrainManifest) -> TerrainLayout {
         TerrainLayout {

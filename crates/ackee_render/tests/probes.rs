@@ -167,3 +167,76 @@ fn probe_shading_agrees_across_tiers_and_goes_away() {
     assert!(!renderer.has_light_probes());
     assert_eq!(render(&mut renderer, &world).rgba8, before.rgba8);
 }
+
+/// Two keyframes of a volume, mixed: zero is the first one exactly, one is the second, and a
+/// half is between them.
+///
+/// The "exactly" is the part that matters and is what `set_light_probes_blend(a, b, 0)` has to
+/// keep: a scene whose baked light follows the clock crosses a keyframe every few minutes, and
+/// a frame at the start of a segment must be the frame `set_light_probes(a)` would have drawn
+/// rather than one that is nearly it. `a + (b - a) * 0` is `a` for every finite `a`, and this
+/// is where that is checked rather than assumed.
+#[test]
+fn a_blend_of_two_keyframes_starts_at_one_and_ends_at_the_other() {
+    let Some(mut renderer) = headless_renderer(128, 128) else {
+        return;
+    };
+    let world = floor(&mut renderer);
+    // Morning off the west wall and evening off the east one, which is what a day of baked
+    // light actually looks like; here they are simply red and blue.
+    let morning = volume(|_| constant([0.9, 0.1, 0.1], 1.0));
+    let evening = volume(|_| constant([0.1, 0.1, 0.9], 1.0));
+
+    renderer.set_light_probes(Some(&morning));
+    let dawn = render(&mut renderer, &world);
+    renderer.set_light_probes(Some(&evening));
+    let dusk = render(&mut renderer, &world);
+    assert_ne!(dawn.rgba8, dusk.rgba8, "the two keyframes differ");
+
+    renderer.set_light_probes_blend(&morning, &evening, 0.0);
+    assert_eq!(
+        render(&mut renderer, &world).rgba8,
+        dawn.rgba8,
+        "a weight of zero is the first keyframe, byte for byte",
+    );
+    renderer.set_light_probes_blend(&morning, &evening, 1.0);
+    assert_eq!(
+        render(&mut renderer, &world).rgba8,
+        dusk.rgba8,
+        "a weight of one is the second keyframe, byte for byte",
+    );
+
+    renderer.set_light_probes_blend(&morning, &evening, 0.5);
+    let noon = render(&mut renderer, &world);
+    let [r, _, b, _] = floor_pixel(&noon, 0.0, 0.0);
+    let [dawn_r, _, dawn_b, _] = floor_pixel(&dawn, 0.0, 0.0);
+    let [dusk_r, _, dusk_b, _] = floor_pixel(&dusk, 0.0, 0.0);
+    assert!(
+        r < dawn_r && r > dusk_r && b > dawn_b && b < dusk_b,
+        "halfway should lie between the two: red {dawn_r} -> {r} -> {dusk_r}, \
+         blue {dawn_b} -> {b} -> {dusk_b}",
+    );
+
+    // A weight rising through the segment moves the light monotonically towards the second.
+    let mut previous = 0u8;
+    for step in 0..=8 {
+        renderer.set_light_probes_blend(&morning, &evening, step as f32 / 8.0);
+        let blue = floor_pixel(&render(&mut renderer, &world), 0.0, 0.0)[2];
+        assert!(
+            blue >= previous,
+            "the blend should walk one way down the day: {previous} then {blue} at step {step}",
+        );
+        previous = blue;
+    }
+
+    // And two volumes of different shapes cannot be mixed probe by probe, so the first stands.
+    let mut smaller = morning.clone();
+    smaller.counts = [3, 3, 5];
+    smaller.probes.truncate(45);
+    renderer.set_light_probes_blend(&morning, &smaller, 1.0);
+    assert_eq!(
+        render(&mut renderer, &world).rgba8,
+        dawn.rgba8,
+        "a keyframe of another shape is ignored rather than half-applied",
+    );
+}

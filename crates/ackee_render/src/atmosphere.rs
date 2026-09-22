@@ -16,6 +16,13 @@
 //! Both tiers build them with fragment passes. The Full tier could use compute and would save
 //! a little, but the saving is under a tenth of a millisecond on tables this size and one code
 //! path is worth more than that.
+//!
+//! Two things live here that are not the air. The sky-view table marches a cheap term of the
+//! **cloud deck** ([`crate::clouds`]), so that its mips -- which are the ambient light and the
+//! rough reflections -- follow the weather; and the background pass draws the **stars** and the
+//! moon's own scattering, so that a night is a night rather than a disc on black. Both are
+//! switched off by a zero in the uniform rather than by a branch in the graph, and a frame with
+//! neither is the frame this module drew before they existed.
 
 use ackee_core::math::{Mat4, Vec3};
 use bytemuck::{Pod, Zeroable};
@@ -79,6 +86,17 @@ struct Params {
     moon_colour: [f32; 4],
     camera: [f32; 4],
     fog: [f32; 4],
+    /// The cloud deck, as `common/clouds.wgsl` unpacks it (see [`crate::clouds`]). The sky-view
+    /// table marches a cheap term of it so that the light the scene takes from the sky follows
+    /// the weather; all zero with no clouds, and the fourth component of the first is the
+    /// switch the shader tests.
+    cloud_slab: [f32; 4],
+    cloud_weather: [f32; 4],
+    cloud_detail: [f32; 4],
+    /// x: which of the two cloud targets this frame's march wrote, y: 1 when there is a deck
+    /// to composite over the sky at all, z: how bright the stars are, w: the seconds their
+    /// twinkle is sampled at.
+    cloud_view: [f32; 4],
 }
 
 /// What a frame tells the tables about where the sun is and who is looking.
@@ -94,6 +112,20 @@ pub(crate) struct AtmosphereFrame {
     /// The frame's size, and whether there is fog between the camera and the sky.
     pub size: (u32, u32),
     pub fog: bool,
+    /// The cloud deck over the sky ([`crate::clouds`]), or `None` for a clear one.
+    pub clouds: Option<CloudBackground>,
+    /// How bright the stars are (0 by day) and the seconds their twinkle is sampled at.
+    pub stars: (f32, f32),
+}
+
+/// What the sky's background pass needs to know about the cloud deck in front of it.
+pub(crate) struct CloudBackground {
+    /// The slab, the weather map and the detail frequencies, as every shader that has clouds
+    /// carries them.
+    pub params: [[f32; 4]; 3],
+    /// Which of the two quarter-resolution targets this frame's march wrote. Both are bound;
+    /// the pass reads the one this names, which is what saves a bind group a frame.
+    pub target: usize,
 }
 
 /// The tables, and everything that writes them.
@@ -107,6 +139,9 @@ pub(crate) struct AtmosphereGpu {
     sky_view: wgpu::TextureView,
     sky_view_mips: Vec<wgpu::TextureView>,
     aerial: wgpu::TextureView,
+    /// The fog volume the background looks through, kept so the group can be made again when
+    /// the cloud targets behind it change.
+    fog: wgpu::TextureView,
     /// 1x1 black, bound where a scene has no atmosphere: sampling it costs a texel and reads
     /// as "no sky", which is what the shading should see.
     empty_2d: wgpu::TextureView,
@@ -146,6 +181,7 @@ impl AtmosphereGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         fog: &wgpu::TextureView,
+        clouds: &[wgpu::TextureView; 2],
         shaders: &AtmosphereShaders<'_>,
         cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
@@ -302,6 +338,10 @@ impl AtmosphereGpu {
                 )
             })
             .collect();
+        // Both cloud targets, not one: the march ping-pongs between them, and binding the
+        // pair once costs a texture slot in a group of its own while binding the right one
+        // would cost a bind group every frame. Which of the two this frame's march wrote is a
+        // number in the uniform.
         let background_group = group(
             "ackee sky background",
             &layouts.with_sky_view,
@@ -311,6 +351,8 @@ impl AtmosphereGpu {
                 texture_entry(2, &transmittance_view),
                 texture_entry(4, &sky_view_view),
                 texture_entry(5, fog),
+                texture_entry(6, &clouds[0]),
+                texture_entry(7, &clouds[1]),
             ],
         );
         let downsample_groups = (0..SKY_VIEW_MIPS - 1)
@@ -336,6 +378,7 @@ impl AtmosphereGpu {
             sky_view: sky_view_view,
             sky_view_mips,
             aerial: aerial_view,
+            fog: fog.clone(),
             empty_2d: empty,
             empty_3d,
             sampler,
@@ -348,6 +391,28 @@ impl AtmosphereGpu {
             pipelines,
             enabled: false,
         }
+    }
+
+    /// Points the background pass at a new pair of cloud targets, after the clouds have been
+    /// made again at a new size or for a new tier.
+    ///
+    /// Not once a frame: which of the two the march wrote is a number in the uniform, so the
+    /// group only changes when the textures themselves do.
+    pub fn set_cloud_targets(&mut self, device: &wgpu::Device, clouds: &[wgpu::TextureView; 2]) {
+        let layouts = Layouts::new(device);
+        self.background_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee sky background"),
+            layout: &layouts.with_sky_view,
+            entries: &[
+                uniform(&self.params),
+                sampler_entry(&self.sampler),
+                texture_entry(2, &self.transmittance),
+                texture_entry(4, &self.sky_view),
+                texture_entry(5, &self.fog),
+                texture_entry(6, &clouds[0]),
+                texture_entry(7, &clouds[1]),
+            ],
+        });
     }
 
     /// Rebuilds the pipelines from new shader source, for a shader reload.
@@ -385,6 +450,7 @@ impl AtmosphereGpu {
     pub fn prepare(&self, queue: &wgpu::Queue, frame: &AtmosphereFrame) {
         let air = &frame.settings.air;
         let moon = frame.moon.unwrap_or((Vec3::NEG_Y, [0.0; 3]));
+        let clouds = frame.clouds.as_ref();
         let mut params = Params {
             inverse_view_proj: frame.view_proj.inverse().to_cols_array_2d(),
             rayleigh: [
@@ -445,6 +511,15 @@ impl AtmosphereGpu {
                 1.0 / frame.size.1.max(1) as f32,
                 f32::from(u8::from(frame.fog)),
                 0.0,
+            ],
+            cloud_slab: clouds.map_or([0.0; 4], |c| c.params[0]),
+            cloud_weather: clouds.map_or([0.0; 4], |c| c.params[1]),
+            cloud_detail: clouds.map_or([0.0; 4], |c| c.params[2]),
+            cloud_view: [
+                clouds.map_or(0.0, |c| c.target as f32),
+                f32::from(u8::from(clouds.is_some())),
+                frame.stars.0.max(0.0),
+                frame.stars.1,
             ],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
@@ -633,6 +708,9 @@ impl Layouts {
                         },
                         count: None,
                     },
+                    // The cloud deck at quarter resolution, both targets of it.
+                    texture(6),
+                    texture(7),
                 ],
             ),
             downsample: make(

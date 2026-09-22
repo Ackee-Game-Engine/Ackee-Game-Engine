@@ -45,6 +45,16 @@ fn f32_in(name: &str, default: f32) -> PinDef {
 /// (`ackee_engine::PHYSICS_EVENTS`).
 pub const PHYSICS_COMPONENT: &str = "physics";
 
+/// The engine component whose events carry the weather's
+/// (`ackee_engine::weather::WEATHER_EVENTS`).
+///
+/// The weather is a resource and happens to the world rather than to an entity, so there is no
+/// real component to declare these on and nothing for a handler to hang off. A made-up
+/// component name is what the event registry already understands, and the engine delivers the
+/// event to every scripted entity whose graph handles it rather than to one entity it happened
+/// to — under a bolt of lightning, everybody is.
+pub const WEATHER_COMPONENT: &str = "weather";
+
 /// Nodes whose pins never change: lifecycle and physics events, latent actions.
 pub(super) fn fixed() -> Vec<NodeDef> {
     let event = |name: &str, extra: Vec<PinDef>, op: EventOp| {
@@ -95,6 +105,27 @@ pub(super) fn fixed() -> Vec<NodeDef> {
             PinDef::output("Force", TypeDesc::Vec3),
         ],
         physics("ContactForce"),
+    ));
+
+    // The weather's, raised once on the edge rather than every tick. `Distance` is measured
+    // from the entity the handler is on, so a bolt a kilometre off is near for whoever is
+    // standing under it.
+    let weather = |name: &str| EventOp::Component {
+        component: WEATHER_COMPONENT.to_owned(),
+        event: name.to_owned(),
+    };
+    nodes.push(event(
+        "WeatherChanged",
+        Vec::new(),
+        weather("WeatherChanged"),
+    ));
+    nodes.push(event(
+        "Lightning",
+        vec![
+            PinDef::output("Position", TypeDesc::Vec3),
+            PinDef::output("Distance", TypeDesc::F32),
+        ],
+        weather("Lightning"),
     ));
 
     let target =

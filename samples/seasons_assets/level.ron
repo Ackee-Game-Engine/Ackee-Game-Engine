@@ -77,6 +77,21 @@
             // The day opens clear. `Forecast` takes it from here.
             preset: Some("clear"),
         )),
+        // The deck overhead. What it is made of is set once, here; how much of it there is at
+        // any moment is the weather's `cloud_cover`, which the presets walk -- so the clear
+        // morning, the overcast storm and the blizzard are all this one deck at a different
+        // coverage. The base sits at the weather's `cloud_base` rather than at the default
+        // fifteen hundred metres, because a bolt is drawn from the ground up to `cloud_base`
+        // and a bolt that stops six hundred metres short of the cloud it came out of is the
+        // one thing in this sky that reads as wrong. The rest are the defaults.
+        volumetric_clouds: Some((
+            bottom: 900.0,
+            top: 4000.0,
+            density: 0.012,
+            detail: 1.0,
+            wind_scale: 0.35,
+            shadow: true,
+        )),
     ),
     globals: {
         "hour": 6.0,

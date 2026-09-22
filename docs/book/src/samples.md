@@ -521,6 +521,11 @@ textures, Isla herself, her graph and every wav. There is nothing to download.
 says where every file came from, which is: here, except for the CC0 MakeHuman library that Isla is
 baked out of.
 
+At 1920×1080 on an RTX 4070 the settled storm — the deck closed over the sun, the rain at 0.9 and
+twenty-two metres a second of wind — runs at a mean of **9.6 ms** a frame, of which the weather's
+own passes are at most 1.0 ms; the breakdown and the other two moments of the day are in
+[docs/perf.md](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md).
+
 Two things the sample does not do yet, written down rather than hidden:
 
 - The snow underfoot is the **weather's** `snow_cover`, not the surface grid's. The grid is the

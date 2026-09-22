@@ -374,9 +374,14 @@ impl ShadowMaps {
     }
 }
 
-/// Shadow views rendered per frame at most: cascades plus every spot and point layer.
+/// Shadow views rendered per frame at most: cascades, the rain occlusion map, and every spot
+/// and point layer.
+///
+/// The occlusion map ([`precipitation`](crate::precipitation)) is one more orthographic depth
+/// view of the static world, drawn by the same pipelines from the same casters, so it takes a
+/// slot here rather than a pass and a uniform of its own.
 pub(crate) const MAX_SHADOW_VIEWS: usize =
-    FULL_CASCADES + FULL_LOCAL_SHADOWS * LOCAL_SHADOW_LAYERS_PER_LIGHT;
+    FULL_CASCADES + 1 + FULL_LOCAL_SHADOWS * LOCAL_SHADOW_LAYERS_PER_LIGHT;
 
 #[cfg(test)]
 mod tests {

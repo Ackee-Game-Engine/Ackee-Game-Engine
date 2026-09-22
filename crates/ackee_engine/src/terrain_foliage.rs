@@ -12,9 +12,10 @@
 //!
 //! Tree colliders come with the tile's height field (see `terrain_physics`).
 //!
-//! This is also where the frame's wind reaches the renderer ([`feed_wind`]), terrain or no
-//! terrain: it is the one system that runs every frame with the renderer in hand and a clock
-//! beside it, and the wind it feeds is the same wind the foliage sways in.
+//! This is also where the frame's wind reaches the renderer ([`feed_wind`]) and what is
+//! falling out of the sky with it ([`feed_precipitation`]), terrain or no terrain: it is the
+//! one system that runs every frame with the renderer in hand and a clock beside it, and the
+//! wind it feeds is the same wind the foliage sways in and the rain leans in.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -204,6 +205,45 @@ pub fn feed_wind(world: &mut World, seconds: f32) {
     });
 }
 
+/// Gives the renderer what is falling: rain, snow, or nothing at all.
+///
+/// The weather owns it -- there is no setting for precipitation on a scene or an environment --
+/// so a world with no [`Weather`](crate::weather::Weather) in it, or one whose precipitation
+/// has faded to nothing, is fed `None`, which is the renderer's whole feature switched off and
+/// the frame it drew before there was weather.
+///
+/// The field is placed from the weather's own fixed tick and seed rather than from the clock,
+/// which is what makes a replay of a storm the same storm: the same tick puts every drop back
+/// where it was.
+pub fn feed_precipitation(world: &mut World) {
+    let falling = world
+        .resource::<crate::weather::Weather>()
+        .and_then(|weather| {
+            let intensity = weather.precipitation_intensity();
+            (intensity > 0.0).then(|| ackee_render::PrecipitationFrame {
+                kind: match weather.precipitation_kind {
+                    crate::weather::PrecipitationKind::Snow => {
+                        ackee_render::PrecipitationKind::Snow
+                    }
+                    _ => ackee_render::PrecipitationKind::Rain,
+                },
+                intensity,
+                // The same vector the grass leans in and the smoke drifts on, gust and all: rain
+                // that fell straight down through a gale would look like a mistake.
+                wind: weather.wind_vector(),
+                gust: 0.0,
+                tick: weather.tick(),
+                seed: weather.seed(),
+            })
+        });
+    let gust = gust_of(world);
+    world.resource_scope::<Renderer, _>(|_, renderer| {
+        renderer.set_precipitation(
+            falling.map(|frame| ackee_render::PrecipitationFrame { gust, ..frame }),
+        );
+    });
+}
+
 /// How hard the wind is gusting right now, as a fraction of the steady wind, 0 to 1.
 ///
 /// The [`Wind`](crate::simulation::Wind) resource is one vector and already has the gust in its
@@ -236,6 +276,7 @@ pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
         .resource::<ackee_core::time::Time>()
         .map_or(0.0, |time| time.elapsed_secs());
     feed_wind(world, seconds);
+    feed_precipitation(world);
     let mut view_positions: Vec<Vec3> = views.to_vec();
     view_positions.extend(
         streaming_sources(world)

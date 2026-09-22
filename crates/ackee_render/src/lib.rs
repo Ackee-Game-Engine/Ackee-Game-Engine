@@ -42,6 +42,7 @@ mod parameters;
 pub mod particles;
 mod pipeline_cache;
 mod post;
+pub mod precipitation;
 mod probes;
 mod ray_reflections;
 mod ray_scene;
@@ -102,6 +103,12 @@ pub use pipeline_cache::set_pipeline_cache_directory;
 pub use post::{
     AmbientOcclusion, AntiAliasing, PostSettings, RAY_TRACED_MAX_ROUGHNESS, ReflectionMode,
     ReflectionResolution, Reflections,
+};
+pub use precipitation::{
+    DOWNLEVEL_DROPS, OCCLUSION_CELL, OCCLUSION_EXTENT, OCCLUSION_PERIOD, OCCLUSION_SIZE_DOWNLEVEL,
+    OCCLUSION_SIZE_FULL, PrecipitationCounters, PrecipitationDropGpu, PrecipitationFrame,
+    PrecipitationHit, PrecipitationKind, RAIN_DROPS, RAIN_EXTENT, RAIN_FALL_SPEED, SNOW_EXTENT,
+    SNOW_FALL_SPEED, SNOW_FLAKES, SPLASH_SLOTS,
 };
 pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLECTION_PROBE_SIZE};
 pub use renderer::{

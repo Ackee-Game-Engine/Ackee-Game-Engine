@@ -33,6 +33,7 @@ use crate::meshlets::{MeshletDraw, MeshletFrame, MeshletMesh, MeshletRenderer, M
 use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
 use crate::particles::{ParticleCompute, ParticleEmitter};
 use crate::post::AntiAliasing;
+use crate::precipitation::PrecipitationFrame;
 use crate::ray_scene::{MAX_BINDLESS_TEXTURES, RayInstance, RayScene};
 use crate::reflection_probes::{PlacedProbe, ReflectionProbes, ReflectionShaders};
 use crate::screen_space::{MotionVertexLayouts, MotionView, ScreenShaders, ScreenSpace};
@@ -52,7 +53,7 @@ use crate::voxel::{
 };
 pub use ackee_scene::format::MaterialTemplate;
 
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// How much coarser a shadow cascade's cluster cut is than the camera's. A shadow edge is a
 /// few texels of blur wide, so detail finer than that is triangles nothing can see.
@@ -717,10 +718,16 @@ pub enum DebugView {
     /// everything, white where there is no fog. This is the froxel grid, so its slices and its
     /// jitter show here if they show anywhere.
     Froxels,
+    /// The rain occlusion map: the world around the camera seen from straight above, white
+    /// high and black low, deep blue where the map found nothing to land on. What the
+    /// precipitation pass reads to keep drops out from under a roof, and nothing else, so a
+    /// roof missing from here is a roof rain will fall through. Blank without precipitation,
+    /// which is when the map is not drawn at all.
+    RainOcclusion,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -741,6 +748,7 @@ impl DebugView {
         Self::Velocity,
         Self::Fog,
         Self::Froxels,
+        Self::RainOcclusion,
     ];
 
     pub fn label(self) -> &'static str {
@@ -765,6 +773,7 @@ impl DebugView {
             Self::Velocity => "Velocity",
             Self::Fog => "Fog",
             Self::Froxels => "Fog froxels",
+            Self::RainOcclusion => "Rain occlusion",
         }
     }
 
@@ -778,7 +787,8 @@ impl DebugView {
             | Self::Probes
             | Self::Exposure
             | Self::CircleOfConfusion
-            | Self::Velocity => 0,
+            | Self::Velocity
+            | Self::RainOcclusion => 0,
             other => other as u32,
         }
     }
@@ -1531,6 +1541,8 @@ pub struct Renderer {
     overlay: Overlay,
     /// The Full tier's particle simulation.
     particle_compute: Option<ParticleCompute>,
+    /// Rain and snow, and the occlusion map that keeps them out from under a roof.
+    precipitation: crate::precipitation::Precipitation,
     /// Timestamp queries per graph pass, where the device supports them.
     gpu_timer: Option<crate::gpu_timing::GpuTimer>,
     /// Compiled pipelines kept between runs (Vulkan, when a directory is set).
@@ -2060,6 +2072,17 @@ impl Renderer {
         let particle_compute = caps
             .compute_shaders
             .then(|| ParticleCompute::new(&device, &shaders.particles, cache));
+        let precipitation = crate::precipitation::Precipitation::new(
+            &device,
+            &caps,
+            &crate::precipitation::PrecipitationShaders {
+                simulate: shaders.precipitation_sim.as_deref(),
+                draw: shaders.precipitation.as_deref(),
+                debug: &shaders.precipitation_debug,
+            },
+            frame_layout,
+            cache,
+        );
         // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
         // and back doesn't have to rebuild it (or the mesh buffers it reads).
         let mesh_storage = caps.compute_shaders && caps.storage_buffers;
@@ -2377,6 +2400,7 @@ impl Renderer {
             morph_groups: std::collections::HashMap::new(),
             overlay,
             particle_compute,
+            precipitation,
             gpu_timer,
             pipeline_cache,
             gpu_driven: caps.gpu_driven,
@@ -3048,6 +3072,21 @@ impl Renderer {
             )),
             (_, false) => None,
         };
+        // Precipitation is remade rather than rebuilt: the tier decides how big its occlusion
+        // map is and whether it has a compute path at all, so the pipelines and the textures
+        // move together. What is lost is one frame of the map and whatever had just landed,
+        // which the next frame draws again.
+        let precipitation = crate::precipitation::Precipitation::new(
+            &self.device,
+            &self.caps,
+            &crate::precipitation::PrecipitationShaders {
+                simulate: shaders.precipitation_sim.as_deref(),
+                draw: shaders.precipitation.as_deref(),
+                debug: &shaders.precipitation_debug,
+            },
+            frame_layout,
+            cache,
+        );
         if let (Some(probes), Some(frame_layout)) = (
             &mut self.probes,
             self.frame_layout_full.as_ref().filter(|_| full),
@@ -3334,6 +3373,9 @@ impl Renderer {
         } else if !self.caps.compute_shaders {
             self.particle_compute = None;
         }
+        let falling = self.precipitation.frame();
+        self.precipitation = precipitation;
+        self.precipitation.set_frame(&self.queue, falling);
         tracing::info!("shaders reloaded");
         Ok(())
     }
@@ -3739,6 +3781,63 @@ impl Renderer {
     /// The wind the next frame will be drawn in.
     pub fn wind(&self) -> WindFrame {
         self.wind
+    }
+
+    /// Sets what falls on this frame and every frame after it: rain, snow, or nothing.
+    ///
+    /// `None`, or a [`PrecipitationFrame`] whose intensity is zero or not a number, turns the
+    /// whole feature off -- no occlusion map, no compute pass, no draw, no buffers written --
+    /// and a frame drawn with it off is byte for byte the frame the same scene drew before
+    /// precipitation existed. That is the contract a weatherless scene rests on, and
+    /// `crates/ackee_render/tests/precipitation.rs` is where it is checked.
+    ///
+    /// The renderer never sets it itself. A world with weather in it feeds this from
+    /// `Weather` each frame beside the wind; a world without one never calls it.
+    pub fn set_precipitation(&mut self, precipitation: Option<PrecipitationFrame>) {
+        let sane = precipitation.filter(|p| {
+            let finite = p.intensity.is_finite() && p.wind.is_finite() && p.gust.is_finite();
+            if !finite {
+                ackee_core::log::warn!(?p, "precipitation has to be finite; it is switched off");
+            }
+            finite
+        });
+        self.precipitation.set_frame(&self.queue, sane);
+    }
+
+    /// What is falling, or `None` for nothing.
+    pub fn precipitation(&self) -> Option<PrecipitationFrame> {
+        self.precipitation.frame()
+    }
+
+    /// Every splash slot's hit: where precipitation last landed there, when, and what landed.
+    ///
+    /// The list the surface state reads for its ripples and its wetness, exposed here for the
+    /// CPU as well because a test has to be able to count what landed. A slot nothing has
+    /// landed in has [`PrecipitationHit::kind`] of `None`. Empty on a tier with no hit buffer
+    /// (Downlevel) and where nothing is falling.
+    ///
+    /// This copies a buffer off the GPU and waits for it, so it is for tools and tests rather
+    /// than for a frame.
+    pub fn precipitation_hits(&self) -> Vec<crate::precipitation::PrecipitationHit> {
+        self.precipitation.read_hits(&self.device, &self.queue)
+    }
+
+    /// How many drops have landed and begun a new fall since the counters were last reset, and
+    /// how many are above the world right now. Read back, so tools and tests only.
+    pub fn precipitation_counters(&self) -> crate::precipitation::PrecipitationCounters {
+        self.precipitation.read_counters(&self.device, &self.queue)
+    }
+
+    /// Where every drop the last frame placed is, and how wide it is (0 where it is under
+    /// something and not drawn). Read back, so tools and tests only.
+    pub fn precipitation_drops(&self) -> Vec<crate::precipitation::PrecipitationDropGpu> {
+        self.precipitation.read_drops(&self.device, &self.queue)
+    }
+
+    /// Zeroes the running hit and spawn counters, so that what follows can be counted on its
+    /// own.
+    pub fn reset_precipitation_counters(&mut self) {
+        self.precipitation.reset_counters(&self.queue);
     }
 
     /// Bloom and exposure settings.
@@ -6328,10 +6427,18 @@ impl Renderer {
                 bytemuck::cast_slice(&local_matrices),
             );
         }
-        // Every shadow view's matrix at its dynamic offset: cascades, then spot and point layers.
+        // The rain occlusion map's own view, decided here because it is drawn by the shadow
+        // pipelines from the shadow casters: it is one more orthographic depth view of the
+        // static world, and everything below that lays those views out has to know about it.
+        let occlusion_view = self.precipitation.begin_frame(camera.position);
+        // Every shadow view's matrix at its dynamic offset: the cascades, then the occlusion
+        // map, then the spot and point layers. The occlusion map goes after the cascades
+        // rather than at the end so that the terrain and the foliage, which pick their nodes
+        // per cascade, can take it as one more of them.
         let shadow_views: Vec<Mat4> = cascades
             .iter()
             .map(|c| c.view_proj)
+            .chain(occlusion_view.map(|view| view.view_proj))
             .chain(local_views.iter().map(|&(_, view_proj, _)| view_proj))
             .collect();
         if !shadow_views.is_empty() {
@@ -7173,11 +7280,19 @@ impl Renderer {
         // one is already limited to a light's reach, so a per-view GPU cull would cost more
         // than the walk it replaced.
         let cascade_count = cascades.len();
+        // The rain occlusion map's slot, where there is one: straight after the cascades.
+        let occlusion_index = occlusion_view.map(|_| cascade_count);
         let shadow_casters: Vec<Vec<Draw>> = shadow_views
             .iter()
             .enumerate()
             .map(|(index, view_proj)| {
                 let driven = index < cascade_count;
+                // The occlusion map is the *static* world seen from above: a character
+                // standing in the rain does not keep it off the ground behind him, and a map
+                // that said he did would flicker rain on and off as he walked. Every mesh in
+                // it also takes the vertex path, because that map is not one of the views the
+                // GPU-driven cull runs for.
+                let static_only = occlusion_index == Some(index);
                 let frustum = Frustum::new(view_proj);
                 let mut casters: Vec<Draw> = shadow_candidates
                     .iter()
@@ -7185,6 +7300,9 @@ impl Renderer {
                         !(driven
                             && d.posed.is_none()
                             && meshlet_path(d.sway, d.key, d.mesh, &self.meshes))
+                    })
+                    .filter(|(d, _)| {
+                        !static_only || (!d.key.skinned && !d.key.morphing && d.posed.is_none())
                     })
                     .filter(|(d, bounds)| d.key.skinned || frustum.intersects(&d.model, bounds))
                     .map(|(d, _)| *d)
@@ -7674,7 +7792,14 @@ impl Renderer {
             }
             self.queue.write_buffer(&self.indirect_buffer, 0, &args);
         }
-        let cascade_view_projs: Vec<Mat4> = cascades.iter().map(|c| c.view_proj).collect();
+        // The terrain and the foliage pick their nodes per orthographic view, and the rain
+        // occlusion map is one: it comes after the cascades in this list exactly as it does in
+        // `shadow_views`, so `cascade_count` indexes it in both.
+        let cascade_view_projs: Vec<Mat4> = cascades
+            .iter()
+            .map(|c| c.view_proj)
+            .chain(occlusion_view.map(|view| view.view_proj))
+            .collect();
         let (terrain_draws, terrain_nodes, terrain_shadow_nodes) = self.terrain.prepare(
             &self.device,
             &self.queue,
@@ -7885,6 +8010,17 @@ impl Renderer {
             ray_terrain_tiles: 0,
         };
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
+        // Precipitation, before the particles: on the Downlevel tier its drops go down the
+        // tier's own particle path and have to be there when the instances are built.
+        self.precipitation.poll_occlusion(&self.device);
+        self.precipitation.prepare(
+            &self.device,
+            &self.queue,
+            camera.position,
+            view_proj,
+            (self.width, self.height),
+            pre_pass.then(|| self.screen_space.depth_view()),
+        );
         // Full tier: a compute pass places, sizes and fades the particles; Downlevel builds the
         // instances on the CPU.
         let simulate_particles = self.particle_compute.is_some();
@@ -7909,8 +8045,21 @@ impl Renderer {
                 );
             batches
         } else {
-            let (instances, batches) =
+            let (mut instances, mut batches) =
                 crate::overlay::build_particles(&content.particles, camera.position);
+            // The Downlevel tier's precipitation: soft dots down the same path, in one batch
+            // of their own after every emitter's, so they blend over the scene last.
+            let drops = self.precipitation.cpu_drops();
+            if !drops.is_empty() {
+                let first = instances.len() as u32;
+                instances.extend_from_slice(drops);
+                batches.push(crate::overlay::ParticleBatch {
+                    texture: OverlayTexture::SoftDot,
+                    additive: false,
+                    lit: false,
+                    instances: first..instances.len() as u32,
+                });
+            }
             self.overlay
                 .upload(&self.device, &self.queue, &sprite_vertices, &instances);
             batches
@@ -8185,6 +8334,7 @@ impl Renderer {
             ref morph_groups,
             ref overlay,
             ref particle_compute,
+            ref precipitation,
             ref mut gpu_timer,
             ref environment,
             ref fog,
@@ -8381,8 +8531,12 @@ impl Renderer {
                 clusters.run_compute(ctx.encoder, compute_work);
             });
         }
-        // One depth pass per shadow view: the cascades into their array, then spot and point
-        // layers into theirs.
+        // Views the terrain and the foliage picked nodes for: the cascades, and the rain
+        // occlusion map after them.
+        let occlusion_views = usize::from(occlusion_index.is_some());
+        let ground_views = cascades.len() + occlusion_views;
+        // One depth pass per shadow view: the cascades into their array, the rain occlusion
+        // map into its own, then spot and point layers into theirs.
         let record_shadow_view = |encoder: &mut wgpu::CommandEncoder,
                                   index: usize,
                                   target: &wgpu::TextureView| {
@@ -8468,7 +8622,10 @@ impl Renderer {
             ) {
                 rasterer.record_shadow(&mut pass, index as u32 + 1);
             }
-            if index < cascades.len() {
+            // The cascades and, after them, the rain occlusion map: every orthographic view
+            // the terrain and the foliage picked nodes for. A spot or point layer did not ask
+            // for any, and indexes past the end of the lists.
+            if index < ground_views {
                 terrain.draw_shadow(
                     &mut pass,
                     (shadow_bind_group, view_offset),
@@ -8497,6 +8654,21 @@ impl Renderer {
                 }
             });
         }
+        // The rain occlusion map: the static world from straight above, drawn by the shadow
+        // pipelines into a depth map of its own, every few frames rather than every frame
+        // (`precipitation.rs`). The compute pass below reads it, and so does the Downlevel
+        // tier's readback.
+        let rain_occlusion = occlusion_index.map(|_| {
+            let target = graph.import("rain occlusion", precipitation.occlusion_view());
+            if precipitation.refreshes() {
+                let reads: Vec<_> = posed_geometry.into_iter().collect();
+                graph.add_pass("rain occlusion", &reads, &[target], |ctx| {
+                    let index = occlusion_index.expect("the pass is only added where there is one");
+                    record_shadow_view(ctx.encoder, index, precipitation.occlusion_view());
+                });
+            }
+            target
+        });
         if !local_views.is_empty() {
             let reads: Vec<_> = posed_geometry.into_iter().collect();
             graph.add_pass(
@@ -8507,7 +8679,7 @@ impl Renderer {
                     for (i, &(layer, _, _)) in local_views.iter().enumerate() {
                         record_shadow_view(
                             ctx.encoder,
-                            cascade_passes + i,
+                            cascade_passes + occlusion_views + i,
                             &shadow_maps.local_layers[layer],
                         );
                     }
@@ -9047,6 +9219,18 @@ impl Renderer {
         }
         forward_reads.extend(visible_meshlets);
         forward_reads.extend(recovered_meshlets);
+        // Precipitation, between the pre-pass and the forward pass: the field collides against
+        // the scene depth the pre-pass has just written, and the drops it places are what the
+        // pass below blends over the lit frame.
+        let precipitation_field = precipitation.on_gpu().then(|| {
+            let field = graph.declare("precipitation field");
+            let mut reads: Vec<_> = rain_occlusion.into_iter().collect();
+            reads.extend(motion_targets.map(|(scene_depth, ..)| scene_depth));
+            graph.add_pass("precipitation", &reads, &[field], |ctx| {
+                precipitation.run(ctx.encoder);
+            });
+            field
+        });
         graph.add_pass("forward pass", &forward_reads, &[hdr, depth], |ctx| {
             let (color, depth) = (ctx.view(hdr), ctx.view(depth));
             let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -9218,6 +9402,43 @@ impl Renderer {
                 }
             }
         });
+        // Rain and snow over the lit frame, and the splashes over them. After the opaque pass
+        // and before the temporal filter, exactly where the particles are: a drop is a
+        // transparent thing at a depth, and it should go out of focus, motion-blur and be
+        // averaged into the history like everything else at that depth.
+        if let Some(field) = precipitation_field {
+            graph.add_pass(
+                "precipitation draw",
+                &[field, hdr, depth],
+                &[hdr],
+                move |ctx| {
+                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("ackee precipitation"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: ctx.view(hdr),
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: ctx.view(depth),
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    precipitation.draw(&mut pass, frame_bind_group);
+                },
+            );
+        }
         // Hair over the lit frame: the cards first, as an ordinary dithered cutout that writes
         // depth, then the strands into the transparency targets, then the resolve. All of it
         // before the temporal filter, so hair is part of the image the filter averages rather
@@ -9373,6 +9594,15 @@ impl Renderer {
                 clipmap.draw_debug(ctx.encoder, &post.hdr_view);
             });
         }
+        // The rain occlusion map over the finished scene, for the same reason: it is a map of
+        // the world and not a shading of it, so it replaces the picture rather than tinting it.
+        if let (Some(occlusion), true) =
+            (rain_occlusion, self.debug_view == DebugView::RainOcclusion)
+        {
+            graph.add_pass("rain occlusion debug", &[occlusion, hdr], &[hdr], |ctx| {
+                precipitation.draw_debug(ctx.encoder, &post.hdr_view);
+            });
+        }
         // The lit frame, kept for the next frame's reflections to march. It is taken before
         // post-processing: reflections want the scene's own light, not a tonemapped image.
         if reflections.is_some()
@@ -9441,6 +9671,10 @@ impl Renderer {
         {
             meshlets.record_readback(&mut encoder);
         }
+        // The Downlevel tier's copy of the rain occlusion map, taken after the pass that drew
+        // it and mapped after the submit: the CPU field culls against whichever copy has
+        // arrived, and never waits for one that has not.
+        self.precipitation.record_occlusion_readback(&mut encoder);
         let timestamps = self
             .gpu_timer
             .as_mut()
@@ -9460,6 +9694,7 @@ impl Renderer {
         {
             culler.start_readback();
         }
+        self.precipitation.start_occlusion_readback();
         if let (Some(timer), Some(timestamps)) = (self.gpu_timer.as_mut(), timestamps) {
             timer.submitted(timestamps);
         }
@@ -10272,6 +10507,11 @@ struct BuiltShaders {
     taa: String,
     particles: String,
     lit_particles: String,
+    /// The precipitation field: its simulation and its draw where the tier has compute and
+    /// storage buffers, and the occlusion map's debug view, which both tiers draw.
+    precipitation_sim: Option<String>,
+    precipitation: Option<String>,
+    precipitation_debug: String,
     terrain: String,
     terrain_shadow: String,
     terrain_motion: String,
@@ -10349,6 +10589,10 @@ impl BuiltShaders {
             define_list.push("EXPOSURE_COMPUTE");
         }
         let defines: &[&str] = &define_list;
+        // The precipitation field is stepped by a compute pass into storage buffers and drawn
+        // from them indirectly; a tier without all three draws the CPU field instead, and its
+        // shaders are never built.
+        let precipitation = caps.compute_shaders && caps.storage_buffers && caps.indirect_draws;
         Ok(Self {
             forward: sources.build("forward.wgsl", defines)?,
             shadow: sources.build("shadow.wgsl", defines)?,
@@ -10388,6 +10632,13 @@ impl BuiltShaders {
             ssr: sources.build("ssr.wgsl", defines)?,
             taa: sources.build("taa.wgsl", defines)?,
             particles: sources.build("particles.wgsl", defines)?,
+            precipitation_sim: precipitation
+                .then(|| sources.build("precipitation_sim.wgsl", defines))
+                .transpose()?,
+            precipitation: precipitation
+                .then(|| sources.build("precipitation.wgsl", defines))
+                .transpose()?,
+            precipitation_debug: sources.build("precipitation_debug.wgsl", defines)?,
             terrain: sources.build("terrain.wgsl", defines)?,
             terrain_shadow: sources.build("terrain_shadow.wgsl", defines)?,
             terrain_motion: sources.build("terrain_motion.wgsl", defines)?,

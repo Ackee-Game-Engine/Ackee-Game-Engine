@@ -789,6 +789,42 @@ objects are lit by the probes too.
 - Direct light and shadows still come from the lights at runtime; the probes add the bounced
   light and the sky's light.
 
+#### Keyframes by hour
+
+A bake freezes one sun position, which is exactly wrong for a scene whose sun moves: the bounce
+light in a courtyard comes off the west wall in the morning and the east wall in the evening.
+Give the volume a list of hours and it is baked once per hour instead:
+
+```ron
+light_probes: Some((
+    size: (20.0, 3.0, 20.0), spacing: 1.0, samples: 256, bounces: 2,
+    file: "lighting/yard.probes",
+    times: [6.0, 9.0, 12.0, 15.0, 18.0, 21.0],
+)),
+```
+
+`ackee bake` then writes one file per keyframe — `lighting/yard.06.00.probes`,
+`lighting/yard.09.00.probes` and so on, the hour spelled with two digits either side of the dot
+(`13.50` is half past one) and the `.probes` extension left last — and never writes
+`lighting/yard.probes` itself. For each hour the sun and moon (the lights flagged `sun` and
+`moon`) are put where the time of day, the latitude and the date put them and faded out below
+the horizon, exactly as the running game turns them, so a keyframe is the hour it says it is.
+The latitude
+and date come from `environment.weather`; a scene with no weather section is baked at 45° north
+on day 172, the June solstice.
+
+At runtime every keyframe is loaded with the scene — an L1 probe is 56 bytes, so a day of them
+is a few hundred kilobytes — and the engine follows the clock through them, changing the
+lighting as the time of day crosses the midpoint between two keyframes. Keyframes an hour or
+two apart are close enough that the change is hard to catch; a day covered by three is not.
+
+Two things to know while this is new: the renderer still holds one volume, so the engine hands
+it the *nearer* keyframe rather than a blend of the two (a cut at each midpoint, not a fade),
+and only a procedural `sky_atmosphere` follows the sun — a cooked `.hdr` skybox lights every
+keyframe as the sky it was cooked as. At night the atmosphere goes dark rather than moonlit,
+because the sky is the sun scattered; a `moon`-flagged light still lights surfaces directly, so
+a midnight keyframe is moonlight without a moonlit sky.
+
 ### The voxel clipmap
 
 Baked probes cannot follow a door opening or the sun moving, so the Full tier is growing
@@ -1022,6 +1058,65 @@ writes, in milliseconds rather than the path tracer's seconds, capturing the lig
 actually in the room rather than tracing it again.
 
 WebGL2-class GPUs don't trace reflections at all, in either sense.
+
+## Precipitation
+
+Rain and snow are a field of drops around the camera, fed to the renderer once a frame:
+
+```rust
+renderer.set_precipitation(Some(PrecipitationFrame {
+    kind: PrecipitationKind::Rain,
+    intensity: 0.6,          // 0 to 1: how many of the tier's drops fall
+    wind: weather.wind_vector(),
+    gust: 0.2,
+    tick: weather.tick(),    // the field is placed from the tick, not the clock
+    seed: weather.seed(),
+}));
+```
+
+A world with a `Weather` resource does this for you, beside the wind; a world without one never
+calls it. `None`, or an intensity of zero, is the whole feature off — no occlusion map, no
+compute pass, no draw — and a frame drawn with it off is byte for byte the frame the same scene
+drew before precipitation existed.
+
+The field is a **lattice rather than a swarm**. Forty metres of world space (twenty-four for
+snow) are tiled in all three axes with one drop per cell, and a frame draws the tile around the
+camera. A drop's place is a closed form of its index, the seed and the tick, so nothing is ever
+spawned: a thousand metres of camera movement leaves every drop inside the box because the box
+is where the camera is standing, and drawing one tick twice draws one frame twice, which is what
+a replay of a storm rests on.
+
+**Collision is two tests.** The first is a **rain occlusion map**: a square of orthographic
+depth looking straight down at the world around the camera (64 m, drawn from static geometry by
+the shadow pipelines every eight frames, or at once when the camera leaves its eight-metre
+cell). It gives the height of the topmost static surface under any point in the box, in one
+texel fetch and whether or not the camera is looking that way — so it is the ground outside the
+view, and it is also the roof: a roof *is* the topmost surface over the floor beneath it, so a
+drop stops on the roof and the floor stays dry. The `RainOcclusion` debug view draws the map,
+north up and east right. The second test is the pre-pass depth, which is the only one that knows
+about anything that moves.
+
+A drop that crosses a surface writes a hit — position, up and kind — into a slot of a hit
+buffer. The splashes come off that buffer through an indirect draw, and
+`Renderer::precipitation_hits()` reads the same records back for the surface state's ripples and
+for tests.
+
+| | Full | Downlevel |
+| --- | --- | --- |
+| Drops at full intensity | 100,000 rain / 50,000 snow | 4,000, either |
+| Stepped by | a compute pass | the CPU, from the same closed form |
+| Drawn as | quads stretched along the velocity, lit by the sun and the sky | soft dots down the tier's own particle path |
+| Collision | the occlusion map and the scene depth | the occlusion map only |
+| Splashes and hit buffer | yes | no |
+| Occlusion map | 512², read on the GPU | 256², read back to the CPU over a few frames |
+
+Drops are alpha-blended after the opaque pass and before the temporal filter, where the
+particles are, so they go out of focus, motion-blur and average into the history like anything
+else at their depth.
+
+At 1080p with 100,000 drops on an RTX 4070 the three passes cost about **0.1 ms** together:
+0.016 ms for the simulation, 0.08 ms for the draw, and 0.003 ms amortised for the occlusion map
+— against the milliseconds the phase budgets for it.
 
 ## Fog
 

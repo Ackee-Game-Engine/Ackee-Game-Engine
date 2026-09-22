@@ -409,6 +409,235 @@ pub const WARDEN_SCORE: u32 = 5000;
 pub const WARDEN_EXPOSED: f32 = 11.0;
 pub const NODE_ORBIT: f32 = 4.6;
 
+// ----- The weather, ABI 1.15 ---------------------------------------------------------------
+
+/// The two missions the weather happens on. Everywhere else is a deck under a roof or the
+/// vacuum, and their scenes have no `weather` section at all.
+pub const CINDER: usize = 2;
+pub const FROST: usize = 6;
+
+/// The presets the two planet missions ship, inside their own assets. A name with a `/` in it
+/// is a path relative to the asset directory, taken literally; a bare one would be looked for
+/// in a `content/weather` beside the assets and in each directory above, which is the engine's
+/// six and not these.
+pub const CINDER_CLEAR: &str = "content/weather/cinder_clear.weather.ron";
+pub const CINDER_STORM: &str = "content/weather/cinder_storm.weather.ron";
+pub const FROST_SNOW: &str = "content/weather/frost_snow.weather.ron";
+pub const FROST_BLIZZARD: &str = "content/weather/frost_blizzard.weather.ron";
+
+/// One step of a mission's weather.
+pub struct WeatherStep {
+    /// The preset to apply, or empty to change the fields below on the weather in force. A
+    /// step with no preset leans on whatever the last one asked for: the wind gets up and the
+    /// air thickens, and everything else goes on being what it was.
+    pub preset: &'static str,
+    /// Seconds the change takes.
+    pub seconds: f32,
+    /// Metres a second of wind to ask for; zero asks for whatever the preset says.
+    pub wind: f32,
+    /// Added to the fog density the weather has; zero leaves it.
+    pub fog: f32,
+    /// Strikes a minute to hold the storm to once its change has arrived; negative leaves the
+    /// preset's own rate alone.
+    pub rate: f32,
+    /// Said once, when the step is reached.
+    pub toast: &'static str,
+}
+
+/// Seconds a pinned field takes to arrive once the preset it was waiting for has. Not zero:
+/// the wind jumping four metres a second between one frame and the next is heard in the bed
+/// under it as a click.
+pub const PIN_SECONDS: f32 = 6.0;
+
+/// The dust storm on Cinder Plain, a step for every relay dish that comes down. Clear while
+/// the plain is talking to the fleet, and on you by the time it has stopped.
+///
+/// The bolts belong to the last dish. `cinder_storm` asks for four strikes a minute of its
+/// own, and a rate is a field like any other, so it walks up over the transition with the
+/// cloud and the wind - which is a bolt or two announcing the storm - and is then held at zero
+/// until the plain is quiet. The rate cannot be held down *during* the transition: setting one
+/// field sets them all, and a storm stopped half way is not a storm.
+pub const CINDER_STEPS: [WeatherStep; 4] = [
+    WeatherStep {
+        preset: CINDER_CLEAR,
+        seconds: 8.0,
+        wind: 0.0,
+        fog: 0.0,
+        rate: -1.0,
+        toast: "",
+    },
+    WeatherStep {
+        preset: "",
+        seconds: 40.0,
+        wind: 12.0,
+        fog: 0.004,
+        rate: -1.0,
+        toast: "",
+    },
+    WeatherStep {
+        preset: CINDER_STORM,
+        seconds: 60.0,
+        wind: 0.0,
+        fog: 0.0,
+        rate: 0.0,
+        toast: "",
+    },
+    WeatherStep {
+        preset: CINDER_STORM,
+        seconds: 20.0,
+        wind: 0.0,
+        fog: 0.0,
+        rate: 4.0,
+        toast: "The storm is on you. Get inside.",
+    },
+];
+
+/// The blizzard on Frost Shelf, a step for every data core carried off. No lightning out here:
+/// what the shelf has instead is the wind, and the ice that lets it move you.
+pub const FROST_STEPS: [WeatherStep; 4] = [
+    WeatherStep {
+        preset: FROST_SNOW,
+        seconds: 8.0,
+        wind: 0.0,
+        fog: 0.0,
+        rate: -1.0,
+        toast: "",
+    },
+    WeatherStep {
+        preset: "",
+        seconds: 30.0,
+        wind: 16.0,
+        fog: 0.0,
+        rate: -1.0,
+        toast: "",
+    },
+    WeatherStep {
+        preset: FROST_BLIZZARD,
+        seconds: 50.0,
+        wind: 0.0,
+        fog: 0.0,
+        rate: -1.0,
+        toast: "",
+    },
+    WeatherStep {
+        preset: FROST_BLIZZARD,
+        seconds: 25.0,
+        wind: 28.0,
+        fog: 0.01,
+        rate: -1.0,
+        toast: "Whiteout. Get to the hut.",
+    },
+];
+
+/// A bolt: how near it has to land to be worth 30 health, how near a machine has to be for it
+/// to take one, how far off one is still felt as a shake, and how long the white of a near one
+/// takes to leave the screen.
+pub const BOLT_NEAR: f32 = 8.0;
+pub const BOLT_DAMAGE: f32 = 30.0;
+pub const BOLT_KILL: f32 = 6.0;
+pub const BOLT_FELT: f32 = 200.0;
+pub const BOLT_FLASH: f32 = 0.35;
+
+/// What the wind carries a body at along the ground: metres a second for every metre a second
+/// of wind, squared. Drag goes with the square of the speed, so the blizzard's twenty-eight
+/// leans five times as hard as the twelve the shelf opens in - a couple of metres a second of
+/// drift against half of one.
+pub const WIND_CARRY: f32 = 0.0028;
+/// The share of it a boot with grip feels. Ice keeps the lot, which is the whole difference
+/// between a nuisance and a mission that has to be leaned into.
+pub const WIND_GRIP: f32 = 0.25;
+
+/// What a bed's level follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follows {
+    /// Nothing: a room sounds the same all mission.
+    Steady,
+    /// The weather's wind, full at [`BED_FULL_WIND`].
+    Wind,
+    /// What is falling, when what is falling is snow.
+    Snow,
+}
+
+/// A looping bed under a mission.
+pub struct Bed {
+    /// The file, under `sounds/`, without its extension.
+    pub file: &'static str,
+    /// What it plays at with its level full, before the player's own volume.
+    pub volume: f32,
+    pub follows: Follows,
+}
+
+/// Metres a second of wind that counts as a bed at full voice.
+pub const BED_FULL_WIND: f32 = 24.0;
+/// Seconds a bed takes to fade out when the game leaves the scene it belongs to.
+pub const BED_FADE: f32 = 0.4;
+/// The most beds one mission has: Frost Shelf's wind and the hiss of the snow in it.
+pub const BEDS_MAX: usize = 2;
+
+/// What plays under each mission. A freighter and a spire hum, the vacuum has the suit in it,
+/// the plain has its dust and the shelf has the wind and the snow, and the two of those are the
+/// only ones that follow anything: everywhere else the weather is not there to be followed.
+pub const BEDS: [&[Bed]; 10] = [
+    &[Bed {
+        file: "hum_bed",
+        volume: 0.35,
+        follows: Follows::Steady,
+    }],
+    &[Bed {
+        file: "space_bed",
+        volume: 0.4,
+        follows: Follows::Steady,
+    }],
+    &[Bed {
+        file: "dust_bed",
+        volume: 0.55,
+        follows: Follows::Wind,
+    }],
+    // Deepcore is a mine, and a mine is quiet: the hum is there to be noticed when it stops.
+    &[Bed {
+        file: "hum_bed",
+        volume: 0.18,
+        follows: Follows::Steady,
+    }],
+    &[Bed {
+        file: "lava_bed",
+        volume: 0.5,
+        follows: Follows::Steady,
+    }],
+    &[Bed {
+        file: "biodome_bed",
+        volume: 0.4,
+        follows: Follows::Steady,
+    }],
+    &[
+        Bed {
+            file: "wind_bed",
+            volume: 0.55,
+            follows: Follows::Wind,
+        },
+        Bed {
+            file: "snow_bed",
+            volume: 0.4,
+            follows: Follows::Snow,
+        },
+    ],
+    &[Bed {
+        file: "hum_bed",
+        volume: 0.35,
+        follows: Follows::Steady,
+    }],
+    &[Bed {
+        file: "hum_bed",
+        volume: 0.35,
+        follows: Follows::Steady,
+    }],
+    &[Bed {
+        file: "nexus_bed",
+        volume: 0.45,
+        follows: Follows::Steady,
+    }],
+];
+
 /// What each difficulty multiplies the machines' damage by.
 pub const DIFFICULTY_DAMAGE: [f32; 3] = [0.55, 1.0, 1.6];
 /// And their rate of fire and their bolts' speed by; and how far ahead of a moving player a

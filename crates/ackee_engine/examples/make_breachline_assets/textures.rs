@@ -1994,27 +1994,9 @@ fn make_sky(textures: &Path) -> usize {
     1
 }
 
-// ----- Skies over ground -------------------------------------------------------------------------
-
 /// Where the near star is in `sky_stars.hdr`, as the rotation of the light that is its light:
 /// low in the east, which is the side Meridian's hangar is open on.
 pub const STAR: [f32; 3] = [-22.0, 90.0, 0.0];
-
-/// What a planet's sky looks like from its surface.
-pub struct Sky {
-    /// Straight up, at the horizon, and what the panorama shows below the horizon (which lights
-    /// the underside of things, and is what a gap in the mountains shows).
-    pub zenith: [f32; 3],
-    pub horizon: [f32; 3],
-    pub ground: [f32; 3],
-    /// The sun's light as the scene has it: its rotation in degrees (pitch, yaw), and the disc's
-    /// colour. No disc for a sky that is overcast.
-    pub sun: Option<([f32; 2], [f32; 3])>,
-    /// How much cloud or blown dust is in it, 0 to 1, and what colour that is.
-    pub cloud: f32,
-    pub cloud_colour: [f32; 3],
-    pub seed: u64,
-}
 
 /// Where a directional light with this pitch and yaw (degrees, the scene's `rotation`) shines
 /// from: yaw about Y after pitch about X, applied to the -Z a light looks along, and turned round.
@@ -2026,67 +2008,6 @@ fn towards_sun(pitch: f32, yaw: f32) -> [f32; 3] {
         -pitch.cos() * yaw.cos(),
     ];
     forward.map(|v| -v)
-}
-
-/// A sky as an equirectangular panorama, `textures/<stem>.hdr`.
-///
-/// A painted sky and not the engine's atmosphere: a planet that is not Earth does not have
-/// Earth's air, and these are a dust sky and a blizzard, which the model's clear air cannot be.
-/// (It was also, for a day, the way round the aerial perspective lighting the floor of the
-/// bunker in squares; that is fixed, and the choice stands on the first reason alone.)
-pub fn write_sky(assets: &Path, stem: &str, sky: &Sky) {
-    let (width, height) = (1024usize, 512usize);
-    let veil = clouds(sky.seed, width, height, 5, 5, (2, 4));
-    let wisps = clouds(sky.seed + 1, width, height, 11, 4, (2, 3));
-    let sun = sky
-        .sun
-        .map(|(rotation, colour)| (towards_sun(rotation[0], rotation[1]), colour));
-    let mut pixels = Vec::with_capacity(width * height);
-    for y in 0..height {
-        let elevation = (0.5 - (y as f32 + 0.5) / height as f32) * std::f32::consts::PI;
-        for x in 0..width {
-            let azimuth = ((x as f32 + 0.5) / width as f32 - 0.5) * std::f32::consts::TAU;
-            let direction = [
-                azimuth.sin() * elevation.cos(),
-                elevation.sin(),
-                -azimuth.cos() * elevation.cos(),
-            ];
-            let up = direction[1];
-            // The horizon's colour reaches a long way up a dusty sky and gives way fast in a
-            // clear one: the square root is somewhere between.
-            let climb = up.max(0.0).sqrt();
-            let mut colour: [f32; 3] =
-                std::array::from_fn(|i| sky.horizon[i] + (sky.zenith[i] - sky.horizon[i]) * climb);
-            // Cloud is thickest seen edge on, which is near the horizon.
-            let cover = (veil.at(x, y) * 0.7 + wisps.at(x, y) * 0.3 - (1.0 - sky.cloud)).max(0.0)
-                / sky.cloud.max(1e-3);
-            let cover = (cover * (1.2 - 0.6 * climb)).clamp(0.0, 1.0);
-            for (channel, cloud) in colour.iter_mut().zip(sky.cloud_colour) {
-                *channel += (cloud - *channel) * cover * sky.cloud;
-            }
-            if let Some((to_sun, tint)) = sun {
-                let cosine: f32 = direction.iter().zip(to_sun).map(|(a, b)| a * b).sum();
-                let angle = cosine.clamp(-1.0, 1.0).acos().to_degrees();
-                // The disc, the glare round it, and the glow that fills that side of the sky.
-                let disc = 1.0 - smooth(0.9, 1.3, angle);
-                let glare = (-angle / 4.5).exp();
-                let glow = (-angle / 28.0).exp();
-                let shine = (disc * 60.0 + glare * 3.0 + glow * 0.55) * (1.0 - cover * 0.8);
-                for (channel, tint) in colour.iter_mut().zip(tint) {
-                    *channel += tint * shine;
-                }
-            }
-            if up < 0.0 {
-                let sink = smooth(0.0, -0.06, up);
-                for (channel, ground) in colour.iter_mut().zip(sky.ground) {
-                    *channel += (ground - *channel) * sink;
-                }
-            }
-            pixels.push(Rgb(colour));
-        }
-    }
-    let path = assets.join(format!("textures/{stem}.hdr"));
-    save_hdr(&pixels, width, height, &path);
 }
 
 fn smooth(from: f32, to: f32, value: f32) -> f32 {

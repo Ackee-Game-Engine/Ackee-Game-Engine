@@ -60,8 +60,9 @@ fn hold(key: KeyCode, from: u64, to: u64) -> [KeyEvent; 2] {
 const NEW_GAME: (f32, f32) = (640.0, 369.0);
 const MISSIONS: (f32, f32) = (640.0, 481.0);
 const OPTIONS: (f32, f32) = (640.0, 537.0);
-/// The second row of the mission list.
+/// The second and third rows of the mission list.
 const MISSION_TWO: (f32, f32) = (640.0, 170.0);
+const MISSION_THREE: (f32, f32) = (640.0, 216.0);
 const GRAPHICS_TAB: (f32, f32) = (640.0, 103.0);
 const RENDER_RESOLUTION_NEXT: (f32, f32) = (944.0, 226.0);
 const APPLY: (f32, f32) = (640.0, 683.0);
@@ -187,6 +188,60 @@ fn a_loaded_mission_is_not_taken_for_an_edited_scene() {
     assert!(
         player.z < -5.0,
         "and the walk forward happened in it, from its start at z = -4: {player:?}"
+    );
+}
+
+/// Cinder Plain has a sky (ABI 1.15's weather): the report carries the weather's hash, the
+/// game reads the clock and the wind out of it every tick, and the mission's own bed is
+/// started for the mixer. The tests of what the storm does as the dishes come down are the
+/// game's own (`weather.rs`); this is that the engine, the scene and the game agree.
+#[test]
+fn a_planet_mission_has_weather_and_the_game_reads_it() {
+    let dir = support::scratch("breachline", "weather");
+    std::fs::write(
+        dir.join("player_settings.ron"),
+        "{\"campaign_unlocked\": 2.0}",
+    )
+    .expect("the scratch settings can be written");
+    let pick = InputRecording {
+        mouse: [
+            click(20, MISSIONS.0, MISSIONS.1),
+            click(50, MISSION_THREE.0, MISSION_THREE.1),
+        ]
+        .concat(),
+        events: hold(KeyCode::Enter, 130, 132).to_vec(),
+        ..Default::default()
+    };
+    let report = simulate(pick, 260, &dir);
+    assert_eq!(
+        report.globals.get("level").copied(),
+        Some(2.0),
+        "{:?}",
+        report.globals
+    );
+    assert!(
+        report.weather.is_some(),
+        "the scene has a weather section, so the report hashes it"
+    );
+    assert!(report.surface.is_some(), "and a surface grid to go with it");
+    let wind = report.globals.get("wind").copied().unwrap_or(0.0);
+    assert!(
+        wind > 0.0,
+        "the game read the wind out of the weather: {:?}",
+        report.globals
+    );
+    assert!(
+        report.globals.get("hour").copied().unwrap_or(0.0) > 15.0,
+        "and the clock: {:?}",
+        report.globals
+    );
+    assert!(
+        report
+            .sounds
+            .iter()
+            .any(|line| line.contains("dust_bed.wav")),
+        "the mission's bed was started: {:?}",
+        report.sounds
     );
 }
 

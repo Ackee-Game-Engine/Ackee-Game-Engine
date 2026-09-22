@@ -1,0 +1,27 @@
+// The Frost Shelf when the polar storm closes in: nothing past twenty-five metres.
+//
+// Twice the snow of `frost_snow`, twice the wind and twice the fog, and the cover on the
+// ground nearly to the top of its range - which is what the surface grid then presses tracks
+// into, so the player can read where something walked ahead of them when they can read nothing
+// else. No lightning: there is none in this storm and the scene names no thunder for it.
+//
+// The profile takes the sky down rather than the exposure: a blizzard is not dark, it is blank,
+// and dimming the exposure with the fog this pale would turn white-out into dusk. Pulling
+// `sky_intensity` instead flattens the light the shelf is lit by and leaves the snow bright.
+(
+    transition: 75.0,
+    cloud_cover: Some(1.0),
+    precipitation: Some((kind: Snow, intensity: 0.9)),
+    wetness: Some(0.0),
+    snow_cover: Some(0.9),
+    fog_density: Some(0.06),
+    wind: Some((direction: 20.0, speed: 24.0, gustiness: 0.9)),
+    storm: Some((lightning_rate: 0.0)),
+    temperature: Some(-18.0),
+    profile: (
+        sky_intensity: Some(0.55),
+        exposure: Some(1.4),
+        bloom_intensity: Some(0.25),
+        fog: Some((density: 0.16, height: 14.0, falloff: 0.015, albedo: (0.9, 0.93, 0.97), anisotropy: 0.15)),
+    ),
+)

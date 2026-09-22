@@ -145,7 +145,10 @@ impl Game {
             self.dash_cooldown = DASH_COOLDOWN;
             self.sound(ctx, "dash", 0.55);
         }
-        let wanted = direction * speed;
+        // Out of doors, the wind is part of where the player is going: on ice it is what the
+        // slide is asked to reach, so a gale arrives at the acceleration the ice allows and a
+        // player standing still is carried off by it; on a deck it is a lean on the walk.
+        let wanted = direction * speed + self.wind_carry();
         // On ice the walk only leans on what it is standing on: the speed it has follows the
         // speed it wants, and follows it slowly, which is what makes a corner cost something.
         let mut planar = if icy {

@@ -1,0 +1,34 @@
+// Cinder Plain in a dust storm: the plain picked up and thrown across itself.
+//
+// Dust, not rain. The precipitation stays at nothing and the whole of the weather is in the
+// wind, the fog and the cloud: twenty-two metres a second with gusts that nearly double it,
+// and a fog thick enough that the far dish is a shape rather than a dish. What the player
+// loses is sight lines, which on a level fought at four hundred metres is the whole of it.
+//
+// It still has lightning. Dust storms carry a charge, and four strikes a minute is enough that
+// one is always somewhere - each of them bringing its own downdraught and a brief hard gust on
+// top of the numbers here. The bolts come down from the `cloud_base` the scene sets.
+//
+// The profile is where it stops being weather and starts being a look: the exposure comes down
+// a third, the sky with it, and the fog goes butterscotch and deep, so the sun is a smear
+// somewhere over there and everything the player can see is inside sixty metres of them.
+// The `exposure` below reaches the frame only at the player's default brightness: the game
+// hands the exposure back to the scene on a mission with a sky (`settings.rs`), and a
+// brightness the player has turned stands over the storm instead, as their choice should.
+(
+    transition: 90.0,
+    cloud_cover: Some(0.85),
+    precipitation: Some((kind: Rain, intensity: 0.0)),
+    wetness: Some(0.0),
+    fog_density: Some(0.06),
+    wind: Some((direction: 300.0, speed: 22.0, gustiness: 0.9)),
+    storm: Some((lightning_rate: 4.0)),
+    // The dust shades the ground it came off: a storm here is cooler than the clear afternoon.
+    temperature: Some(26.0),
+    profile: (
+        sky_intensity: Some(0.45),
+        exposure: Some(0.85),
+        bloom_intensity: Some(0.45),
+        fog: Some((density: 0.1, height: 22.0, falloff: 0.02, albedo: (0.52, 0.33, 0.19), anisotropy: 0.5)),
+    ),
+)

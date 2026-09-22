@@ -18,10 +18,10 @@ use super::{
 use crate::kit;
 use crate::mesh::V3;
 use crate::scene::{
-    self, BOMBARD, BULWARK, CRAWLER, LANCER, SCOUT, Scene, TURRET, kit_material, textured,
+    self, BOMBARD, BULWARK, CRAWLER, LANCER, PAINTED, SCOUT, Scene, TURRET, kit_painted,
+    kit_plain_painted, textured,
 };
 use crate::terrain::{Ground, fbm, smoothstep};
-use crate::textures::{self, Sky};
 
 /// The height of the plain where it is flat: the landing ground, the dishes' pads, the bunker.
 const PLAIN: f32 = 10.0;
@@ -82,21 +82,54 @@ fn ground(x: f32, z: f32) -> V3 {
     [x, height(x, z), z]
 }
 
+/// Mid-afternoon on the plain, and the clock running towards dusk.
+///
+/// A game day of two hours puts the twelve-minute mission over a fifth of an afternoon: the
+/// player starts at half past three with the sun forty degrees up and finishes a little before
+/// six with it five degrees off the rim and the shadows out across the dust, which is the whole
+/// reason the clock is wound here rather than the sun being nailed where the level was lit.
+/// Twelve degrees north near day 200 is a high sun that then falls fast, which is what a low
+/// latitude buys. A shorter day - forty minutes, which is the first thing to reach for - runs
+/// the same twelve minutes through seven game hours and leaves the last third of the mission
+/// in the dark.
+///
+/// The wind is dry and light and blows towards the north-west, and the level opens under
+/// `cinder_clear`; the game brings `cinder_storm` in behind it. The bolt settings are the
+/// storm's, set here because a cloud base is read at the instant a bolt is built and there is
+/// nothing in it for a preset to walk.
+const CINDER_WEATHER: &str = "            time_of_day: 15.5,
+            day_length: 7200.0,
+            advance_time: true,
+            latitude: 12.0,
+            date: 200,
+            wind: (direction: 300.0, speed: 6.0, gustiness: 0.5),
+            temperature: 31.0,
+            cloud_base: 1200.0,
+            bolt_frames: 6,
+            flash_frames: 3,
+            thunder: Some(\"sounds/thunder.wav\"),
+            preset: Some(\"content/weather/cinder_clear.weather.ron\"),
+";
+
+/// Tessaly IV's air, which is not Earth's.
+///
+/// Dust is the whole of this planet, and it is the dust that makes the sky rather than the air:
+/// a Mie term twice a clear day's, lofted to two and a half kilometres instead of the one the
+/// Earth's aerosols sit under, and absorbing about as much as it scatters, which is what keeps
+/// a dust sky dull rather than letting it glare. The Rayleigh terms are turned towards the red
+/// end and flattened - thin air with iron in it does not sort the spectrum the way Earth's
+/// does, and a sky that came out blue would say "Earth at dusk" however orange the ground is.
+/// There is next to no ozone, so evening goes brown instead of staying blue. And the ground
+/// albedo is the regolith's own: the plain lights its own sky from underneath, which is a
+/// third of why the horizon is butterscotch.
+const CINDER_AIR: &str = concat!(
+    "mie: 8.0e-3, mie_absorption: 7.0e-3, mie_height: 2.5, mie_anisotropy: 0.76, ",
+    "rayleigh: (13.0e-3, 9.5e-3, 8.0e-3), rayleigh_height: 11.0, ",
+    "ozone: (0.05e-3, 0.08e-3, 0.02e-3), ground_albedo: (0.42, 0.26, 0.16), ",
+    "sun_angular_diameter: 0.6"
+);
+
 pub fn build(assets: &Path) -> Built {
-    // A sky with dust in it: butterscotch at the horizon, going to a dull violet overhead.
-    textures::write_sky(
-        assets,
-        "sky_cinder",
-        &Sky {
-            zenith: [0.16, 0.13, 0.17],
-            horizon: [0.95, 0.56, 0.3],
-            ground: [0.22, 0.13, 0.08],
-            sun: Some(([SUN_PITCH, SUN_YAW], [1.0, 0.72, 0.45])),
-            cloud: 0.35,
-            cloud_colour: [0.8, 0.5, 0.32],
-            seed: 4107,
-        },
-    );
     let mut scene = Scene::new(assets, "l03");
     let mut level = Level::new(
         "level_03.ron",
@@ -148,12 +181,13 @@ pub fn build(assets: &Path) -> Built {
 
     // The bunker: a concrete-grey box let into the hillside, lit inside, a lift behind it.
     let mut theme = Theme::of(
-        textured("deck", [0.8; 3], 0.9, 1.0, ""),
-        textured("foundry", [0.9, 0.88, 0.85], 1.0, 1.0, ""),
-        textured("ceiling", [1.0; 3], 1.0, 1.0, ""),
+        textured("deck", [0.8; 3], 0.9, 1.0, PAINTED),
+        textured("foundry", [0.9, 0.88, 0.85], 1.0, 1.0, PAINTED),
+        textured("ceiling", [1.0; 3], 1.0, 1.0, PAINTED),
     );
+    theme.kit = kit_plain_painted();
     theme.pipes = false;
-    theme.doors = kit_material([0.9, 0.85, 0.8], [1.0, 0.45, 0.1], 1.8);
+    theme.doors = kit_painted([0.9, 0.85, 0.8], [1.0, 0.45, 0.1], 1.8);
     let floor = PLAIN + 0.05;
     let amber = [1.0, 0.7, 0.4];
     let bunker = Room::new([-10.0, floor, -144.0], [10.0, floor + 6.0, -121.0], amber)
@@ -356,13 +390,21 @@ pub fn build(assets: &Path) -> Built {
     stock(&mut level);
 
     let air = Air {
-        exposure: 1.0,
-        ambient: [0.2, 0.16, 0.15],
+        exposure: 1.25,
+        // Nearly nothing: the atmosphere is the ambient light here. See `l07_frost`, where
+        // leaving the painted sky's fill in place put the ground brighter than the sky.
+        ambient: [0.02, 0.016, 0.014],
         fog: Some((0.006, PLAIN, 0.045, [0.62, 0.43, 0.33])),
-        // High enough that the rim's shadow stays off the plain: see `Air::sun_shadows`.
+        // Where the sun is before the first fixed step. From then on the clock below owns it:
+        // what stays this level's is the ember colour and the strength.
         sun: Some(([SUN_PITCH, SUN_YAW, 0.0], SUN, 3.2)),
-        skybox: Some("textures/sky_cinder.hdr"),
-        sky_intensity: 1.0,
+        atmosphere: Some(CINDER_AIR.into()),
+        // A thin deck, over a plain where the weather is dust rather than water. The base is
+        // the `cloud_base` below, so a bolt does not stop short of the cloud it came out of,
+        // and the kilometre of cloud over it is kept light enough that the afternoon sun still
+        // gets through it when `cinder_storm` closes the cover to nine tenths.
+        clouds: Some((1200.0, 2200.0, 0.003)),
+        weather: Some(CINDER_WEATHER.into()),
         ..Air::indoors(4107)
     };
     Built { scene, level, air }

@@ -22,7 +22,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Character studio | `samples/character_rust` | `samples/character_cpp` | A skinned figure under portrait lighting: a procedural body and face with baked base colour, normal, roughness and occlusion maps, alpha-cut hair, image-based lighting from a studio HDR, three shadowing spot lights, ambient occlusion and TAA, and a turntable camera |
 | Portrait (digital humans) | `samples/portrait_rust` | `samples/portrait_cpp` | A character built in the creator and baked into the repository: a synthesised facial performance, a look-at that keeps her head and eyes on the lens, a wardrobe of material variants, a stroll onto a sloped lawn with foot IK and footstep notifies, strand hair simulated on the CPU, a cloth-painted dress and a ragdoll knockdown that ends in a get-up |
 | Seasons (weather and time of day) | `samples/seasons_rust` | `samples/seasons_cpp` | A day on an island at sixty times: a scripted forecast of clear, rain, storm, clearing and snow through the `*.weather.ron` presets, a sun and a moon turned by the clock, keyframed light probes blended across the day, volumetric rain and snow, wet ground and settling snow, a wind field with a lee behind the hut that the hair and the skirt drop in, seeded bolts with thunder delayed by distance, looping ambience beds driven by the state, and footsteps chosen by what is underfoot |
-| Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, a campaign of ten missions - a freighter, a wreck in free fall, two planets' surfaces, a mine, a foundry, a tower in low gravity - with seven kinds of objective, nine kinds of machine and two bosses, a HUD with a compass, checkpoints |
+| Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, a campaign of ten missions - a freighter, a wreck in free fall, two planets' surfaces, a mine, a foundry, a tower in low gravity - with seven kinds of objective, nine kinds of machine and two bosses, weather and a wind that leans on you on the two planets, a bed of ambience under every mission, a HUD with a compass, checkpoints |
 
 ## Demo
 
@@ -557,11 +557,11 @@ Doing what a sector asks unlocks the console by its door; opening the door check
 |---|---|---|---|---|
 | 1 | Halcyon Drift | A freighter's decks | Clear each sector; the Warden | Scouts, turrets, crawlers, bulwarks |
 | 2 | Meridian | A wreck with no gravity and its hangar open to space | Recover power cells, some of them up a forty-metre shaft | Flight: thrust along the view, drift, and a shove for a dash. Mites, and the aegis, whose shield turns shots aside |
-| 3 | Cinder Plain | The surface of a planet: dunes, basalt ridges, mountains round it | Bring down three relay dishes out on the plain, then clear the bunker | Terrain, a sun and a sky. Lancers, which aim a thread at you before they fire, and bombards, which mark where a shell will land |
+| 3 | Cinder Plain | The surface of a planet: dunes, basalt ridges, mountains round it | Bring down three relay dishes out on the plain, then clear the bunker | Terrain, a sun on a clock, and weather: every dish that comes down brings the dust storm a step closer, and the last of them brings the lightning with it. Lancers, which aim a thread at you before they fire, and bombards, which mark where a shell will land |
 | 4 | Deepcore | A mine, dark, that turns corners | Start the pumps at their consoles | The flashlight matters. Stalkers, cloaked until close; pools of run-off that burn |
 | 5 | The Foundry | A smelter, slag running in channels through the floor | Destroy the furnace cores, then get down a tunnel the slag crosses | The floor as the enemy: bridges, and gaps to jump |
 | 6 | Arcadia | A biodome | Clear the nursery, hold the atrium for ninety seconds, recover the seed cores | Waves that arrive on a clock |
-| 7 | Frost Shelf | An ice shelf in a blizzard | Recover three data cores, then clear the relay hut | Ice underfoot: slow to start, slow to stop, and a frozen lake to cross |
+| 7 | Frost Shelf | An ice shelf in a blizzard | Recover three data cores, then clear the relay hut | Ice underfoot: slow to start, slow to stop, and a frozen lake to cross - with a wind that gets up with every core recovered and, on ice, carries a player who is standing still |
 | 8 | The Spire | A tower in low gravity | Clear the base, climb fifty metres of ledges, destroy the fire-control cores at the top | Jump pads, and everything above can see you coming |
 | 9 | Basilisk | A dreadnought | Clear the hangar, set charges in the magazine and the engine core | The way out: eighty seconds to run back to where you came in |
 | 10 | The Nexus | Inside what the machines think with | Clear the threshold; the Overmind | A second boss: a sweeping beam, help called in kinds, and rage when it is nearly done |
@@ -602,6 +602,34 @@ The shooting is a handful of loops borrowed from the shooters it admires:
   faster and scouts lead a moving target. The Warden calls more help each time its shell
   closes, warns of its ring a second ahead, and past half health sends a second ring through
   the gaps in the first.
+- **The two missions out of doors have weather** (ABI 1.15), and it is the mission that moves
+  it. How far along it is is derived from what the mission has answered - relay dishes down,
+  data cores carried off - so a save loaded into the middle of the storm works the storm out
+  again rather than reading a step back. Each step is either a `*.weather.ron` the assets ship,
+  applied with `set_weather_preset` over a minute or so, or a field read out of `weather()`,
+  changed and handed back with `set_weather`; a field a preset is waiting on is set at the end
+  of that preset's transition and not in the middle of it, because setting one field ends every
+  walk in flight on the others. On Cinder Plain the dust closes in and the last dish brings four
+  strikes a minute with it; on Frost Shelf the snow thickens to a whiteout. The HUD shows
+  `time_of_day` as a clock and the wind beside the compass, with a pale tick where it blows
+  from, and the globals `storm`, `blizzard`, `wind`, `hour` and `strikes` are what a headless
+  run reads.
+- **A bolt is a thing that happens to you.** `weather_events` is polled every tick: one that
+  lands within eight metres is thirty through the shield, a white wash and a kick of the same
+  camera shake a blast gives; one within six of a machine kills it down the path a shot would,
+  so it scores and leaves what it would have left; one out to forty is felt as a smaller shake.
+- **The wind leans on the player.** Out of doors it adds to the walk a speed along the wind
+  that goes with the square of it, as drag does - a quarter of it on rock and all of it on ice,
+  where the slide has nothing to hold against, so a blizzard carries somebody standing still at
+  a couple of metres a second and walking into it costs half a walk. Never indoors and never in
+  free fall.
+- **Every mission has a loop under it** - `play_loop`, `set_loop_volume`, `stop_loop` - a hum,
+  the vacuum, dust, lava, a biodome, a nexus, and on the shelf the wind and the snow together.
+  On the planets the wind bed follows `wind_speed` and the snow bed what is falling, in
+  sixteenths so that a report is readable. A loop outlives the scene that started it, which is
+  worth knowing: nothing in `load_scene`, `reload_scene` or loading a save stops one, so the
+  game stops its own before it lets go of a scene, and the handles live in the component and
+  never in a save.
 - **Feel**: a jump asked for a moment early or a moment after the deck ran out is still a jump;
   the head rocks with the walk and dips on a landing (an option), the gun trails a turn of the
   head, blasts shake the picture but not the aim, the marks that say where damage came from
@@ -674,8 +702,8 @@ and etched black glass - are tiling texture sets (colour, normal, and occlusion,
 metal packed into one), and the level's boxes are models made to measure with their UVs in
 metres, which is what a scaled unit cube cannot have. The planets are the engine's terrain,
 their heights and painted layers functions the level keeps so that it can stand a dish or a
-boulder on the ground; their skies are painted panoramas with the sun where the light says it
-is, because a dust sky and a blizzard are not Earth's air. Everything smaller comes off
+boulder on the ground; their skies are the engine's atmosphere, each with its own air - a red
+dusty one and a thin polar one - under a cloud deck the weather thickens. Everything smaller comes off
 one trim sheet laid out in strips - painted plate, dark metal, hazard stripes, louvres, worn
 edges, a light strip, a console's screen - so that a blast shutter in its striped frame, a
 console, the ribs and beams of the ship's frames, skirting, pipe runs, lamp fixtures, barricades,

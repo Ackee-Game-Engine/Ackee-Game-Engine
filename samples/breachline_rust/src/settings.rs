@@ -498,7 +498,19 @@ impl Settings {
             ),
             ("anti_aliasing", self.anti_aliasing as f32, true),
             ("bloom", BLOOM_LEVELS[self.bloom].0, true),
-            ("exposure", self.base_exposure * self.brightness, true),
+            // On a mission with a sky the exposure is the weather's to darken: a storm preset
+            // pulls it down as it arrives, and an override here would stand over that. So at
+            // the player's default brightness it is handed back (NaN removes the override);
+            // a brightness the player has turned is theirs, storm or no storm.
+            (
+                "exposure",
+                if ctx.weather().is_some() && (self.brightness - 1.0).abs() < 1e-3 {
+                    f32::NAN
+                } else {
+                    self.base_exposure * self.brightness
+                },
+                true,
+            ),
         ];
         for (name, value, asked) in wanted {
             // Turning something off that the GPU cannot do anyway is not a refusal.

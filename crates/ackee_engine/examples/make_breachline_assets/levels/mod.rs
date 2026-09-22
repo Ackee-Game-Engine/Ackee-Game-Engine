@@ -355,8 +355,28 @@ pub struct Air {
     pub fog: Option<(f32, f32, f32, V3)>,
     pub skybox: Option<&'static str>,
     pub sky_intensity: f32,
+    /// The engine's computed sky instead of a painted one, as the `sky_atmosphere` section's
+    /// fields written verbatim. A planet whose weather moves wants this rather than a `skybox`,
+    /// because a painted sky cannot follow the clock and draws no cloud deck whatever the
+    /// weather says - and because an atmosphere with its own scattering is how a world stops
+    /// looking like Earth, which no amount of tinting a cube map manages.
+    ///
+    /// A raw block for the same reason [`Air::weather`] is one: it is seventeen numbers with
+    /// good defaults, of which a planet changes five.
+    pub atmosphere: Option<String>,
+    /// The cloud deck over an atmosphere: its base, its top and how dense a metre of it is.
+    /// How *much* cloud there is at any moment is the weather's `cloud_cover`, so this is set
+    /// once and the storm presets do the rest.
+    pub clouds: Option<(f32, f32, f32)>,
+    /// The scene's `weather` section, written verbatim between its `Some((` and `))`, already
+    /// indented for the environment. A raw block rather than a field per field: the section is
+    /// a dozen numbers that two levels out of ten set, and a struct mirroring `WeatherDesc`
+    /// here would be a second copy of the engine's defaults to keep in step.
+    pub weather: Option<String>,
     /// Out of doors: a sun, given as its rotation in degrees, its colour and its strength. The
-    /// sky it shines out of is the `skybox`, which `textures::write_sky` paints to match.
+    /// sky it shines out of is the `skybox`, which `textures::write_sky` paints to match, or
+    /// the `atmosphere`. Where there is `weather` the rotation is only what the light has
+    /// before the first fixed step: from then on the clock owns it.
     pub sun: Option<(V3, V3, f32)>,
     /// Whether the sun casts shadows. Overcast light comes from the whole sky and casts none
     /// worth the name, and a sun a few degrees up puts the whole plain in the shadow of the rim.
@@ -373,6 +393,9 @@ impl Air {
             fog: None,
             skybox: None,
             sky_intensity: 1.0,
+            atmosphere: None,
+            clouds: None,
+            weather: None,
             sun: None,
             sun_shadows: true,
             seed,
@@ -413,13 +436,36 @@ impl Air {
                 num(self.sky_intensity)
             );
         }
+        if let Some((bottom, top, density)) = self.clouds {
+            let _ = writeln!(
+                text,
+                "{pad}volumetric_clouds: Some((bottom: {}, top: {}, density: {})),",
+                num(bottom),
+                num(top),
+                num(density)
+            );
+        }
+        if let Some(weather) = &self.weather {
+            let _ = writeln!(text, "{pad}weather: Some((\n{weather}{pad})),");
+        }
         let _ = writeln!(text, "{pad}seed: {},", self.seed);
         text
     }
 
-    /// The lights that are the air's own: indoors a fill that is only the ambient term, since
-    /// no sun reaches the inside of a ship; outdoors the sun.
+    /// The entities the air is lit by: indoors a fill that is only the ambient term, since no
+    /// sun reaches the inside of a ship; outdoors the sun, and on a planet whose weather moves
+    /// the atmosphere the sun shines through, which is the ambient light and the sky the cloud
+    /// deck hangs in as well as the thing overhead.
     fn lights(&self, scene: &mut Scene) {
+        if let Some(atmosphere) = &self.atmosphere {
+            scene.add(scene::entity(
+                &[
+                    "name: Some(\"Sky\")".into(),
+                    format!("sky_atmosphere: Some(({atmosphere}))"),
+                ],
+                2,
+            ));
+        }
         match self.sun {
             None => scene.add(scene::entity(&[
                 "name: Some(\"Fill\")".into(),
@@ -427,10 +473,17 @@ impl Air {
                 format!("directional_light: Some((color: (0.6, 0.7, 1.0), intensity: 0.0, ambient: {}))", vec(&self.ambient)),
             ], 2)),
             Some((rotation, colour, intensity)) => {
+                // The clock owns a sun only where there is weather for it to keep: elsewhere
+                // the flag would hand a hand-placed light to a clock that never ticks.
+                let clock = if self.weather.is_some() {
+                    ", sun: true"
+                } else {
+                    ""
+                };
                 scene.add(scene::entity(&[
                     "name: Some(\"Sun\")".into(),
                     format!("transform: (rotation: {})", vec(&rotation)),
-                    format!("directional_light: Some((color: {}, intensity: {}, ambient: {}, shadows: {}))", vec(&colour), num(intensity), vec(&self.ambient), self.sun_shadows),
+                    format!("directional_light: Some((color: {}, intensity: {}, ambient: {}, shadows: {}{clock}))", vec(&colour), num(intensity), vec(&self.ambient), self.sun_shadows),
                 ], 2));
             }
         }

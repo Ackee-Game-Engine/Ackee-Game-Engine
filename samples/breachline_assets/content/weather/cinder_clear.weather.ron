@@ -1,0 +1,32 @@
+// Cinder Plain, as it is found: a dry afternoon on Tessaly IV with the dust lying still.
+//
+// Clear here is three tenths of cloud and not none. A dust planet with an empty sky reads as
+// airless, and the deck is also the only thing in the frame that says which way the wind is
+// going before it starts blowing.
+//
+// This is both the level's opening weather and what the game comes back to when a storm has
+// blown through, which is why nothing here is left silent. A preset that turns things *off*
+// has to say so: the exposure and the fog below are the plain's own numbers written out, and a
+// silence would leave `cinder_storm`'s darkness and its brown air in force for the rest of the
+// mission.
+//
+// Shipped inside the assets rather than found beside them: the cook packs the asset directory
+// only, and the search for a bare name goes above it. The game asks for this one by path.
+(
+    transition: 60.0,
+    cloud_cover: Some(0.3),
+    precipitation: Some((kind: Rain, intensity: 0.0)),
+    wetness: Some(0.0),
+    snow_cover: Some(0.0),
+    fog_density: Some(0.0),
+    wind: Some((direction: 300.0, speed: 6.0, gustiness: 0.5)),
+    storm: Some((lightning_rate: 0.0)),
+    temperature: Some(31.0),
+    profile: (
+        sky_intensity: Some(1.0),
+        exposure: Some(1.25),
+        bloom_intensity: Some(0.3),
+        // The scene's own haze, restated: thin, low and the colour of the ash it blows off.
+        fog: Some((density: 0.006, height: 10.0, falloff: 0.045, albedo: (0.62, 0.43, 0.33), anisotropy: 0.35)),
+    ),
+)

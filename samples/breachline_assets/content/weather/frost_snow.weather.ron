@@ -1,0 +1,26 @@
+// The Frost Shelf as it is found: steady snow, a closed sky and half a metre of cover.
+//
+// The same state the scene's `environment.weather` opens in, written out as a preset so the
+// game has somewhere to come back to once `frost_blizzard` has passed. Every field it moves is
+// named here for that reason, including the ones that are already right.
+//
+// Wetness stays at nothing on purpose: at twelve below, water does not soak into the ice, it
+// sits on it as snow, and a shelf that looks wet in a snowstorm is the giveaway of a weather
+// system whose two surface states are one dial.
+(
+    transition: 90.0,
+    cloud_cover: Some(1.0),
+    precipitation: Some((kind: Snow, intensity: 0.45)),
+    wetness: Some(0.0),
+    snow_cover: Some(0.5),
+    fog_density: Some(0.02),
+    wind: Some((direction: 20.0, speed: 12.0, gustiness: 0.8)),
+    storm: Some((lightning_rate: 0.0)),
+    temperature: Some(-12.0),
+    profile: (
+        sky_intensity: Some(1.0),
+        exposure: Some(1.4),
+        bloom_intensity: Some(0.3),
+        fog: Some((density: 0.09, height: 8.0, falloff: 0.02, albedo: (0.82, 0.88, 0.95), anisotropy: 0.25)),
+    ),
+)

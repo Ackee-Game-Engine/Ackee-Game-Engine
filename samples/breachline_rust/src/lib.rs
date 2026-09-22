@@ -36,6 +36,13 @@
 //! glowing eye is its weak point, and swells before it fires. Kills in quick succession are a
 //! chain, and each is worth more. What the player is short of is what machines tend to leave
 //! behind, and a strike with the stock always works, so a run never dead-ends on an empty gun.
+//!
+//! The two missions out of doors have weather (ABI 1.15): `weather`, `set_weather` and
+//! `set_weather_preset` walk a dust storm onto Cinder Plain and a blizzard onto Frost Shelf as
+//! the mission is answered, `time_of_day` is the clock on the HUD, `weather_events` is what a
+//! bolt lands by, and the wind out of the same state leans on the player. Every mission has a
+//! looping bed under it - `play_loop`, `set_loop_volume` and `stop_loop` - and on the planets
+//! its voice follows the wind and the snow. All of it is `weather.rs`.
 
 use std::collections::HashMap;
 
@@ -56,6 +63,7 @@ mod objectives;
 mod settings;
 mod tuning;
 mod ui;
+mod weather;
 mod world;
 
 use combat::{Bolt, Drop, Machine, Target};
@@ -296,6 +304,33 @@ pub struct Game {
     pub(crate) chain: u32,
     pub(crate) chain_timer: f32,
 
+    // ----- The sky: none of it saved, all of it derived again on a load. -----
+    /// Whether the scene has a `weather` section at all. Every mission but the two planets is
+    /// a scene without one, and answers `None` to every reading call.
+    pub(crate) weather_on: bool,
+    /// Local solar time in hours, and the wind: metres a second, and the bearing clockwise
+    /// from north of where it blows towards.
+    pub(crate) hour: f32,
+    pub(crate) wind_speed: f32,
+    pub(crate) wind_bearing: f32,
+    /// The step of the mission's weather that has been applied; -1 before any has been.
+    pub(crate) weather_step: i32,
+    /// A field change waiting for the preset it belongs to to arrive, and the seconds left
+    /// before it is due.
+    pub(crate) pin_due: bool,
+    pub(crate) pin_left: f32,
+    pub(crate) pin_wind: f32,
+    pub(crate) pin_fog: f32,
+    pub(crate) pin_rate: f32,
+    /// Bolts that have come down on the player, and what is left of the white one leaves.
+    pub(crate) strikes: u32,
+    pub(crate) bolt_flash: f32,
+    /// The ambience beds and the sixteenth of full each was last told to go to; -1 is one that
+    /// has been forgotten rather than set.
+    pub(crate) beds: [Sound; BEDS_MAX],
+    pub(crate) bed_steps: [i32; BEDS_MAX],
+    pub(crate) beds_started: bool,
+
     // ----- What the HUD shows. -----
     pub(crate) hit_marker: f32,
     pub(crate) kill_marker: f32,
@@ -472,6 +507,13 @@ impl Game {
 
         self.world_mask = ctx.layer_mask(&["default", "debris"]).0;
         self.shot_mask = ctx.layer_mask(&["default", "debris", "enemy"]).0;
+        // The sky and the beds start over with the scene. Nothing has been applied and nothing
+        // is playing: whatever the mission before this one had was stopped before it let go.
+        self.weather_step = -1;
+        self.pin_due = false;
+        self.beds = [Sound::default(); BEDS_MAX];
+        self.bed_steps = [-1; BEDS_MAX];
+        self.beds_started = false;
         self.resolved = true;
     }
 
@@ -600,10 +642,19 @@ impl Game {
         self.screen = screen;
         self.ui.reset(0);
         self.binding = None;
+        self.duck_beds(ctx);
         ctx.capture_mouse(false);
     }
 
+    /// Loads a save. The beds go first: a loop outlives the scene that started it, so the one
+    /// the game is leaving would still be playing under the one it is loading.
+    pub(crate) fn load_slot(&mut self, ctx: &mut Context<'_>, slot: &str) {
+        self.stop_beds(ctx);
+        ctx.load_game(slot);
+    }
+
     pub(crate) fn return_to_main_menu(&mut self, ctx: &mut Context<'_>) {
+        self.stop_beds(ctx);
         ctx.set_global("boot", BOOT_MENU);
         ctx.set_global("carry", 0.0);
         // The menu is always the first mission's ship: it is what the camera pans across.
@@ -832,6 +883,7 @@ impl Behaviour for Game {
         self.window_height = ctx.resolution().1;
         if ctx.global("saved") > 0.5 {
             self.restore(ctx);
+            self.start_beds(ctx);
             self.resume(ctx);
             self.say("Game loaded");
         } else {
@@ -889,6 +941,9 @@ impl Game {
         }
         self.time += dt;
         self.sector_time += dt;
+        // Before the walk, so that the wind the player leans into is this tick's and not the
+        // one before it.
+        self.run_weather(ctx, dt);
         self.look_and_move(ctx, dt);
         self.run_weapon(ctx, dt);
         self.run_melee(ctx, dt);

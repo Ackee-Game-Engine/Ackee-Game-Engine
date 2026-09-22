@@ -205,7 +205,7 @@ impl Game {
         match used {
             Some(0) => {
                 if let Some(slot) = latest {
-                    ctx.load_game(slot);
+                    self.load_slot(ctx, slot);
                 }
             }
             Some(1) => self.new_game(ctx),
@@ -429,7 +429,7 @@ impl Game {
                 self.open_menu(ctx, from);
             } else {
                 // The load replaces the scene, this component with it: nothing more to do here.
-                ctx.load_game(slot);
+                self.load_slot(ctx, slot);
             }
         } else if leave {
             let from = self.came_from;
@@ -534,7 +534,7 @@ impl Game {
             match column(&mut self.ui, ctx, centre, 398.0, &items) {
                 Some(0) => {
                     if let Some(slot) = latest {
-                        ctx.load_game(slot);
+                        self.load_slot(ctx, slot);
                     }
                 }
                 Some(1) => self.restart_mission(ctx),

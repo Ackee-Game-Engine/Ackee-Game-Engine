@@ -18,9 +18,11 @@ use super::{
 };
 use crate::kit;
 use crate::mesh::V3;
-use crate::scene::{self, LANCER, MITE, SCOUT, STALKER, Scene, TURRET, kit_material, textured};
+use crate::scene::{
+    self, LANCER, MITE, PAINTED, SCOUT, STALKER, Scene, TURRET, kit_painted, kit_plain_painted,
+    textured,
+};
 use crate::terrain::{Ground, fbm, smoothstep};
-use crate::textures::{self, Sky};
 
 const SHELF: f32 = 8.0;
 const SIZE: f32 = 300.0;
@@ -89,21 +91,55 @@ fn ground(x: f32, z: f32) -> V3 {
     [x, height(x, z), z]
 }
 
+/// Mid-morning at the pole, in a blizzard the game only makes worse.
+///
+/// Sixty-eight degrees north at the end of winter is a sun that clears the horizon by ten
+/// degrees and goes no higher, which is what makes the shelf read as the pole rather than as a
+/// white field anywhere: the light comes along the ground. The hour-long day is slow on
+/// purpose - a mission of ten minutes moves it a sixth of a day, so the sun is as low at the
+/// end as at the start and nothing under the cloud ever looks like noon.
+///
+/// The date is day 60 and not deep midwinter, and that is the one number here that had to be
+/// measured rather than chosen. Inside the Arctic Circle the engine's solar model does exactly
+/// what the sky does: at day 20 this latitude is in polar night until nearly eleven, the sun
+/// light is faded out under the horizon and the computed sky goes black, so a blizzard at ten
+/// in the morning rendered as a moonless field. Day 60 puts the sun eleven degrees up at ten,
+/// fourteen at noon and eleven again at two - up for the whole mission and never far up.
+///
+/// The level opens in `frost_snow`, which is the state written out below so the game can come
+/// back to it, and `frost_blizzard` is what it is taken to. No thunder: there is no lightning
+/// in a polar snowstorm here, so a `cloud_base` is only what the deck sits at.
+const FROST_WEATHER: &str = "            time_of_day: 10.0,
+            day_length: 3600.0,
+            advance_time: true,
+            latitude: 68.0,
+            date: 60,
+            cloud_cover: 1.0,
+            snow_cover: 0.5,
+            precipitation: (kind: Snow, intensity: 0.45),
+            fog_density: 0.02,
+            wind: (direction: 20.0, speed: 12.0, gustiness: 0.8),
+            temperature: -12.0,
+            cloud_base: 800.0,
+            thunder: None,
+            preset: Some(\"content/weather/frost_snow.weather.ron\"),
+";
+
+/// The same planet's air at its pole, where there is nothing suspended in it.
+///
+/// Three quarters of the dust of the plain and none of it lofted, so what greys this sky is
+/// the deck over it and the snow falling through it rather than the air itself. The Rayleigh
+/// terms are the plain's - it is one planet - and the one number that is properly local is the
+/// ground albedo: a snowfield throws most of the light back up, and an overcast shelf that did
+/// not do that would be lit from above alone and read as a grey room rather than as snow.
+const FROST_AIR: &str = concat!(
+    "mie: 3.0e-3, mie_absorption: 1.0e-3, mie_height: 1.0, mie_anisotropy: 0.76, ",
+    "rayleigh: (13.0e-3, 9.5e-3, 8.0e-3), rayleigh_height: 11.0, ",
+    "ozone: (0.05e-3, 0.08e-3, 0.02e-3), ground_albedo: (0.82, 0.85, 0.9), ",
+    "sun_angular_diameter: 0.6"
+);
+
 pub fn build(assets: &Path) -> Built {
-    // Overcast from edge to edge: no disc, only where the cloud is thinner.
-    textures::write_sky(
-        assets,
-        "sky_frost",
-        &Sky {
-            zenith: [0.5, 0.58, 0.7],
-            horizon: [0.86, 0.9, 0.96],
-            ground: [0.7, 0.75, 0.82],
-            sun: None,
-            cloud: 0.85,
-            cloud_colour: [0.78, 0.82, 0.88],
-            seed: 8191,
-        },
-    );
     let mut scene = Scene::new(assets, "l07");
     let mut level = Level::new(
         "level_07.ron",
@@ -152,12 +188,13 @@ pub fn build(assets: &Path) -> Built {
 
     // The relay hut: warm light in a cold place, which is the only thing that says "here".
     let mut theme = Theme::of(
-        textured("deck", [0.9, 0.95, 1.0], 0.7, 1.0, ""),
-        textured("spire", [0.85, 0.9, 0.95], 1.0, 1.0, ""),
-        textured("ceiling", [1.0; 3], 1.0, 1.0, ""),
+        textured("deck", [0.9, 0.95, 1.0], 0.7, 1.0, PAINTED),
+        textured("spire", [0.85, 0.9, 0.95], 1.0, 1.0, PAINTED),
+        textured("ceiling", [1.0; 3], 1.0, 1.0, PAINTED),
     );
+    theme.kit = kit_plain_painted();
     theme.pipes = false;
-    theme.doors = kit_material([0.9, 0.95, 1.0], BEACON, 2.0);
+    theme.doors = kit_painted([0.9, 0.95, 1.0], BEACON, 2.0);
     let floor = SHELF + 0.05;
     let warm = [1.0, 0.8, 0.55];
     let hut = Room::new(
@@ -382,12 +419,30 @@ pub fn build(assets: &Path) -> Built {
     ];
 
     let air = Air {
-        exposure: 0.9,
-        ambient: [0.32, 0.36, 0.42],
-        fog: Some((0.045, SHELF, 0.02, [0.82, 0.88, 0.95])),
+        // Brighter than the level was before it had an atmosphere, and for a reason: the sky
+        // used to be a painted panorama with the light hung on it by hand, and now the light
+        // *is* the sky. A snowfield under a closed deck is a dim thing in absolute terms, and
+        // a camera pointed at one opens up.
+        exposure: 1.4,
+        // Nearly nothing. What lights the shelf is the atmosphere and the deck over it: an
+        // ambient term on top of those, which is what the painted sky needed, blows the snow
+        // out until the ground is brighter than the sky above it and the frame reads as night.
+        ambient: [0.02, 0.025, 0.035],
+        // Thick enough that the ice spikes are a ghost at eighty metres, which is what the
+        // briefing promises. `frost_snow` restates it and `frost_blizzard` doubles it.
+        fog: Some((0.09, SHELF, 0.02, [0.82, 0.88, 0.95])),
+        // Where the sun starts; the clock takes it from there, and at this latitude and date
+        // it has nowhere much to go.
         sun: Some(([-14.0, -60.0, 0.0], [0.8, 0.88, 1.0], 1.6)),
-        skybox: Some("textures/sky_frost.hdr"),
-        sky_intensity: 1.0,
+        atmosphere: Some(FROST_AIR.into()),
+        // Closed from edge to edge, low, and *thin* - six hundred metres of it at a fifth of
+        // the default density. Not an aesthetic choice: a sun eleven degrees up crosses a deck
+        // at five times its thickness, so a deck of the usual two kilometres at the usual
+        // density is opaque along the sun ray, and what the shelf got was a black sky, no
+        // ambient off it and a scene lit by the fill alone. Thin and wide is what an overcast
+        // polar sky is anyway.
+        clouds: Some((800.0, 1400.0, 0.002)),
+        weather: Some(FROST_WEATHER.into()),
         // A blizzard's light comes from everywhere, and this sun is low.
         sun_shadows: false,
         ..Air::indoors(8191)

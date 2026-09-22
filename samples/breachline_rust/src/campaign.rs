@@ -34,6 +34,9 @@ impl Game {
     /// is simply put back, which is also the way out if the host is older than ABI 1.15 and
     /// has no `load_scene`: the first mission is always the startup scene.
     fn load_level(&mut self, ctx: &mut Context<'_>, level: usize) {
+        // The bed belongs to the mission that is leaving, and a loop outlives the scene that
+        // started it: the freighter's hum would go on playing over the ice.
+        self.stop_beds(ctx);
         ctx.set_global("boot", BOOT_NEW_GAME);
         let file = self.scene_file(level);
         if level == self.level || !ctx.load_scene(&file) {
@@ -137,6 +140,7 @@ impl Game {
         self.flashlight_on = true;
         self.since_hit = SHIELD_DELAY;
         self.enter_sector(ctx, 0);
+        self.start_beds(ctx);
         self.open_menu(ctx, Screen::Briefing);
     }
 

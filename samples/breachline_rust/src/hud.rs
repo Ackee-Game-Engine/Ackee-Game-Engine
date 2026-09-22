@@ -60,6 +60,7 @@ impl Game {
         }
         self.draw_markers(ctx, centre);
         self.draw_compass(ctx, w);
+        self.draw_weather(ctx, w);
         self.draw_focus(ctx, w);
         self.draw_vitals(ctx, h);
         self.draw_weapon(ctx, w, h);
@@ -485,6 +486,15 @@ impl Game {
             let alpha = if offset.abs() > span { 0.45 } else { 1.0 };
             ctx.ui_rect(Rect::new(x - 3.0, y + 2.0, 6.0, tall), fade(colour, alpha));
         };
+        // Where the wind is coming from, on the same strip as everything else: a bearing is a
+        // bearing, and on the shelf the one thing worth knowing is which way to lean.
+        if self.weather_on {
+            let from = wrap((self.wind_bearing + 180.0).to_radians() - heading);
+            if from.abs() <= span {
+                let x = centre + from / span * half;
+                ctx.ui_rect(Rect::new(x - 2.0, y + 21.0, 4.0, 9.0), fade(SHIELD, 0.9));
+            }
+        }
         for machine in self.machines.iter().filter(|m| m.alive && m.awake) {
             if let Some(at) = ctx.transform_of(machine.root) {
                 // A crawler is the one that has to be dealt with before it arrives.
@@ -493,6 +503,48 @@ impl Game {
             }
         }
         mark(ctx, self.objective_point(ctx), GOOD, 14.0);
+    }
+
+    /// The sky, beside the compass, on a mission that has one: what time it is where the
+    /// mission is, how hard the wind is blowing - which way it blows from is the pale tick on
+    /// the compass itself - and a word for the worst of it.
+    fn draw_weather(&self, ctx: &mut Context<'_>, w: f32) {
+        if !self.weather_on {
+            return;
+        }
+        let x = w / 2.0 + 238.0;
+        ctx.ui_rect(Rect::new(x, 22.0, 196.0, 30.0), SHADE);
+        // Every number is made an integer before it is formatted, as the rest of this HUD does.
+        let minutes = ((self.hour - self.hour.floor()) * 60.0) as i32;
+        ctx.ui_text(
+            Vec2::new(x + 12.0, 28.0),
+            16.0,
+            &format!("{:02}:{minutes:02}", self.hour as i32),
+            TEXT,
+            Align::Left,
+        );
+        ctx.ui_text(
+            Vec2::new(x + 184.0, 29.0),
+            15.0,
+            &format!("WIND {} M/S", self.wind_speed as i32),
+            ACCENT,
+            Align::Right,
+        );
+        if self.weather_step >= 3 {
+            let tag = if self.level == FROST {
+                "BLIZZARD"
+            } else {
+                "STORM"
+            };
+            ctx.ui_rect(Rect::new(x, 54.0, 196.0, 24.0), SHADE);
+            ctx.ui_text(
+                Vec2::new(x + 98.0, 58.0),
+                16.0,
+                tag,
+                fade(WARN, 0.6 + 0.4 * (self.clock * 5.0).sin()),
+                Align::Center,
+            );
+        }
     }
 
     /// The health of whatever was last hurt, under the compass, for a moment after.
@@ -686,6 +738,10 @@ impl Game {
             ctx.ui_rect(Rect::new(0.0, edge, edge, h - edge * 2.0), colour);
             ctx.ui_rect(Rect::new(w - edge, edge, edge, h - edge * 2.0), colour);
         };
+        // A bolt that came down on you: the white of it, before anything else is drawn over it.
+        if self.bolt_flash > 0.0 {
+            wash(ctx, Color::rgba(0.92, 0.95, 1.0, 0.6), self.bolt_flash);
+        }
         if self.hurt > 0.0 {
             wash(ctx, Color::rgba(0.9, 0.05, 0.02, 0.4), self.hurt / 0.6);
         }

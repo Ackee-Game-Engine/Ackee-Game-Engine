@@ -103,20 +103,48 @@ pub fn textured(set: &str, base: V3, roughness: f32, metallic: f32, extra: &str)
 
 /// A texture set whose `_emissive` map glows in `glow`.
 pub fn glowing(set: &str, base: V3, roughness: f32, glow: V3, strength: f32) -> String {
-    let extra = format!(
-        ", emissive: {}, emissive_map: Some(\"textures/{set}_emissive.png\")",
+    glowing_extra(set, base, roughness, glow, strength, "")
+}
+
+/// The same with something more said about the material: [`PAINTED`], for the sets that stand
+/// out in the weather.
+pub fn glowing_extra(
+    set: &str,
+    base: V3,
+    roughness: f32,
+    glow: V3,
+    strength: f32,
+    extra: &str,
+) -> String {
+    let more = format!(
+        ", emissive: {}, emissive_map: Some(\"textures/{set}_emissive.png\"){extra}",
         vec(&glow.map(|c| c * strength))
     );
-    textured(set, base, roughness, 1.0, &extra)
+    textured(set, base, roughness, 1.0, &more)
 }
+
+/// Painted metal, for the levels whose weather moves: hull plate, deck plate and the kit out
+/// on a planet's surface. Water has nowhere to soak into paint, so a shower makes it glossy
+/// without making it dark, where the engine's default of half is stone, soil and cloth.
+pub const PAINTED: &str = ", porosity: 0.15";
 
 /// The kit sheet, with what glows on it - light strips, screens - in a colour of its own.
 pub fn kit_material(base: V3, glow: V3, strength: f32) -> String {
     glowing("kit", base, 1.0, glow, strength)
 }
 
+/// The kit sheet as [`PAINTED`] metal: the same sheet, out where the rain and the snow reach.
+pub fn kit_painted(base: V3, glow: V3, strength: f32) -> String {
+    glowing_extra("kit", base, 1.0, glow, strength, PAINTED)
+}
+
 pub fn kit_plain() -> String {
     kit_material([1.0; 3], [0.5, 0.9, 1.0], 2.0)
+}
+
+/// [`kit_plain`] out of doors.
+pub fn kit_plain_painted() -> String {
+    kit_painted([1.0; 3], [0.5, 0.9, 1.0], 2.0)
 }
 
 // ----- RON ------------------------------------------------------------------------------------

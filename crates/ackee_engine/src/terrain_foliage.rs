@@ -12,8 +12,9 @@
 //!
 //! Tree colliders come with the tile's height field (see `terrain_physics`).
 //!
-//! This is also where the frame's wind reaches the renderer ([`feed_wind`]) and what is
-//! falling out of the sky with it ([`feed_precipitation`]), terrain or no terrain: it is the
+//! This is also where the frame's wind reaches the renderer ([`feed_wind`]), what is falling
+//! out of the sky with it ([`feed_precipitation`]) and what all of that has left on the ground
+//! ([`feed_surface_state`]), terrain or no terrain: it is the
 //! one system that runs every frame with the renderer in hand and a clock beside it, and the
 //! wind it feeds is the same wind the foliage sways in and the rain leans in.
 
@@ -244,6 +245,94 @@ pub fn feed_precipitation(world: &mut World) {
     });
 }
 
+/// Gives the renderer a picture of the surface state around the camera: how wet the ground is,
+/// how deep the snow lies on it, what has walked through that snow and where the water pools.
+///
+/// The state is the [`SurfaceGrid`](crate::surface::SurfaceGrid)'s, and it stays there: this
+/// packs a window of it into one image and hands it over. A world with no grid in it -- which
+/// is every world with no weather, because the grid is inserted with the weather -- feeds
+/// `None`, and a frame drawn with `None` is byte for byte the frame the same scene drew before
+/// there was any surface state.
+///
+/// Packed every [`SURFACE_UPLOAD_PERIOD`](ackee_render::SURFACE_UPLOAD_PERIOD) frames, and
+/// whenever the window has moved by a texel since the last pack. A quarter of a megabyte of
+/// texels is not free to fill in and not free to upload, and in four frames at sixty a second
+/// a walking camera has moved the window by a third of a cell. Between packs the renderer
+/// keeps the last image, which is what it would have uploaded anyway: the version the frame
+/// carries is the grid's own hash, and an unchanged hash uploads nothing.
+pub fn feed_surface_state(world: &mut World, camera: Vec3) {
+    let Some(grid) = world.resource::<crate::surface::SurfaceGrid>() else {
+        // Nothing to send, and the renderer has to be told so: a grid that was there last
+        // frame and is not now must not leave a wet street behind it.
+        world.resource_scope::<Renderer, _>(|_, renderer| renderer.set_surface_state(None));
+        world.remove_resource::<SurfaceFeed>();
+        return;
+    };
+    let extent = grid.extent();
+    let resolution = ackee_render::SURFACE_RESOLUTION;
+    let texel = extent / resolution as f32;
+    // The window is snapped to whole texels, so that it slides under the shading rather than
+    // swimming: a patch of ground stays in the texel it was in until the camera has moved a
+    // whole one.
+    let snapped = Vec3::new(
+        (camera.x / texel).floor() * texel,
+        camera.y,
+        (camera.z / texel).floor() * texel,
+    );
+    let due = match world.resource::<SurfaceFeed>() {
+        Some(feed) => {
+            feed.frame % ackee_render::SURFACE_UPLOAD_PERIOD == 0
+                || feed.centre != [snapped.x, snapped.z]
+        }
+        None => true,
+    };
+    if due {
+        let image = grid.pack(snapped, extent, resolution);
+        let exposure = grid.pack_exposure(&image);
+        // The grid's own hash, which is what lets the renderer skip an upload of an image it
+        // already holds. Asked for only when a pack happens, because it walks the whole grid.
+        let version = grid.hash();
+        world.insert_resource(SurfaceFeed {
+            frame: 0,
+            centre: [snapped.x, snapped.z],
+            version,
+            image,
+            exposure,
+        });
+    }
+    // Out of the world and back, because the renderer comes out of it too and the image it is
+    // given is borrowed from this.
+    let Some(mut feed) = world.remove_resource::<SurfaceFeed>() else {
+        return;
+    };
+    world.resource_scope::<Renderer, _>(|_, renderer| {
+        renderer.set_surface_state(Some(ackee_render::SurfaceStateFrame {
+            origin: feed.image.origin,
+            cell_size: feed.image.cell_size,
+            resolution: feed.image.resolution,
+            rgba: &feed.image.rgba,
+            exposure: &feed.exposure,
+            version: feed.version,
+        }));
+    });
+    feed.frame = feed.frame.wrapping_add(1);
+    world.insert_resource(feed);
+}
+
+/// The last window packed for the renderer, kept so that the frames between packs send it
+/// again rather than building it again.
+struct SurfaceFeed {
+    /// Frames since the last pack, counted up to [`ackee_render::SURFACE_UPLOAD_PERIOD`].
+    frame: u64,
+    /// The snapped centre the window was packed around.
+    centre: [f32; 2],
+    /// The grid's hash when it was packed, which is what tells the renderer whether to upload.
+    version: u64,
+    image: crate::surface::SurfaceImage,
+    /// The baked sky exposure over the same square, one byte a texel.
+    exposure: Vec<u8>,
+}
+
 /// How hard the wind is gusting right now, as a fraction of the steady wind, 0 to 1.
 ///
 /// The [`Wind`](crate::simulation::Wind) resource is one vector and already has the gust in its
@@ -284,6 +373,9 @@ pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
             .filter(|source| source.view)
             .map(|source| source.position),
     );
+    // The surface state follows the first view, which is the editor's camera where there is
+    // one and the player's otherwise -- the same view the foliage grows around.
+    feed_surface_state(world, view_positions.first().copied().unwrap_or(Vec3::ZERO));
     let terrains: Vec<(Entity, Vec3, ackee_core::Handle<ackee_render::GpuFoliage>)> = world
         .query_ref::<(Entity, &TerrainFoliage, &FoliageRenderer)>()
         .filter_map(|(entity, _, renderer)| {

@@ -17,6 +17,11 @@ struct Terrain {
     // x: height blend depth, y: macro variation, z: distance where triplanar mapping ends on
     // the Downlevel tier
     material: vec4<f32>,
+    // The surface-state window, the same four numbers the frame uniform carries (x and y its
+    // (-X, -Z) corner, z metres a texel, w texels across, 0 for none). The terrain has its own
+    // copy because the shadow and motion passes bind a light's or a view's uniform at group 0
+    // and not the frame's, and all three have to place a vertex in the same place.
+    surface: vec4<f32>,
     layers: array<TerrainLayer, 8>,
 };
 
@@ -57,8 +62,44 @@ fn terrain_layer_roughness(layer: TerrainLayer) -> f32 {
 @group(1) @binding(7) var terrain_orm: texture_2d_array<f32>;
 // Repeating, mipmapped and anisotropic.
 @group(1) @binding(8) var terrain_layer_sampler: sampler;
+// The surface state (surface_state.rs), for the vertex stage alone: what has been trodden into
+// the snow, which is what lowers a vertex. The fragment stage reads the same texture from the
+// frame group, so this binding is declared to the vertex stage only and costs the fragment
+// stage's sixteen-texture budget nothing.
+@group(1) @binding(10) var terrain_surface_state: texture_2d_array<f32>;
 
 const TERRAIN_SAMPLES: i32 = 257;
+
+// MAX_SNOW_DEPTH in ackee_engine::surface, repeated here because the shadow and motion passes
+// include this file without the shading that declares it.
+const TERRAIN_MAX_SNOW_DEPTH: f32 = 0.5;
+
+// How far the snow at a world position has been trodden down, in metres.
+//
+// Read with textureLoad and filtered by hand for the reason the heights are: a Downlevel
+// vertex stage cannot sample a texture. Zero outside the window and with no surface state at
+// all, which is what keeps a scene without weather at exactly the heights it always had.
+fn terrain_track_depth(world_xz: vec2<f32>) -> f32 {
+    let across = terrain.surface.w;
+    if across <= 0.0 {
+        return 0.0;
+    }
+    // Texel centres, so the corner texels are not half a texel out.
+    let at = (world_xz - terrain.surface.xy) / terrain.surface.z - 0.5;
+    if at.x < 0.0 || at.y < 0.0 || at.x > across - 1.0 || at.y > across - 1.0 {
+        return 0.0;
+    }
+    let base = floor(at);
+    let f = at - base;
+    let c = vec2<i32>(base);
+    let s00 = textureLoad(terrain_surface_state, c, 0, 0);
+    let s10 = textureLoad(terrain_surface_state, c + vec2<i32>(1, 0), 0, 0);
+    let s01 = textureLoad(terrain_surface_state, c + vec2<i32>(0, 1), 0, 0);
+    let s11 = textureLoad(terrain_surface_state, c + vec2<i32>(1, 1), 0, 0);
+    let s = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+    // B is how far down it has been pressed, G how much snow there was to press.
+    return s.b * s.g * TERRAIN_MAX_SNOW_DEPTH;
+}
 
 struct TerrainVertex {
     // xy: grid position (0 to GRID), z: the skirt side bit (0 for the surface)
@@ -135,6 +176,11 @@ fn terrain_point(v: TerrainVertex) -> TerrainPoint {
         height -= terrain.params.z * f32(1u << level);
     }
     let xz = tile_min + cell * terrain.params.y;
+    // A footprint is a hole in the snow, so the ground goes down by what was pressed into it.
+    // The same function of world position at every level of detail, so two nodes that share an
+    // edge still put its vertices in the same place; and the same in the forward, shadow and
+    // motion passes, which is why it is here rather than in the forward shader.
+    height -= terrain_track_depth(xz);
     var point: TerrainPoint;
     point.world = vec3<f32>(xz.x, terrain.origin.z + height, xz.y);
     point.cell = cell;

@@ -1098,8 +1098,10 @@ about anything that moves.
 
 A drop that crosses a surface writes a hit — position, up and kind — into a slot of a hit
 buffer. The splashes come off that buffer through an indirect draw, and
-`Renderer::precipitation_hits()` reads the same records back for the surface state's ripples and
-for tests.
+`Renderer::precipitation_hits()` reads the same records back for tools and tests. (The puddle
+ripples in the next section do *not* read that buffer: it is the Full tier's and lives on the
+GPU, and binding it to the forward pass would cost the Downlevel tier a slot it has not got.
+Rings hashed from a metre lattice at the rain's own rate look the same and cost nothing.)
 
 | | Full | Downlevel |
 | --- | --- | --- |
@@ -1117,6 +1119,209 @@ else at their depth.
 At 1080p with 100,000 drops on an RTX 4070 the three passes cost about **0.1 ms** together:
 0.016 ms for the simulation, 0.08 ms for the draw, and 0.003 ms amortised for the occlusion map
 — against the milliseconds the phase budgets for it.
+
+## Surface state
+
+Rain does not stop at the drops. It darkens the pavement, fills the hollows, and — when it is
+cold enough to be snow — lies on everything that faces up until something walks through it. That
+is the **surface state**: one picture of the ground around the camera that the forward shader
+and the terrain shader both read.
+
+What is in the picture is decided on the CPU, a fixed tick at a time, by
+`ackee_engine::surface::SurfaceGrid` — 256 cells of 2 m around the camera, each advanced from
+the cooked sky-exposure map, the weather and the drying. See the terrain chapter for that half.
+What the renderer does is upload a window of it and shade from it:
+
+```rust
+let image = grid.pack(camera, grid.extent(), ackee_render::SURFACE_RESOLUTION);
+renderer.set_surface_state(Some(ackee_render::SurfaceStateFrame {
+    origin: image.origin,
+    cell_size: image.cell_size,
+    resolution: image.resolution,
+    rgba: &image.rgba,
+    exposure: &grid.pack_exposure(&image),
+    version: grid.hash(),
+}));
+```
+
+A world with a `SurfaceGrid` does this for you in `feed_surface_state`, beside the wind and the
+precipitation; a world without one feeds `None`. `None` is the whole feature off — every shader
+tests the window's width before it reads a texel — and a frame drawn with it off is byte for
+byte the frame the same scene drew before there was any surface state.
+
+### The texture
+
+One `Rgba8Unorm` array texture, 256 × 256, two layers, half a megabyte, allocated with the
+renderer and zero until a scene feeds it:
+
+| Channel | What it is |
+| --- | --- |
+| layer 0 R | wetness, 0 to 1 |
+| layer 0 G | snow depth over `MAX_SNOW_DEPTH` (0.5 m) |
+| layer 0 B | how far the snow has been trodden down, 0 to 1 |
+| layer 0 A | the cooked puddle mask: how much of a hollow this is |
+| layer 1 R | the cooked sky exposure, for `DebugView::SkyExposure` alone |
+
+256 and not the 1024 the roadmap guessed at, because 256 is the grid's own window: a finer
+texture would carry sixteen copies of every 2 m cell and no more information. The detail that
+keeps a wet edge from reading as 2 m blocks is made in the shader instead, as value noise at
+about three metres and — on the Full tier — two thirds of a metre, which moves the *edge* of a
+wet patch or a snow line about while leaving fully wet and fully dry alone.
+
+The window slides with the camera, snapped to whole texels so that it does not swim, and is
+packed every fourth frame or whenever it has moved a texel. The upload happens only where the
+version — the grid's own hash — has changed, so a still scene in settled weather uploads nothing
+at all.
+
+### Where it is bound
+
+The Downlevel tier is promised sixteen sampled textures a fragment stage and was spending every
+one of them, so this feature had to free one before it could take one. It did: the tier's
+cluster lists were two integer textures, one of offsets and counts and one of light indices, and
+a cluster's offset is its index times a fixed stride and needed no table at all. The count now
+rides in the high sixteen bits of the first slot of each run, the two textures are one, and the
+surface state is bound in the slot that freed. `crates/ackee_render/tests/binding_budget.rs`
+counts it.
+
+- **Frame group, binding 31**, fragment stage, both tiers. This is what `shade_lit` and the
+  terrain's fragment stage read.
+- **Terrain group, binding 10**, *vertex* stage only. The terrain's shadow and motion passes
+  bind a light's or a view's uniform at group 0 rather than the frame's, and all three passes
+  have to put a vertex in the same place, so the depression is read from the terrain's own group
+  and applied inside `terrain_point`. Declared to the vertex stage alone, so it costs the
+  fragment budget nothing.
+
+The window itself — corner, metres a texel, texels across — rides in the frame uniform's
+`surface` and in the terrain uniform's, with no buffer of its own.
+
+### Wet surfaces
+
+Where the grid says a texel is wet, a material that takes the weather is:
+
+- **darker**, by `albedo *= mix(1, 1 - 0.5 * porosity, wetness)` — the water fills the pores and
+  what goes in does not come back out. `porosity` is per material (`MaterialDesc::porosity`,
+  half by default): half is stone, brick, concrete, soil and cloth; zero is glass and painted
+  metal, which take the gloss without the darkening. Terrain is half, always.
+- **glossier**, `roughness → min(roughness, 0.1)`, because what the eye sees is the water's
+  surface and not the material's.
+- **reflecting as water does**, F0 moved toward 0.02 rather than a dielectric's 0.04.
+- **a little flatter**, the shading normal pulled a third of the way back to the geometry's: a
+  film fills the grain it lies in.
+
+A material opts out with `weather: false` — an interior floor, a prop in a cellar — and
+everything that is not `Lit` opts out whatever it says: skin, an eye, teeth and hair are shaded
+as what they are.
+
+There is no separate "under the roof" test in the shader. The grid has already made that
+decision from the sky-exposure map, cell by cell, so a doorway is a hard edge in the texture and
+the shading follows it.
+
+### Puddles
+
+The A channel is the cook's hollow mask. How far up the hollow the water has come rises with the
+wetness: `level = smoothstep(1 - wetness, 1, mask)`, so a shower wets the ground and a downpour
+fills it. Where the water stands the surface becomes flat water — almost no diffuse, roughness
+0.02, F0 0.02 — with a normal made of
+
+- two waves scrolling along the frame's wind, their amplitude rising with the wind speed and
+  never quite reaching zero, and
+- on the Full tier, the rings the rain is leaving: one drop a metre cell, its phase hashed from
+  the cell, expanding and fading at a rate that rises with the intensity, nine cells deep so
+  that every ring which can reach a pixel does.
+
+What the water *shows* is not computed here at all. Lowering the roughness and the F0 is enough:
+the existing specular path finds the reflection through whichever of the ray-traced reflections
+(Phase 16), the screen-space trace (Phase 13), the reflection probes or the sky the scene has
+turned on. `a_puddle_reflects_a_red_cube` in `crates/ackee_render/tests/surface_state.rs` checks
+that through the screen-space trace.
+
+### Snow
+
+The G channel is depth over half a metre. What is drawn from it is a **virtual layer** — not one
+of the terrain's eight painted layers, and not a material of its own — blended over whatever the
+surface already was:
+
+```
+cover = shape(depth, noise) × smoothstep(0.5, 0.9, n.y) × (1 - 0.35 × track)
+```
+
+`n.y` is the *geometry* normal, so a sixty-degree face, whose normal's Y is exactly a half, keeps
+none of it and flat ground keeps all of it. Snow is albedo 0.85, roughness 0.6, no metal, and a
+normal rounded seven tenths of the way to straight up, because snow takes the shape of a drift
+rather than of the thing it is on. Over that go two terms that are light the snow *adds*:
+
+- a **wrap**, `(n·l + 0.5) / 1.5`, for the light that goes into the crystals and comes back out
+  past the terminator. Without it a snowfield reads as white plastic.
+- **sparkle** (the Full tier's), a facet per couple of centimetres hashed to a tilt and lit as a
+  mirror, on three cells in a hundred. Seeded by the lattice, so it does not crawl with the
+  camera and two runs of a frame agree.
+
+The same overlay reaches meshes, foliage and a character's shoulders, because they all shade
+through `shade_lit`.
+
+### Tracks
+
+The B channel is how far the snow has been pressed down; the depth in metres is
+`track × snow × 0.5`. On terrain the **vertex stage** lowers the ground by it, inside
+`terrain_point`, so the forward, shadow and motion passes agree and two levels of detail that
+share an edge still put its vertices in the same place. It is read with `textureLoad` and
+filtered by hand, for the reason the heights are: a Downlevel vertex stage cannot sample a
+texture. On a mesh there is no vertex to lower, so the snow's normal is tilted by the gradient of
+the depression instead — four taps a texel apart — which is what gives a footprint an edge.
+
+Refilling them is the grid's business and not the renderer's.
+
+### Debug views
+
+- **Sky exposure** — the cooked map: white under open sky, black under a solid roof, deep blue
+  outside the window. A barn floor that goes wet is a barn missing from here.
+- **Wetness** — wetness in red, snow in green and white, standing water in blue, with the same
+  noise the shading uses, so what is shown is what is shaded.
+
+### Per tier and what it costs
+
+| | Full | Downlevel |
+| --- | --- | --- |
+| Texture | 256², two layers, `Rgba8Unorm` | the same one |
+| Read at | 2 m, a texel | 4 m, blocks of two texels |
+| Fine noise | two octaves, 2.9 m and 0.7 m | one, 2.9 m |
+| Wet, puddles, snow, tracks | yes | yes |
+| Puddle ripples | wind waves and rain rings | wind waves |
+| Snow sparkle | yes | no — white and matte |
+| Terrain vertex depression | yes | yes (`textureLoad`, as the heights are) |
+
+### What it does not do
+
+Two refinements were considered and left out on purpose, both for the same reason — the
+Downlevel tier's sixteen sampled textures.
+
+- **The runtime rain-occlusion map is not read here.** A texel whose occlusion depth is above
+  the ground is under something, and could be dried at the pixel rather than at the cell, which
+  would sharpen a doorway from the grid's metre to the map's. The map is bound in the
+  precipitation passes' own group; reaching it from the forward pass means another sampled
+  texture, and there is not one. It matters less than it sounds: the grid's exposure is already
+  per metre cell and comes from the *cooked* map, which sees roofs the runtime one (64 m around
+  the camera) does not.
+- **The pre-pass does not know about the weather.** `motion.wgsl` writes the material's own
+  normal and roughness, not the weathered ones, so the screen-space trace aims its rays with the
+  ground's normal rather than the water's, and ambient occlusion and contact shadows see the
+  surface under the puddle. The trace is not gated on that roughness, so a puddle still reflects;
+  what it loses is the ripples' contribution to *where* each ray goes. Fixing it means the
+  surface state in the pre-pass's group as well, which is a binding the pre-pass has but a change
+  to four more shaders.
+
+At 1080p on an RTX 4070 (Vulkan), with the whole screen covered by a floor that is wet, snowy
+and puddled at once — every branch of `weather_surface` taken in every pixel — the forward pass
+goes from **0.267 ms to 0.360 ms** on the Full tier and from **0.163 ms to 0.225 ms** on the
+Downlevel one. So the surface state costs about **0.09 ms** and **0.06 ms**, against the 0.5 ms
+the phase budgets for it. A real frame pays less: most pixels are not all three at once, and
+half of them are usually sky and walls.
+
+The CPU's share is the pack, which walks 65,536 texels of the grid every fourth frame, and the
+upload, a quarter of a megabyte on those frames and nothing on the others.
+`cargo test -p ackee_render --test surface_state -- --ignored --nocapture` re-takes the GPU
+numbers.
+
 
 ## Fog
 

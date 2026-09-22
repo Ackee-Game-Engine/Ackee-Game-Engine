@@ -46,6 +46,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/terrain.wgsl"),
     ),
     (
+        "common/surface_state.wgsl",
+        include_str!("shaders/common/surface_state.wgsl"),
+    ),
+    (
         "common/forward_shading.wgsl",
         include_str!("shaders/common/forward_shading.wgsl"),
     ),

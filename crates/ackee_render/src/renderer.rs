@@ -322,6 +322,23 @@ pub struct MaterialDesc {
     /// How many times the detail normal tiles across the base UVs, and how strongly it counts.
     pub detail_scale: f32,
     pub detail_strength: f32,
+    /// Whether the weather touches this surface at all ([`Renderer::set_surface_state`]): rain
+    /// wets it, water pools on it and snow settles on it.
+    ///
+    /// True by default, because most of a scene is outdoors and the surface grid is zero
+    /// wherever there is no weather. False is what an interior sets — a floor under a roof the
+    /// cook did not see, a prop in a cellar — and it is also what every material that is not
+    /// `Lit` gets whatever it says: skin, an eye, teeth and hair are shaded as what they are
+    /// and not as a wet pavement.
+    pub weather: bool,
+    /// How much darker this surface goes when it is wet, 0 to 1: the light that gets into the
+    /// pores and does not come back out.
+    ///
+    /// Half — the default — is stone, brick, concrete, soil and cloth. Zero is glass, a
+    /// polished stone and painted metal, which take the gloss of a wet surface without the
+    /// darkening, because there is nowhere for the water to go. Ignored where `weather` is
+    /// false.
+    pub porosity: f32,
     /// 0 ignores the occlusion map, 1 applies it fully.
     pub occlusion_strength: f32,
     /// Linear RGB light emitted by the surface.
@@ -397,6 +414,8 @@ impl Default for MaterialDesc {
             detail_normal_texture: None,
             detail_scale: 8.0,
             detail_strength: 0.0,
+            weather: true,
+            porosity: 0.5,
             emissive: [0.0; 3],
             emissive_texture: None,
             base_color_parameter: None,
@@ -635,6 +654,13 @@ struct FrameUniform {
     /// x: this frame's wind time in seconds, y: last frame's, which is the time the pre-pass
     /// sways at so that a banner's motion vector is its movement and not the whole frame
     wind_time: [f32; 4],
+    /// The surface-state window ([`crate::surface_state`]): x and y the (-X, -Z) corner in
+    /// world space, z metres a texel, w texels across. All zero with no surface state, and w
+    /// is what every shader tests before it reads a texel.
+    surface: [f32; 4],
+    /// x: the seconds the puddles ripple at, y: how hard it is raining, 0 to 1, z: 1 while
+    /// snow is falling
+    surface_weather: [f32; 4],
 }
 
 /// A shadow view's uniform (`shadow.wgsl`): the light's view-projection, and the wind beside
@@ -724,10 +750,20 @@ pub enum DebugView {
     /// roof missing from here is a roof rain will fall through. Blank without precipitation,
     /// which is when the map is not drawn at all.
     RainOcclusion,
+    /// The cooked sky-exposure map the surface grid is using: white under open sky, black
+    /// under a solid roof, and deep blue outside the grid's window, where nothing is known and
+    /// open sky is assumed. What decides where the rain wets the ground and the snow settles,
+    /// so a barn floor that goes wet is a barn missing from here.
+    SkyExposure,
+    /// The surface state: wetness in red, the snow lying over it in green and white, and the
+    /// standing water the hollows have filled to in blue — with the same noise on them that
+    /// the shading uses, so what is shown is what is shaded. Deep blue outside the window,
+    /// black in a scene with no surface grid.
+    Wetness,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 23] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -749,6 +785,8 @@ impl DebugView {
         Self::Fog,
         Self::Froxels,
         Self::RainOcclusion,
+        Self::SkyExposure,
+        Self::Wetness,
     ];
 
     pub fn label(self) -> &'static str {
@@ -774,6 +812,8 @@ impl DebugView {
             Self::Fog => "Fog",
             Self::Froxels => "Fog froxels",
             Self::RainOcclusion => "Rain occlusion",
+            Self::SkyExposure => "Sky exposure",
+            Self::Wetness => "Wetness",
         }
     }
 
@@ -1554,6 +1594,10 @@ pub struct Renderer {
     queued_debug_lines: Vec<crate::DebugLine>,
     soft_dot: Handle<GpuTexture>,
     terrain: crate::terrain::TerrainGpu,
+    /// The surface state around the camera: how wet the ground is, how deep the snow lies on
+    /// it and what has walked through it. Allocated with the renderer and zero until a scene
+    /// feeds it ([`Renderer::set_surface_state`]).
+    surface_state: crate::surface_state::SurfaceStateGpu,
     terrains: Pool<crate::terrain::GpuTerrain>,
     foliage: crate::foliage::FoliageGpu,
     foliage_sets: Pool<crate::foliage::GpuFoliage>,
@@ -2124,8 +2168,13 @@ impl Renderer {
             caps.mesh_shaders,
             cache,
         );
-        let mut terrain =
-            crate::terrain::TerrainGpu::new(&device, mesh_storage, parameters.buffer());
+        let surface_state = crate::surface_state::SurfaceStateGpu::new(&device, &queue);
+        let mut terrain = crate::terrain::TerrainGpu::new(
+            &device,
+            mesh_storage,
+            parameters.buffer(),
+            surface_state.view(),
+        );
         // The ray scene follows the device, not the tier, like the clipmap below it: forcing
         // the Downlevel tier and back must not have to refill the arena. It is built before the
         // probes, which trace it wherever they can.
@@ -2274,6 +2323,7 @@ impl Renderer {
                 decals: decals
                     .as_ref()
                     .map(|decals| (decals.buffer(), decals.albedo(), decals.normal())),
+                surface_state: surface_state.view(),
             },
         );
 
@@ -2410,6 +2460,7 @@ impl Renderer {
             queued_debug_lines: Vec::new(),
             soft_dot: Handle::from_raw_parts(u32::MAX, 0),
             terrain,
+            surface_state,
             terrains: Pool::new(),
             foliage,
             foliage_sets: Pool::new(),
@@ -2644,6 +2695,7 @@ impl Renderer {
                 sky_sampler: self.atmosphere.sampler(),
                 fog: self.fog_view(),
                 decals: self.decal_resources(),
+                surface_state: self.surface_state.view(),
             },
         );
     }
@@ -3314,6 +3366,7 @@ impl Renderer {
                     sky_sampler: self.atmosphere.sampler(),
                     fog: self.fog_view(),
                     decals: self.decal_resources(),
+                    surface_state: self.surface_state.view(),
                 },
             );
             self.clusters = clusters;
@@ -3807,6 +3860,64 @@ impl Renderer {
     /// What is falling, or `None` for nothing.
     pub fn precipitation(&self) -> Option<PrecipitationFrame> {
         self.precipitation.frame()
+    }
+
+    /// Sets the surface state this frame and every frame after it is drawn with: how wet the
+    /// ground is, how deep the snow lies on it, what has walked through that snow and where
+    /// the water has pooled, over a square of ground around the camera.
+    ///
+    /// The state itself is the CPU's. `ackee_engine::surface::SurfaceGrid` advances a 2 m cell
+    /// a fixed tick from the cooked sky-exposure maps, the weather and the drying, and packs a
+    /// window of it; this uploads the window and puts where it sits into the frame and terrain
+    /// uniforms. Nothing is read back and nothing here decides anything.
+    ///
+    /// It is cheap to call every frame and cheaper to call every fourth: the upload happens
+    /// only where [`SurfaceStateFrame::version`] or the window has moved, which is why the
+    /// frame carries a version at all, and
+    /// [`SURFACE_UPLOAD_PERIOD`](crate::surface_state::SURFACE_UPLOAD_PERIOD) is the period
+    /// `ackee_engine::terrain_foliage::feed_surface_state` keeps to. A refresh is a quarter of
+    /// a megabyte (256 × 256 × 4), plus another quarter the first time the exposure plane
+    /// arrives.
+    ///
+    /// `None` puts the window back to nothing. Every shader tests the window's width before it
+    /// reads a texel, so a frame drawn with it off is byte for byte the frame the same scene
+    /// drew before there was any surface state — the contract
+    /// `crates/ackee_render/tests/surface_state.rs` checks. The renderer never sets it itself.
+    pub fn set_surface_state(&mut self, state: Option<crate::SurfaceStateFrame<'_>>) {
+        self.surface_state.set(&self.queue, state);
+        // The terrain's own passes bind a light's or a view's uniform at group 0, so the
+        // window has to reach them through the terrain uniform as well, or the shadow of a
+        // footprint would be cast by ground that had not been pressed down.
+        self.terrain.set_surface_window(self.surface_state.window());
+    }
+
+    /// Whether a scene has fed any surface state.
+    pub fn surface_state(&self) -> bool {
+        self.surface_state.present()
+    }
+
+    /// The frame uniform's `surface_weather`: the seconds the puddles ripple at, how hard it is
+    /// raining and whether snow is falling.
+    ///
+    /// The ripples are driven from the precipitation the scene has already set rather than
+    /// from the hit buffer the compute pass fills: the hit buffer is the Full tier's and lives
+    /// on the GPU, and binding it to the forward pass would cost the Downlevel tier a slot it
+    /// does not have. Rings hashed from a metre lattice at the rain's own rate look the same
+    /// and cost one texture fetch less.
+    fn surface_weather(&self) -> [f32; 4] {
+        let Some(precipitation) = self.precipitation.frame() else {
+            return [self.wind.seconds, 0.0, 0.0, 0.0];
+        };
+        let snow = precipitation.kind == crate::PrecipitationKind::Snow;
+        [
+            self.wind.seconds,
+            match snow {
+                true => 0.0,
+                false => precipitation.intensity.clamp(0.0, 1.0),
+            },
+            f32::from(u8::from(snow)),
+            0.0,
+        ]
     }
 
     /// Every splash slot's hit: where precipitation last landed there, when, and what landed.
@@ -5229,7 +5340,17 @@ impl Renderer {
                             true => desc.detail_strength.clamp(0.0, 1.0),
                             false => 0.0,
                         },
-                        0.0,
+                        // The weather, in one number: how much darker the wet goes, or a
+                        // negative for a surface it does not touch at all. A face is never
+                        // weathered whatever it asked for -- skin under rain is a thing the
+                        // skin shading does, not a thing a wet pavement does -- and the shader
+                        // enforces that as well, so neither side can forget.
+                        match desc.weather
+                            && desc.surface_kind == crate::faces::SurfaceKind::Standard
+                        {
+                            true => desc.porosity.clamp(0.0, 1.0),
+                            false => -1.0,
+                        },
                     ],
                     skin_lobes: [
                         desc.skin.lobe_ratio.clamp(0.05, 8.0),
@@ -6709,6 +6830,8 @@ impl Renderer {
             ],
             wind: self.wind.packed(),
             wind_time: [self.wind.seconds, self.previous_wind_seconds, 0.0, 0.0],
+            surface: self.surface_state.window(),
+            surface_weather: self.surface_weather(),
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));

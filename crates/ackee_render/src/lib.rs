@@ -53,6 +53,7 @@ pub mod shader;
 pub mod shadows;
 mod skinning;
 mod subsurface;
+pub mod surface_state;
 pub mod terrain;
 pub mod testing;
 pub mod ui;
@@ -121,6 +122,10 @@ pub use renderer::{
 };
 pub use skinning::{MORPH_WEIGHT_SLOTS, SkinningMode};
 pub use subsurface::{DiffusionProfile, MAX_DIFFUSION_PROFILES};
+pub use surface_state::{
+    DOWNLEVEL_SURFACE_STEP, SURFACE_LAYERS, SURFACE_RESOLUTION, SURFACE_UPLOAD_PERIOD,
+    SurfaceStateFrame,
+};
 pub use terrain::{
     GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
     TerrainTextureMisfit,

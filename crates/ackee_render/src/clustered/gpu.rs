@@ -12,10 +12,17 @@ use super::{
 
 /// Bytes per light in the shaders' `LocalLight`.
 pub(crate) const LIGHT_BYTES: usize = 96;
-/// Downlevel: cluster ranges are a texture this wide (one row per depth slice).
-const RANGE_TEXTURE_WIDTH: u32 = 144;
-/// Downlevel: cluster light indices are a texture this wide.
+/// Downlevel: the cluster lists are one integer texture this wide.
+///
+/// One and not two. A cluster's slots start at its index times
+/// [`DOWNLEVEL_LIGHTS_PER_CLUSTER`], so the offset needs no table, and the count rides in the
+/// high sixteen bits of the first slot of each run -- a light index is at most
+/// [`DOWNLEVEL_LIGHTS`], which is nowhere near sixteen bits. That freed the one sampled
+/// texture the surface state is bound with; `crates/ackee_render/tests/binding_budget.rs` is
+/// where the tier's budget is counted.
 const INDEX_TEXTURE_WIDTH: u32 = 4096;
+/// Where a cluster's count sits in the first slot of its run.
+const CLUSTER_COUNT_SHIFT: u32 = 16;
 
 /// The frame bind group layout: frame uniform, cascade shadow maps and their sampler, the
 /// lights and cluster lists as storage buffers (Full) or a uniform and integer textures
@@ -120,11 +127,9 @@ pub(crate) fn frame_layout_entries(
     if full {
         entries.extend([buffer(3, storage), buffer(4, storage), buffer(5, storage)]);
     } else {
-        entries.extend([
-            buffer(3, wgpu::BufferBindingType::Uniform),
-            uint_texture(4),
-            uint_texture(5),
-        ]);
+        // One integer texture, not two: the counts ride in the indices (see
+        // INDEX_TEXTURE_WIDTH), and binding 5 is the Full tier's alone.
+        entries.extend([buffer(3, wgpu::BufferBindingType::Uniform), uint_texture(4)]);
     }
     entries.extend([
         buffer(6, wgpu::BufferBindingType::Uniform),
@@ -247,6 +252,20 @@ pub(crate) fn frame_layout_entries(
     // the fog's -- are read only by the Full tier's shading, and the Downlevel tier's sixteen
     // sampled textures a stage are too few to spend on ones nothing samples.
     entries.push(atlas(24));
+    // The surface state: wetness, snow depth, tracks and the puddle mask in one array texture
+    // around the camera, with the baked sky exposure in its second layer (surface_state.rs).
+    // Both tiers -- what the Downlevel tier gives up for it is the second cluster texture, not
+    // the feature.
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 31,
+        visibility: fragment,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    });
     entries.push(wgpu::BindGroupLayoutEntry {
         binding: 26,
         visibility: fragment,
@@ -324,6 +343,10 @@ pub(crate) struct FrameResources<'a> {
     pub aerial_perspective: Option<&'a wgpu::TextureView>,
     pub sky_sampler: &'a wgpu::Sampler,
     pub fog: Option<&'a wgpu::TextureView>,
+    /// The surface state around the camera (surface_state.rs), on every tier. Never `None`:
+    /// the texture exists for the life of the renderer and is all zeroes until a scene feeds
+    /// it, and what says there is none is the window in the frame uniform.
+    pub surface_state: &'a wgpu::TextureView,
     /// The frame's decals and the two arrays their images live in. The Full tier only;
     /// `None` leaves bindings 28 to 30 out.
     pub decals: Option<(
@@ -367,7 +390,6 @@ struct ComputePipelines {
 
 pub(crate) struct DownlevelClusters {
     lights: wgpu::Buffer,
-    ranges: wgpu::Texture,
     indices: wgpu::Texture,
     /// CPU cluster boxes and the inputs they were built from.
     bounds: Option<Box<(BoundsInputs, Vec<ClusterBounds>)>>,
@@ -475,12 +497,6 @@ impl ClusterData {
                     DOWNLEVEL_LIGHTS * LIGHT_BYTES,
                     U::UNIFORM | U::COPY_DST,
                 ),
-                ranges: texture(
-                    "ackee cluster ranges",
-                    RANGE_TEXTURE_WIDTH,
-                    (CLUSTER_COUNT as u32).div_ceil(RANGE_TEXTURE_WIDTH),
-                    wgpu::TextureFormat::Rg32Uint,
-                ),
                 indices: texture(
                     "ackee cluster indices",
                     INDEX_TEXTURE_WIDTH,
@@ -566,6 +582,7 @@ impl ClusterData {
             sky_sampler,
             fog,
             decals,
+            surface_state,
         } = resources;
         let views;
         let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
@@ -575,14 +592,13 @@ impl ClusterData {
                 full.indices.as_entire_binding(),
             ],
             Self::Downlevel(downlevel) => {
-                views = [
-                    downlevel.ranges.create_view(&Default::default()),
-                    downlevel.indices.create_view(&Default::default()),
-                ];
+                views = [downlevel.indices.create_view(&Default::default())];
                 [
                     downlevel.lights.as_entire_binding(),
                     wgpu::BindingResource::TextureView(&views[0]),
-                    wgpu::BindingResource::TextureView(&views[1]),
+                    // Binding 5 is the Full tier's alone now that one texture carries both the
+                    // offsets and the counts.
+                    wgpu::BindingResource::TextureView(&views[0]),
                 ]
             }
         };
@@ -607,10 +623,6 @@ impl ClusterData {
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: ranges,
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: indices,
             },
             wgpu::BindGroupEntry {
                 binding: 6,
@@ -641,6 +653,20 @@ impl ClusterData {
                 resource: wgpu::BindingResource::TextureView(ambient_occlusion),
             },
         ];
+        if self.is_full() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 5,
+                resource: indices,
+            });
+        }
+        // The surface state: how wet the ground is, how deep the snow lies and what has walked
+        // through it (surface_state.rs). Bound on every tier, and the texture is the same one
+        // for the life of the renderer, so a tier switch never invalidates a bind group that
+        // points at it.
+        entries.push(wgpu::BindGroupEntry {
+            binding: 31,
+            resource: wgpu::BindingResource::TextureView(surface_state),
+        });
         if probes.is_some() {
             entries.push(wgpu::BindGroupEntry {
                 binding: 16,
@@ -782,16 +808,17 @@ impl ClusterData {
                 }
                 let (_, bounds) = downlevel.bounds.as_deref().expect("built above");
                 let clusters = bin_lights(bounds, cull_lights, DOWNLEVEL_LIGHTS_PER_CLUSTER);
-                let ranges: Vec<u32> = clusters
-                    .counts
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(cluster, &count)| {
-                        [(cluster * DOWNLEVEL_LIGHTS_PER_CLUSTER) as u32, count]
-                    })
-                    .collect();
-                write_texels(queue, &downlevel.ranges, &ranges, 2);
-                write_texels(queue, &downlevel.indices, &clusters.indices, 1);
+                // The count of each run into the high bits of the run's first slot, which is
+                // how one texture carries what used to take two. A cluster with no lights in
+                // it leaves a zero there, which reads back as a count of zero.
+                let mut indices = clusters.indices;
+                for (cluster, &count) in clusters.counts.iter().enumerate() {
+                    let at = cluster * DOWNLEVEL_LIGHTS_PER_CLUSTER;
+                    if let Some(slot) = indices.get_mut(at) {
+                        *slot |= count << CLUSTER_COUNT_SHIFT;
+                    }
+                }
+                write_texels(queue, &downlevel.indices, &indices, 1);
                 ComputeWork::default()
             }
         }

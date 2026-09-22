@@ -4263,6 +4263,8 @@ fn build_material_desc(
             teeth: m.teeth.as_ref().map(teeth_params).unwrap_or_default(),
             alpha_cutoff: m.alpha_cutoff,
             double_sided: m.double_sided,
+            weather: m.weather,
+            porosity: m.porosity,
             sway: m.sway,
             base_color: m.base_color,
             metallic: m.metallic,

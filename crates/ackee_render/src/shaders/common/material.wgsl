@@ -39,7 +39,9 @@ struct Material {
     // rgb: what tints light that goes all the way through a thin part, w: the thickness scale
     subsurface: vec4<f32>,
     // x: how deep the height map goes in UV units (0: no parallax), y: how many times the
-    // detail normal tiles, z: how strongly it counts
+    // detail normal tiles, z: how strongly it counts, w: how much darker this surface goes
+    // when it is wet (its porosity, 0 to 1), or a negative number for a material that takes no
+    // weather at all
     surface: vec4<f32>,
     // Skin: x the second specular lobe's roughness as a fraction of the first's, y how much of
     // the specular it is, z how many times the pore normal tiles, w how strongly it counts
@@ -149,6 +151,19 @@ fn material_detail_scale() -> f32 {
 
 fn material_detail_strength() -> f32 {
     return material.surface.z;
+}
+
+// How much darker this surface goes when it is wet: the fraction of the light that gets into
+// the pores and does not come back out. Half is stone, brick, concrete and cloth; zero is
+// glass and painted metal, which get the gloss of a wet surface without the darkening.
+//
+// Negative is `weather: false` -- a material the weather does not touch at all, which is what
+// everything indoors is set to, and what skin, an eye, teeth and hair always are.
+fn material_porosity() -> f32 {
+    if surface_kind() != SURFACE_STANDARD {
+        return -1.0;
+    }
+    return material.surface.w;
 }
 
 // Parallax occlusion mapping: where the eye really lands on a surface with relief in it.

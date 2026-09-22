@@ -551,6 +551,25 @@ impl SurfaceGrid {
         }
     }
 
+    /// The baked sky exposure over the same square an image covers, one byte a texel.
+    ///
+    /// A plane of its own rather than a fifth channel: the four the image has are all spent,
+    /// and nothing shades from the exposure -- the grid has already spent it on the wetness and
+    /// the snow it decided. It is here so that `DebugView::SkyExposure` has something to show,
+    /// which is how a barn missing from the cook is found.
+    pub fn pack_exposure(&self, image: &SurfaceImage) -> Vec<u8> {
+        let resolution = image.resolution.max(1);
+        let mut bytes = Vec::with_capacity((resolution * resolution) as usize);
+        for z in 0..resolution {
+            for x in 0..resolution {
+                let px = image.origin[0] + (x as f32 + 0.5) * image.cell_size;
+                let pz = image.origin[1] + (z as f32 + 0.5) * image.cell_size;
+                bytes.push((self.sky_at(px, pz).clamp(0.0, 1.0) * 255.0).round() as u8);
+            }
+        }
+        bytes
+    }
+
     /// A hash of the whole window: where it is and every cell's wetness, snow and tracks, bit
     /// for bit. [`crate::game::GameReport`] carries it, so a run that surfaces differently
     /// fails parity rather than merely looking different.

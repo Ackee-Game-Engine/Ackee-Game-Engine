@@ -4301,6 +4301,7 @@ mod tests {
                 "cloth",
                 "wind",
                 "weather",
+                "volumetric_clouds",
                 "seed",
             ],
         );

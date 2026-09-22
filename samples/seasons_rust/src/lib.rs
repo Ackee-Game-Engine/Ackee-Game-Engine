@@ -497,22 +497,24 @@ mod tests {
     #[test]
     fn the_walk_is_a_closed_loop_of_the_length_the_run_needs() {
         let total: f32 = (0..WALK.len()).map(leg_length).sum();
-        // A lap at the scene's 1.55 m/s takes about fifty seconds, and the run is thirty: the
-        // walk is meant to be under way at the end rather than back where it started, so that
-        // the snow at the end falls on somebody who is still walking.
+        // A lap at the scene's 1.55 m/s takes about forty-five seconds, and the run is thirty:
+        // the walk is meant to be under way at the end rather than back where it started, so
+        // that the snow at the end falls on somebody who is still walking.
         assert!(
-            (70.0..90.0).contains(&total),
+            (60.0..90.0).contains(&total),
             "the loop is {total} m, which is not a lap of this island"
         );
     }
 
     #[test]
     fn the_walk_crosses_grass_the_beach_and_the_pier() {
-        // Waypoint 3 is out on the planks and waypoint 0 is up on the grass; the pier test is
-        // what tells them apart, and it has to say so for the right ones.
+        // Waypoints 2 and 3 are the foot and the end of the pier and waypoints 0 and 1 are the
+        // grass and the beach; the pier test is what tells them apart, and it has to say so
+        // for the right ones.
+        assert!(on_pier(WALK[2][0], WALK[2][1]), "the foot of the pier");
         assert!(on_pier(WALK[3][0], WALK[3][1]), "the end of the pier");
         assert!(!on_pier(WALK[0][0], WALK[0][1]), "the far side of the hut");
-        assert!(!on_pier(WALK[2][0], WALK[2][1]), "the beach, short of it");
+        assert!(!on_pier(WALK[1][0], WALK[1][1]), "the beach, short of it");
     }
 
     #[test]

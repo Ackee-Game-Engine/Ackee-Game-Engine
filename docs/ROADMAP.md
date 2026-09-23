@@ -74,6 +74,7 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] `ackee edit <project>`; headless editor screenshots (`--screenshot`) used by tests and CI
 - [x] Multi-selection and parenting (done in Phase 6, with the transform hierarchy)
 - [x] Level-editing pass after Unreal's level editor (2026-09-22): entity copy/cut/paste and Paste Here, select all/inverse/children/matching, rectangle selection, hide/isolate/lock, snap to floor, group transforms and Alt-drag copies, snap sizes, orthographic axis views, camera speed, bookmarks and piloting, a Show menu with stats, multi-entity inspector edits and component copy/paste/reset, content browser search/rename/duplicate/delete/references, editor preferences, recent scenes and autosave
+- [x] Second pass (2026-09-23): Place Actors panel and twelve more presets, groups and pivots, surface and vertex snapping, a measuring tool, Unlit/Wireframe/Lighting Only/Detail Lighting view modes, two- and four-view layouts, rebindable shortcuts, a material editor with its own preview, and inspector cards for rect and disc lights, reflection probes, sky atmospheres, fog volumes and decals
 - [ ] Verified on Linux (CI)
 
 **Done when:**

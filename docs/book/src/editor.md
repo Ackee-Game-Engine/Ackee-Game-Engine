@@ -69,17 +69,35 @@ as it is everywhere else.
     culled, draw calls, lights, particles and entity counts); and the **Camera** menu — fly
     speed, field of view, bookmarks, piloting and snapping. On its right: the **Scene / Game**
     camera switch, the shading menu, and the **Physics** and **Collider** overlays.
+  - **Split views:** the number at the strip's left splits the scene view in two, or in four
+    as Unreal's 4-up. The first view is the rendered scene; the others are wireframe views,
+    Top, Front and Side at first, each with its own camera, a view angle menu and a button to
+    frame the selection in it. Everything works in them: selecting, rectangles, the gizmo, the
+    context menu, snapping and measuring.
+  - **Snapping to surfaces and vertices:** with **Surface** on in the toolbar, moving with the
+    gizmo puts the selection on the surface under the cursor, its bottom resting there (and
+    with **Align** on, turned to stand on it). Holding **V** while moving puts the pivot on the
+    nearest vertex of another entity instead.
+  - **Pivots:** Entity > Pivot puts the gizmo on the primary entity, the middle of the
+    selection or the middle of its bottom, and right-click > **Set Pivot Here** on the point
+    clicked; the selection turns and scales around it.
+  - **Measure** (M, or the ruler in the toolbar): drag between two points to measure them,
+    vertex to vertex with V held; the distance and its X, Y and Z stay up until the next
+    measurement or Esc.
   - **Bookmarks:** Ctrl+1 to Ctrl+9 save the view, 1 to 9 go back to it.
   - **Piloting** (Camera > Pilot Selection, or Ctrl+Shift+P) looks through the selected
     entity, a camera or a light, and moving the view moves it; **Snap View to Selection** and
     **Snap Selection to View** do either once.
   - A selected point light shows how far it reaches, a spot light its cone (and the brighter
     inner cone), and a light probe volume its box with a dot for every probe.
-  - The view's shading menu shows the scene **Lit** or as a debug view: **Albedo** (material
-    colors), **Normals**, **Light clusters** (how many point and spot lights reach each part of
-    the view: blue for none, green, red at 16, white beyond), **Shadow cascades** (red, green,
-    blue and yellow bands for the sun's shadow cascades) and **Overdraw** (brighter where
-    surfaces are drawn over each other).
+  - The view's shading menu has Unreal's view modes first: **Lit**; **Unlit** (material
+    colors); **Wireframe** (every entity's edges over a dark background, colliders in green, the
+    selection in the accent color); **Lighting Only** (every surface a plain grey, lit as usual,
+    with the mesh's own normals) and **Detail Lighting** (the same with the normal maps). Below
+    them are the buffer and optimization views: **Normals**, **Light clusters** (how many point
+    and spot lights reach each part of the view: blue for none, green, red at 16, white beyond),
+    **Shadow cascades** (red, green, blue and yellow bands for the sun's shadow cascades),
+    **Overdraw** (brighter where surfaces are drawn over each other) and the rest.
   - The view's **Physics** toggle outlines every collider, joint and contact, while editing
     (colliders where the scene puts them) and in play mode (where the simulation has them).
   - The selection's own collider is outlined in green and its joint drawn in orange: the
@@ -100,6 +118,12 @@ as it is everywhere else.
     outlined in the scene view (magenta) with their swing cones and twist ranges, and
     **Preview** simulates the ragdoll loose in a copy of the scene for three seconds and draws
     where its bones go (cyan) without changing anything.
+- **Place Actors** (a tab beside the hierarchy): every preset by category — Basic, Lights,
+  Cameras, Visual Effects, Volumes, Physics and 2D — with a search and the ones placed lately at
+  the top. Click one to place it in front of the camera, or drag it into the scene view to put
+  it on the surface under the cursor. Besides the primitives, lights and cameras there are rect
+  and disc lights, a sky atmosphere, a fog volume, a decal, a post process volume, light probe
+  and reflection probe volumes, a wind zone, trigger boxes and spheres and a blocking volume.
 - **Hierarchy:** the scene as a tree, with a filter and an icon for what each entity is
   (light, camera, mesh, physics body, script, sprite, particles). Create entities from presets (Empty, Cube,
   Sphere, Plane, Capsule, Physics Cube, Directional Light, Point Light, Spot Light, Camera,
@@ -117,9 +141,10 @@ as it is everywhere else.
     prefab, so they can't be edited, moved or deleted on their own; children you add to an
     instance are saved on the instance.
 - **Inspector:** edits every engine component (transform, mesh, material, camera, directional,
-  point and spot light, light probes, terrain, streaming source, rigid body, collider, joint,
-  character controller, replicated, sprite, 2D camera, particles, wind zone, animator, ragdoll,
-  character, socket) and gameplay
+  point, spot, rect and disc light, light probes, reflection probe, sky atmosphere, fog volume,
+  decal, terrain, streaming source, rigid body, collider, joint, character controller,
+  replicated, sprite, 2D camera, particles, wind zone, animator, ragdoll, character, socket) and
+  gameplay
   component properties. Each component is a card that folds away, with its icon, a language
   tag on gameplay components (Rust in the mark's orange, C++ in its blue) and a menu at its
   right end that removes it; a component that comes from a prefab is tagged **PREFAB** and
@@ -153,7 +178,13 @@ as it is everywhere else.
     (every scene, prefab and asset that refers to it is rewritten; the open scene in memory, as
     an undo step, so its unsaved edits stay), **Duplicate**, or **Delete**, which says what
     still uses it and moves it into `<project>/.ackee/trash` rather than deleting it.
-    Right-click between the tiles for **New Folder**.
+    Right-click between the tiles for **New Folder** or **New Material**; a material or a
+    texture's menu also has **Assign to Selection**.
+- **Material:** double-click a material file to edit it here: the material on a sphere, a cube
+  or a plane in a preview of its own (lit by the scene's sky and a sun; drag it to turn it),
+  and every property below. The preview changes as you edit; **Save** writes the file as an
+  undo step and the scene's entities that use it update, **Revert** goes back to the file, and
+  **Assign to Selection** puts it on the selected entities.
 - **Console:** the engine log and build output. Each severity (info, warnings, errors, build
   output) has a switch with its count, **Collapse** folds a run of the same line into one with
   a count, and the filter narrows by text.
@@ -192,7 +223,14 @@ the command palette too.
 | H, Shift+H, Ctrl+H | Hide the selection in the scene view, show only the selection, show everything again. Hidden entities aren't drawn, picked or selected by Ctrl+A; the game still has them. |
 | Ctrl+L | Lock the selection, or unlock it: the scene view won't pick a locked entity and the gizmo won't move it, though the hierarchy still selects it. |
 | End | Snap the selection to the floor: each entity drops until the bottom of its bounds rests on what is under it (another entity or a terrain). |
+| Ctrl+G, Ctrl+Shift+G | Group the selection under a new entity, "Group", at the bottom of their bounds; take groups apart again. Each is one undo step. |
+| M, V | Measure; hold V to snap a move or a measure to a vertex. |
+| G | Game view: hide everything the editor draws over the scene. |
 | F2 | Rename the selected entity. |
+
+Every command's shortcut can be changed: **Edit > Editor Preferences > Keyboard** lists them
+all; click one and press the keys, clear it, or reset them all. A key given to one command is
+taken from any other that had it, and the menus and the palette show the shortcuts as bound.
 
 What is hidden and locked, and the camera bookmarks, are the editor's and not the scene's: they
 are kept per scene in `<project>/.ackee/user.ron`, beside the graph breakpoints, so they last
@@ -201,8 +239,8 @@ between sessions without showing up in the scene file.
 ## Preferences, recent scenes and autosave
 
 **Edit > Editor Preferences** sets how often the scene is autosaved, the snap sizes, the
-camera's speed and field of view, the grid's spacing and what the scene view shows, and lists
-every keyboard shortcut. They are kept per project in `<project>/.ackee/editor.ron`, and the
+camera's speed and field of view, the grid's spacing and what the scene view shows, and, on its
+Keyboard page, every shortcut. They are kept per project in `<project>/.ackee/editor.ron`, and the
 toolbar's and the view's settings are saved there when the editor closes, so it opens the way
 it was left.
 

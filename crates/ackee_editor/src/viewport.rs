@@ -60,6 +60,147 @@ impl ShowFlags {
     pub const GRID_SIZES: [f32; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
 }
 
+/// How the scene view is split: one view, two side by side, or four (Unreal's 4-up). The
+/// first is the rendered scene view; the others are wireframe views with cameras of their own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ViewLayout {
+    #[default]
+    One,
+    Two,
+    Four,
+}
+
+impl ViewLayout {
+    pub const ALL: [Self; 3] = [Self::One, Self::Two, Self::Four];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::One => "One View",
+            Self::Two => "Two Views",
+            Self::Four => "Four Views",
+        }
+    }
+
+    /// The panes' rectangles, the scene view's first.
+    pub fn rects(self, area: Rect) -> Vec<Rect> {
+        const GAP: f32 = 2.0;
+        let half_w = (area.width() - GAP) * 0.5;
+        let half_h = (area.height() - GAP) * 0.5;
+        match self {
+            Self::One => vec![area],
+            Self::Two => vec![
+                Rect::from_min_size(area.min, egui::vec2(half_w, area.height())),
+                Rect::from_min_size(
+                    area.min + egui::vec2(half_w + GAP, 0.0),
+                    egui::vec2(half_w, area.height()),
+                ),
+            ],
+            Self::Four => [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+                .map(|(x, y)| {
+                    Rect::from_min_size(
+                        area.min + egui::vec2(x * (half_w + GAP), y * (half_h + GAP)),
+                        egui::vec2(half_w, half_h),
+                    )
+                })
+                .to_vec(),
+        }
+    }
+}
+
+/// An extra view of a split layout: its camera, and the tools' state while it has them.
+#[derive(Default)]
+pub struct Pane {
+    pub camera: EditorCamera,
+    pub gizmo: transform_gizmo_egui::Gizmo,
+    pub navigation: Option<Navigation>,
+    pub marquee: Option<Pos2>,
+    pub gizmo_dragging: bool,
+    /// Set up (its camera placed) since the layout was chosen.
+    pub ready: bool,
+    /// Where its view was drawn last, in points (below its strip).
+    pub view_rect: Option<Rect>,
+}
+
+impl std::fmt::Debug for Pane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pane")
+            .field("angle", &self.camera.view_angle())
+            .field("ready", &self.ready)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Pane {
+    /// Where the extra views look from at first: Unreal's Top, Front and Side.
+    pub const DEFAULT_ANGLES: [ackee_editor_core::ViewAngle; 3] = [
+        ackee_editor_core::ViewAngle::Top,
+        ackee_editor_core::ViewAngle::Front,
+        ackee_editor_core::ViewAngle::Right,
+    ];
+
+    /// A pane looking along `angle` at what the scene view is looking at.
+    pub fn looking(scene: &EditorCamera, angle: ackee_editor_core::ViewAngle) -> Self {
+        let mut camera = *scene;
+        camera.set_view_angle(angle);
+        Self {
+            camera,
+            ready: true,
+            ..Default::default()
+        }
+    }
+
+    /// Exchanges the pane's camera and tool state with the scene view's.
+    fn swap(&mut self, editor: &mut Editor, state: &mut UiState) {
+        std::mem::swap(&mut self.camera, &mut editor.camera);
+        std::mem::swap(&mut self.gizmo, &mut state.gizmo);
+        std::mem::swap(&mut self.navigation, &mut state.navigation);
+        std::mem::swap(&mut self.marquee, &mut state.marquee);
+        std::mem::swap(&mut self.gizmo_dragging, &mut state.gizmo_dragging);
+    }
+}
+
+/// The strip above an extra view: where it looks from, and framing the selection in it. Runs
+/// with the pane's camera swapped in.
+fn pane_header(ui: &mut egui::Ui, editor: &mut Editor, strip: Rect, slot: usize) {
+    use ackee_editor_core::ViewAngle;
+    ui.painter().rect_filled(strip, 0.0, theme::PANEL);
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(strip.shrink2(egui::vec2(6.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let angle = editor.camera.view_angle();
+    egui::ComboBox::from_id_salt(("pane angle", slot))
+        .width(92.0)
+        .selected_text(angle.label())
+        .show_ui(&mut ui, |ui| {
+            for option in ViewAngle::ALL {
+                if ui
+                    .selectable_label(option == angle, option.label())
+                    .clicked()
+                {
+                    editor.camera.set_view_angle(option);
+                }
+            }
+        });
+    ui.label(
+        egui::RichText::new("Wireframe")
+            .size(11.0)
+            .color(theme::TEXT_TERTIARY),
+    );
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if crate::widgets::icon_button(ui, crate::icons::Icon::Search, "Frame the selection here")
+            .clicked()
+        {
+            if editor.selection().is_some() {
+                editor.frame_selection();
+            } else {
+                editor.frame_all();
+            }
+        }
+    });
+}
+
 /// The measuring tool: whether it is on, and the two ends of what it measured (the end moves
 /// while the button is held).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -171,6 +312,27 @@ fn header(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, strip: Re
 /// The view angle, the Show menu and the Camera menu, on the left of the view's strip.
 fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     use ackee_editor_core::ViewAngle;
+    let layout_button = ui.menu_button(
+        egui::RichText::new(match state.layout {
+            ViewLayout::One => "1",
+            ViewLayout::Two => "2",
+            ViewLayout::Four => "4",
+        }),
+        |ui| {
+            for layout in ViewLayout::ALL {
+                if ui.radio(state.layout == layout, layout.label()).clicked() {
+                    state.layout = layout;
+                    for pane in &mut state.panes {
+                        pane.ready = false;
+                    }
+                    ui.close();
+                }
+            }
+        },
+    );
+    layout_button.response.on_hover_text(
+        "Split the scene view: the others are wireframe views, Top, Front and Side at first",
+    );
     let angle = editor.camera.view_angle();
     egui::ComboBox::from_id_salt("view_angle")
         .width(92.0)
@@ -341,21 +503,67 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     ui.allocate_rect(full, egui::Sense::hover());
     let strip = Rect::from_min_size(full.min, egui::vec2(full.width(), theme::STRIP));
     header(ui, editor, state, strip);
-    let rect = Rect::from_min_max(egui::pos2(full.left(), strip.bottom()), full.max);
+    let area = Rect::from_min_max(egui::pos2(full.left(), strip.bottom()), full.max);
+    let game = state.view == ViewCamera::Game;
+    let panes = if game {
+        vec![area]
+    } else {
+        state.layout.rects(area)
+    };
+    scene_pane(ui, editor, state, panes[0], None);
+    for (index, &rect) in panes.iter().enumerate().skip(1) {
+        let slot = index - 1;
+        if !state.panes[slot].ready {
+            state.panes[slot] = Pane::looking(&editor.camera, Pane::DEFAULT_ANGLES[slot]);
+        }
+        // The pane borrows the scene view's tools for a moment: its own camera, gizmo and
+        // drags go where the scene view keeps them, and the same code serves both.
+        let mut pane = std::mem::take(&mut state.panes[slot]);
+        pane.view_rect = Some(Rect::from_min_max(
+            rect.min + egui::vec2(0.0, 24.0),
+            rect.max,
+        ));
+        pane.swap(editor, state);
+        scene_pane(ui, editor, state, rect, Some(slot));
+        pane.swap(editor, state);
+        state.panes[slot] = pane;
+    }
+}
+
+/// One view of the scene: the scene view itself (`extra` is `None`), rendered by the GPU, or
+/// one of the extra views of a split layout, drawn as a wireframe.
+fn scene_pane(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    rect: Rect,
+    extra: Option<usize>,
+) {
+    let main = extra.is_none();
+    let rect = match extra {
+        Some(slot) => {
+            let strip = Rect::from_min_size(rect.min, egui::vec2(rect.width(), 24.0));
+            pane_header(ui, editor, strip, slot);
+            Rect::from_min_max(egui::pos2(rect.left(), strip.bottom()), rect.max)
+        }
+        None => rect,
+    };
     let pixels_per_point = ui.ctx().pixels_per_point();
-    state.viewport_pixels = Some([
-        (rect.width() * pixels_per_point).round().max(1.0) as u32,
-        (rect.height() * pixels_per_point).round().max(1.0) as u32,
-    ]);
-    state.viewport_rect = Some([
-        rect.left() * pixels_per_point,
-        rect.top() * pixels_per_point,
-        rect.width() * pixels_per_point,
-        rect.height() * pixels_per_point,
-    ]);
+    if main {
+        state.viewport_pixels = Some([
+            (rect.width() * pixels_per_point).round().max(1.0) as u32,
+            (rect.height() * pixels_per_point).round().max(1.0) as u32,
+        ]);
+        state.viewport_rect = Some([
+            rect.left() * pixels_per_point,
+            rect.top() * pixels_per_point,
+            rect.width() * pixels_per_point,
+            rect.height() * pixels_per_point,
+        ]);
+    }
     let painter = ui.painter_at(rect);
     match state.viewport_texture {
-        _ if state.wireframe && !(state.view == ViewCamera::Game) => {
+        _ if !main || (state.wireframe && !(state.view == ViewCamera::Game)) => {
             painter.rect_filled(rect, 0.0, theme::WIREFRAME_BACKGROUND);
             draw_wireframe(&painter, editor, rect);
         }
@@ -382,7 +590,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         );
     }
 
-    let game_view = state.view == ViewCamera::Game;
+    let game_view = main && state.view == ViewCamera::Game;
     let hovered = ui.rect_contains_pointer(rect);
     let aspect = rect.width() / rect.height().max(1.0);
 
@@ -408,7 +616,9 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     }
 
     navigate(ui, editor, state, rect, hovered);
-    pilot(ui, editor, state, &painter, rect);
+    if main {
+        pilot(ui, editor, state, &painter, rect);
+    }
     let show = state.show;
     let overlays = !show.game_view;
     if overlays && show.grid {
@@ -434,7 +644,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     if overlays && show.axes {
         draw_axes(&painter, &editor.camera, rect);
     }
-    if show.stats {
+    if main && show.stats {
         draw_stats(&painter, editor, state, rect);
     }
     if let Some(preview) = &state.ragdoll_preview {
@@ -486,14 +696,22 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         rect,
         hovered && !brushing && !gizmo_used && !over_gizmo,
     );
-    context_menu(ui, editor, state, rect);
+    context_menu(ui, editor, state, rect, extra);
 
     handle_drop(ui, editor, state, rect, hovered, aspect);
-    if overlays {
+    if overlays && main && rect.width() > 620.0 {
         overlay_text(
             &painter,
             rect,
             "RMB fly    MMB pan    Alt+LMB orbit    Wheel zoom    F frame    Drag to select",
+        );
+    }
+    if hovered && !main {
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.5)),
+            egui::StrokeKind::Inside,
         );
     }
 }
@@ -803,8 +1021,18 @@ fn marquee(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect, 
 /// Right-clicking the scene (without turning the view) opens a menu for the selection and
 /// for the point under the cursor: create or paste there, the clipboard, hiding and locking,
 /// snapping to the floor.
-fn context_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) {
-    let response = ui.interact(rect, ui.id().with("scene_context"), egui::Sense::click());
+fn context_menu(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    rect: Rect,
+    pane: Option<usize>,
+) {
+    let response = ui.interact(
+        rect,
+        ui.id().with(("scene_context", pane)),
+        egui::Sense::click(),
+    );
     if response.secondary_clicked()
         && let Some(pos) = response.interact_pointer_pos()
     {

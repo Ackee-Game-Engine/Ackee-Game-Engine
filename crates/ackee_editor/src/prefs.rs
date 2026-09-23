@@ -16,6 +16,8 @@ pub struct Preferences {
     pub snap: SnapSettings,
     pub snapping: bool,
     pub show: ShowFlags,
+    /// How the scene view is split.
+    pub layout: crate::viewport::ViewLayout,
     pub camera_speed: f32,
     pub camera_fov: f32,
     /// Minutes between autosaves of a scene with unsaved changes; 0 turns them off.
@@ -30,6 +32,7 @@ impl Default for Preferences {
             snap: SnapSettings::default(),
             snapping: false,
             show: ShowFlags::default(),
+            layout: Default::default(),
             camera_speed: 1.0,
             camera_fov: 60.0,
             autosave_minutes: 5,

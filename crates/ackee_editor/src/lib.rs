@@ -39,6 +39,7 @@ use std::time::Duration;
 pub use app::{ClientView, Dialog, EditorApp, GizmoKind, PendingAction, Tab, ViewCamera};
 pub use graph::{GraphTab, GraphTabs, View as GraphView};
 pub use palette::{Action as PaletteAction, Command, Palette};
+pub use viewport::ViewLayout;
 pub use window::{run, run_with_mcp};
 
 use ackee_editor_core::{Editor, EditorOptions};

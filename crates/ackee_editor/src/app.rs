@@ -296,6 +296,9 @@ pub struct UiState {
     pub debug_view: ackee_engine::render::DebugView,
     /// The scene view draws the scene's edges instead of rendering it.
     pub wireframe: bool,
+    /// How the scene view is split, and its extra views.
+    pub layout: crate::viewport::ViewLayout,
+    pub panes: [crate::viewport::Pane; 3],
     /// Draw collider shapes, joints and contacts over the view.
     pub physics_debug: bool,
     /// The scale tool resizes the selection's collider shape instead of the entity.
@@ -529,6 +532,8 @@ impl EditorApp {
                 view: ViewCamera::Scene,
                 debug_view: ackee_engine::render::DebugView::None,
                 wireframe: false,
+                layout: Default::default(),
+                panes: Default::default(),
                 physics_debug: false,
                 collider_handles: false,
                 ragdoll_preview: None,
@@ -605,6 +610,7 @@ impl EditorApp {
         self.ui.snap = prefs.snap;
         self.ui.snapping = prefs.snapping;
         self.ui.show = prefs.show;
+        self.ui.layout = prefs.layout;
         self.editor.camera.speed = prefs.camera_speed;
         self.editor.camera.fov_y_degrees = prefs.camera_fov;
     }
@@ -622,6 +628,7 @@ impl EditorApp {
         };
         prefs.camera_speed = self.editor.camera.speed;
         prefs.camera_fov = self.editor.camera.fov_y_degrees;
+        prefs.layout = self.ui.layout;
         let Some(project) = self.editor.project() else {
             return;
         };
@@ -2334,52 +2341,44 @@ impl EditorApp {
                     self.ui.snapping = !snapping;
                 }
                 crate::level::snap_sizes(ui, &mut self.ui.snap);
-                let surface = self.ui.surface_snap;
-                if widgets::button(
+                // The rest are icons: the toolbar has to leave the middle to Play.
+                if widgets::tool_button(
                     ui,
-                    Some(Icon::Surface),
-                    "Surface",
-                    if surface { ButtonKind::On } else { ButtonKind::Normal },
-                )
-                .on_hover_text(
-                    "Moving puts the selection on the surface under the cursor. Hold V while \
-                     moving to snap to the nearest vertex instead.",
+                    self.ui.surface_snap,
+                    Icon::Surface,
+                    "Surface snapping: moving puts the selection on the surface under the \
+                     cursor. Hold V while moving to snap to the nearest vertex instead.",
                 )
                 .clicked()
                 {
-                    self.ui.surface_snap = !surface;
+                    self.ui.surface_snap = !self.ui.surface_snap;
                 }
-                if surface {
-                    widgets::icon_toggle(
+                if self.ui.surface_snap
+                    && widgets::tool_button(
                         ui,
-                        &mut self.ui.align_to_surface,
+                        self.ui.align_to_surface,
                         Icon::Axes,
-                        "Also turn the selection to stand on the surface",
-                    );
+                        "Align to the surface: also turn the selection to stand on it",
+                    )
+                    .clicked()
+                {
+                    self.ui.align_to_surface = !self.ui.align_to_surface;
                 }
-                let measuring = self.ui.measure.on;
-                if widgets::button(
+                if widgets::tool_button(
                     ui,
-                    Some(Icon::Ruler),
-                    "Measure",
-                    if measuring {
-                        ButtonKind::On
-                    } else {
-                        ButtonKind::Normal
-                    },
-                )
-                .on_hover_text(
-                    "Drag in the scene view to measure between two points (M). Hold V to \
-                     measure from vertex to vertex.",
+                    self.ui.measure.on,
+                    Icon::Ruler,
+                    "Measure (M): drag in the scene view to measure between two points. Hold \
+                     V to measure from vertex to vertex.",
                 )
                 .clicked()
                 {
-                    self.ui.measure.on = !measuring;
+                    self.ui.measure.on = !self.ui.measure.on;
                 }
                 let can_simulate = self.editor.is_editing() && self.editor.selection().is_some();
                 if ui
                     .add_enabled_ui(can_simulate, |ui| {
-                        widgets::button(ui, Some(Icon::Physics), "Simulate", ButtonKind::Quiet)
+                        widgets::tool_button(ui, false, Icon::Physics, "Simulate")
                     })
                     .inner
                     .on_hover_text("Run two seconds of physics on the selected bodies (everything else stays put) and keep where they land; undo restores them")

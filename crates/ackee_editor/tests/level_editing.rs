@@ -393,3 +393,33 @@ fn surface_snapping_puts_a_dragged_entity_on_what_is_under_the_cursor() {
     );
     assert_eq!(h.app.editor.history().undo_label(), Some("Transform"));
 }
+
+#[test]
+fn a_wireframe_view_selects_with_its_own_camera() {
+    let mut h = Harness::new("panes");
+    h.app.ui.layout = ackee_editor::ViewLayout::Four;
+    h.run(Vec::new());
+    h.run(Vec::new());
+    let pane = &h.app.ui.panes[0];
+    assert_eq!(pane.camera.view_angle(), ackee_editor_core::ViewAngle::Top);
+    let rect = pane.view_rect.expect("drawn");
+    let crate4 = h.find("Crate4");
+    let at = h.app.editor.world_transform(crate4).unwrap().translation;
+    let uv = pane
+        .camera
+        .project(at, rect.width() / rect.height())
+        .unwrap();
+    let pos = Pos2::new(
+        rect.left() + uv.x * rect.width(),
+        rect.top() + uv.y * rect.height(),
+    );
+    h.pointer(pos, None);
+    h.pointer(pos, Some((PointerButton::Primary, true)));
+    h.pointer(pos, Some((PointerButton::Primary, false)));
+    assert_eq!(h.app.editor.selection(), Some(crate4));
+    assert_eq!(
+        h.app.editor.camera.view_angle(),
+        ackee_editor_core::ViewAngle::Perspective,
+        "the scene view keeps its own camera"
+    );
+}

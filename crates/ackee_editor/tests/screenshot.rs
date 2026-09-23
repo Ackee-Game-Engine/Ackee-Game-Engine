@@ -549,3 +549,28 @@ fn lighting_only_and_wireframe_views() {
     let lines = distinct_colors(&wireframe, 360..920, 160..460);
     assert!(lines > 3, "edges over the background ({lines} colors)");
 }
+
+/// Four views, as Unreal's 4-up: the rendered scene view and Top, Front and Side wireframes.
+#[test]
+fn four_views_split_the_scene_view() {
+    let Some(image) = render(
+        |app| {
+            app.ui.layout = ackee_editor::ViewLayout::Four;
+            let crate1 = app
+                .editor
+                .hierarchy()
+                .into_iter()
+                .find(|row| row.label == "Crate1")
+                .unwrap()
+                .entity;
+            app.editor.select(Some(crate1));
+        },
+        4,
+    ) else {
+        return;
+    };
+    save(&image, "editor_four_views.png");
+    // The top-right pane is a wireframe: dark, with lines on it.
+    let pane = distinct_colors(&image, 640..990, 150..300);
+    assert!(pane > 3, "a wireframe view ({pane} colors)");
+}

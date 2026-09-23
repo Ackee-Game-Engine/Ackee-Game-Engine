@@ -12,8 +12,12 @@ The side-cars are specified in the book, in
 [Character side-car files](../../docs/book/src/reference/character-sidecars.md).
 That page, and not this add-on, is what the engine's loaders are written from.
 
+It also sends any selection to a running Ackee editor — the **live link** — or
+writes it straight into a project's asset directory.
+
 Requires Blender 4.2 LTS or newer. It uses `bpy`, `mathutils` and the Python
-standard library, nothing else, and never touches the network.
+standard library, nothing else. The only network it touches is a socket to an
+editor on the same computer (`127.0.0.1`), and only when you use the live link.
 
 ## Installing
 
@@ -63,6 +67,31 @@ The add-on leaves the .blend as it found it. Cloth weights are written into a
 the attribute is removed again once the export is done; the selection is put
 back too.
 
+## The live link
+
+The **Ackee Live Link** panel sits under the character panel in the same
+sidebar tab.
+
+1. Set **Project** to the Ackee project's folder (the one with `ackee.toml`),
+   and **Folder** to where under the asset directory the models should go
+   (`live_link` by default).
+2. In the editor, turn the live link on (**Edit > Preferences > Live link**).
+   It writes `.ackee/livelink.json` into the project, which is how the add-on
+   finds it.
+3. Select what to send and press **Send to Editor**. The editor imports it
+   through its usual pipeline and, the first time, places it in front of the
+   camera; every later send of the same name updates the model where it
+   stands. Tick **Send on save** to send the selection every time the .blend
+   is saved.
+
+**Export to Ackee** writes the selection into the project's asset directory
+as a `.glb` without an editor running; the editor's import picks it up.
+
+The protocol — framed JSON and bytes on a localhost socket, with a token from
+`.ackee/livelink.json` — is specified in the book, in
+[Live link protocol](../../docs/book/src/reference/live-link.md). The editor's
+side is written from that page, so the two share no code.
+
 ## Testing
 
 The parts that decide a file's bytes — the `.ackhair` writer, the ARKit name
@@ -71,8 +100,12 @@ need Blender, so they are tested with the system Python:
 
 ```sh
 python tools/blender/tests/test_ackhair.py
-python -m py_compile tools/blender/ackee_character.py
+python tools/blender/tests/test_livelink.py
+python -m py_compile tools/blender/ackee_character.py tools/blender/ackee_livelink.py
 ```
+
+`test_livelink.py` runs a fake editor on a real localhost socket, so the
+framing, the token and the answer are checked the way the editor sees them.
 
 ## Licences
 

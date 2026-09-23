@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use ackee_editor_core::assets::{AssetEntry, AssetKind, list_directory};
-use ackee_editor_core::{Editor, Preset};
+use ackee_editor_core::{Editor, Matching, Preset};
 use ackee_engine::ecs::Entity;
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Modifiers, Rect, RichText, Sense, Vec2};
 
@@ -24,7 +24,33 @@ pub enum Command {
     Redo,
     Duplicate,
     Delete,
+    Copy,
+    Cut,
+    Paste,
     FrameSelection,
+    FrameAll,
+    SelectAll,
+    DeselectAll,
+    InvertSelection,
+    SelectChildren,
+    SelectDescendants,
+    SelectParent,
+    SelectMatching(Matching),
+    HideSelection,
+    IsolateSelection,
+    ShowAll,
+    ToggleLock,
+    UnlockAll,
+    SnapToFloor,
+    Group,
+    Ungroup,
+    ToggleSurfaceSnap,
+    Measure,
+    ToggleGameView,
+    NextTool,
+    Rename,
+    Pilot,
+    Pivot(crate::level::PivotMode),
     PlayOrStop,
     PauseOrResume,
     StepFrame,
@@ -41,12 +67,26 @@ pub enum Command {
     BakeLighting,
     BakeFromDynamicGi,
     ProjectSettings,
+    EditorPreferences,
     ResetLayout,
     About,
 }
 
-/// Every command: its name as typed, its shortcut as shown, and its icon.
-const COMMANDS: [(Command, &str, &str, Icon); 26] = [
+/// Every command, for the keymap: its name and its default shortcut.
+pub(crate) fn command_table() -> &'static [(Command, &'static str, &'static str, Icon)] {
+    &COMMANDS
+}
+
+/// A command's name and default shortcut.
+pub(crate) fn command_names(command: Command) -> Option<(&'static str, &'static str)> {
+    COMMANDS
+        .iter()
+        .find(|(c, ..)| *c == command)
+        .map(|(_, label, shortcut, _)| (*label, *shortcut))
+}
+
+/// Every command: its name as typed, its default shortcut, and its icon.
+const COMMANDS: [(Command, &str, &str, Icon); 58] = [
     (Command::Save, "Save Scene", "Ctrl+S", Icon::File),
     (
         Command::SaveAs,
@@ -64,11 +104,112 @@ const COMMANDS: [(Command, &str, &str, Icon); 26] = [
         Icon::Plus,
     ),
     (Command::Delete, "Delete Selection", "Del", Icon::Trash),
+    (Command::Copy, "Copy Selection", "Ctrl+C", Icon::Copy),
+    (Command::Cut, "Cut Selection", "Ctrl+X", Icon::Copy),
+    (Command::Paste, "Paste", "Ctrl+V", Icon::Paste),
     (
         Command::FrameSelection,
         "Frame Selection",
         "F",
         Icon::Search,
+    ),
+    (Command::FrameAll, "Frame All", "Home", Icon::Search),
+    (Command::SelectAll, "Select All", "Ctrl+A", Icon::Check),
+    (Command::DeselectAll, "Deselect All", "Esc", Icon::Close),
+    (
+        Command::InvertSelection,
+        "Invert Selection",
+        "Ctrl+I",
+        Icon::Check,
+    ),
+    (Command::SelectChildren, "Select Children", "", Icon::Check),
+    (
+        Command::SelectDescendants,
+        "Select All Descendants",
+        "",
+        Icon::Check,
+    ),
+    (Command::SelectParent, "Select Parent", "", Icon::Check),
+    (
+        Command::SelectMatching(Matching::Kind),
+        "Select Matching: Same Kind",
+        "",
+        Icon::Check,
+    ),
+    (
+        Command::SelectMatching(Matching::Prefab),
+        "Select Matching: Same Prefab",
+        "",
+        Icon::Check,
+    ),
+    (
+        Command::SelectMatching(Matching::Mesh),
+        "Select Matching: Same Mesh",
+        "",
+        Icon::Check,
+    ),
+    (
+        Command::SelectMatching(Matching::Material),
+        "Select Matching: Same Material",
+        "",
+        Icon::Check,
+    ),
+    (Command::HideSelection, "Hide Selected", "H", Icon::EyeOff),
+    (
+        Command::IsolateSelection,
+        "Show Only Selected",
+        "Shift+H",
+        Icon::Eye,
+    ),
+    (Command::ShowAll, "Show All", "Ctrl+H", Icon::Eye),
+    (
+        Command::ToggleLock,
+        "Lock / Unlock Selected",
+        "Ctrl+L",
+        Icon::Lock,
+    ),
+    (Command::UnlockAll, "Unlock All", "", Icon::Unlock),
+    (Command::SnapToFloor, "Snap to Floor", "End", Icon::Floor),
+    (Command::Group, "Group Selection", "Ctrl+G", Icon::Box),
+    (
+        Command::ToggleSurfaceSnap,
+        "Toggle Surface Snapping",
+        "",
+        Icon::Surface,
+    ),
+    (Command::Measure, "Measure Tool", "M", Icon::Ruler),
+    (Command::ToggleGameView, "Toggle Game View", "G", Icon::Eye),
+    (
+        Command::NextTool,
+        "Next Transform Tool",
+        "Space",
+        Icon::Move,
+    ),
+    (Command::Rename, "Rename Selection", "F2", Icon::File),
+    (
+        Command::Pilot,
+        "Pilot Selection",
+        "Ctrl+Shift+P",
+        Icon::Camera,
+    ),
+    (Command::Ungroup, "Ungroup", "Ctrl+Shift+G", Icon::Empty),
+    (
+        Command::Pivot(crate::level::PivotMode::Primary),
+        "Pivot: Primary Entity",
+        "",
+        Icon::Axes,
+    ),
+    (
+        Command::Pivot(crate::level::PivotMode::Center),
+        "Pivot: Selection Center",
+        "",
+        Icon::Axes,
+    ),
+    (
+        Command::Pivot(crate::level::PivotMode::Bottom),
+        "Pivot: Selection Bottom",
+        "",
+        Icon::Axes,
     ),
     (Command::PlayOrStop, "Play / Stop", "Ctrl+P", Icon::Play),
     (Command::PauseOrResume, "Pause / Resume", "", Icon::Pause),
@@ -103,6 +244,12 @@ const COMMANDS: [(Command, &str, &str, Icon); 26] = [
     (
         Command::ProjectSettings,
         "Project Settings...",
+        "",
+        Icon::Wrench,
+    ),
+    (
+        Command::EditorPreferences,
+        "Editor Preferences...",
         "",
         Icon::Wrench,
     ),
@@ -242,7 +389,12 @@ struct Row {
 
 /// Draws the palette over everything. Returns the chosen action; closes itself when one is
 /// chosen, on Escape and on a click outside.
-pub fn show(ctx: &egui::Context, slot: &mut Option<Palette>, editor: &Editor) -> Option<Action> {
+pub fn show(
+    ctx: &egui::Context,
+    slot: &mut Option<Palette>,
+    editor: &Editor,
+    keys: &std::collections::BTreeMap<String, String>,
+) -> Option<Action> {
     let palette = slot.as_mut()?;
     let query = palette.query.trim().to_lowercase();
     let scope = palette.scope;
@@ -284,13 +436,13 @@ pub fn show(ctx: &egui::Context, slot: &mut Option<Palette>, editor: &Editor) ->
         Scope::Commands,
         COMMANDS
             .iter()
-            .filter_map(|(command, label, shortcut, icon)| {
+            .filter_map(|(command, label, _, icon)| {
                 Some(Row {
                     icon: *icon,
                     tint: theme::TEXT_SECONDARY,
                     title: (*label).to_owned(),
                     detail: String::new(),
-                    hint: (*shortcut).to_owned(),
+                    hint: crate::keymap::shown(keys, *command),
                     action: Action::Run(*command),
                     score: score(&query, label)?,
                 })

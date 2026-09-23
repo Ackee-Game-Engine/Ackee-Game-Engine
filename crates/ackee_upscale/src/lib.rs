@@ -12,6 +12,9 @@
 //! - [`dlss`]: NVIDIA DLSS through `ackee_ngx`, a shim loaded at run time from beside the
 //!   executable. The engine builds and runs without it.
 //! - [`bilinear`]: a plain stretch, the reference the others are measured against.
+//! - [`frame_generation`]: frames generated between rendered ones, behind an interface of their
+//!   own ([`frame_generation::FrameGenerator`]): AMD's FidelityFX FSR 3 frame interpolation and
+//!   optical flow ported to WGSL compute.
 //!
 //! # Conventions
 //!
@@ -34,6 +37,7 @@
 
 pub mod bilinear;
 pub mod dlss;
+pub mod frame_generation;
 pub mod fsr1;
 pub mod fsr3;
 

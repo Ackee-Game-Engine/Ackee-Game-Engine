@@ -76,3 +76,55 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
+
+## FidelityFX FSR 3 frame generation (frame interpolation and optical flow)
+
+- Files: every file in `src/shaders/frame_generation/` except `blit.wgsl` (Ackee's own), and
+  every file in `src/frame_generation/`; the pyramids also include the upscaler's
+  `src/shaders/fsr3/spd.wgsl` unchanged:
+
+  | Port | Ported from |
+  |---|---|
+  | `port_common.wgsl` | `ffx_core_gpu_common.h`, `ffx_core_hlsl.h` |
+  | `of_common.wgsl`, `of_luma.wgsl` | `opticalflow/ffx_opticalflow_callbacks_hlsl.h`, `opticalflow/ffx_opticalflow_common.h` |
+  | `of_prepare_luma.wgsl` | `ffx_opticalflow_prepare_luma.h`, `ffx_opticalflow_prepare_luma_pass.hlsl` |
+  | `of_luma_pyramid.wgsl` | `ffx_opticalflow_compute_luminance_pyramid.h`, `ffx_opticalflow_compute_luminance_pyramid_pass.hlsl` |
+  | `of_scd_histogram.wgsl` | `ffx_opticalflow_generate_scd_histogram.h`, `ffx_opticalflow_generate_scd_histogram_pass.hlsl` |
+  | `of_scd_divergence.wgsl`, `of_scd_finish.wgsl` | `ffx_opticalflow_compute_scd_divergence.h`, `ffx_opticalflow_compute_scd_divergence_pass.hlsl` |
+  | `of_search.wgsl` | `ffx_opticalflow_compute_optical_flow_v5.h`, `ffx_opticalflow_compute_optical_flow_advanced_pass_v5.hlsl` |
+  | `of_filter.wgsl` | `ffx_opticalflow_filter_optical_flow_v5.h`, `ffx_opticalflow_filter_optical_flow_pass_v5.hlsl` |
+  | `of_scale.wgsl` | `ffx_opticalflow_scale_optical_flow_advanced_v5.h`, `ffx_opticalflow_scale_optical_flow_advanced_pass_v5.hlsl` |
+  | `fi_common.wgsl`, `fi_vector_field.wgsl`, `fi_spd_common.wgsl` | `frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h`, `frameinterpolation/ffx_frameinterpolation_common.h` |
+  | `fi_reconstruct_and_dilate.wgsl` | `ffx_frameinterpolation_reconstruct_dilated_velocity_and_previous_depth.h`, `ffx_frameinterpolation_reconstruct_and_dilate_pass.hlsl` |
+  | `fi_setup.wgsl` | `ffx_frameinterpolation_setup.h`, `ffx_frameinterpolation_setup_pass.hlsl` |
+  | `fi_reconstruct_previous_depth.wgsl` | `ffx_frameinterpolation_reconstruct_previous_depth.h`, `ffx_frameinterpolation_reconstruct_previous_depth_pass.hlsl` |
+  | `fi_game_motion_vector_field.wgsl` | `ffx_frameinterpolation_game_motion_vector_field.h`, `ffx_frameinterpolation_game_motion_vector_field_pass.hlsl` |
+  | `fi_game_vector_field_inpainting_pyramid.wgsl` | `ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid.h` and its pass |
+  | `fi_optical_flow_vector_field.wgsl` | `ffx_frameinterpolation_optical_flow_vector_field.h`, `ffx_frameinterpolation_optical_flow_vector_field_pass.hlsl` |
+  | `fi_disocclusion_mask.wgsl` | `ffx_frameinterpolation_disocclusion_mask.h`, `ffx_frameinterpolation_disocclusion_mask_pass.hlsl` |
+  | `fi_interpolation.wgsl` | `ffx_frameinterpolation.h`, `ffx_frameinterpolation_pass.hlsl` |
+  | `fi_inpainting_pyramid.wgsl` | `ffx_frameinterpolation_compute_inpainting_pyramid.h` and its pass |
+  | `fi_inpainting.wgsl` | `ffx_frameinterpolation_inpainting.h`, `ffx_frameinterpolation_inpainting_pass.hlsl`, the UI composition of `FrameInterpolationSwapchainUiComposition.hlsl` |
+  | `src/frame_generation/constants.rs` | `ffx_frameinterpolation.cpp` (`frameinterpolationCreate`, `ffxFrameInterpolationPrepare`, `ffxFrameInterpolationDispatch`, `setupDeviceDepthToViewSpaceDepthParams`), `ffx_opticalflow.cpp` (`opticalflowCreate`, `dispatch`), `ffx_fsr3.cpp` (`ffxFsr3DispatchFrameGeneration`), `spd/ffx_spd.h` (`ffxSpdSetup`) |
+  | `src/frame_generation/resources.rs`, `src/frame_generation/mod.rs` | the same host files (the internal resources, the pass order and what each frame binds) |
+
+- Source: AMD FidelityFX SDK v1.1.4: `sdk/include/FidelityFX/gpu/frameinterpolation/`,
+  `sdk/include/FidelityFX/gpu/opticalflow/`, `sdk/include/FidelityFX/gpu/spd/`,
+  `sdk/include/FidelityFX/gpu/ffx_core*.h`, the pass shaders in
+  `sdk/src/backends/dx12/shaders/frameinterpolation/` and `.../opticalflow/`, the UI composition
+  shader in `sdk/src/backends/dx12/FrameInterpolationSwapchain/`, and the host code in
+  `sdk/src/components/frameinterpolation/`, `sdk/src/components/opticalflow/` and
+  `sdk/src/components/fsr3/`.
+- Changes: ported from HLSL to WGSL compute shaders (the paths for GPUs without wave64 and
+  accelerated `msad4`, with 32-bit floats and SPD's workgroup-memory path) and from C++ to Rust;
+  the wave operations made workgroup reductions and the lockstep reductions given barriers; the
+  last-workgroup steps (SPD's and the scene change's) made dispatches of their own; two races the
+  SDK leaves to scheduling ordered (secondary vectors after primary ones, the scene change history
+  committed after it is read); texture atomics and the formats WebGPU cannot store made storage
+  buffers, with half-precision rounding where the SDK stores half floats; the output's in-place
+  read and write replaced by an intermediate texture; bounds checks on every load and store; the
+  arithmetic D3D defines and WGSL does not (NaN, `pow(0, y)`, `normalize(0)`) written out; the
+  HUD-less UI restoration, distortion field, letterboxing and debug views not ported.
+  `src/frame_generation/mod.rs` lists every deviation and why.
+- Licence: MIT, the FidelityFX SDK licence reproduced above, and in the header of each ported
+  WGSL file.

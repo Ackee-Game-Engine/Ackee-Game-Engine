@@ -94,6 +94,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/octahedral.wgsl"),
     ),
     (
+        "common/rr_specular_albedo.wgsl",
+        include_str!("shaders/common/rr_specular_albedo.wgsl"),
+    ),
+    (
         "clustered/common.wgsl",
         include_str!("shaders/clustered/common.wgsl"),
     ),
@@ -215,6 +219,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/ray_reflections.wgsl"),
     ),
     ("ray_denoise.wgsl", include_str!("shaders/ray_denoise.wgsl")),
+    (
+        "ray_reconstruction.wgsl",
+        include_str!("shaders/ray_reconstruction.wgsl"),
+    ),
     ("skin.wgsl", include_str!("shaders/skin.wgsl")),
     ("common/hair.wgsl", include_str!("shaders/common/hair.wgsl")),
     ("hair.wgsl", include_str!("shaders/hair.wgsl")),

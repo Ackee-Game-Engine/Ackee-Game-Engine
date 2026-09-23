@@ -214,6 +214,10 @@ pub struct RenderSettings {
     pub upscaler_quality: UpscalerQualityDesc,
     /// How much an upscaler sharpens, 0 to 1.
     pub sharpness: f32,
+    /// Whether DLSS denoises traced reflections with Ray Reconstruction where it can. Not a
+    /// scene or volume setting -- scenes do not say which denoiser the player's GPU runs --
+    /// so it is on unless gameplay turns it off by name.
+    pub ray_reconstruction: bool,
     pub ambient_occlusion: Option<AmbientOcclusionDesc>,
     pub reflections: Option<ReflectionsDesc>,
     pub dynamic_gi: bool,
@@ -247,6 +251,7 @@ impl RenderSettings {
             anti_aliasing: environment.anti_aliasing,
             upscaler_quality: environment.upscaler_quality,
             sharpness: environment.sharpness,
+            ray_reconstruction: true,
             ambient_occlusion: environment.ambient_occlusion,
             reflections: environment.reflections,
             dynamic_gi: environment.dynamic_gi,

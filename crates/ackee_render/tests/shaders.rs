@@ -16,6 +16,8 @@ const DEFINE_SETS: &[&[&str]] = &[
     &["TIER_FULL", "MESH_SHADERS"],
     &["TIER_FULL", "DEPTH_PACKED"],
     &["TIER_FULL", "RAY_QUERY"],
+    // The pre-pass's permutation for DLSS Ray Reconstruction's guides.
+    &["TIER_FULL", "RR_GUIDES"],
     &["TIER_DOWNLEVEL"],
     &["TIER_DOWNLEVEL", "DEPTH_PACKED"],
 ];

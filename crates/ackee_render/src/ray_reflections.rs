@@ -13,6 +13,12 @@
 //! The forward shader reads the last pass's target in place of the prefiltered environment's
 //! specular, and Phase 13's screen-space trace fills the pixels this one skipped. Nothing here
 //! exists without [`crate::RenderCaps::ray_query`].
+//!
+//! A frame denoised by DLSS Ray Reconstruction ([`crate::ray_reconstruction`]) runs the trace
+//! alone, at the render size, and copies the raw rays to where the shading reads the denoised
+//! ones: NVIDIA's denoiser wants the noise. A copy rather than the trace's own target, because
+//! the trace binds the frame group the shading reads through, and a texture cannot be written
+//! as storage while that group samples it.
 
 use std::borrow::Cow;
 
@@ -303,6 +309,12 @@ impl RayReflections {
         }
     }
 
+    /// The trace's own target: rgb the radiance each ray found, a how far it went (0 where
+    /// nothing was traced). `None` before the targets are made.
+    pub fn traced_view(&self) -> Option<&wgpu::TextureView> {
+        self.targets.as_ref().map(|targets| &targets.traced)
+    }
+
     /// How the image in each reflection moved since last frame, in normalized device
     /// coordinates, with 1 in blue where a ray was traced. The temporal anti-aliasing reads it:
     /// a reflection's history is where the reflection was, not where the mirror was.
@@ -338,10 +350,11 @@ impl RayReflections {
                 view_formats: &[],
             })
         };
+        // The copies are Ray Reconstruction's: the raw rays go to where the shading reads.
         let traced = texture(
             "ackee traced reflections",
             REFLECTION_FORMAT,
-            U::STORAGE_BINDING | U::TEXTURE_BINDING,
+            U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC,
         );
         let motion = texture(
             "ackee reflection motion",
@@ -361,7 +374,7 @@ impl RayReflections {
         let resolved = texture(
             "ackee denoised reflections",
             REFLECTION_FORMAT,
-            U::STORAGE_BINDING | U::TEXTURE_BINDING,
+            U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_DST,
         );
         let scratch = [0, 1].map(|_| {
             texture(
@@ -468,7 +481,9 @@ impl RayReflections {
         self.frame = self.frame.wrapping_add(1);
     }
 
-    /// Traces the reflections and denoises them. `frame_group` is the lighting's bind group 0.
+    /// Traces the reflections and, with `denoise`, denoises them; without, the raw rays are
+    /// copied to what the shading reads (a frame Ray Reconstruction denoises). `frame_group` is
+    /// the lighting's bind group 0.
     #[allow(
         clippy::too_many_arguments,
         reason = "the pass borrows the renderer's device, encoder and pre-pass targets"
@@ -481,6 +496,7 @@ impl RayReflections {
         frame_group: &wgpu::BindGroup,
         depth: &wgpu::TextureView,
         normals: &wgpu::TextureView,
+        denoise: bool,
     ) {
         let Some(targets) = self.targets.as_ref() else {
             return;
@@ -583,6 +599,19 @@ impl RayReflections {
             pass.dispatch_workgroups(groups.0, groups.1, 1);
         }
         let targets = self.targets.as_ref().expect("checked above");
+        let extent = wgpu::Extent3d {
+            width: targets.width,
+            height: targets.height,
+            depth_or_array_layers: 1,
+        };
+        if !denoise {
+            encoder.copy_texture_to_texture(
+                targets.traced.texture().as_image_copy(),
+                targets.resolved.texture().as_image_copy(),
+                extent,
+            );
+            return;
+        }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee reflection denoiser"),
@@ -602,11 +631,7 @@ impl RayReflections {
         encoder.copy_texture_to_texture(
             targets.accumulated.as_image_copy(),
             targets.history.as_image_copy(),
-            wgpu::Extent3d {
-                width: targets.width,
-                height: targets.height,
-                depth_or_array_layers: 1,
-            },
+            extent,
         );
     }
 

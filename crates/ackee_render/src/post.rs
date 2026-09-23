@@ -175,6 +175,12 @@ pub struct PostSettings {
     /// How much an upscaler sharpens what it reconstructs, 0 (none) to 1 (most). Ignored by
     /// the other modes.
     pub sharpness: f32,
+    /// Whether [`AntiAliasing::Dlss`] denoises the ray-traced reflections with DLSS Ray
+    /// Reconstruction where it can ([`crate::RenderCaps::ray_reconstruction`]): the tracer's
+    /// raw rays go to NVIDIA's denoiser with the surface's albedos, normal and roughness, in
+    /// place of the engine's own denoiser and Super Resolution. On by default; it changes
+    /// nothing unless DLSS draws and reflections are traced.
+    pub ray_reconstruction: bool,
     /// Off by default. GTAO at half resolution on the Full tier, a reduced SSAO on Downlevel.
     pub ambient_occlusion: Option<AmbientOcclusion>,
     /// Off by default, and ignored on the Downlevel tier.
@@ -196,6 +202,7 @@ impl Default for PostSettings {
             anti_aliasing: AntiAliasing::None,
             upscaler_quality: ackee_upscale::Quality::Quality,
             sharpness: DEFAULT_SHARPNESS,
+            ray_reconstruction: true,
             ambient_occlusion: None,
             reflections: None,
             depth_of_field: None,

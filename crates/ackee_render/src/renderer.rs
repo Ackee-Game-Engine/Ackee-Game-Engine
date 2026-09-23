@@ -1514,6 +1514,13 @@ struct UpscaleFrame {
     exposure: f32,
 }
 
+/// The colour targets the pre-pass draws into when it also writes Ray Reconstruction's guides:
+/// its usual four and three more.
+const GUIDE_PRE_PASS_TARGETS: u32 = 7;
+/// And the bytes a sample they take, as WebGPU counts them: four each for the motion and the
+/// depth copy, eight for each `Rgba8Unorm` (four of them) and four for the guide depth.
+const GUIDE_PRE_PASS_BYTES: u32 = 44;
+
 /// What NGX's recommended render size is asked for: the output size and the quality mode.
 type DlssSizeKey = ([u32; 2], ackee_upscale::Quality);
 
@@ -1675,6 +1682,18 @@ pub struct Renderer {
     /// is asked for. Behind a lock because the frame graph holds the renderer by shared
     /// reference and the renderer must stay `Sync`; it is taken once a frame.
     upscaler: std::sync::Mutex<Option<(AntiAliasing, ActiveUpscaler)>>,
+    /// DLSS Ray Reconstruction, made the first time a frame can use it
+    /// ([`crate::ray_reconstruction`]). A context of its own beside Super Resolution's, which
+    /// draws every frame it does not. Behind a lock for the reason the upscaler is.
+    ray_reconstruction: std::sync::Mutex<Option<Box<ackee_upscale::dlss::DlssRayReconstruction>>>,
+    /// Set by the upscale pass when Ray Reconstruction fails a frame: the next frame turns it
+    /// off for good and Super Resolution with the engine's denoiser draws from then on.
+    ray_reconstruction_failed: std::sync::atomic::AtomicBool,
+    /// Ray Reconstruction's guide pass and targets, made with it.
+    ray_reconstruction_guides: Option<crate::ray_reconstruction::RayReconstructionGuides>,
+    /// Whether the last frame was denoised by Ray Reconstruction. A frame that switches either
+    /// way starts the upscaler's history over, since the other one drew the frames between.
+    ray_reconstructed: bool,
     /// What the last upscaled frame was drawn with; a change throws the history away.
     upscale_key: Option<UpscaleKey>,
     /// Which fallbacks have been said in the log (DLSS to FSR, an upscaler to TAA), so each
@@ -2014,6 +2033,10 @@ impl Renderer {
         // device carry NGX's extensions (`dlss_device`).
         let why_no_dlss = RenderCaps::why_no_dlss(&adapter, &device, caps.tier);
         caps.dlss &= why_no_dlss.is_none();
+        // Ray Reconstruction on top of DLSS and ray queries as the device has them; the shim
+        // is only asked where DLSS already runs.
+        let why_no_ray_reconstruction = RenderCaps::why_no_ray_reconstruction(&adapter, &caps);
+        caps.ray_reconstruction = why_no_ray_reconstruction.is_none();
         let info = RendererInfo {
             adapter_name: adapter_info.name,
             backend: format!("{:?}", adapter_info.backend),
@@ -2039,6 +2062,11 @@ impl Renderer {
             tracing::info!(
                 reason,
                 "DLSS is off; asking for it draws with the portable FSR"
+            );
+        } else if let Some(reason) = why_no_ray_reconstruction.filter(|_| caps.dlss) {
+            tracing::info!(
+                reason,
+                "DLSS Ray Reconstruction is off; traced reflections keep the engine's denoiser"
             );
         }
         // Say why, on a Full-tier card that ought to trace. A missing DXC looks exactly like a
@@ -2569,6 +2597,10 @@ impl Renderer {
             post,
             upscale,
             upscaler: std::sync::Mutex::new(None),
+            ray_reconstruction: std::sync::Mutex::new(None),
+            ray_reconstruction_failed: std::sync::atomic::AtomicBool::new(false),
+            ray_reconstruction_guides: None,
+            ray_reconstructed: false,
             upscale_key: None,
             upscale_fallbacks_logged: [false; 2],
             caps,
@@ -2766,6 +2798,7 @@ impl Renderer {
                 gpu_driven: false,
                 mesh_shaders: false,
                 dlss: false,
+                ray_reconstruction: false,
                 ..self.detected_caps
             },
         };
@@ -3600,6 +3633,9 @@ impl Renderer {
             self.ray_reflections = ray_reflections;
             self.frame_textures = FrameTextures::default();
         }
+        // Ray Reconstruction's guide pass is made again from these shaders by the next frame
+        // that uses it, as the pre-pass's guide pipelines are.
+        self.ray_reconstruction_guides = None;
         // The ray scene's own compute pass follows the same shaders, so editing
         // `ray_terrain.wgsl` while the game runs reaches the GPU too.
         if self.caps.ray_query
@@ -4130,6 +4166,214 @@ impl Renderer {
             }
         }
         ActiveUpscaler::Other(Box::new(ackee_upscale::fsr3::Fsr3::new(&self.device)))
+    }
+
+    /// Whether DLSS Ray Reconstruction can denoise the traced reflections here: DLSS draws
+    /// ([`Renderer::upscaler_available`]), the device traces ([`Renderer::ray_tracing`]) and
+    /// has [`RenderCaps::ray_reconstruction`]. What `upscaler_available_ray_reconstruction` says
+    /// by name. Whether a frame uses it also takes [`crate::PostSettings::ray_reconstruction`],
+    /// [`AntiAliasing::Dlss`] and reflections traced that frame.
+    pub fn ray_reconstruction_available(&self) -> bool {
+        self.upscaler_available(AntiAliasing::Dlss)
+            && self.ray_tracing()
+            && self.caps.ray_reconstruction
+    }
+
+    /// Whether the last frame was denoised and upscaled by DLSS Ray Reconstruction.
+    pub fn ray_reconstruction_active(&self) -> bool {
+        self.ray_reconstructed
+    }
+
+    /// The Ray Reconstruction guides the last frame that drew with it wrote, read back at the
+    /// render size; `None` before any has. Blocks on the GPU: for tests and tools.
+    pub fn read_ray_reconstruction_guides(
+        &self,
+    ) -> Result<Option<crate::RayReconstructionGuideImages>, RenderError> {
+        let Some(textures) = self
+            .ray_reconstruction_guides
+            .as_ref()
+            .and_then(crate::ray_reconstruction::RayReconstructionGuides::textures)
+        else {
+            return Ok(None);
+        };
+        // All three are four bytes a texel, which is what the readback copies.
+        let hit = read_texture(&self.device, &self.queue, textures.hit_distance)?;
+        Ok(Some(crate::RayReconstructionGuideImages {
+            diffuse_albedo: read_texture(&self.device, &self.queue, textures.diffuse_albedo)?,
+            specular_albedo: read_texture(&self.device, &self.queue, textures.specular_albedo)?,
+            hit_distance: hit
+                .rgba8
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|bytes| f32::from_le_bytes(*bytes))
+                .collect(),
+        }))
+    }
+
+    /// Whether anything of Ray Reconstruction has been made on this renderer: the NGX feature,
+    /// its guide pass and targets, or the pre-pass's guide pipelines. None of it is until a
+    /// frame draws with it.
+    pub fn ray_reconstruction_resources(&self) -> bool {
+        self.ray_reconstruction_guides.is_some()
+            || self.screen_space.has_guide_pipelines()
+            || self
+                .meshlet_views
+                .as_ref()
+                .is_some_and(|views| views.guide_motion.is_some())
+            || self
+                .ray_reconstruction
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_some()
+    }
+
+    /// Whether this frame, whose reflections are traced, is denoised by Ray Reconstruction; and
+    /// if so, everything it needs is made. The conditions are those of
+    /// [`Renderer::ray_reconstruction_available`], the setting, DLSS actually drawing (not
+    /// the FSR it fell back to), and Ray Reconstruction having started on this device. A
+    /// device where it cannot start, or where it failed a frame, says so once and keeps Super
+    /// Resolution and the engine's denoiser from then on.
+    fn ray_reconstruction_frame(&mut self) -> bool {
+        let settings = self.post.settings;
+        if !(self.upscaling()
+            && settings.anti_aliasing == AntiAliasing::Dlss
+            && settings.ray_reconstruction
+            && self.ray_reconstruction_available())
+        {
+            return false;
+        }
+        if self
+            .ray_reconstruction_failed
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.give_up_ray_reconstruction("it failed a frame");
+            return false;
+        }
+        let dlss_draws = matches!(
+            self.upscaler
+                .get_mut()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            Some((_, ActiveUpscaler::Dlss(_)))
+        );
+        if !dlss_draws {
+            return false;
+        }
+        let limits = self.device.limits();
+        if limits.max_color_attachments < GUIDE_PRE_PASS_TARGETS
+            || limits.max_color_attachment_bytes_per_sample < GUIDE_PRE_PASS_BYTES
+        {
+            self.give_up_ray_reconstruction(
+                "the device takes fewer colour targets than the pre-pass writes its guides into",
+            );
+            return false;
+        }
+        let slot = self
+            .ray_reconstruction
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.is_none() {
+            match ackee_upscale::dlss::DlssRayReconstruction::new(&self.device, &self.queue) {
+                Ok(rr) => {
+                    tracing::info!(
+                        backend = ?rr.backend(),
+                        "DLSS Ray Reconstruction denoises the traced reflections"
+                    );
+                    *slot = Some(Box::new(rr));
+                }
+                Err(error) => {
+                    let reason = crate::caps::why(&error);
+                    self.give_up_ray_reconstruction(&reason);
+                    return false;
+                }
+            }
+        }
+        if let Some(rr) = slot.as_mut() {
+            rr.set_quality(settings.upscaler_quality);
+        }
+        // The guide pass and the pre-pass permutation, from the shaders in force.
+        let defines = shader_defines(&self.caps);
+        let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
+        if self.ray_reconstruction_guides.is_none() {
+            match self
+                .shader_sources
+                .build("ray_reconstruction.wgsl", &defines)
+            {
+                Ok(source) => {
+                    self.ray_reconstruction_guides =
+                        Some(crate::ray_reconstruction::RayReconstructionGuides::new(
+                            &self.device,
+                            &source,
+                            cache,
+                        ));
+                }
+                Err(error) => {
+                    tracing::error!(%error, "the Ray Reconstruction guide shader does not build");
+                    return false;
+                }
+            }
+        }
+        if !self.screen_space.has_guide_pipelines() {
+            let mut guide_defines = defines.clone();
+            guide_defines.push("RR_GUIDES");
+            match self.shader_sources.build("motion.wgsl", &guide_defines) {
+                Ok(source) => self.screen_space.ensure_guide_pipelines(
+                    &self.device,
+                    &source,
+                    &self.material_layout,
+                    &motion_vertex_layouts(),
+                    cache,
+                ),
+                Err(error) => {
+                    tracing::error!(%error, "the pre-pass with Ray Reconstruction's guides does not build");
+                    return false;
+                }
+            }
+        }
+        if let Some(views) = self
+            .meshlet_views
+            .as_mut()
+            .filter(|views| views.guide_motion.is_none())
+        {
+            let mut guide_defines = defines.clone();
+            guide_defines.push("RR_GUIDES");
+            match self
+                .shader_sources
+                .build("meshlet_motion.wgsl", &guide_defines)
+            {
+                Ok(source) => views.ensure_guides(
+                    &self.device,
+                    &source,
+                    &crate::screen_space::guide_motion_targets(self.screen_space.packed_depth()),
+                    cache,
+                ),
+                Err(error) => {
+                    tracing::error!(%error, "the meshlet pre-pass with Ray Reconstruction's guides does not build");
+                    return false;
+                }
+            }
+        }
+        if let Some(guides) = self.ray_reconstruction_guides.as_mut() {
+            guides.ensure_targets(&self.device, self.width, self.height);
+        }
+        true
+    }
+
+    /// Turns Ray Reconstruction off for good on this renderer, saying why once, and lets its
+    /// feature and guides go.
+    fn give_up_ray_reconstruction(&mut self, reason: &str) {
+        tracing::warn!(
+            reason,
+            "DLSS Ray Reconstruction could not run; traced reflections keep Super Resolution and \
+             the engine's denoiser"
+        );
+        self.caps.ray_reconstruction = false;
+        self.detected_caps.ray_reconstruction = false;
+        *self
+            .ray_reconstruction
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        self.ray_reconstruction_guides = None;
     }
 
     /// Says once in the log that an asked-for mode is drawn with another.
@@ -7357,10 +7601,16 @@ impl Renderer {
                 .as_ref()
                 .is_some_and(crate::ddgi::ProbeVolumes::can_trace);
         let ray_traced = traced_reflections || probes_trace_rays;
+        // DLSS Ray Reconstruction takes the traced reflections raw, a ray a pixel at the render
+        // size, in place of the engine's denoiser (`ray_reconstruction.rs`).
+        let ray_reconstruction = traced_reflections && self.ray_reconstruction_frame();
         // The ray-traced pass needs the pre-pass's depth and normals, so it asks for the
         // pre-pass the way the screen-space one does.
         if traced_reflections {
-            let scale = reflections.map_or(2, |settings| settings.resolution.scale());
+            let scale = match ray_reconstruction {
+                true => 1,
+                false => reflections.map_or(2, |settings| settings.resolution.scale()),
+            };
             let traced = self
                 .ray_reflections
                 .as_mut()
@@ -8969,7 +9219,12 @@ impl Renderer {
         // one the textures go and the post-processing reads the scene target, as it always did.
         let upscale_frame = match upscaling {
             true => {
-                Some(self.prepare_upscale(camera, clip_jitter.unwrap_or(Vec2::ZERO), jitter_phases))
+                let mut frame =
+                    self.prepare_upscale(camera, clip_jitter.unwrap_or(Vec2::ZERO), jitter_phases);
+                // Ray Reconstruction and Super Resolution keep histories of their own, and the
+                // one that did not draw the last frame has none of it.
+                frame.reset |= ray_reconstruction != self.ray_reconstructed;
+                Some(frame)
             }
             false => {
                 self.upscale.release_targets();
@@ -9194,7 +9449,27 @@ impl Renderer {
                     max_roughness: settings.cut(true),
                 },
             );
+            if let Some(guides) = self
+                .ray_reconstruction_guides
+                .as_ref()
+                .filter(|_| ray_reconstruction)
+            {
+                guides.prepare(
+                    &self.queue,
+                    crate::ray_reconstruction::GuideFrame {
+                        view_proj,
+                        camera_position: camera.position,
+                        ray_distance: settings.distance,
+                    },
+                );
+            }
         }
+        // Ray Reconstruction's camera: world to view, and the projection without the jitter.
+        let ray_reconstruction_matrices =
+            ray_reconstruction.then(|| ackee_upscale::dlss::RayReconstructionMatrices {
+                world_to_view: (camera.projection.inverse() * view_proj).to_cols_array(),
+                view_to_clip: camera.projection.to_cols_array(),
+            });
         // The UI is laid out in, and drawn at, the output's size.
         let size = (self.output_width, self.output_height);
         let native_scale = size == (self.width, self.height);
@@ -9230,6 +9505,9 @@ impl Renderer {
             ref post,
             ref upscale,
             ref upscaler,
+            ray_reconstruction: ref ray_reconstruction_upscaler,
+            ref ray_reconstruction_failed,
+            ref ray_reconstruction_guides,
             ref camera_effects,
             subsurface: ref mut subsurface_gpu,
             ref meshes,
@@ -9820,7 +10098,8 @@ impl Renderer {
         // One bucket of the camera view's meshlets into the pre-pass targets, in the phase
         // given. Shared by the two halves of the pre-pass, which differ only in the phase and
         // in loading rather than clearing.
-        let draw_meshlet_motion = |pass: &mut wgpu::RenderPass<'_>, phase: u32| {
+        // With `guides`, through the pipelines that also write Ray Reconstruction's guides.
+        let draw_meshlet_motion = |pass: &mut wgpu::RenderPass<'_>, phase: u32, guides: bool| {
             let (Some(meshlets), Some(pipelines)) = (
                 meshlets.as_ref().filter(|_| !meshlet_frame.is_empty()),
                 meshlet_views.as_ref(),
@@ -9832,7 +10111,12 @@ impl Renderer {
             for (bucket, &(key, material)) in meshlet_buckets.iter().enumerate() {
                 let masked = key.template == MaterialTemplate::Masked;
                 if current != Some(masked) {
-                    pass.set_pipeline(pipelines.motion(masked, tasks));
+                    pass.set_pipeline(match guides {
+                        true => pipelines
+                            .guide_motion(masked, tasks)
+                            .expect("built with the guide targets"),
+                        false => pipelines.motion(masked, tasks),
+                    });
                     pass.set_bind_group(0, &screen_space.view_group, &[]);
                     current = Some(masked);
                 }
@@ -9853,149 +10137,233 @@ impl Renderer {
                 graph.import("scatter albedo", screen_space.scatter_view()),
             )
         });
+        // A frame Ray Reconstruction denoises also writes its guides from the pre-pass: the
+        // vertex-path and meshlet draws' albedos, reflectance and depth, into three targets
+        // more.
+        let guide_targets = ray_reconstruction_guides
+            .as_ref()
+            .filter(|_| ray_reconstruction && motion_targets.is_some())
+            .and_then(crate::ray_reconstruction::RayReconstructionGuides::drawn_views)
+            .map(|[diffuse, f0, depth]| {
+                [
+                    graph.import("pre-pass diffuse albedo", diffuse),
+                    graph.import("pre-pass reflectance", f0),
+                    graph.import("pre-pass guide depth", depth),
+                ]
+            });
+        // The traced reflections' target, which Ray Reconstruction's guides read too.
+        let mut traced_target = None;
         if let Some((scene_depth, velocity, normals, scatter)) = motion_targets {
             let motion_batches = &forward_batches;
             let previous_posed = &previous_posed;
             let terrain_draws = &terrain_draws;
             let foliage_frame = &foliage_frame;
             let motion_reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
+            let mut motion_writes = vec![scene_depth, velocity, normals, scatter];
+            motion_writes.extend(guide_targets.into_iter().flatten());
             graph.add_pass(
                 "depth and motion",
                 &motion_reads,
-                &[scene_depth, velocity, normals, scatter],
+                &motion_writes,
                 move |ctx| {
-                    let target = |view, clear| {
+                    let attachment = |view, load| {
                         Some(wgpu::RenderPassColorAttachment {
                             view,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(clear),
+                                load,
                                 store: wgpu::StoreOp::Store,
                             },
                         })
                     };
-                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("ackee depth and motion"),
-                        color_attachments: &[
-                            target(ctx.view(velocity), wgpu::Color::TRANSPARENT),
-                            target(ctx.view(scene_depth), wgpu::Color::WHITE),
-                            target(ctx.view(normals), wgpu::Color::TRANSPARENT),
-                            // White, so a pixel the pre-pass never drew multiplies by one.
-                            target(ctx.view(scatter), wgpu::Color::WHITE),
-                        ],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    let target = |view, clear| attachment(view, wgpu::LoadOp::Clear(clear));
+                    let depth_attachment = |load| {
+                        Some(wgpu::RenderPassDepthStencilAttachment {
                             view: screen_space.depth_buffer_view(),
                             depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(1.0),
+                                load,
                                 store: wgpu::StoreOp::Store,
                             }),
                             stencil_ops: None,
-                        }),
+                        })
+                    };
+                    // The vertex path's draws and the camera view's meshlets; `guides` picks the
+                    // pipelines that also write Ray Reconstruction's three targets.
+                    let draw_batches = |pass: &mut wgpu::RenderPass<'_>, guides: bool| {
+                        for (i, b) in motion_batches.iter().enumerate() {
+                            let (key, material, handle, skin, posed, morph) = b.key;
+                            if key.template == MaterialTemplate::Transparent {
+                                continue;
+                            }
+                            let masked = key.template == MaterialTemplate::Masked;
+                            let path = match (key.skinned, key.morphing, posed.is_some()) {
+                                (true, true, _) => crate::screen_space::MotionPath::MorphSkinned,
+                                (false, true, _) => crate::screen_space::MotionPath::Morphed,
+                                (true, false, _) => crate::screen_space::MotionPath::Skinned,
+                                (false, false, true) => crate::screen_space::MotionPath::Posed,
+                                (false, false, false) => crate::screen_space::MotionPath::Static,
+                            };
+                            pass.set_pipeline(match guides {
+                                true => screen_space
+                                    .guide_motion_pipeline(masked, path)
+                                    .expect("built with the guide targets"),
+                                false => screen_space.motion_pipeline(masked, path),
+                            });
+                            pass.set_bind_group(0, &screen_space.view_group, &[]);
+                            // Every draw, not only the masked ones: the normal and roughness
+                            // target reads the material's maps.
+                            let material = materials.get(material).expect("filtered above");
+                            pass.set_bind_group(1, &material.bind_group, &[]);
+                            let (group, offsets, instance) =
+                                screen_space.object_group(objects, b.first);
+                            pass.set_bind_group(2, group, &offsets);
+                            let mesh = meshes.get(handle).expect("filtered above");
+                            bind_draw_vertices(pass, mesh, posed, arena);
+                            if let Some(skin) = skin.filter(|_| !key.morphing) {
+                                pass.set_bind_group(3, screen_space.skin_group(), &[skin, skin]);
+                                let skin_buffer =
+                                    mesh.skin_buffer.as_ref().expect("filtered above");
+                                pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                            }
+                            // The same shapes the forward pass applies, and last frame's beside
+                            // them: the palettes and the pairs are both bound twice over.
+                            if let (true, Some(group), Some(morph), Some(table)) = (
+                                key.morphing,
+                                screen_space.morph_group(handle.to_bits(), key.skinned),
+                                morph,
+                                mesh.vertex_morphs.as_ref(),
+                            ) {
+                                match (key.skinned, skin) {
+                                    (true, Some(skin)) => {
+                                        pass.set_bind_group(3, group, &[skin, skin, morph, morph]);
+                                    }
+                                    _ => pass.set_bind_group(3, group, &[morph, morph]),
+                                }
+                                if key.skinned
+                                    && let Some(buffer) = mesh.skin_buffer.as_ref()
+                                {
+                                    pass.set_vertex_buffer(1, buffer.slice(..));
+                                }
+                                pass.set_vertex_buffer(
+                                    morph_row_slot(key.skinned),
+                                    table.rows.slice(..),
+                                );
+                            }
+                            // Where the copy was last frame, which is the only place a posed
+                            // character's own motion is written down.
+                            if let (Some(range), Some(skinning)) = (previous_posed[i], skinning) {
+                                let stride = crate::skinning::POSITION_STRIDE;
+                                pass.set_vertex_buffer(
+                                    1,
+                                    skinning
+                                        .previous_positions(range.warm)
+                                        .slice(u64::from(range.current) * stride..),
+                                );
+                            }
+                            pass.set_index_buffer(
+                                mesh.index_buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                            pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+                        }
+                        // The camera view's meshlets, from the first cull pass. What the deferred
+                        // pass recovers is drawn by the second pre-pass, once the pyramid the
+                        // deferred test needs has been built from this one's depth.
+                        draw_meshlet_motion(pass, 0, guides);
+                    };
+                    // Everything else the pre-pass draws: virtual geometry, terrain and
+                    // foliage.
+                    let draw_rest = |pass: &mut wgpu::RenderPass<'_>| {
+                        // Virtual geometry, from the visibility buffer the top of the frame filled
+                        // rather than by drawing its clusters again.
+                        if let Some(rasterer) =
+                            virtual_rasterer.filter(|_| !virtual_raster_frame.is_empty())
+                        {
+                            rasterer.record_motion(
+                                pass,
+                                &virtual_raster_frame,
+                                virtual_buckets,
+                                materials,
+                            );
+                        }
+                        terrain.draw_motion(
+                            pass,
+                            &screen_space.view_group,
+                            terrains,
+                            terrain_draws,
+                        );
+                        foliage.draw_motion(
+                            pass,
+                            &screen_space.view_group,
+                            foliage_sets,
+                            foliage_frame,
+                            meshes,
+                            materials,
+                        );
+                    };
+                    let usual = [
+                        target(ctx.view(velocity), wgpu::Color::TRANSPARENT),
+                        target(ctx.view(scene_depth), wgpu::Color::WHITE),
+                        target(ctx.view(normals), wgpu::Color::TRANSPARENT),
+                        // White, so a pixel the pre-pass never drew multiplies by one.
+                        target(ctx.view(scatter), wgpu::Color::WHITE),
+                    ];
+                    let Some([diffuse, f0, guide_depth]) = guide_targets else {
+                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("ackee depth and motion"),
+                            color_attachments: &usual,
+                            depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Clear(1.0)),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        draw_batches(&mut pass, false);
+                        draw_rest(&mut pass);
+                        return;
+                    };
+                    // With Ray Reconstruction's guides: the vertex path and the meshlets in a pass
+                    // of their own with the three targets more, then the rest over it with the
+                    // usual four.
+                    // Where the rest draws over a vertex-path surface the guide depth no longer
+                    // matches, which is how the guide pass knows.
+                    {
+                        let mut attachments = usual.to_vec();
+                        attachments.extend([
+                            target(ctx.view(diffuse), wgpu::Color::TRANSPARENT),
+                            target(ctx.view(f0), wgpu::Color::TRANSPARENT),
+                            // Never a depth the depth copy holds where something was drawn.
+                            target(
+                                ctx.view(guide_depth),
+                                wgpu::Color {
+                                    r: -1.0,
+                                    g: 0.0,
+                                    b: 0.0,
+                                    a: 0.0,
+                                },
+                            ),
+                        ]);
+                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("ackee depth and motion with ray reconstruction guides"),
+                            color_attachments: &attachments,
+                            depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Clear(1.0)),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        draw_batches(&mut pass, true);
+                    }
+                    let keep = [velocity, scene_depth, normals, scatter]
+                        .map(|id| attachment(ctx.view(id), wgpu::LoadOp::Load));
+                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("ackee depth and motion"),
+                        color_attachments: &keep,
+                        depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Load),
                         timestamp_writes: None,
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    for (i, b) in motion_batches.iter().enumerate() {
-                        let (key, material, handle, skin, posed, morph) = b.key;
-                        if key.template == MaterialTemplate::Transparent {
-                            continue;
-                        }
-                        let masked = key.template == MaterialTemplate::Masked;
-                        let path = match (key.skinned, key.morphing, posed.is_some()) {
-                            (true, true, _) => crate::screen_space::MotionPath::MorphSkinned,
-                            (false, true, _) => crate::screen_space::MotionPath::Morphed,
-                            (true, false, _) => crate::screen_space::MotionPath::Skinned,
-                            (false, false, true) => crate::screen_space::MotionPath::Posed,
-                            (false, false, false) => crate::screen_space::MotionPath::Static,
-                        };
-                        pass.set_pipeline(screen_space.motion_pipeline(masked, path));
-                        pass.set_bind_group(0, &screen_space.view_group, &[]);
-                        // Every draw, not only the masked ones: the normal and roughness
-                        // target reads the material's maps.
-                        let material = materials.get(material).expect("filtered above");
-                        pass.set_bind_group(1, &material.bind_group, &[]);
-                        let (group, offsets, instance) =
-                            screen_space.object_group(objects, b.first);
-                        pass.set_bind_group(2, group, &offsets);
-                        let mesh = meshes.get(handle).expect("filtered above");
-                        bind_draw_vertices(&mut pass, mesh, posed, arena);
-                        if let Some(skin) = skin.filter(|_| !key.morphing) {
-                            pass.set_bind_group(3, screen_space.skin_group(), &[skin, skin]);
-                            let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
-                            pass.set_vertex_buffer(1, skin_buffer.slice(..));
-                        }
-                        // The same shapes the forward pass applies, and last frame's beside
-                        // them: the palettes and the pairs are both bound twice over.
-                        if let (true, Some(group), Some(morph), Some(table)) = (
-                            key.morphing,
-                            screen_space.morph_group(handle.to_bits(), key.skinned),
-                            morph,
-                            mesh.vertex_morphs.as_ref(),
-                        ) {
-                            match (key.skinned, skin) {
-                                (true, Some(skin)) => {
-                                    pass.set_bind_group(3, group, &[skin, skin, morph, morph]);
-                                }
-                                _ => pass.set_bind_group(3, group, &[morph, morph]),
-                            }
-                            if key.skinned
-                                && let Some(buffer) = mesh.skin_buffer.as_ref()
-                            {
-                                pass.set_vertex_buffer(1, buffer.slice(..));
-                            }
-                            pass.set_vertex_buffer(
-                                morph_row_slot(key.skinned),
-                                table.rows.slice(..),
-                            );
-                        }
-                        // Where the copy was last frame, which is the only place a posed
-                        // character's own motion is written down.
-                        if let (Some(range), Some(skinning)) = (previous_posed[i], skinning) {
-                            let stride = crate::skinning::POSITION_STRIDE;
-                            pass.set_vertex_buffer(
-                                1,
-                                skinning
-                                    .previous_positions(range.warm)
-                                    .slice(u64::from(range.current) * stride..),
-                            );
-                        }
-                        pass.set_index_buffer(
-                            mesh.index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
-                        pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
-                    }
-                    // The camera view's meshlets, from the first cull pass. What the deferred
-                    // pass recovers is drawn by the second pre-pass, once the pyramid the
-                    // deferred test needs has been built from this one's depth.
-                    draw_meshlet_motion(&mut pass, 0);
-                    // Virtual geometry, from the visibility buffer the top of the frame filled
-                    // rather than by drawing its clusters again.
-                    if let Some(rasterer) =
-                        virtual_rasterer.filter(|_| !virtual_raster_frame.is_empty())
-                    {
-                        rasterer.record_motion(
-                            &mut pass,
-                            &virtual_raster_frame,
-                            virtual_buckets,
-                            materials,
-                        );
-                    }
-                    terrain.draw_motion(
-                        &mut pass,
-                        &screen_space.view_group,
-                        terrains,
-                        terrain_draws,
-                    );
-                    foliage.draw_motion(
-                        &mut pass,
-                        &screen_space.view_group,
-                        foliage_sets,
-                        foliage_frame,
-                        meshes,
-                        materials,
-                    );
+                    draw_rest(&mut pass);
                 },
             );
             if hair_drawn {
@@ -10053,6 +10421,8 @@ impl Renderer {
                 ray_reflections.as_ref().filter(|_| traced_reflections),
                 ray_structures,
             ) {
+                // What the forward pass reads: the denoised rays, or the raw ones copied there
+                // where Ray Reconstruction denoises them later.
                 let target = graph.import("traced reflections", traced_pass.resolved_view(true));
                 let ray_textures = &ray_textures;
                 let parameters_buffer = self.parameters.buffer();
@@ -10077,10 +10447,12 @@ impl Renderer {
                             frame_bind_group,
                             screen_space.depth_view(),
                             screen_space.normal_view(),
+                            !ray_reconstruction,
                         );
                     },
                 );
                 forward_reads.push(target);
+                traced_target = Some(target);
             }
             if reflections.is_some() {
                 let traced = graph.import("reflections", screen_space.reflection_view(true));
@@ -10134,10 +10506,13 @@ impl Renderer {
                 // only finished once what the pyramid wrongly hid is in it too. Ambient
                 // occlusion, the reflections and the temporal filter read it after this.
                 let draw_meshlet_motion = &draw_meshlet_motion;
+                // Ray Reconstruction's guides too, where the frame writes them.
+                let mut recovery_writes = vec![scene_depth, velocity, normals, scatter];
+                recovery_writes.extend(guide_targets.into_iter().flatten());
                 graph.add_pass(
                     "depth and motion recovery",
                     &[recovered],
-                    &[scene_depth, velocity, normals, scatter],
+                    &recovery_writes,
                     move |ctx| {
                         let target = |view| {
                             Some(wgpu::RenderPassColorAttachment {
@@ -10150,14 +10525,21 @@ impl Renderer {
                                 },
                             })
                         };
+                        let mut attachments = vec![
+                            target(ctx.view(velocity)),
+                            target(ctx.view(scene_depth)),
+                            target(ctx.view(normals)),
+                            target(ctx.view(scatter)),
+                        ];
+                        attachments.extend(
+                            guide_targets
+                                .into_iter()
+                                .flatten()
+                                .map(|id| target(ctx.view(id))),
+                        );
                         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("ackee depth and motion recovery"),
-                            color_attachments: &[
-                                target(ctx.view(velocity)),
-                                target(ctx.view(scene_depth)),
-                                target(ctx.view(normals)),
-                                target(ctx.view(scatter)),
-                            ],
+                            color_attachments: &attachments,
                             depth_stencil_attachment: Some(
                                 wgpu::RenderPassDepthStencilAttachment {
                                     view: screen_space.depth_buffer_view(),
@@ -10172,7 +10554,7 @@ impl Renderer {
                             occlusion_query_set: None,
                             multiview_mask: None,
                         });
-                        draw_meshlet_motion(&mut pass, 1);
+                        draw_meshlet_motion(&mut pass, 1, guide_targets.is_some());
                     },
                 );
                 recovered_meshlets = Some(recovered);
@@ -10649,6 +11031,49 @@ impl Renderer {
         // and nothing recorded from it is held across the call, so an upscaler that has to
         // submit what came before it and carry on in a fresh encoder (DLSS, whose commands are
         // raw) may replace it: everything after it records into the new one.
+        // Ray Reconstruction's guides, from everything the pre-pass drew and the raw rays: after
+        // the hair's and the recovered meshlets' pre-passes, whose depth decides which albedos
+        // stand.
+        let guide_ids = match (
+            ray_reconstruction_guides
+                .as_ref()
+                .filter(|_| ray_reconstruction),
+            guide_targets,
+            traced_target,
+            motion_targets,
+            ray_reflections.as_ref().and_then(|t| t.traced_view()),
+        ) {
+            (
+                Some(guides),
+                Some(drawn),
+                Some(traced),
+                Some((scene_depth, _, normals, _)),
+                Some(traced_view),
+            ) => {
+                let [diffuse, specular, hit] = guides.guide_views().expect("made with the drawn");
+                let finished = [
+                    graph.import("ray reconstruction diffuse albedo", diffuse),
+                    graph.import("ray reconstruction specular albedo", specular),
+                    graph.import("ray reconstruction hit distance", hit),
+                ];
+                let mut reads = vec![scene_depth, normals, traced];
+                reads.extend(drawn);
+                graph.add_pass("ray reconstruction guides", &reads, &finished, move |ctx| {
+                    guides.record(
+                        device,
+                        ctx.encoder,
+                        screen_space.depth_view(),
+                        screen_space.normal_view(),
+                        traced_view,
+                    );
+                });
+                Some((finished, normals))
+            }
+            _ => None,
+        };
+        let guide_textures = guide_ids
+            .and(ray_reconstruction_guides.as_ref())
+            .and_then(crate::ray_reconstruction::RayReconstructionGuides::textures);
         let mut post_source = hdr;
         if let (
             Some(frame),
@@ -10664,57 +11089,92 @@ impl Renderer {
             post.hdr_texture.as_ref(),
         ) {
             post_source = upscaled;
-            graph.add_pass(
-                "upscale",
-                &[hdr, scene_depth, velocity, reactive, transparency],
-                &[upscaled],
-                move |ctx| {
-                    let inputs = ackee_upscale::UpscaleInputs {
-                        colour,
-                        depth: screen_space.depth_texture(),
-                        motion: screen_space.velocity_texture(),
-                        reactive: Some(&targets.reactive),
-                        transparency: Some(&targets.transparency),
-                        output: &targets.output,
-                        render_size: frame.render_size,
-                        output_size: frame.output_size,
-                        jitter: frame.jitter,
-                        jitter_phases: frame.jitter_phases,
-                        reset: frame.reset,
-                        sharpness: frame.sharpness,
-                        delta_seconds: delta,
-                        near: frame.near,
-                        far: frame.far,
-                        vertical_fov: frame.vertical_fov,
-                        exposure: frame.exposure,
+            let mut reads = vec![hdr, scene_depth, velocity, reactive, transparency];
+            if let Some((finished, normals)) = guide_ids {
+                reads.extend(finished);
+                reads.push(normals);
+            }
+            graph.add_pass("upscale", &reads, &[upscaled], move |ctx| {
+                let inputs = ackee_upscale::UpscaleInputs {
+                    colour,
+                    depth: screen_space.depth_texture(),
+                    motion: screen_space.velocity_texture(),
+                    reactive: Some(&targets.reactive),
+                    transparency: Some(&targets.transparency),
+                    output: &targets.output,
+                    render_size: frame.render_size,
+                    output_size: frame.output_size,
+                    jitter: frame.jitter,
+                    jitter_phases: frame.jitter_phases,
+                    reset: frame.reset,
+                    sharpness: frame.sharpness,
+                    delta_seconds: delta,
+                    near: frame.near,
+                    far: frame.far,
+                    vertical_fov: frame.vertical_fov,
+                    exposure: frame.exposure,
+                };
+                // Ray Reconstruction denoises and upscales in one, where this frame's
+                // reflections were traced for it. It keeps Super Resolution's encoder
+                // contract.
+                if let (Some(textures), Some(rr)) = (
+                    guide_textures.as_ref(),
+                    ray_reconstruction_upscaler
+                        .lock()
+                        .expect("not poisoned")
+                        .as_mut(),
+                ) {
+                    let guides = ackee_upscale::dlss::RayReconstructionGuides {
+                        diffuse_albedo: textures.diffuse_albedo,
+                        specular_albedo: textures.specular_albedo,
+                        normal_roughness: ackee_upscale::dlss::NormalRoughness::Octahedral(
+                            screen_space.normal_view().texture(),
+                        ),
+                        specular_hit_distance: Some(textures.hit_distance),
+                        specular_motion: None,
+                        matrices: ray_reconstruction_matrices,
                     };
-                    let mut slot = upscaler.lock().expect("not poisoned");
-                    let Some((_, active)) = slot.as_mut() else {
-                        return;
-                    };
-                    // DLSS submits the encoder it is handed and replaces it with a fresh one;
-                    // every pass after this one, and the GPU timer's closing timestamp, records
-                    // into the replacement.
-                    let result = active
+                    match rr.record(device, queue, ctx.encoder, &inputs, &guides) {
+                        Ok(()) => return,
+                        // Super Resolution draws this frame from the noisy colour, and the
+                        // next frame turns Ray Reconstruction off for good.
+                        Err(error) => {
+                            tracing::error!(
+                                %error,
+                                "DLSS Ray Reconstruction failed; Super Resolution and the \
+                                 engine's denoiser draw from the next frame on"
+                            );
+                            ray_reconstruction_failed
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                }
+                let mut slot = upscaler.lock().expect("not poisoned");
+                let Some((_, active)) = slot.as_mut() else {
+                    return;
+                };
+                // DLSS submits the encoder it is handed and replaces it with a fresh one;
+                // every pass after this one, and the GPU timer's closing timestamp, records
+                // into the replacement.
+                let result = active
+                    .upscaler()
+                    .record(device, queue, ctx.encoder, &inputs);
+                if let Err(error) = result {
+                    // A frame must still come out: the bilinear stretch cannot fail, and it
+                    // stands in from here on rather than failing again every frame.
+                    tracing::error!(
+                        upscaler = active.name(),
+                        %error,
+                        "the upscaler failed; the frame is stretched instead from now on"
+                    );
+                    *active = ActiveUpscaler::Failed(Box::new(
+                        ackee_upscale::bilinear::Bilinear::new(device),
+                    ));
+                    let _ = active
                         .upscaler()
                         .record(device, queue, ctx.encoder, &inputs);
-                    if let Err(error) = result {
-                        // A frame must still come out: the bilinear stretch cannot fail, and it
-                        // stands in from here on rather than failing again every frame.
-                        tracing::error!(
-                            upscaler = active.name(),
-                            %error,
-                            "the upscaler failed; the frame is stretched instead from now on"
-                        );
-                        *active = ActiveUpscaler::Failed(Box::new(
-                            ackee_upscale::bilinear::Bilinear::new(device),
-                        ));
-                        let _ = active
-                            .upscaler()
-                            .record(device, queue, ctx.encoder, &inputs);
-                    }
-                },
-            );
+                }
+            });
         }
         graph.add_pass("post-processing", &[post_source], &[output], |ctx| {
             let target = ctx.view(output);
@@ -10844,12 +11304,14 @@ impl Renderer {
             // frame to march.
             self.screen_space.set_colour_valid();
         }
+        self.ray_reconstructed = ray_reconstruction;
         if let Some(traced) = self.ray_reflections.as_mut() {
-            if traced_reflections {
+            if traced_reflections && !ray_reconstruction {
                 traced.set_history_valid();
             } else {
                 // A frame that traced nothing leaves a history of another camera and another
-                // scene; the next one that traces starts over rather than reprojecting it.
+                // scene, and one Ray Reconstruction denoised left the history where it was; the
+                // next one the engine's denoiser runs on starts over rather than reprojecting it.
                 traced.reset_history();
             }
         }
@@ -11300,6 +11762,20 @@ async fn request_device(
     limits.max_storage_buffers_per_shader_stage = limits
         .max_storage_buffers_per_shader_stage
         .max(adapter.limits().max_storage_buffers_per_shader_stage.min(8));
+    // Seven colour targets and 44 bytes of them a sample for the pre-pass that also writes
+    // DLSS Ray Reconstruction's guides (`ray_reconstruction.rs`), where the downlevel defaults
+    // are four and 32. Raised to what the adapter offers, up to eight and 64: an adapter with
+    // less keeps what it has, and never draws with Ray Reconstruction.
+    limits.max_color_attachments = limits
+        .max_color_attachments
+        .max(adapter.limits().max_color_attachments.min(8));
+    limits.max_color_attachment_bytes_per_sample =
+        limits.max_color_attachment_bytes_per_sample.max(
+            adapter
+                .limits()
+                .max_color_attachment_bytes_per_sample
+                .min(64),
+        );
     if traced {
         // The acceleration-structure and binding-array limits default to zero, which would
         // refuse every BLAS and every texture array: take the adapter's.
@@ -11753,24 +12229,31 @@ fn with_defines<'a>(base: &[&'a str], extra: &[&'a str]) -> Vec<&'a str> {
     all
 }
 
+/// The defines every shader is preprocessed with for `caps`: the tier, and the capability axes
+/// on top of it.
+fn shader_defines(caps: &RenderCaps) -> Vec<&'static str> {
+    let mut define_list = vec![caps.tier.define()];
+    if !caps.float_render_targets {
+        define_list.push("DEPTH_PACKED");
+    }
+    if caps.ray_query {
+        define_list.push("RAY_QUERY");
+    }
+    if caps.mesh_shaders {
+        define_list.push("MESH_SHADERS");
+    }
+    // The metering has a compute path and a fragment path, and which one is built is the
+    // one thing about it that is not the same on both tiers.
+    if caps.compute_shaders {
+        define_list.push("EXPOSURE_COMPUTE");
+    }
+    define_list
+}
+
 impl BuiltShaders {
     fn build(sources: &ShaderSources, caps: &RenderCaps) -> Result<Self, ShaderError> {
         let packed_depth = !caps.float_render_targets;
-        let mut define_list = vec![caps.tier.define()];
-        if packed_depth {
-            define_list.push("DEPTH_PACKED");
-        }
-        if caps.ray_query {
-            define_list.push("RAY_QUERY");
-        }
-        if caps.mesh_shaders {
-            define_list.push("MESH_SHADERS");
-        }
-        // The metering has a compute path and a fragment path, and which one is built is the
-        // one thing about it that is not the same on both tiers.
-        if caps.compute_shaders {
-            define_list.push("EXPOSURE_COMPUTE");
-        }
+        let define_list = shader_defines(caps);
         let defines: &[&str] = &define_list;
         // The precipitation field is stepped by a compute pass into storage buffers and drawn
         // from them indirectly; a tier without all three draws the CPU field instead, and its
@@ -12114,6 +12597,13 @@ struct MeshletViewPipelines {
     /// invocations per meshlet against the mesh path's 64.
     motion_mesh: Option<[wgpu::RenderPipeline; 2]>,
     shadow_mesh: Option<[wgpu::RenderPipeline; 2]>,
+    /// What the pre-pass pipelines were built against, for their guide-writing permutation.
+    motion_layout: wgpu::PipelineLayout,
+    mesh_shaders: bool,
+    /// The pre-pass pipelines built with `RR_GUIDES`, which also write DLSS Ray
+    /// Reconstruction's guides: `[opaque, masked]`, and through a mesh shader where the others
+    /// are. Made the first time a frame asks for them.
+    guide_motion: Option<([wgpu::RenderPipeline; 2], Option<[wgpu::RenderPipeline; 2]>)>,
 }
 
 impl MeshletViewPipelines {
@@ -12125,6 +12615,40 @@ impl MeshletViewPipelines {
             .filter(|_| tasks)
             .unwrap_or(&self.motion);
         &set[usize::from(masked)]
+    }
+
+    /// The pre-pass pipeline that also writes Ray Reconstruction's guides, once
+    /// [`MeshletViewPipelines::ensure_guides`] has built it.
+    fn guide_motion(&self, masked: bool, tasks: bool) -> Option<&wgpu::RenderPipeline> {
+        let (motion, motion_mesh) = self.guide_motion.as_ref()?;
+        let set = motion_mesh.as_ref().filter(|_| tasks).unwrap_or(motion);
+        Some(&set[usize::from(masked)])
+    }
+
+    /// Builds the pre-pass pipelines that also write Ray Reconstruction's guides, unless they
+    /// are built. `source` is `meshlet_motion.wgsl` preprocessed with `RR_GUIDES` as well.
+    fn ensure_guides(
+        &mut self,
+        device: &wgpu::Device,
+        source: &str,
+        targets: &[Option<wgpu::ColorTargetState>],
+        cache: Option<&wgpu::PipelineCache>,
+    ) {
+        if self.guide_motion.is_some() {
+            return;
+        }
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee meshlet motion shader with ray reconstruction guides"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+        });
+        self.guide_motion = Some(meshlet_motion_pipelines(
+            device,
+            &module,
+            &self.motion_layout,
+            targets,
+            self.mesh_shaders,
+            cache,
+        ));
     }
 
     /// The shadow pipeline for a material, on the path `tasks` asks for.
@@ -12186,40 +12710,14 @@ fn create_meshlet_view_pipelines(
         ],
         immediate_size: 0,
     });
-    let motion_targets = crate::screen_space::motion_targets(screen_space.packed_depth());
-    let motion = [false, true].map(|masked| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ackee meshlet motion pipeline"),
-            layout: Some(&motion_layout),
-            vertex: wgpu::VertexState {
-                module: &motion_shader,
-                entry_point: Some("vs_meshlet_motion"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &motion_shader,
-                entry_point: Some(if masked {
-                    "fs_meshlet_motion_masked"
-                } else {
-                    "fs_meshlet_motion"
-                }),
-                compilation_options: Default::default(),
-                targets: &motion_targets,
-            }),
-            multiview_mask: None,
-            cache,
-        })
-    });
+    let (motion, motion_mesh) = meshlet_motion_pipelines(
+        device,
+        &motion_shader,
+        &motion_layout,
+        &crate::screen_space::motion_targets(screen_space.packed_depth()),
+        mesh_shaders,
+        cache,
+    );
     let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ackee meshlet shadow layout"),
         bind_group_layouts: &[
@@ -12267,43 +12765,6 @@ fn create_meshlet_view_pipelines(
             cache,
         })
     });
-    // The same two again through a mesh shader. The entry points are behind `MESH_SHADERS`,
-    // which the shaders are preprocessed with only where the adapter has the feature.
-    let motion_mesh = mesh_shaders.then(|| {
-        [false, true].map(|masked| {
-            device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
-                label: Some("ackee meshlet motion mesh pipeline"),
-                layout: Some(&motion_layout),
-                task: None,
-                mesh: wgpu::MeshState {
-                    module: &motion_shader,
-                    entry_point: Some("ms_meshlet_motion"),
-                    compilation_options: Default::default(),
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &motion_shader,
-                    entry_point: Some(if masked {
-                        "fs_meshlet_motion_masked"
-                    } else {
-                        "fs_meshlet_motion"
-                    }),
-                    compilation_options: Default::default(),
-                    targets: &motion_targets,
-                }),
-                multiview: None,
-                cache,
-            })
-        })
-    });
     let shadow_mesh = mesh_shaders.then(|| {
         [false, true].map(|masked| {
             device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
@@ -12347,7 +12808,94 @@ fn create_meshlet_view_pipelines(
         shadow,
         motion_mesh,
         shadow_mesh,
+        motion_layout,
+        mesh_shaders,
+        guide_motion: None,
     })
+}
+
+/// The meshlet path's pre-pass pipelines, `[opaque, masked]`, from `module` (`meshlet_motion.wgsl`
+/// built for the tier, or with `RR_GUIDES` as well) into the colour `targets` it writes; and the
+/// same two through a mesh shader where `mesh_shaders` says the adapter has one.
+fn meshlet_motion_pipelines(
+    device: &wgpu::Device,
+    motion_shader: &wgpu::ShaderModule,
+    motion_layout: &wgpu::PipelineLayout,
+    motion_targets: &[Option<wgpu::ColorTargetState>],
+    mesh_shaders: bool,
+    cache: Option<&wgpu::PipelineCache>,
+) -> ([wgpu::RenderPipeline; 2], Option<[wgpu::RenderPipeline; 2]>) {
+    let motion = [false, true].map(|masked| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee meshlet motion pipeline"),
+            layout: Some(motion_layout),
+            vertex: wgpu::VertexState {
+                module: motion_shader,
+                entry_point: Some("vs_meshlet_motion"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: motion_shader,
+                entry_point: Some(if masked {
+                    "fs_meshlet_motion_masked"
+                } else {
+                    "fs_meshlet_motion"
+                }),
+                compilation_options: Default::default(),
+                targets: motion_targets,
+            }),
+            multiview_mask: None,
+            cache,
+        })
+    });
+    // The same two again through a mesh shader. The entry points are behind `MESH_SHADERS`,
+    // which the shaders are preprocessed with only where the adapter has the feature.
+    let motion_mesh = mesh_shaders.then(|| {
+        [false, true].map(|masked| {
+            device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+                label: Some("ackee meshlet motion mesh pipeline"),
+                layout: Some(motion_layout),
+                task: None,
+                mesh: wgpu::MeshState {
+                    module: motion_shader,
+                    entry_point: Some("ms_meshlet_motion"),
+                    compilation_options: Default::default(),
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: motion_shader,
+                    entry_point: Some(if masked {
+                        "fs_meshlet_motion_masked"
+                    } else {
+                        "fs_meshlet_motion"
+                    }),
+                    compilation_options: Default::default(),
+                    targets: motion_targets,
+                }),
+                multiview: None,
+                cache,
+            })
+        })
+    });
+    (motion, motion_mesh)
 }
 
 struct SceneLayouts<'a> {

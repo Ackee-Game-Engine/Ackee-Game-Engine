@@ -26,6 +26,12 @@
 //! D3D12 backend, the `ackee_ngx` shim built with the DLSS SDK beside the executable, and on
 //! Vulkan a device created with the extensions NGX needs. Asking for DLSS without it draws with
 //! the portable FSR, and `ACKEE_DLSS=off` forces that on a machine that has it.
+//!
+//! DLSS Ray Reconstruction sits on top of both DLSS and ray queries (Phase 22f):
+//! [`RenderCaps::ray_reconstruction`] says NVIDIA's denoiser can take the traced reflections'
+//! raw rays in place of Phase 16's denoiser. It needs [`RenderCaps::dlss`],
+//! [`RenderCaps::ray_query`] and a shim of interface 2; `ACKEE_RAY_RECONSTRUCTION=off` keeps
+//! Super Resolution and the engine's own denoiser on a machine that has it.
 
 /// A rendering capability tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,6 +97,13 @@ pub struct RenderCaps {
     /// renderer narrows it to its device; see [`RenderCaps::why_no_dlss`] for the reason when
     /// it is off. `ACKEE_DLSS=off` clears it.
     pub dlss: bool,
+    /// DLSS Ray Reconstruction can denoise and upscale the traced reflections in one pass:
+    /// [`RenderCaps::dlss`], [`RenderCaps::ray_query`], and an `ackee_ngx` shim of interface 2
+    /// (whether the driver and `nvngx_dlssd.dll` agree is only known once the feature is made
+    /// on the device, and a renderer that finds they do not clears this). See
+    /// [`RenderCaps::why_no_ray_reconstruction`] for the reason when it is off.
+    /// `ACKEE_RAY_RECONSTRUCTION=off` clears it.
+    pub ray_reconstruction: bool,
 }
 
 impl RenderCaps {
@@ -140,6 +153,51 @@ impl RenderCaps {
     /// whatever [`crate::allow_dlss`] asked for.
     pub fn dlss_forced_off() -> bool {
         forced_off("ACKEE_DLSS")
+    }
+
+    /// Whether `ACKEE_RAY_RECONSTRUCTION` asks for Super Resolution and the engine's own
+    /// reflection denoiser on a machine that could run Ray Reconstruction.
+    pub fn ray_reconstruction_forced_off() -> bool {
+        forced_off("ACKEE_RAY_RECONSTRUCTION")
+    }
+
+    /// Why DLSS Ray Reconstruction cannot run with `caps` (a renderer's, already narrowed to
+    /// its device) on `adapter`, or `None` when it can, which is what
+    /// [`RenderCaps::ray_reconstruction`] is. The shim is only asked where DLSS already runs.
+    pub fn why_no_ray_reconstruction(adapter: &wgpu::Adapter, caps: &RenderCaps) -> Option<String> {
+        Self::why_no_ray_reconstruction_from_parts(
+            Self::ray_reconstruction_forced_off(),
+            caps.dlss,
+            caps.ray_query,
+            || {
+                ackee_upscale::dlss::DlssRayReconstruction::available(&adapter.get_info())
+                    .map_err(|error| why(&error))
+            },
+        )
+    }
+
+    /// [`Self::why_no_ray_reconstruction`] over its parts, so it can be tested without a GPU:
+    /// the override, whether DLSS runs, whether the device traces, and -- asked last, since it
+    /// loads the shim -- whether the shim offers Ray Reconstruction.
+    pub fn why_no_ray_reconstruction_from_parts(
+        forced_off: bool,
+        dlss: bool,
+        ray_query: bool,
+        probe: impl FnOnce() -> Result<(), String>,
+    ) -> Option<String> {
+        if forced_off {
+            return Some("ACKEE_RAY_RECONSTRUCTION asks for the engine's denoiser".to_owned());
+        }
+        if !dlss {
+            return Some("Ray Reconstruction needs DLSS".to_owned());
+        }
+        if !ray_query {
+            return Some(
+                "Ray Reconstruction denoises ray-traced reflections; there are no ray queries"
+                    .to_owned(),
+            );
+        }
+        probe().err()
     }
 
     /// Why DLSS cannot run on a renderer's adapter and device, or `None` when it can (which is
@@ -318,6 +376,9 @@ impl RenderCaps {
             dlss: detected.tier == Tier::Full
                 && crate::dlss_device::dlss_asked_for()
                 && ackee_upscale::dlss::probe(&adapter.get_info()).is_ok(),
+            // Answered by the renderer once DLSS and ray queries are narrowed to its device
+            // ([`RenderCaps::why_no_ray_reconstruction`]).
+            ray_reconstruction: false,
             ..detected
         }
     }
@@ -390,6 +451,7 @@ impl RenderCaps {
             // The parts say nothing of the vendor or the shim, which [`RenderCaps::detect`]
             // asks the adapter about.
             dlss: false,
+            ray_reconstruction: false,
         }
     }
 }
@@ -639,5 +701,58 @@ mod tests {
             None,
         );
         assert!(!parts.dlss);
+    }
+
+    /// Ray Reconstruction is an axis on top of DLSS and ray queries: the override first, then
+    /// the two axes it needs, and the shim is only asked when both are there.
+    #[test]
+    fn ray_reconstruction_is_an_axis_on_top_of_dlss_and_ray_queries() {
+        fn why(
+            forced_off: bool,
+            dlss: bool,
+            rays: bool,
+            probe: Result<(), &str>,
+        ) -> Option<String> {
+            RenderCaps::why_no_ray_reconstruction_from_parts(forced_off, dlss, rays, || {
+                probe.map_err(str::to_owned)
+            })
+        }
+        assert_eq!(why(false, true, true, Ok(())), None, "it runs");
+        let forced = why(true, true, true, Ok(())).expect("the override says why");
+        assert!(forced.contains("ACKEE_RAY_RECONSTRUCTION"), "{forced}");
+        let no_dlss = why(false, false, true, Ok(())).expect("DLSS says why");
+        assert!(no_dlss.contains("DLSS"), "{no_dlss}");
+        let no_rays = why(false, true, false, Ok(())).expect("the device says why");
+        assert!(no_rays.contains("ray queries"), "{no_rays}");
+        let old_shim = why(
+            false,
+            true,
+            true,
+            Err("the ackee_ngx shim speaks interface 1"),
+        )
+        .expect("the shim says why");
+        assert!(old_shim.contains("interface 1"), "{old_shim}");
+        // The shim is not loaded to ask where DLSS or ray queries already said no.
+        for (dlss, rays) in [(false, true), (true, false)] {
+            let answer =
+                RenderCaps::why_no_ray_reconstruction_from_parts(false, dlss, rays, || {
+                    panic!("the shim is not asked")
+                });
+            assert!(answer.is_some());
+        }
+        // The override wins over everything.
+        assert!(
+            why(true, false, false, Err("no shim"))
+                .unwrap()
+                .contains("ACKEE_RAY_RECONSTRUCTION")
+        );
+        let parts = RenderCaps::from_parts(
+            &wgpu::DownlevelCapabilities::default(),
+            &wgpu::Limits::default(),
+            wgpu::Features::empty(),
+            wgpu::Backend::Vulkan,
+            None,
+        );
+        assert!(!parts.ray_reconstruction);
     }
 }

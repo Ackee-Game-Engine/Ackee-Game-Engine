@@ -22,7 +22,7 @@ use crate::api_gameplay::text;
 
 /// The settings that are laid over the render-volume blend rather than written to the renderer
 /// (see [`GraphicsOverrides`]).
-const BLENDED: [&str; 11] = [
+const BLENDED: [&str; 12] = [
     "dynamic_gi",
     "reflections",
     "ray_traced_reflections",
@@ -33,6 +33,7 @@ const BLENDED: [&str; 11] = [
     "anti_aliasing",
     "upscaler_quality",
     "sharpness",
+    "ray_reconstruction",
     "exposure",
 ];
 
@@ -79,6 +80,12 @@ fn get(world: &World, name: &str) -> f32 {
         }
         "upscaler_available_dlss" => {
             f32::from(renderer.upscaler_available(ackee_render::AntiAliasing::Dlss))
+        }
+        // Whether DLSS denoises traced reflections with Ray Reconstruction where it can, and
+        // whether it can on this machine (DLSS, ray queries and the library all there).
+        "ray_reconstruction" => f32::from(post.ray_reconstruction),
+        "upscaler_available_ray_reconstruction" => {
+            f32::from(renderer.ray_reconstruction_available())
         }
         // The multiplier of a manual exposure. A physical or a metered one has no single
         // number to give, and reads 0.
@@ -129,7 +136,9 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         "upscaler_quality" if !(0.0..5.0).contains(&value) => return false,
         "sharpness" if !(0.0..=1.0).contains(&value) => return false,
         // Read-only: what the machine can do is not a setting.
-        "upscaler_available_fsr" | "upscaler_available_dlss" => return false,
+        "upscaler_available_fsr"
+        | "upscaler_available_dlss"
+        | "upscaler_available_ray_reconstruction" => return false,
         "virtual_geometry_error" => {
             let mut settings = renderer.virtual_geometry_settings();
             settings.error = value.max(0.0);
@@ -452,5 +461,49 @@ mod tests {
         let renderer = world.resource::<Renderer>().unwrap();
         assert_eq!(renderer.render_size(), (192, 128));
         assert_eq!(get(&world, "render_scale"), 1.0);
+    }
+
+    /// Phase 22f: Ray Reconstruction is a blended switch, on by default, and whether this
+    /// machine can run it is read-only and says what the renderer says.
+    #[test]
+    fn ray_reconstruction_is_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        let renderer = world.resource::<Renderer>().unwrap();
+        let available = renderer.ray_reconstruction_available();
+        assert_eq!(
+            get(&world, "upscaler_available_ray_reconstruction"),
+            f32::from(available)
+        );
+        if !renderer.caps().dlss {
+            // A renderer made without DLSS asked for has nothing to reconstruct with.
+            assert!(!available && !renderer.caps().ray_reconstruction);
+        }
+        assert!(!set(
+            &mut world,
+            "upscaler_available_ray_reconstruction",
+            f32::from(!available)
+        ));
+        assert_eq!(get(&world, "ray_reconstruction"), 1.0, "on by default");
+        assert!(set(&mut world, "ray_reconstruction", 0.0));
+        assert_eq!(get(&world, "ray_reconstruction"), 0.0);
+        apply(&mut world);
+        assert!(
+            !world
+                .resource::<Renderer>()
+                .unwrap()
+                .post_settings()
+                .ray_reconstruction
+        );
+        assert!(set(&mut world, "ray_reconstruction", 1.0));
+        apply(&mut world);
+        assert!(
+            world
+                .resource::<Renderer>()
+                .unwrap()
+                .post_settings()
+                .ray_reconstruction
+        );
     }
 }

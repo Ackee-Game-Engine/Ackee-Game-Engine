@@ -176,6 +176,7 @@ fn apply_overrides(
                 };
             }
             "sharpness" => settings.sharpness = value.clamp(0.0, 1.0),
+            "ray_reconstruction" => settings.ray_reconstruction = on,
             "exposure" => {
                 settings.exposure = value.max(0.0);
                 settings.exposure_mode = None;

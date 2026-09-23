@@ -1658,6 +1658,7 @@ pub(crate) fn post_settings_from(
         },
         upscaler_quality: upscaler_quality_from(settings.upscaler_quality),
         sharpness: settings.sharpness,
+        ray_reconstruction: settings.ray_reconstruction,
         ambient_occlusion: settings
             .ambient_occlusion
             .map(|ao| ackee_render::AmbientOcclusion {

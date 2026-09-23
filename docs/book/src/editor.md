@@ -192,9 +192,16 @@ beside the editor, and the player checks the driver when it starts.
 
 **In the viewport**, and tagged `live` while playing: the upscaler drawing, the render and
 output sizes, the mip bias and the jitter cycle. The viewport's shading menu has **Motion
-vectors** and **Reactive mask** for looking at what an upscaler is given. See
+vectors**, **Reactive mask** and **Guide buffers** for looking at what an upscaler is given (the
+last is black in the viewport, which never runs Ray Reconstruction). See
 [Upscaling and frame generation](upscaling.md#in-the-editor).
-<!-- 22h: the card's dynamic resolution line, if it has one. -->
+
+The card's last line, **Dynamic resolution**, says how the player would time the frames on this
+GPU: by the GPU's own timestamps, or by the CPU's frame interval where it has none, in which case
+a budget with vsync on wants to sit a little above the display's refresh. The setting itself is a
+`[window]` one, in **Project Settings**: a switch, and while it is on the GPU budget in
+milliseconds and the lowest and highest render scale, which keep the lower no higher than the
+upper as either is dragged. See [Dynamic resolution](upscaling.md#dynamic-resolution).
 
 ## Characters
 
@@ -295,7 +302,8 @@ See [Networking](networking.md) for what the worlds exchange.
 - **Project > Package Game** runs `ackee package`
   ([Cooking and packaging](packaging.md)).
 - **Project > Project Settings** edits `ackee.toml`'s startup scene, input map, window
-  (title, size, v-sync and [frame generation](upscaling.md#frame-generation)) and
+  (title, size, v-sync, [frame generation](upscaling.md#frame-generation) and
+  [dynamic resolution](upscaling.md#dynamic-resolution)) and
   collision layers (names and a matrix of which pairs collide), keeping the file's comments.
   Layer changes apply to the open scene right away.
 

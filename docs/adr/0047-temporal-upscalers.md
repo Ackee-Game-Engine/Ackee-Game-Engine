@@ -326,7 +326,10 @@ tonemapped image, which is sharper than the stretch and still spatial.
   at Native repeat. What sets Quality apart is the negative mip bias and the longer jitter cycle,
   which points at streamed detail that only a finer mip samples rather than at FSR's own passes.
   `seasons_fsr` compares frame 300 until it is found.
-- **A `GuideBuffers` debug view**; `MotionVectors` and `ReactiveMask` are there.
+- **Quality at 1.6× native TAA at 4K.** The roadmap asked for it; on the RTX 4070 the villa at
+  Quality is 1.34× on the frame and 1.47× on the GPU with FSR (1.33× and 1.48× with DLSS), and the
+  seasons storm, mostly the CPU's frame, 1.13×. The upscale pass at 4K, 2.4 to 2.5 ms against TAA's
+  0.72 ms, is the difference ([`docs/perf.md`](../perf.md)).
 
 ## Alternatives considered
 

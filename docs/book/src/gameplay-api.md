@@ -131,8 +131,13 @@ is always 1.
 
 `frame_generation` is written to the renderer rather than blended, and read back as written on
 any machine; only a window on the Full tier acts on it, which `frame_generation_available` says.
-<!-- 22h: one or two sentences on `dynamic_resolution`, `_budget`, `_min`, `_max` and the
-     read-only `_scale`: their ranges and defaults, and how they meet `render_scale`. -->
+`dynamic_resolution` is written the same way and acted on only by a window outside a replay: it
+moves the render scale between `dynamic_resolution_min` and `dynamic_resolution_max` (0.25 to 2,
+0.5 and 1 by default; a bound set past the other moves it) to hold `dynamic_resolution_budget`
+milliseconds of GPU time a frame (1 to 1000, 16.6 by default). `dynamic_resolution_scale` is
+read-only and says the scale in use, which is the fixed one wherever the controller does not
+run. While it runs `render_scale` reads the controller's scale, and a scale written by name waits
+until dynamic resolution is turned off.
 See [Upscaling and frame generation](upscaling.md#from-gameplay) for an options menu written
 with them in both languages.
 

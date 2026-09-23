@@ -7,7 +7,7 @@ use crate::hud::clock_text;
 use crate::layout::SECTORS;
 use crate::settings::{
     AA_DLSS, AA_FSR, AA_NAMES, ACTION_COUNT, ACTION_NAMES, BLOOM_LEVELS, Binding,
-    DEFAULT_SHARPNESS, PRESET_CUSTOM, PRESET_NAMES, QUALITY_NAMES, QUALITY_SCALES,
+    DEFAULT_SHARPNESS, DYNAMIC_TARGETS, PRESET_CUSTOM, PRESET_NAMES, QUALITY_NAMES, QUALITY_SCALES,
     REFLECTION_DETAIL_NAMES, REFLECTION_NAMES, RENDER_TARGETS, Settings, WINDOW_SIZES,
 };
 use crate::tuning::DIFFICULTY_NAMES;
@@ -449,6 +449,8 @@ impl Game {
                     self.pending.sharpness = defaults.sharpness;
                     self.pending.ray_reconstruction = defaults.ray_reconstruction;
                     self.pending.frame_generation = defaults.frame_generation;
+                    self.pending.dynamic_resolution = defaults.dynamic_resolution;
+                    self.pending.dynamic_target = defaults.dynamic_target;
                     self.pending.apply_preset(defaults.preset);
                     self.pending.brightness = defaults.brightness;
                     self.pending.render_target = defaults.render_target;
@@ -598,10 +600,14 @@ impl Game {
         let dlss_available = ctx.graphics("upscaler_available_dlss") > 0.5;
         let reconstruction_available = ctx.graphics("upscaler_available_ray_reconstruction") > 0.5;
         let generation_available = Settings::frame_generation_available(ctx);
-        // Two rows come and go with the machine. With both there, the rows close up a little
-        // so the tab still ends above the Apply line; without them it is laid out as it always
-        // was, which is what the recorded menu tests click on.
-        let rows = 11 + usize::from(reconstruction_available) + usize::from(generation_available);
+        let dynamic_offered = Settings::dynamic_resolution_offered(ctx);
+        // Three rows come and go with the machine and the window. With any of them there, the
+        // rows close up a little so the tab still ends above the Apply line; without them it is
+        // laid out as it always was, which is what the recorded menu tests click on.
+        let rows = 11
+            + usize::from(reconstruction_available)
+            + usize::from(generation_available)
+            + usize::from(dynamic_offered);
         let (pitch, height) = if rows > 11 {
             (35.0, ROW - 4.0)
         } else {
@@ -841,6 +847,33 @@ impl Game {
                 != 0
             {
                 self.pending.frame_generation = !self.pending.frame_generation;
+            }
+        }
+        // ----- Dynamic resolution -----
+        // Offered in a window, where the engine acts on it: off, or a frame rate to hold by
+        // moving the render resolution. It holds what is drawn; frame generation shows more.
+        if dynamic_offered {
+            let (fps, _) = DYNAMIC_TARGETS[self.pending.dynamic_target];
+            let text = if self.pending.dynamic_resolution {
+                format!("Hold {fps} fps")
+            } else {
+                "Off".to_string()
+            };
+            let step = self
+                .ui
+                .cycle(ctx, row(&mut y), "Dynamic resolution", &text, true);
+            if step != 0 {
+                // Off, then each frame rate in turn.
+                let place = if self.pending.dynamic_resolution {
+                    self.pending.dynamic_target + 1
+                } else {
+                    0
+                };
+                let next = step_index(place, step, DYNAMIC_TARGETS.len() + 1);
+                self.pending.dynamic_resolution = next > 0;
+                if next > 0 {
+                    self.pending.dynamic_target = next - 1;
+                }
             }
         }
         let bloom = BLOOM_LEVELS[self.pending.bloom].1;

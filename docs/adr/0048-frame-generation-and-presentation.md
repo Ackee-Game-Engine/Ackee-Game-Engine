@@ -149,19 +149,64 @@ identical report. Real frames equal those drawn without frame generation outside
 and generated frames repeat byte for byte from run to run.
 
 ### What it buys: GPU time, not CPU time
-At 1440p on the villa with DLAA, frame generation takes the window from 65 to 100 frames a second
-presented. At 1080p, where the CPU leads, it does not help. That is the pacing above read from
+On the villa with DLAA in a 3840×2160 window, frame generation takes it from 65.5 to 100.2
+frames a second presented, and at 2561×1440 from 134.8 to 175.4. (The first figures were first
+written down as 1440p: they were taken with a 2560×1440 window on a display at 150 %, which is
+3840×2160 pixels.) Where the CPU leads it helps little or not at all: the villa at 1080p with FSR
+Quality goes from 321 down to 298 presented, and the seasons storm at 1080p, whose frame is the
+strand solver's, from 171 to 202 while rendering 101. In every run the rendered rate is half the
+presented one and below what it was without frame generation ([`docs/perf.md`](../perf.md)).
+That is the pacing above read from
 the other side: the generator's own cost goes on the GPU, which has room when the GPU was the
 limit and none to give back when it was not, and the hold comes out of the main thread's time,
 which is the frame's time when the CPU is the limit. Frame generation is for a GPU-bound frame;
 a CPU-bound one wants Phase 23.
 
 ### Dynamic resolution: the window's, never a replay's
-<!-- 22h: the controller as built -- what it measures (the GPU timer's frame), how it steps the
-     scale (step size, hysteresis, the settle time), where it runs (the runner or the renderer),
-     and how it meets the upscaler (the render size moving inside the size an upscaler was
-     allocated for, which FSR handles as dynamic resolution and DLSS as a render size inside the
-     mode's range). -->
+**What it measures.** The renderer times its own frames with two timestamps a frame
+(`FrameTimer`, `ackee_render::dynamic_resolution`), one when the frame's encoder is made and one
+after its graph, independent of the profiler, so it runs whether or not anything is recording.
+With frame generation on the second one is written before the generated frame, so the budget
+is the real frame's. The pair resolves into a small readback buffer that the next frames read
+without waiting: a measurement arrives a frame or two late, tagged with the scale it was drawn
+at. DLSS submits the caller's encoder partway through, so the pair then spans two submissions on
+one queue, which is still the frame's GPU time. A device without timestamps inside encoders is
+timed by the CPU's interval from one frame's draw to the next instead, which is the GPU's time
+only when the GPU is what the frame waits for, and which vsync holds at or above the refresh
+period: a budget at or below the refresh period can then only lower the scale. The log says so
+once, and the editor's card says which this GPU would use.
+
+**How it steps** (`ResolutionController`). The controller lives in the renderer, not the runner,
+and runs before each frame is sized. It smooths the measurements (the mean of the first four at
+a scale, then a quarter of each new one) and acts only when the smoothed time leaves
+**0.85 to 1 times the budget**. A step aims at **0.9** of the budget, taking the cost as
+proportional to the pixels drawn, moves the scale by **at most 0.2**, in **multiples of 0.05**
+or to a bound, and is followed by **four measurements** at the new scale before the next. Three
+rules keep it from oscillating: it steps up only where the prediction is under 0.95 of the budget;
+a measurement is capped at three budgets, so one hitch does not send the scale to the floor; and a
+scale it had to leave within 30 measurements of reaching it is not tried again for 180
+measurements, doubling up to 1440 if the same scale fails again, unless the prediction for it
+falls to 0.75 of the budget, which means the load changed. Measurements drawn before the last
+change are ignored. A real 4 ms load (layers of lit transparent cubes over a 1280×720 frame)
+against a 2.66 ms budget settles at 0.75 within 120 frames, two seconds at 60 Hz, with the
+measured frame inside the budget, and the scale returns to 1 five frames after the load goes.
+
+**How it meets the upscaler.** The output size never moves; the render size moves inside a
+**capacity**: the render size at the upper bound. While it runs, the reactive and transparency
+masks are made at the capacity and drawn into the render size's corner, and the colour, depth and
+motion are copied into a pool at the capacity before the upscaler reads them. FSR 3 and DLSS then
+see the same textures every frame with a smaller render size inside them, which both take as
+dynamic resolution and keep their history across: the first frame after a step down scores SSIM
+0.9998 against the frame before it, where a history started over scores 0.9955. Without the pool,
+a new render size would be new textures and a reset. With an upscaler the upper bound is at most
+1; while DLSS draws, both bounds are also clamped to the range of render sizes NGX evaluates the
+quality mode at without recreating its feature (at 3840×2160, 1920×1080 to 3840×2160 for Quality,
+Balanced and Performance, and 1280×720 alone for Ultra Performance). What still starts over:
+a DLSS frame at exactly the output's size is DLAA, another NGX feature, so stepping onto or off a
+scale of 1 under DLSS resets it; Ray Reconstruction is never pooled and is recreated at each new
+render size; and TAA, FXAA and no anti-aliasing draw at the render size with nothing pooled, so
+TAA's history starts over at every change and all three are stretched to the output by the
+composite.
 
 The determinism rule is the same as frame generation's, for the same reason: **only the windowed
 player moves the render scale**. A controller that follows the GPU's timing makes the frame
@@ -172,8 +217,26 @@ the settings give, and reports and screenshots are unchanged by it.
 `[window] dynamic_resolution` in `ackee.toml`, and by name `dynamic_resolution`,
 `dynamic_resolution_budget`, `dynamic_resolution_min` and `dynamic_resolution_max`, with
 `dynamic_resolution_scale` read-only: the scale the controller has chosen.
-<!-- 22h: the defaults and ranges of each name, whether `dynamic_resolution_scale` reads the fixed
-     scale outside a window, and what `render_scale` set by name does while the controller runs. -->
+`dynamic_resolution` is off by default. `dynamic_resolution_budget` is in milliseconds, 1 to
+1000, 16.6 by default; `dynamic_resolution_min` and `dynamic_resolution_max` are render scales
+from 0.25 to 2, 0.5 and 1 by default, and one set past the other moves the other with it. All
+four are written straight to the renderer rather than blended, stored on every renderer and
+read back as written, like `frame_generation`, and the numbers are kept while it is off.
+`dynamic_resolution_scale` reads the render width over the output width while the controller
+runs and the fixed scale everywhere else, so a headless run reads the scale it draws at. While
+the controller runs, `render_scale` reads the scale it chose; a scale written by name is stored
+and waits, and takes over when dynamic resolution stops. In `ackee.toml` the setting is
+`false`, `true` (the defaults) or a table of `budget_ms`, `min` and `max`, with `enabled = false`
+to keep the numbers while it is off; on the player it is `--dynamic-resolution
+BUDGET_MS[,MIN,MAX]` and `--no-dynamic-resolution`, and `ackee run` and `ackee package` carry it.
+
+**Held, not recorded.** The roadmap allowed a replay to use "a fixed or recorded scale". It uses
+the fixed one: the windowed runner holds the controller for any run on a fixed time step, which is
+what a replay is, and a held renderer draws exactly what it draws with dynamic resolution off. A
+recorded scale would have made a replay's frames depend on the GPU the recording was made on and
+added a field to every recording for a setting most never use; the fixed scale makes a windowed
+replay's report byte for byte the report without dynamic resolution, which the player's tests
+check.
 
 ## Consequences
 
@@ -190,10 +253,16 @@ not.
 adds is paid in full. NVIDIA recommends Reflex alongside Frame Generation; it is not required for
 Frame Generation to run, and the engine does not have it.
 
-**The generators cost more in the renderer than on their own.** FSR 3's generator measured 1.44 ms
-in the crate's benchmark and 2.9 ms in the renderer; DLSS Frame Generation 1.7 ms and 2.3 ms.
-<!-- perf: the output size the in-renderer 2.9 ms and 2.3 ms were taken at, and what the difference
-     is made of (the HUD-less copy, the UI layer and its composites, the second acquire). -->
+**The generators cost in the renderer what they cost on their own.** The renderer's
+`frame generation` pass -- the generator and the UI layer composited over its output -- costs
+1.41, 2.36 and 5.04 ms for FSR 3's at 1920×1080, 2561×1440 and 3840×2160, against the crate's
+1.44 ms at 1080p and 4.6 ms at 4K, and 1.45, 2.43 and 3.21 ms for DLSS's against 1.7 and 3.3 ms.
+An earlier note put them at 2.9 ms and 2.3 ms "in the renderer", against the crate's 1080p
+figures; those were not recorded with a size, nothing measured since gives 2.9 ms for FSR 3 at
+any size, and 2.3 ms for DLSS is its 1440p cost, so the renderer adds nothing to speak of. What
+frame generation costs besides the pass is on the CPU: the runner's `frame generation present`,
+the hold and the second present, 2.2 to 5.5 ms a frame without vsync. FSR 3's generator at 4K is
+dear enough that FSR Quality there gains only 10 % presented where DLSS's gains 32 %.
 
 **The pacing is on the main thread.** Without vsync, a frame's hold is a frame's simulation that
 did not happen.

@@ -76,14 +76,16 @@ for an options menu:
 | `sharpness` | 0 to 1 |
 | `ray_reconstruction` | 0 or 1, on by default ([below](#ray-reconstruction)) |
 | `frame_generation` | 0 or 1 ([below](#frame-generation)) |
-| `render_scale` | While FSR or DLSS is chosen, the scale it draws at; setting it overrides the quality mode's, up to 1 |
+| `dynamic_resolution` | 0 or 1, off by default ([below](#dynamic-resolution)) |
+| `dynamic_resolution_budget` | The GPU time a frame may take, in milliseconds: 1 to 1000, 16.6 by default |
+| `dynamic_resolution_min` | The lowest render scale it goes to, 0.25 to 2, 0.5 by default; set above the maximum, it moves the maximum up with it |
+| `dynamic_resolution_max` | The highest, 0.25 to 2, 1 by default, where it starts; set below the minimum, it moves the minimum down with it |
+| `render_scale` | While FSR or DLSS is chosen, the scale it draws at; setting it overrides the quality mode's, up to 1. While dynamic resolution runs, the scale it chose |
 | `upscaler_available_fsr` | Read-only: always 1 |
 | `upscaler_available_dlss` | Read-only: 1 where DLSS runs as itself here, 0 where asking for it gives FSR |
 | `upscaler_available_ray_reconstruction` | Read-only: 1 where Ray Reconstruction can run |
 | `frame_generation_available` | Read-only: 1 in a window on the Full tier |
-
-<!-- 22h: rows for `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`,
-     `dynamic_resolution_max` and the read-only `dynamic_resolution_scale`. -->
+| `dynamic_resolution_scale` | Read-only: the render scale in use, which is the fixed one wherever dynamic resolution does not run |
 
 Asking for DLSS where it cannot run is not an error: `set_graphics("anti_aliasing", 4.0)`
 returns `true` and the frame draws with FSR. The `upscaler_available_*` names are there so a
@@ -137,7 +139,8 @@ Like every graphics setting, these sit on top of the scene and its volumes and o
 `load_game`; keep the player's choice in a player setting and put it back on start, as
 [Breachline](samples.md#breachline) does. Its Anti-aliasing / upscaler row offers the same 0 to
 4, turns the render resolution row into the quality mode while an upscaler is on, and shows
-sharpness, Ray Reconstruction and frame generation only where this machine can run them.
+sharpness, Ray Reconstruction and frame generation only where this machine can run them, and
+dynamic resolution (off, or a frame rate of 60, 90 or 120 to hold) only in a window.
 
 ## In the editor
 
@@ -145,7 +148,9 @@ The **Upscaling** card in Scene Settings holds the scene's anti-aliasing, qualit
 quality and sharpness grey out without an upscaler, and each quality mode is listed with the
 render scale it gives. Beneath them the card says what this machine can run **in the player**,
 and why not: FSR's path (FSR 3.1, or TAA with FSR 1), DLSS, Ray Reconstruction and frame
-generation, and the project's own frame generation setting.
+generation, and the project's own frame generation setting; and how dynamic resolution would
+time the frames here (the GPU's timestamps, or the CPU's frame interval). Frame generation and
+dynamic resolution are set in **Project Settings**, since they are `[window]` settings.
 
 The editor's viewport never runs DLSS — only the windowed player asks for it, so the editor,
 headless runs and tests all make their GPU device the same way on every machine — so a scene
@@ -156,7 +161,7 @@ when it starts.
 While the game is playing the card is tagged `live` and shows what the viewport is drawing with:
 the upscaler, the render and output sizes, the mip bias and the jitter cycle.
 
-Two debug views in the viewport's shading menu show what an upscaler is given:
+Three debug views in the viewport's shading menu show what an upscaler is given:
 
 - **Motion vectors**: the direction in red (right) and green (down), brighter the longer, full
   at eight render pixels a frame, black where nothing moved. The sky shows the camera's own
@@ -165,6 +170,13 @@ Two debug views in the viewport's shading menu show what an upscaler is given:
 - **Reactive mask**: grey where the upscaler is told to trust this frame over its history
   (particles, rain, hair, transparent surfaces), with the transparency mask in blue where it
   reaches further. Black when no upscaler draws.
+- **Guide buffers**: what [Ray Reconstruction](#ray-reconstruction) is handed besides the rays,
+  in quadrants — the diffuse albedo top left, the specular albedo top right and the reflection
+  rays' hit distance bottom left (white at the surface, black by 50 metres and where nothing was
+  traced). It turns traced reflections on for the frame, as the reflection views do, and is
+  black wherever Ray Reconstruction is not drawing the frame. That includes the editor's
+  viewport, which never runs DLSS, so the menu's entry shows black there; the view is for a
+  renderer that does, through `Renderer::set_debug_view(DebugView::GuideBuffers)`.
 
 ## Setting up DLSS
 
@@ -286,12 +298,16 @@ afterwards, so text is never smeared along the scene's motion. Every rendered fr
 after the generated one before it, which is **one frame of latency** — every interpolating
 generator works that way — and Ackee does not have NVIDIA Reflex to win any of it back.
 
-**What it helps, and what it doesn't.** It helps a frame that is limited by the GPU: the villa at
-1440p with DLAA goes from 65 to 100 frames a second presented. It does not help a frame limited
-by the CPU — the villa at 1080p, where the simulation is the slower half, gains nothing — because
-the generator is more GPU work and the pacing waits on the main thread. Without vsync the player
-holds each real frame for half of what a frame takes to make, at most 25 ms, so the two land
-evenly; with vsync the display spaces them.
+**What it helps, and what it doesn't.** It helps a frame that is limited by the GPU: the villa
+in a 3840×2160 window with DLAA goes from 65 to 100 frames a second presented, and with DLSS
+Quality from 112 to 147. It helps a frame limited by the CPU little or not at all — the villa at
+1080p with FSR Quality goes from 321 down to 298 — because the generator is more GPU work and the
+pacing waits on the main thread. Either way the game renders, simulates and answers input at
+half the presented rate, which is below what it did without frame generation. FSR 3's generator
+costs about 5 ms at 4K against DLSS's 3.2 ms, so at that size it is worth much less. Without vsync
+the player holds each real frame for half of what a frame takes to make, at most 25 ms, so the
+two land evenly; with vsync the display spaces them, and a frame that already makes the display's
+refresh gains nothing. The numbers are in [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md).
 
 **Where it never happens.** Only a window generates frames. Headless runs, replays run for a
 screenshot, `ackee render`, the editor's viewport and `ackee parity` keep the setting and ignore
@@ -300,17 +316,81 @@ with it on as off.
 
 ## Dynamic resolution
 
-<!-- 22h: what dynamic resolution does, in the voice of the sections above: the `[window]
-     dynamic_resolution` settings and their defaults, the by-name `dynamic_resolution`,
-     `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max` and the
-     read-only `dynamic_resolution_scale`, how quickly it settles and how it avoids
-     oscillating, how it meets an upscaler and `render_scale`, and that only the windowed
-     player moves the scale (replays, headless runs and parity keep a fixed one). -->
+Dynamic resolution moves the render scale between two bounds to hold a GPU frame budget, while
+the window's size stays where it is: an upscaler reconstructs the frame from whatever size it
+was drawn at, and without one the composite stretches it. It is set per project, and it is off
+by default:
 
-Dynamic resolution lets the GPU's frame time move the render scale between two bounds to hold
-a frame budget, while the upscaler keeps the window's size fixed. Like frame generation, only
-the windowed player does it: a replay, a screenshot and parity draw at a fixed scale, so they
-stay the same from run to run.
+```toml
+[window]
+# `true` takes the numbers shown; `false`, or leaving it out, keeps the scale fixed.
+dynamic_resolution = { budget_ms = 16.6, min = 0.5, max = 1.0 }
+```
+
+The budget is the GPU time a frame may take, in milliseconds, and the bounds are render scales
+from 0.25 to 2 with `min` no higher than `max`; the window starts at `max`. A table turns it on
+unless it says `enabled = false`, which keeps the numbers for when it is turned on again. For
+one run, `ackee_player --dynamic-resolution 16.6` or `--dynamic-resolution 8.3,0.6,1` (budget,
+minimum, maximum) and `--no-dynamic-resolution`. `ackee run` passes the project's setting to the
+player, `ackee package` carries it into `game.toml`, and the editor's **Project Settings** has
+the switch with the budget and bounds beneath it. From gameplay, the names in the table above;
+`dynamic_resolution_scale` says where the scale is now.
+
+**How it decides.** The GPU times each frame with two timestamps of its own, from the frame's
+first command to the end of its graph, whether or not the profiler is recording. With frame
+generation on the clock stops before the generated frame is drawn, so the budget is the real
+frame's. A measurement arrives a frame or two late, tagged with the scale it was drawn at, and
+any drawn before the last change are thrown away. The controller smooths them and leaves the
+scale alone while the smoothed time is between 0.85 and 1 times the budget. Outside that band it
+steps towards 0.9 of the budget, taking the frame's cost as proportional to the pixels drawn, by
+at most 0.2 and in multiples of 0.05, and then waits for four measurements at the new scale
+before it acts again. So the render size changes a handful of times under a new load, not every
+frame.
+
+It is also careful in three ways. It steps up only where the prediction stays under 0.95 of the
+budget. A single measurement counts as at most three budgets, so one hitch — a pipeline built, a
+texture uploaded — does not throw the scale to the floor. And a scale it had to leave within
+thirty measurements of reaching it is not tried again for 180 measurements (360, 720 and 1440 if
+the same scale fails again), unless the load has plainly dropped, which is what stops a scale on
+the edge of the budget from flickering. In the renderer's test a real 4 ms load against a
+2.66 ms budget settles at 0.75 within 120 frames, two seconds at 60 Hz, and the scale is back at
+1 five frames after the load goes.
+
+**Without GPU timestamps** — a device with no timestamps inside encoders — the CPU's frame
+interval stands in, which is the GPU's time only when the GPU is what the frame waits for. With
+vsync that interval never falls below the display's refresh, so a budget at or below the refresh
+period never sees headroom and the scale only goes down: set the budget a little above it (17 ms
+on a 60 Hz display), or turn vsync off. The log says so once, and the editor's Upscaling card
+says which of the two this GPU would use.
+
+**With an upscaler** only the render size moves. The upscaler's colour, depth and motion are
+copied into textures sized for the upper bound, with the frame in their corner, so FSR 3 and DLSS
+see the same textures every frame and keep their history across a change: the first frame after
+a step down scores SSIM 0.9998 against the frame before it, where a history started over scores
+0.9955. While an upscaler is chosen the upper bound is at most 1, and while DLSS draws both
+bounds stay inside the range of render sizes NGX evaluates the quality mode at, so its feature is
+not made again.
+
+**What still starts over.** Under DLSS a scale of exactly 1 is DLAA, which is another NVIDIA
+feature, so stepping onto or off it starts DLSS's history over. Ray Reconstruction is made again
+at every new render size. And TAA draws at the render size with nothing pooled, so its history
+starts over at every change; FXAA and no anti-aliasing have no history to lose, but are
+stretched to the window with a linear filter. Dynamic resolution is at its best with FSR, or
+with DLSS below 1.
+
+**`render_scale`** reads the scale the controller chose while it runs. A scale written by name is
+kept, and takes over again when dynamic resolution stops.
+
+**Where it never happens.** Only a window moves the scale, and not while it is replaying a
+recording: a replay runs on a fixed step and draws at the fixed scale. Headless runs,
+screenshots, `ackee render`, the editor's viewport and `ackee parity` keep the setting, read it
+back by name and draw at the scale they draw at without it, so no report or screenshot depends on
+how fast the GPU was. Nothing records the scales a run chose to play them back; a reproducible
+run is simply drawn at the fixed scale.
+
+A windowed run with `--frames` ends by printing where the scale was left, the render and output
+sizes, how many times it changed, the budget and the last measurement, and whether the GPU's
+timestamps or the CPU's interval took it.
 
 ## What parity covers
 

@@ -21,6 +21,11 @@ vsync = true
 close_on_escape = true     # false for a game with a pause menu of its own, which then offers quitting
 frame_generation = false   # present a generated frame between every two rendered ones (the
                            # windowed player only); see the upscaling chapter
+dynamic_resolution = false # or true, or { budget_ms = 16.6, min = 0.5, max = 1.0 }: move the
+                           # render scale between min and max (0.25 to 2) to hold budget_ms of
+                           # GPU time a frame, in the windowed player outside a replay only;
+                           # true takes those defaults, and a table turns it on unless it says
+                           # enabled = false
 
 [engine]
 threads = 8                # engine worker threads; omitted, available parallelism minus one.
@@ -51,8 +56,6 @@ components = ["Rotator"]
 name = "vault"             # module name; graph components are addressed as vault.File
 dir = "../graph_interop_assets/graphs"  # relative to this file
 ```
-
-<!-- 22h: add `[window] dynamic_resolution` to the example above, with its defaults and a comment. -->
 
 The editor's Project Settings dialog rewrites `[game]`, `[physics.layers]` and `[window]` and
 keeps everything else, including comments.

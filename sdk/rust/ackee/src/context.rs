@@ -422,16 +422,28 @@ impl<'a> Context<'a> {
     /// window's); while FSR or DLSS is chosen it is the upscaler's scale, and setting it overrides
     /// the quality mode's, up to 1.
     ///
-    /// `upscaler_available_fsr` (always 1) and `upscaler_available_dlss` read 1 where that
-    /// upscaler runs as itself here, and cannot be written. An unknown name reads 0.
+    /// `ray_reconstruction` (0 or 1, on by default) lets DLSS denoise traced reflections with Ray
+    /// Reconstruction where it can. `frame_generation` (0 or 1, off by default) presents a
+    /// generated frame between every two rendered ones; it is stored everywhere and only the
+    /// windowed player generates. `dynamic_resolution` (0 or 1, off by default) moves the render
+    /// scale between `dynamic_resolution_min` and `dynamic_resolution_max` (0.25 to 2; 0.5 and 1
+    /// by default) to hold a GPU frame time of `dynamic_resolution_budget` milliseconds (1 to
+    /// 1000; 16.6 by default); only the windowed player runs it, and not while it replays a
+    /// recording. While it runs, `render_scale` reads the scale it chose.
+    ///
+    /// `upscaler_available_fsr` (always 1), `upscaler_available_dlss`,
+    /// `upscaler_available_ray_reconstruction` and `frame_generation_available` read 1 where that
+    /// feature runs as itself here, and `dynamic_resolution_scale` reads the render scale in use
+    /// (the fixed one wherever the controller does not run); none of them can be written. An
+    /// unknown name reads 0.
     pub fn graphics(&self, name: &str) -> f32 {
         // SAFETY: `name` is valid for its length.
         unsafe { (self.api().graphics_get)(self.raw.host, name.as_ptr().cast(), name.len()) }
     }
 
-    /// Sets a named graphics setting. False for a name the engine doesn't know, or a setting
-    /// this GPU can't do — ray tracing without ray queries, or anything but the Full tier for
-    /// global illumination and reflections.
+    /// Sets a named graphics setting. False for a name the engine doesn't know or a read-only
+    /// one, a value out of range, or a setting this GPU can't do — ray tracing without ray
+    /// queries, or anything but the Full tier for global illumination and reflections.
     pub fn set_graphics(&mut self, name: &str, value: f32) -> bool {
         // SAFETY: `name` is valid for its length.
         unsafe { (self.api().graphics_set)(self.raw.host, name.as_ptr().cast(), name.len(), value) }

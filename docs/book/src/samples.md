@@ -583,6 +583,9 @@ What it is for is everything round the shooting:
   game and the engine. With FSR or DLSS chosen, the render resolution row becomes the quality
   mode, and sharpness, Ray Reconstruction and frame generation appear where this machine can
   run them, asked through the `upscaler_available_*` and `frame_generation_available` names.
+  In the windowed player a **Dynamic resolution** row beside frame generation holds 60, 90 or
+  120 frames a second (a GPU budget of 16.6, 11.1 or 8.3 ms) by moving the render resolution,
+  or is off; until the player chooses, it shows what the project's `[window]` setting asked for.
   See [Upscaling and frame generation](upscaling.md).
 - **Options outlive saves.** They are the engine's player settings (`ctx.setting`), kept
   beside the saves and not in them, and go back on top of whatever rendering settings a

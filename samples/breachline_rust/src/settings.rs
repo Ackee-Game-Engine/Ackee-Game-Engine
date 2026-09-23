@@ -223,6 +223,9 @@ pub const QUALITY_NAMES: [&str; 5] = [
 pub const QUALITY_SCALES: [f32; 5] = [1.0, 1.0 / 1.5, 1.0 / 1.7, 0.5, 1.0 / 3.0];
 /// FidelityFX's own default, which is the engine's too.
 pub const DEFAULT_SHARPNESS: f32 = 0.8;
+/// The frame rates dynamic resolution can hold, with the GPU time a frame may take for each:
+/// the engine's `dynamic_resolution_budget`, in milliseconds.
+pub const DYNAMIC_TARGETS: [(u32, f32); 3] = [(60, 16.6), (90, 11.1), (120, 8.3)];
 /// Reflections: 0 off, 1 marched across the screen, 2 traced against the scene itself.
 pub const REFLECTION_NAMES: [&str; 3] = ["Off", "Screen space", "Ray traced"];
 pub const REFLECTION_TRACED: usize = 2;
@@ -252,6 +255,10 @@ pub struct Settings {
     pub ray_reconstruction: bool,
     /// Whether the window presents a generated frame between every two drawn ones.
     pub frame_generation: bool,
+    /// Whether the window moves the render resolution to hold a frame rate.
+    pub dynamic_resolution: bool,
+    /// Index into [`DYNAMIC_TARGETS`]: the frame rate it holds.
+    pub dynamic_target: usize,
     pub bloom: usize,
     /// Exposure, as a multiple of what the level was lit for.
     pub brightness: f32,
@@ -290,6 +297,7 @@ impl PartialEq for Settings {
                     s.ray_reconstruction,
                     s.frame_generation,
                 ),
+                (s.dynamic_resolution, s.dynamic_target),
             )
         };
         choices(self) == choices(other)
@@ -312,6 +320,8 @@ impl Default for Settings {
             sharpness: DEFAULT_SHARPNESS,
             ray_reconstruction: true,
             frame_generation: false,
+            dynamic_resolution: false,
+            dynamic_target: 0,
             bloom: 2,
             brightness: 1.0,
             render_target: 0,
@@ -436,6 +446,14 @@ impl Settings {
         // Until the player has chosen, whatever the project's `[window] frame_generation` set.
         let generating = f64::from(ctx.graphics("frame_generation"));
         settings.frame_generation = or(ctx, "opt_frame_generation", generating) > 0.5;
+        // Dynamic resolution likewise: the project's `[window] dynamic_resolution` until the
+        // player chooses, with the target nearest the project's budget.
+        let dynamic = f64::from(ctx.graphics("dynamic_resolution"));
+        settings.dynamic_resolution = or(ctx, "opt_dynamic_resolution", dynamic) > 0.5;
+        let target = Self::nearest_target(ctx.graphics("dynamic_resolution_budget")) as f64;
+        settings.dynamic_target = (or(ctx, "opt_dynamic_resolution_target", target).max(0.0)
+            as usize)
+            .min(DYNAMIC_TARGETS.len() - 1);
         settings.bloom = index(ctx, "opt_bloom", BLOOM_LEVELS.len());
         settings.brightness = (number(ctx, "opt_brightness") as f32).clamp(0.5, 2.0);
         settings.render_target = index(ctx, "opt_render_target", RENDER_TARGETS.len());
@@ -468,6 +486,8 @@ impl Settings {
         ctx.set_setting("opt_sharpness", f64::from(self.sharpness));
         ctx.set_setting("opt_ray_reconstruction", flag(self.ray_reconstruction));
         ctx.set_setting("opt_frame_generation", flag(self.frame_generation));
+        ctx.set_setting("opt_dynamic_resolution", flag(self.dynamic_resolution));
+        ctx.set_setting("opt_dynamic_resolution_target", self.dynamic_target as f64);
         ctx.set_setting("opt_bloom", self.bloom as f64);
         ctx.set_setting("opt_brightness", f64::from(self.brightness));
         ctx.set_setting("opt_render_target", self.render_target as f64);
@@ -515,6 +535,7 @@ impl Settings {
             ctx.set_graphics("ray_reconstruction", flag(self.ray_reconstruction));
         }
         self.apply_frame_generation(ctx);
+        self.apply_dynamic_resolution(ctx);
         // With an upscaler its quality is the render resolution, and a scale by name would
         // override it; without one, the resolution the player asked for comes back.
         if !self.upscales() {
@@ -540,6 +561,43 @@ impl Settings {
             let on = if self.frame_generation { 1.0 } else { 0.0 };
             ctx.set_graphics("frame_generation", on);
         }
+    }
+
+    // ----- Dynamic resolution ----------------------------------------------------------------
+    //
+    // The engine moves the render scale to hold a GPU frame budget only in a window, and not
+    // while it replays a recording; everywhere else it keeps the setting and draws at the
+    // fixed scale. No name says "this is a window" on its own, so the option is offered where
+    // frame generation is, which reads 1 for a window on the Full tier: the only place
+    // Breachline's upscalers draw. Elsewhere nothing is written and the project's
+    // `[window] dynamic_resolution` stands.
+
+    /// Whether the option is offered: a window, on the Full tier.
+    pub fn dynamic_resolution_offered(ctx: &Context<'_>) -> bool {
+        Self::frame_generation_available(ctx)
+    }
+
+    /// The place in [`DYNAMIC_TARGETS`] whose budget is nearest `budget_ms`.
+    fn nearest_target(budget_ms: f32) -> usize {
+        DYNAMIC_TARGETS
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (a.1 - budget_ms).abs().total_cmp(&(b.1 - budget_ms).abs()))
+            .map_or(0, |(index, _)| index)
+    }
+
+    /// Turns dynamic resolution on with the chosen frame rate's budget, or off. The bounds are
+    /// the project's; an upscaler keeps the top one at its own size or below.
+    fn apply_dynamic_resolution(&self, ctx: &mut Context<'_>) {
+        if !Self::dynamic_resolution_offered(ctx) {
+            return;
+        }
+        if self.dynamic_resolution {
+            let (_, budget_ms) = DYNAMIC_TARGETS[self.dynamic_target];
+            ctx.set_graphics("dynamic_resolution_budget", budget_ms);
+        }
+        let on = if self.dynamic_resolution { 1.0 } else { 0.0 };
+        ctx.set_graphics("dynamic_resolution", on);
     }
 
     /// The render scale that makes the scene the height the player asked for. Nothing while an

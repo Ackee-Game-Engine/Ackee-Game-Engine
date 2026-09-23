@@ -356,7 +356,7 @@ pub struct ImportRecord {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Step {
+pub(crate) enum Step {
     Model {
         source: PathBuf,
         into: PathBuf,
@@ -374,12 +374,17 @@ enum Step {
     Material {
         set: TextureSet,
         into: PathBuf,
+        /// The material's name; the set's own when `None`.
+        name: Option<String>,
+        /// Write over maps and a material in the way, as a library download of the same
+        /// asset at another resolution has to.
+        overwrite: bool,
         asset_root: PathBuf,
     },
 }
 
 /// What a step made, beside the files it wrote.
-enum Output {
+pub(crate) enum Output {
     Model(Box<ackee_import::Imported>),
     Material(Box<ackee_import::texture_set::WrittenMaterial>),
     Copied,
@@ -391,7 +396,7 @@ impl ImportRecord {
         &self.written
     }
 
-    fn add(&mut self, run: Run) {
+    pub(crate) fn add(&mut self, run: Run) {
         self.steps.push(run.step);
         for path in run.written {
             if !self.written.contains(&path) {
@@ -456,23 +461,37 @@ impl ImportRecord {
 }
 
 /// One step, run.
-struct Run {
+pub(crate) struct Run {
     step: Step,
     written: Vec<PathBuf>,
     replaced: Vec<(PathBuf, Arc<[u8]>)>,
     created_dirs: Vec<PathBuf>,
 }
 
-/// Runs one step: snapshots what it may write over, imports or copies, and cleans up after a
-/// failure. Returns the run and what the step made.
-fn run_step(step: &Step) -> Result<(Run, Output), String> {
-    let outputs = step_outputs(step);
-    let replaced: Vec<(PathBuf, Arc<[u8]>)> = outputs
-        .iter()
-        .filter(|path| path.is_file())
-        .filter_map(|path| Some((path.clone(), Arc::from(std::fs::read(path).ok()?))))
-        .collect();
-    let missing_dirs = missing_dirs(&outputs);
+impl Run {
+    /// Every file the step wrote.
+    pub(crate) fn written(&self) -> &[PathBuf] {
+        &self.written
+    }
+}
+
+/// Runs one step: imports or copies, keeps the bytes of whatever it wrote over, and cleans up
+/// after a failure. Returns the run and what the step made.
+///
+/// A model's import says for itself what it wrote over ([`ackee_import::Imported::replaced`]),
+/// levels of detail and collision meshes included, so nothing here has to guess at the names
+/// an importer gives its files. A copy and a texture set are simple enough to snapshot first.
+pub(crate) fn run_step(step: &Step) -> Result<(Run, Output), String> {
+    let destinations = step_destinations(step);
+    let missing_dirs = missing_dirs(&destinations.paths());
+    let present = destinations.present();
+    let mut replaced: Vec<(PathBuf, Arc<[u8]>)> = match step {
+        Step::Model { .. } => Vec::new(),
+        Step::Copy { to, .. } => snapshot(std::slice::from_ref(to)),
+        Step::Material {
+            set, into, name, ..
+        } => snapshot(&material_outputs(set, into, name.as_deref())),
+    };
     let result = match step {
         Step::Model {
             source,
@@ -489,22 +508,29 @@ fn run_step(step: &Step) -> Result<(Run, Output), String> {
             overwrite: *overwrite,
             asset_root: Some(asset_root.clone()),
         })
-        .map(|imported| (imported.written.clone(), Output::Model(Box::new(imported))))
+        .map(|imported| {
+            replaced = imported
+                .replaced
+                .iter()
+                .map(|(path, bytes)| (path.clone(), Arc::from(bytes.as_slice())))
+                .collect();
+            (imported.written.clone(), Output::Model(Box::new(imported)))
+        })
         .map_err(|e| e.to_string()),
         Step::Copy { from, to } => copy_file(from, to).map(|()| (vec![to.clone()], Output::Copied)),
-        // A texture set never writes over a file that holds something else, so its maps need
-        // no snapshot: what it writes is new or already what it would be.
         Step::Material {
             set,
             into,
+            name,
+            overwrite,
             asset_root,
         } => ackee_import::texture_set::write_material(
             set,
             &ackee_import::texture_set::MaterialRequest {
                 into: into.clone(),
-                name: None,
+                name: name.clone(),
                 asset_root: Some(asset_root.clone()),
-                overwrite: false,
+                overwrite: *overwrite,
             },
         )
         .map(|written| (written.written.clone(), Output::Material(Box::new(written))))
@@ -512,20 +538,28 @@ fn run_step(step: &Step) -> Result<(Run, Output), String> {
     };
     let created_dirs: Vec<PathBuf> = missing_dirs.into_iter().filter(|d| d.is_dir()).collect();
     match result {
-        Ok((written, imported)) => Ok((
-            Run {
-                step: step.clone(),
-                written,
-                replaced,
-                created_dirs,
-            },
-            imported,
-        )),
+        Ok((written, output)) => {
+            // Only what a write actually changed needs putting back.
+            replaced.retain(|(path, _)| written.contains(path) || !path.is_file());
+            Ok((
+                Run {
+                    step: step.clone(),
+                    written,
+                    replaced,
+                    created_dirs,
+                },
+                output,
+            ))
+        }
         Err(error) => {
-            // Whatever appeared at the paths this step writes was written by it.
-            for path in &outputs {
-                if path.is_file() && !replaced.iter().any(|(p, _)| p == path) {
-                    let _ = std::fs::remove_file(path);
+            // An import that fails does so before it writes, almost always: reading the
+            // source is where things go wrong. When a write fails part way, the files that
+            // appeared are taken away again and what was snapshotted is put back; a model the
+            // importer had already written over stays as it left it, since only a finished
+            // import says what it replaced.
+            for path in destinations.present() {
+                if !present.contains(&path) {
+                    let _ = std::fs::remove_file(&path);
                 }
             }
             for (path, bytes) in &replaced {
@@ -537,6 +571,42 @@ fn run_step(step: &Step) -> Result<(Run, Output), String> {
             Err(error)
         }
     }
+}
+
+/// The bytes of those of `paths` that are files, before a step writes over them.
+fn snapshot(paths: &[PathBuf]) -> Vec<(PathBuf, Arc<[u8]>)> {
+    paths
+        .iter()
+        .filter(|path| path.is_file())
+        .filter_map(|path| Some((path.clone(), Arc::from(std::fs::read(path).ok()?))))
+        .collect()
+}
+
+/// Every file a texture set can write into `into`: the material, a copy of each map and its
+/// settings file, and the maps packed from several, all of which the writer names after the
+/// material.
+fn material_outputs(set: &TextureSet, into: &Path, name: Option<&str>) -> Vec<PathBuf> {
+    let name = name.unwrap_or(&set.name);
+    let mut outputs = vec![into.join(format!("{name}.material.ron"))];
+    for map in set.maps.values() {
+        if let Some(file) = map.file_name() {
+            let copy = into.join(file);
+            outputs.push(ackee_engine::scene::texture_settings::TextureSettings::path_for(&copy));
+            outputs.push(copy);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(into) {
+        let prefix = format!("{name}_").to_lowercase();
+        for entry in entries.flatten() {
+            let file = entry.file_name().to_string_lossy().to_lowercase();
+            if file.starts_with(&prefix) && entry.path().is_file() {
+                outputs.push(entry.path());
+            }
+        }
+    }
+    outputs.sort();
+    outputs.dedup();
+    outputs
 }
 
 fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
@@ -562,82 +632,73 @@ fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
-/// Every file a step could write: for a model, both names the importer may give it (a copied
-/// `.gltf` or a written `.glb`), their settings files, and the buffers and images a `.gltf`
-/// names. The ones that already exist are read before the import, so undo can put them back.
-fn step_outputs(step: &Step) -> Vec<PathBuf> {
+/// Where a step writes, known before it runs: the folders its files land in, and single files
+/// outside them. A `.gltf` copied as it is brings the buffers and images it names, at the same
+/// paths below the model, which may be in folders of their own.
+#[derive(Debug, Default)]
+struct Destinations {
+    dirs: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+fn step_destinations(step: &Step) -> Destinations {
     match step {
-        Step::Copy { to, .. } => vec![to.clone()],
-        // The material file, for the folder it may make; the maps it copies are named by the
-        // texture-set writer as it goes.
-        Step::Material { set, into, .. } => vec![into.join(format!("{}.material.ron", set.name))],
-        Step::Model {
-            source, into, name, ..
-        } => {
-            let stem = name.clone().unwrap_or_else(|| {
-                source
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "model".into())
-            });
-            let mut outputs = Vec::new();
-            for extension in ["glb", "gltf"] {
-                let model = into.join(format!("{stem}.{extension}"));
-                outputs.push(ModelSettings::path_for(&model));
-                outputs.push(model);
-            }
+        Step::Copy { to, .. } => Destinations {
+            dirs: Vec::new(),
+            files: vec![to.clone()],
+        },
+        Step::Material { into, .. } => Destinations {
+            dirs: vec![into.clone()],
+            files: Vec::new(),
+        },
+        Step::Model { source, into, .. } => {
+            let mut files = Vec::new();
             if SourceFormat::of(source) == Some(SourceFormat::Gltf) {
-                for uri in gltf_dependencies(source) {
-                    outputs.push(into.join(uri));
+                for file in ackee_import::external_files(source).unwrap_or_default() {
+                    let inside = file.is_relative()
+                        && !file
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir));
+                    if inside {
+                        files.push(into.join(file));
+                    }
                 }
             }
-            outputs
+            Destinations {
+                dirs: vec![into.clone()],
+                files,
+            }
         }
     }
 }
 
-/// The files a `.gltf` keeps its buffers and images in, as paths relative to it; only the
-/// ones at or below its folder, which are the ones an import copies.
-pub(crate) fn gltf_dependencies(path: &Path) -> Vec<String> {
-    let Ok(bytes) = std::fs::read(path) else {
-        return Vec::new();
-    };
-    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Vec::new();
-    };
-    ["buffers", "images"]
-        .iter()
-        .filter_map(|key| json.get(*key).and_then(serde_json::Value::as_array))
-        .flatten()
-        .filter_map(|item| item.get("uri").and_then(serde_json::Value::as_str))
-        .filter(|uri| !uri.starts_with("data:") && !uri.contains("://"))
-        .map(percent_decode)
-        .filter(|path| {
-            !Path::new(path).is_absolute()
-                && !path.starts_with('/')
-                && !path.split(['/', '\\']).any(|part| part == "..")
-        })
-        .collect()
-}
-
-/// glTF URIs are percent-encoded; the files on disk are not.
-fn percent_decode(uri: &str) -> String {
-    let bytes = uri.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(hex) = uri.get(i + 1..i + 3)
-            && let Ok(value) = u8::from_str_radix(hex, 16)
-        {
-            out.push(value);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
+impl Destinations {
+    /// A path in each folder and each file, for the folders a step will make.
+    fn paths(&self) -> Vec<PathBuf> {
+        self.dirs
+            .iter()
+            .map(|dir| dir.join("file"))
+            .chain(self.files.iter().cloned())
+            .collect()
     }
-    String::from_utf8_lossy(&out).into_owned()
+
+    /// The files there now: every file in each folder, and each single file that exists.
+    /// What appears between two calls is what the step wrote.
+    fn present(&self) -> BTreeSet<PathBuf> {
+        let mut present = BTreeSet::new();
+        for dir in &self.dirs {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                present.extend(
+                    entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|path| path.is_file()),
+                );
+            }
+        }
+        present.extend(self.files.iter().filter(|f| f.is_file()).cloned());
+        present
+    }
 }
 
 /// The folders above `outputs` that do not exist yet, which an import will make.
@@ -936,7 +997,7 @@ impl Editor {
     }
 
     /// Where a destination is, as an absolute path inside the asset directory.
-    fn import_folder(&self, into: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn import_folder(&self, into: &Path) -> Result<PathBuf, String> {
         let into = match into.is_absolute() {
             true => into.to_path_buf(),
             false => self.asset_root().join(into),
@@ -966,11 +1027,6 @@ impl Editor {
         let mut record = ImportRecord::default();
         let mut outcome = BatchOutcome::default();
         let mut licence_rows: Vec<String> = Vec::new();
-        let licence_file = licence_file_for(self.asset_root(), &into);
-        let licence_dir = licence_file
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
 
         // Maps that make a material between them go in as that material, set by set; every
         // other file goes in on its own.
@@ -1021,14 +1077,12 @@ impl Editor {
             if let Ok(file) = &result
                 && !item.licence.is_empty()
             {
-                let reference = ackee_project::relative_to(&file.asset, &licence_dir)
-                    .unwrap_or_else(|| file.asset.display().to_string());
                 let source = item
                     .source
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                licence_rows.push(item.licence.line(&reference, &source));
+                licence_rows.push(self.licence_row(&into, &file.asset, &item.licence, &source));
             }
             outcome.files.push(FileOutcome {
                 source: item.source.clone(),
@@ -1075,28 +1129,8 @@ impl Editor {
         }
 
         if !licence_rows.is_empty() {
-            let root_name = self
-                .asset_root()
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "assets".into());
-            let before = std::fs::read_to_string(&licence_file).ok();
-            let after = licence_text(before.as_deref(), &root_name, &licence_rows);
-            let relative = licence_file
-                .strip_prefix(self.asset_root())
-                .map_err(|_| "the licence file is outside the asset directory".to_owned())?
-                .to_path_buf();
-            let written = self.perform(
-                Edit::File {
-                    path: relative,
-                    before,
-                    after: Some(after),
-                },
-                &label,
-                None,
-            );
-            match written {
-                Ok(()) => outcome.licence_file = Some(licence_file),
+            match self.append_licence_rows(&into, &licence_rows, &label) {
+                Ok(file) => outcome.licence_file = Some(file),
                 Err(error) => {
                     ackee_engine::core::log::warn!(%error, "cannot write the licence lines")
                 }
@@ -1130,6 +1164,54 @@ impl Editor {
         self.history.combine_last(steps, &label);
         self.history.seal();
         Ok(outcome)
+    }
+
+    /// The `LICENSES.md` row for `asset`, imported into `into` from `source` (a file's name, or
+    /// what a library calls the asset), naming the asset as that licence file reaches it.
+    pub(crate) fn licence_row(
+        &self,
+        into: &Path,
+        asset: &Path,
+        licence: &Licence,
+        source: &str,
+    ) -> String {
+        let licence_file = licence_file_for(self.asset_root(), into);
+        let dir = licence_file.parent().unwrap_or(self.asset_root());
+        let reference =
+            ackee_project::relative_to(asset, dir).unwrap_or_else(|| asset.display().to_string());
+        licence.line(&reference, source)
+    }
+
+    /// Adds `rows` to the `LICENSES.md` that credits files in `into`, as an undo step labelled
+    /// `label` for the caller to combine with the import's. Returns the file written.
+    pub(crate) fn append_licence_rows(
+        &mut self,
+        into: &Path,
+        rows: &[String],
+        label: &str,
+    ) -> Result<PathBuf, String> {
+        let licence_file = licence_file_for(self.asset_root(), into);
+        let root_name = self
+            .asset_root()
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "assets".into());
+        let before = std::fs::read_to_string(&licence_file).ok();
+        let after = licence_text(before.as_deref(), &root_name, rows);
+        let relative = licence_file
+            .strip_prefix(self.asset_root())
+            .map_err(|_| "the licence file is outside the asset directory".to_owned())?
+            .to_path_buf();
+        self.perform(
+            Edit::File {
+                path: relative,
+                before,
+                after: Some(after),
+            },
+            label,
+            None,
+        )?;
+        Ok(licence_file)
     }
 
     /// Imports one file of a batch into `into`, adding what it wrote to `record`.
@@ -1223,6 +1305,8 @@ impl Editor {
         let step = Step::Material {
             set,
             into: into.to_path_buf(),
+            name: None,
+            overwrite: false,
             asset_root: self.asset_root().to_path_buf(),
         };
         let (run, output) = run_step(&step)?;
@@ -1422,6 +1506,5 @@ mod tests {
             Some(SourceKind::Image)
         );
         assert_eq!(SourceKind::of(Path::new("notes.txt")), None);
-        assert_eq!(percent_decode("cube%20data.bin"), "cube data.bin");
     }
 }

@@ -8,7 +8,7 @@
 //!           [--frame-times WARMUP]] [--no-hot-reload]
 //!           [--server | --listen addr:port | --connect host:port]
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
-//!            [--mcp [--allow <list>]]
+//!            [--mcp [--allow <list>]] [--live-link]
 //! ackee import <model.glb | file.character.ron> [--json]
 //! ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
 //! ackee lipsync <audio.wav> [--rhubarb path] [--cues file.tsv] [--blend 0.06]
@@ -17,7 +17,7 @@
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server]
 //! ackee parity [name...] [--samples dir] [--out dir]
-//! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+//! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network]
 //! ackee mcp --attach [project-dir]
 //! ```
 
@@ -59,11 +59,14 @@ USAGE:
         Build, then run the project's scene in the dedicated server (no window), on the
         project's [net] port unless --listen says otherwise.
     ackee edit [project-dir] [--scene level.ron] [--mute] [--mcp [--allow list]]
+               [--live-link]
                [--screenshot out.png [--size WxH] [--select Name] [--play frames]]
         Build, then open the project in the Ackee Editor. The editor's Build button
         rebuilds and hot-reloads the gameplay module. With --mcp the editor also listens
         on a localhost socket (written to <project>/.ackee/mcp.json) that
-        `ackee mcp --attach` bridges an assistant to.
+        `ackee mcp --attach` bridges an assistant to. With --live-link it listens for
+        Blender's Ackee add-on (written to <project>/.ackee/livelink.json) for this
+        session, as the Live link preference does for every session.
     ackee render [project-dir] --out <dir> [--replay input.ron] [--frames N]
                  [--size WxH] [--samples N]
         Render a replay offline, one PNG a frame, as fast or as slowly as it takes: no
@@ -129,11 +132,12 @@ USAGE:
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
         with the same input and check that screenshots and reports are identical, for
         dynamic and (where the table says so) packaged builds.
-    ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+    ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network]
         Serve the Model Context Protocol on stdin and stdout, so an assistant (Claude
         Code, Claude Desktop, Cursor) can work on the project: read and edit scenes and
         assets, write gameplay, build it, run replays and read logs. --allow replaces the
-        permissions the server is given (the default is everything but `live`).
+        permissions the server is given (the default is everything but `live`
+        and `network`).
     ackee mcp --attach [project-dir]
         The same, but against the editor already open on the project (`ackee edit --mcp`):
         this passes stdin and stdout to it, so the assistant drives the window someone is
@@ -926,7 +930,7 @@ fn cmd_parity(args: &[String]) -> Result<(), String> {
 fn cmd_edit(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--mute", "--mcp"],
+        &["--mute", "--mcp", "--live-link"],
         &[
             "--scene",
             "--screenshot",
@@ -968,6 +972,9 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
             mcp::parse_allow(list)?;
         }
         command.arg("--mcp");
+    }
+    if parsed.has("--live-link") {
+        command.arg("--live-link");
     }
     if parsed.has("--mute") {
         command.arg("--mute");

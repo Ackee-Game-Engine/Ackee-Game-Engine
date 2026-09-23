@@ -28,6 +28,11 @@ pub struct Preferences {
     pub keys: std::collections::BTreeMap<String, String>,
     /// Import a model again as soon as its source changes, rather than asking.
     pub auto_reimport: bool,
+    /// The Library tab may search Poly Haven and ambientCG and download from them. Off until
+    /// someone turns it on, so a fresh editor never reaches the network by itself.
+    pub online_library: bool,
+    /// Listen on localhost for the Blender add-on's live link (`.ackee/livelink.json`).
+    pub live_link: bool,
 }
 
 impl Default for Preferences {
@@ -43,6 +48,8 @@ impl Default for Preferences {
             recent_scenes: Vec::new(),
             keys: Default::default(),
             auto_reimport: false,
+            online_library: false,
+            live_link: false,
         }
     }
 }
@@ -147,6 +154,20 @@ pub fn preferences_ui(ui: &mut egui::Ui, prefs: &mut Preferences, keyboard: &mut
             ui.checkbox(&mut prefs.auto_reimport, "").on_hover_text(
                 "Import a model again as soon as the file it was imported from changes, \
                      rather than asking in the Problems panel",
+            );
+            ui.end_row();
+
+            ui.label("Online asset library");
+            ui.checkbox(&mut prefs.online_library, "").on_hover_text(
+                "Let the Library tab search Poly Haven and ambientCG and download from them. \
+                 Off, nothing in the editor reaches the network",
+            );
+            ui.end_row();
+
+            ui.label("Live link");
+            ui.checkbox(&mut prefs.live_link, "").on_hover_text(
+                "Listen on this machine for models sent from Blender's Ackee add-on, and \
+                 import each one as it arrives (writes .ackee/livelink.json)",
             );
             ui.end_row();
 

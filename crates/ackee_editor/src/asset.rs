@@ -5,7 +5,10 @@
 //! step, and imports again when the import settings changed), its cost — triangles and
 //! vertices per level, the cooked size, the block format and memory of its textures on each
 //! tier — and its import report, under **Reimport**, **Open Source File** and **References**.
-//! A texture shows its size, its format and what it costs.
+//! A texture shows its size, its format and what it costs, and its `<texture>.texture.ron` as
+//! a form: the size limit per tier, colour space, compression, mip filter, a DirectX normal
+//! map's green and the channel packing, saved as an undo step, with the cost and the preview
+//! following what the file says.
 //!
 //! The Preview tab shows the same asset on its own, drawn by the material editor's offscreen
 //! renderer: a model orbited over an HDRI, lit, unlit, as a wireframe, as normals or as its
@@ -24,7 +27,11 @@ use ackee_editor_core::asset_inspector::{
 };
 use ackee_editor_core::assets::{AssetKind, classify};
 use ackee_editor_core::material_editor::{MaterialPreview, PreviewShape, PreviewView};
-use ackee_engine::scene::format::ModelSettings;
+use ackee_engine::scene::format::{ModelSettings, ShapeDesc};
+use ackee_engine::scene::texture_settings::{
+    Channel as SourceChannel, ChannelMap, MipFilter, TextureColorSpace, TextureCompression,
+    TextureSettings,
+};
 use egui::{RichText, Sense};
 
 use crate::app::{Dialog, PendingAction, Tab, UiState};
@@ -63,9 +70,11 @@ enum ImageState {
 #[derive(Default)]
 pub struct AssetPanel {
     model: Option<ModelJob>,
-    texture: Option<(PathBuf, Option<SystemTime>, Result<TextureInfo, String>)>,
+    texture: Option<(PathBuf, TextureStamp, Result<TextureInfo, String>)>,
     /// The settings form: the model it is for and the settings as edited.
     pub form: Option<(PathBuf, ModelSettings)>,
+    /// The texture settings form: the texture it is for and the settings as edited.
+    pub texture_form: Option<(PathBuf, TextureSettings)>,
     /// The Preview tab's world, made when the tab first draws.
     pub preview: Option<MaterialPreview>,
     /// The preview's picture, registered with egui.
@@ -77,7 +86,7 @@ pub struct AssetPanel {
     pub channel: Channel,
     /// The HDRI lighting the preview (relative to the asset root); the scene's sky without.
     pub hdri: Option<String>,
-    image: Option<(PathBuf, Channel, ImageState)>,
+    image: Option<(PathBuf, Channel, TextureStamp, ImageState)>,
     /// The problems the last walk of the asset directory found.
     pub problems: Vec<AssetProblem>,
     scan: Option<Receiver<Vec<AssetProblem>>>,
@@ -100,6 +109,16 @@ fn modified(path: &Path) -> Option<SystemTime> {
 
 fn model_stamp(model: &Path) -> (Option<SystemTime>, Option<SystemTime>) {
     (modified(model), modified(&ModelSettings::path_for(model)))
+}
+
+/// A texture's and its settings file's modification times: either changing reads it again.
+type TextureStamp = (Option<SystemTime>, Option<SystemTime>);
+
+fn texture_stamp(texture: &Path) -> TextureStamp {
+    (
+        modified(texture),
+        modified(&TextureSettings::path_for(texture)),
+    )
 }
 
 impl AssetPanel {
@@ -161,7 +180,7 @@ impl AssetPanel {
             AssetKind::Texture => {
                 self.texture = Some((
                     path.to_path_buf(),
-                    modified(path),
+                    texture_stamp(path),
                     ackee_editor_core::asset_inspector::inspect_texture(path),
                 ));
             }
@@ -169,9 +188,10 @@ impl AssetPanel {
         }
     }
 
-    /// A texture's header, read again when the file changes (it is only the header).
+    /// A texture's header and settings, read again when either file changes (it is only the
+    /// header).
     fn texture(&mut self, path: &Path) -> &Result<TextureInfo, String> {
-        let stamp = modified(path);
+        let stamp = texture_stamp(path);
         let stale = self
             .texture
             .as_ref()
@@ -526,6 +546,7 @@ fn settings_card(
                         ui.end_row();
                     }
                 });
+            brought_with_it(ui, form);
             if let Some(import) = &mut form.import {
                 ui.add_space(4.0);
                 ui.label(
@@ -580,6 +601,73 @@ fn settings_card(
                 }
             }
             Err(error) => state.asset.message = Some(error),
+        }
+    }
+}
+
+/// The colliders a placed model gets and the sockets it names, which its import wrote.
+///
+/// Sockets are listed and no more: a scene's socket component rides on a joint of the parent's
+/// skeleton, or a socket its character names, and a static model has neither, so there is
+/// nothing yet to attach one of these to. Gameplay can read them from the settings file.
+fn brought_with_it(ui: &mut egui::Ui, settings: &ModelSettings) {
+    if settings.colliders.is_empty() && settings.sockets.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    if !settings.colliders.is_empty() {
+        ui.label(
+            RichText::new(format!(
+                "Placed with {} collider{}, as child entities",
+                settings.colliders.len(),
+                if settings.colliders.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ))
+            .size(11.5)
+            .color(theme::TEXT_SECONDARY),
+        );
+        for collider in &settings.colliders {
+            let shape = match &collider.shape {
+                ShapeDesc::ConvexHull { mesh } => format!("convex hull of {mesh}"),
+                ShapeDesc::TriMesh { mesh } => format!("triangles of {mesh}"),
+                ShapeDesc::Cuboid {
+                    half_extents: [x, y, z],
+                } => {
+                    format!("box {:.2} x {:.2} x {:.2}", x * 2.0, y * 2.0, z * 2.0)
+                }
+                ShapeDesc::Ball { radius } => format!("sphere of radius {radius:.2}"),
+                other => format!("{other:?}"),
+            };
+            let [x, y, z] = collider.translation;
+            ui.label(
+                RichText::new(format!("  {shape} at ({x:.2}, {y:.2}, {z:.2})"))
+                    .monospace()
+                    .size(10.5)
+                    .color(theme::TEXT_TERTIARY),
+            );
+        }
+    }
+    if !settings.sockets.is_empty() {
+        ui.label(
+            RichText::new(format!("Sockets ({})", settings.sockets.len()))
+                .size(11.5)
+                .color(theme::TEXT_SECONDARY),
+        )
+        .on_hover_text(
+            "Named by SOCKET_ nodes in the source. A static model has no skeleton for a \
+             scene's socket component to ride on, so they are listed for gameplay to read",
+        );
+        for socket in &settings.sockets {
+            let [x, y, z] = socket.translation;
+            ui.label(
+                RichText::new(format!("  {} at ({x:.2}, {y:.2}, {z:.2})", socket.name))
+                    .monospace()
+                    .size(10.5)
+                    .color(theme::TEXT_TERTIARY),
+            );
         }
     }
 }
@@ -781,25 +869,357 @@ fn texture(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, path: &P
                     ui.label(RichText::new(warning).size(11.5).color(theme::WARNING));
                 });
             }
-            // Phase 24d's texture side-car, when there is one beside the file.
-            let sidecar = {
-                let mut name = path.as_os_str().to_owned();
-                name.push(".texture.ron");
-                PathBuf::from(name)
-            };
-            let stem_sidecar = path.with_extension("texture.ron");
-            if let Some(found) = [sidecar, stem_sidecar].into_iter().find(|p| p.is_file()) {
-                ui.label(
-                    RichText::new(format!(
-                        "Settings in {}",
-                        found.file_name().unwrap_or_default().to_string_lossy()
-                    ))
-                    .size(11.5)
-                    .color(theme::TEXT_SECONDARY),
-                );
-            }
         },
     );
+    texture_settings_card(ui, editor, state, path, &info);
+}
+
+/// The largest sizes the form offers for a tier.
+const SIZE_LIMITS: [u32; 7] = [256, 512, 1024, 2048, 4096, 8192, 16384];
+
+fn size_limit(ui: &mut egui::Ui, id: &str, value: &mut Option<u32>) {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(value.map_or_else(|| "No limit".to_owned(), |v| v.to_string()))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, None, "No limit");
+            for size in SIZE_LIMITS {
+                ui.selectable_value(value, Some(size), size.to_string());
+            }
+        });
+}
+
+fn channel_label(channel: SourceChannel) -> &'static str {
+    match channel {
+        SourceChannel::Red => "Red",
+        SourceChannel::Green => "Green",
+        SourceChannel::Blue => "Blue",
+        SourceChannel::Alpha => "Alpha",
+        SourceChannel::InvertedRed => "1 - Red",
+        SourceChannel::InvertedGreen => "1 - Green",
+        SourceChannel::InvertedBlue => "1 - Blue",
+        SourceChannel::InvertedAlpha => "1 - Alpha",
+        SourceChannel::Zero => "0",
+        SourceChannel::One => "1",
+    }
+}
+
+const SOURCE_CHANNELS: [SourceChannel; 10] = [
+    SourceChannel::Red,
+    SourceChannel::Green,
+    SourceChannel::Blue,
+    SourceChannel::Alpha,
+    SourceChannel::InvertedRed,
+    SourceChannel::InvertedGreen,
+    SourceChannel::InvertedBlue,
+    SourceChannel::InvertedAlpha,
+    SourceChannel::Zero,
+    SourceChannel::One,
+];
+
+/// A combo box over a small enum, by its labels.
+fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
+    let shown = options
+        .iter()
+        .find(|(option, _)| option == value)
+        .map_or("", |(_, label)| label);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (option, label) in options {
+                ui.selectable_value(value, *option, *label);
+            }
+        });
+}
+
+/// The texture's `<texture>.texture.ron` as a form: Apply saves it (one undo step), Revert goes
+/// back to the file, Remove deletes it; **Create Settings** makes one where there is none.
+fn texture_settings_card(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    path: &Path,
+    info: &TextureInfo,
+) {
+    let sidecar = TextureSettings::path_for(path);
+    let sidecar_name = sidecar
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let editing = editor.is_editing();
+    let saved = match &info.settings {
+        Some(Ok(saved)) => saved.clone(),
+        None => {
+            let mut create = false;
+            widgets::card(
+                ui,
+                "asset_texture_settings",
+                Icon::Wrench,
+                theme::ACCENT,
+                "Texture Settings",
+                None,
+                |_| {},
+                |ui| {
+                    ui.label(
+                        RichText::new(
+                            "No settings file: it cooks as the material slots using it say, at \
+                             its own size",
+                        )
+                        .size(11.5)
+                        .color(theme::TEXT_TERTIARY),
+                    );
+                    ui.add_space(2.0);
+                    if ui
+                        .add_enabled_ui(editing, |ui| {
+                            widgets::button(
+                                ui,
+                                Some(Icon::Plus),
+                                "Create Settings",
+                                ButtonKind::Accent,
+                            )
+                        })
+                        .inner
+                        .on_hover_text(format!(
+                            "Write an empty {sidecar_name} beside it to fill in (an undo step)"
+                        ))
+                        .clicked()
+                    {
+                        create = true;
+                    }
+                },
+            );
+            if create {
+                let result = editor.save_texture_settings(path, Some(&TextureSettings::default()));
+                if let Err(error) = result {
+                    state.asset.message = Some(error);
+                }
+                state.asset.texture_form = None;
+            }
+            return;
+        }
+        Some(Err(error)) => {
+            let error = error.clone();
+            let mut remove = false;
+            widgets::card(
+                ui,
+                "asset_texture_settings",
+                Icon::Wrench,
+                theme::ERROR,
+                "Texture Settings",
+                Some(("unreadable", theme::ERROR)),
+                |_| {},
+                |ui| {
+                    ui.label(RichText::new(&error).size(11.5).color(theme::ERROR));
+                    ui.label(
+                        RichText::new("The cook refuses it, and a loose run ignores it")
+                            .size(11.5)
+                            .color(theme::TEXT_TERTIARY),
+                    );
+                    ui.horizontal(|ui| {
+                        if widgets::button(ui, Some(Icon::File), "Open", ButtonKind::Normal)
+                            .clicked()
+                            && let Err(error) =
+                                ackee_editor_core::asset_inspector::open_in_default_app(&sidecar)
+                        {
+                            state.asset.message = Some(error);
+                        }
+                        if ui
+                            .add_enabled_ui(editing, |ui| {
+                                widgets::button(ui, Some(Icon::Trash), "Remove", ButtonKind::Normal)
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            remove = true;
+                        }
+                    });
+                },
+            );
+            if remove && let Err(error) = editor.save_texture_settings(path, None) {
+                state.asset.message = Some(error);
+            }
+            return;
+        }
+    };
+
+    if state
+        .asset
+        .texture_form
+        .as_ref()
+        .is_none_or(|(seen, _)| seen != path)
+    {
+        state.asset.texture_form = Some((path.to_path_buf(), saved.clone()));
+    }
+    let form = &mut state.asset.texture_form.as_mut().expect("set above").1;
+    let dirty = *form != saved;
+    let (mut apply, mut revert, mut remove) = (false, false, false);
+    widgets::card(
+        ui,
+        "asset_texture_settings",
+        Icon::Wrench,
+        theme::ACCENT,
+        "Texture Settings",
+        dirty.then_some(("unsaved", theme::ACCENT)),
+        |_| {},
+        |ui| {
+            ui.label(
+                RichText::new(&sidecar_name)
+                    .monospace()
+                    .size(10.5)
+                    .color(theme::TEXT_TERTIARY),
+            );
+            egui::Grid::new("asset_texture_settings_grid")
+                .num_columns(2)
+                .spacing([14.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Largest on Full");
+                    size_limit(ui, "texture_limit_full", &mut form.max_size.full);
+                    ui.end_row();
+                    ui.label("Largest on Downlevel");
+                    size_limit(ui, "texture_limit_downlevel", &mut form.max_size.downlevel);
+                    ui.end_row();
+                    ui.label("Colour space");
+                    choice(
+                        ui,
+                        "texture_color_space",
+                        &mut form.color_space,
+                        &[
+                            (TextureColorSpace::Auto, "As its slot says"),
+                            (TextureColorSpace::Srgb, "sRGB"),
+                            (TextureColorSpace::Linear, "Linear"),
+                        ],
+                    );
+                    ui.end_row();
+                    ui.label("Compression");
+                    choice(
+                        ui,
+                        "texture_compression",
+                        &mut form.compression,
+                        &[
+                            (TextureCompression::Auto, "Auto"),
+                            (TextureCompression::Bc7, "BC7"),
+                            (TextureCompression::Bc5, "BC5 (normal maps)"),
+                            (TextureCompression::Bc6h, "BC6H (HDR)"),
+                            (TextureCompression::None, "None"),
+                        ],
+                    );
+                    ui.end_row();
+                    ui.label("Mip filter");
+                    choice(
+                        ui,
+                        "texture_mip_filter",
+                        &mut form.mip_filter,
+                        &[
+                            (MipFilter::Box, "Box (average)"),
+                            (MipFilter::Nearest, "Nearest (masks, pixel art)"),
+                        ],
+                    );
+                    ui.end_row();
+                    ui.label("DirectX normal map");
+                    ui.checkbox(&mut form.flip_green, "Turn green over")
+                        .on_hover_text(
+                            "Unreal and Substance's DirectX presets write green pointing down; \
+                             the engine reads OpenGL's, as glTF does",
+                        );
+                    ui.end_row();
+                    ui.label("Channels");
+                    let mut remap = form.channels.is_some();
+                    if ui
+                        .checkbox(&mut remap, "Take them from elsewhere")
+                        .on_hover_text(
+                            "For a map packed in another order than glTF's occlusion, \
+                             roughness, metallic: a Unity mask map, say",
+                        )
+                        .changed()
+                    {
+                        form.channels = remap.then(ChannelMap::default);
+                    }
+                    ui.end_row();
+                    if let Some(channels) = &mut form.channels {
+                        let options = SOURCE_CHANNELS.map(|c| (c, channel_label(c)));
+                        for (label, id, slot) in [
+                            ("  Red from", "texture_channel_r", &mut channels.r),
+                            ("  Green from", "texture_channel_g", &mut channels.g),
+                            ("  Blue from", "texture_channel_b", &mut channels.b),
+                            ("  Alpha from", "texture_channel_a", &mut channels.a),
+                        ] {
+                            ui.label(label);
+                            choice(ui, id, slot, &options);
+                            ui.end_row();
+                        }
+                    }
+                });
+            let valid = form.validate();
+            if let Err(error) = &valid {
+                ui.label(RichText::new(error).size(11.5).color(theme::ERROR));
+            } else if dirty {
+                // What Apply would make of it, before it is saved.
+                let [full, downlevel] = info.cost_with(form);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("With these settings:")
+                            .size(11.5)
+                            .color(theme::TEXT_TERTIARY),
+                    );
+                    tier(ui, &full);
+                    tier(ui, &downlevel);
+                });
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled_ui(dirty && editing && valid.is_ok(), |ui| {
+                        widgets::button(ui, Some(Icon::Check), "Apply", ButtonKind::Accent)
+                    })
+                    .inner
+                    .on_hover_text(format!("Save {sidecar_name} (an undo step)"))
+                    .clicked()
+                {
+                    apply = true;
+                }
+                if ui
+                    .add_enabled_ui(dirty, |ui| {
+                        widgets::button(ui, Some(Icon::Undo), "Revert", ButtonKind::Normal)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    revert = true;
+                }
+                if ui
+                    .add_enabled_ui(editing, |ui| {
+                        widgets::button(ui, Some(Icon::Trash), "Remove", ButtonKind::Quiet)
+                    })
+                    .inner
+                    .on_hover_text("Delete the settings file, so it cooks as its use says")
+                    .clicked()
+                {
+                    remove = true;
+                }
+            });
+        },
+    );
+    let settings = form.clone();
+    if revert {
+        state.asset.texture_form = None;
+    }
+    if apply {
+        match editor.save_texture_settings(path, Some(&settings)) {
+            Ok(()) => {
+                state.notify(format!("Saved {sidecar_name}"));
+                state.asset.texture_form = None;
+            }
+            Err(error) => state.asset.message = Some(error),
+        }
+    }
+    if remove {
+        match editor.save_texture_settings(path, None) {
+            Ok(()) => {
+                state.notify(format!("Removed {sidecar_name}"));
+                state.asset.texture_form = None;
+            }
+            Err(error) => state.asset.message = Some(error),
+        }
+    }
 }
 
 /// The Preview tab.
@@ -1000,22 +1420,29 @@ fn texture_preview(ui: &mut egui::Ui, state: &mut UiState, path: &Path) {
         );
     });
     let wanted = state.asset.channel;
+    // The picture is the texture as its settings make it, so it is drawn again when they
+    // change: a flipped green or moved channels show here before anything is cooked.
+    let stamp = texture_stamp(path);
     let stale = state
         .asset
         .image
         .as_ref()
-        .is_none_or(|(seen, shown, _)| seen != path || *shown != wanted);
+        .is_none_or(|(seen, shown, at, _)| seen != path || *shown != wanted || *at != stamp);
     if stale {
         let (sender, receiver) = channel();
         let (file, ctx) = (path.to_path_buf(), ui.ctx().clone());
         std::thread::spawn(move || {
-            let image = image::open(&file).ok().map(|image| {
-                let image = image.thumbnail(CHANNEL_VIEW, CHANNEL_VIEW).into_rgba8();
-                let data = ackee_engine::asset::ImageData {
-                    width: image.width(),
-                    height: image.height(),
-                    rgba8: image.into_raw(),
-                };
+            let settings = match ackee_editor_core::asset_inspector::read_texture_settings(&file) {
+                Some(Ok(settings)) => settings,
+                _ => TextureSettings::default(),
+            };
+            let image = ackee_editor_core::asset_inspector::processed_texture(
+                &file,
+                &settings,
+                CHANNEL_VIEW,
+            )
+            .ok()
+            .map(|data| {
                 let isolated = ackee_editor_core::asset_inspector::isolate_channel(&data, wanted);
                 egui::ColorImage::from_rgba_unmultiplied(
                     [isolated.width as usize, isolated.height as usize],
@@ -1025,9 +1452,14 @@ fn texture_preview(ui: &mut egui::Ui, state: &mut UiState, path: &Path) {
             let _ = sender.send(image);
             ctx.request_repaint();
         });
-        state.asset.image = Some((path.to_path_buf(), wanted, ImageState::Decoding(receiver)));
+        state.asset.image = Some((
+            path.to_path_buf(),
+            wanted,
+            stamp,
+            ImageState::Decoding(receiver),
+        ));
     }
-    let (_, _, image) = state.asset.image.as_mut().expect("made above");
+    let (_, _, _, image) = state.asset.image.as_mut().expect("made above");
     if let ImageState::Decoding(receiver) = image
         && let Ok(decoded) = receiver.try_recv()
     {

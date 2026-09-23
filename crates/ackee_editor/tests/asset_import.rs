@@ -6,6 +6,7 @@
 //! `ACKEE_REQUIRE_GPU=1` is set, as it is in CI.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use ackee_editor::{EditorApp, Tab};
 use ackee_editor_core::EditorOptions;
@@ -297,4 +298,169 @@ fn the_dialog_imports_where_it_was_opened() {
     let batch = dialog.batch(&app.editor);
     assert!(batch.into.ends_with(Path::new("models")));
     assert_eq!(batch.items.len(), 1);
+}
+
+/// A recording of Poly Haven's texture list, with a thumbnail for each: the Library tab is
+/// shown against it and never reaches the network.
+struct Recording {
+    answers: std::collections::HashMap<String, Vec<u8>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl ackee_editor_core::library::Fetch for Recording {
+    fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.asked.lock().unwrap().push(url.to_owned());
+        self.answers
+            .get(url)
+            .cloned()
+            .ok_or_else(|| format!("not recorded: {url}"))
+    }
+}
+
+fn recording() -> Arc<Recording> {
+    let tile = |rgb: [u8; 3]| {
+        let image = image::RgbaImage::from_fn(64, 64, |x, y| {
+            let shade = ((x / 8 + y / 8) % 2) as u8 * 40;
+            image::Rgba([rgb[0].saturating_sub(shade), rgb[1], rgb[2], 255])
+        });
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    };
+    let names = [
+        ("aerial_asphalt_01", "Aerial Asphalt 01", [70, 70, 75]),
+        ("brick_wall_02", "Brick Wall 02", [150, 70, 50]),
+        ("forest_ground_04", "Forest Ground 04", [80, 100, 50]),
+        ("rusty_metal_03", "Rusty Metal 03", [140, 90, 60]),
+        ("wood_planks_05", "Wood Planks 05", [160, 120, 80]),
+    ];
+    let mut list = serde_json::Map::new();
+    let mut answers = std::collections::HashMap::new();
+    for (index, (id, name, rgb)) in names.iter().enumerate() {
+        let thumbnail = format!("https://cdn.polyhaven.com/asset_img/thumbs/{id}.png");
+        list.insert(
+            (*id).into(),
+            serde_json::json!({"name": name, "download_count": 100 - index,
+                "authors": {"Rob Tuytel": "All"}, "max_resolution": [8192, 8192],
+                "thumbnail_url": thumbnail}),
+        );
+        answers.insert(thumbnail, tile(*rgb));
+    }
+    answers.insert(
+        "https://api.polyhaven.com/assets?t=textures".into(),
+        serde_json::to_vec(&list).unwrap(),
+    );
+    Arc::new(Recording {
+        answers,
+        asked: Mutex::new(Vec::new()),
+    })
+}
+
+/// The Library tab on a recorded search: the source toggle and kind chips, the tiles with
+/// their thumbnails and their source, and the first result's details.
+#[test]
+fn the_library_tab_shows_recorded_results() {
+    let cache = root().join("target/ackee-test-scratch/editor-import/library-cache");
+    let _ = std::fs::remove_dir_all(&cache);
+    let fetch = recording();
+    let shared: ackee_editor::SharedFetch = fetch.clone();
+    let Some(image) = render([1600, 900], 8, move |app| {
+        app.ui.prefs.online_library = true;
+        app.ui.library.use_fetch(shared, cache.clone());
+        app.ui.library.search(None);
+        app.ui.library.wait();
+        assert_eq!(app.ui.library.results.len(), 5);
+        assert_eq!(app.ui.library.results[0].name, "Aerial Asphalt 01");
+        app.ui.library.selected = Some(0);
+        app.show_tab(Tab::Library);
+        assert!(
+            cache
+                .join("thumbs/polyhaven-aerial_asphalt_01.png")
+                .is_file(),
+            "thumbnails are kept in the cache"
+        );
+    }) else {
+        return;
+    };
+    save(&image, "editor_library.png");
+    // The tab sits with the content browser, along the bottom.
+    assert!(
+        distinct_colors(&image, 300..1400, 660..880) > 12,
+        "the tab draws its tiles"
+    );
+    assert!(
+        fetch
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|url| url.starts_with("https://")),
+    );
+}
+
+/// Until the preference is on, the tab explains itself and asks nothing of the network.
+#[test]
+fn the_library_tab_stays_offline_until_turned_on() {
+    let fetch = recording();
+    let shared: ackee_editor::SharedFetch = fetch.clone();
+    let Some(image) = render([1600, 900], 6, move |app| {
+        assert!(!app.ui.prefs.online_library, "off by default");
+        app.ui.library.use_fetch(
+            shared,
+            root().join("target/ackee-test-scratch/editor-import/library-offline"),
+        );
+        app.show_tab(Tab::Library);
+    }) else {
+        return;
+    };
+    save(&image, "editor_library_offline.png");
+    assert!(
+        fetch.asked.lock().unwrap().is_empty(),
+        "nothing was fetched: {:?}",
+        fetch.asked.lock().unwrap()
+    );
+}
+
+/// A texture with a settings file shows it as a form, and the cost it states is the one the
+/// settings make: halved to 128 on Full and 64 on Downlevel.
+#[test]
+fn the_texture_settings_form_shows_a_side_car() {
+    let dir = root().join("target/ackee-test-scratch/editor-import/texture-settings");
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&demo_assets(), &dir);
+    let dir = ackee_project::normalize(&dir).unwrap();
+    let texture = dir.join("textures/grid.png");
+    std::fs::write(
+        dir.join("textures/grid.png.texture.ron"),
+        "(max_size: (full: Some(128), downlevel: Some(64)), flip_green: true, \
+         channels: Some((r: Green, g: Red, b: Blue, a: One)))\n",
+    )
+    .unwrap();
+    let info = ackee_editor_core::asset_inspector::inspect_texture(&texture).unwrap();
+    assert_eq!((info.tiers[0].width, info.tiers[1].width), (128, 64));
+    let options = EditorOptions {
+        scene: Some(dir.join("level.ron")),
+        ..Default::default()
+    };
+    let shot = ackee_editor::screenshot(options, [1600, 900], 30, LogBuffer::new(100), |app| {
+        app.select_asset(texture.clone());
+    });
+    let image = match shot {
+        Ok(image) => image,
+        Err(error)
+            if error.contains("no suitable GPU adapter")
+                && std::env::var_os("ACKEE_REQUIRE_GPU").is_none() =>
+        {
+            eprintln!("skipping GPU test: {error}");
+            return;
+        }
+        Err(error) => panic!("{error}"),
+    };
+    save(&image, "editor_texture_settings.png");
+    assert!(distinct_colors(&image, 1200..1590, 100..700) > 8);
 }

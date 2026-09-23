@@ -53,16 +53,21 @@ The header:
 }
 ```
 
-- `version` is 1. An editor refuses a version it does not know, by name.
+- `version` is 1. An editor refuses a version it does not know, and its error names the
+  version it was sent.
 - `token` must be the file's token.
-- `name` is the model's name in the project: letters, digits, `_`, `-`, `.` and spaces.
-- `folder` is where under the asset directory it goes, with forward slashes; the default is
-  `live_link`. It must stay inside the asset directory.
-- `place` asks the editor to put the model in front of the camera the first time it arrives.
-  Later sends of the same name update the model where it already is.
-- `files` are relative paths with forward slashes and no `..`; the first is the model, a
-  `.glb`, and the rest are side-car files that belong beside it. Together they are at most
-  1 GiB.
+- `name` is the model's name in the project: letters, digits, `_`, `-`, `.` and spaces, not
+  beginning or ending with a space, and not made only of dots (`.` and `..` would name
+  folders rather than a model).
+- `folder` is where under the asset directory it goes, with forward slashes; the default, when
+  it is missing or empty, is `live_link`. A slash at either end is dropped. It must stay inside
+  the asset directory: no part of it may be empty, `.` or `..`, and it may hold no `:` or
+  backslash.
+- `place` asks the editor to put the model in front of the camera the first time it arrives;
+  it is false when missing. Later sends of the same name update the model where it already is.
+- `files` are relative paths with forward slashes, each listed once, no part of them empty,
+  `.` or `..`, and no `:` or backslash in them; the first is the model, a `.glb`, and the rest
+  are side-car files that belong beside it. Together they are at most 1 GiB.
 
 ## What the editor does
 
@@ -70,7 +75,12 @@ It keeps what arrived under `<project>/.ackee/livelink/<name>/` and imports the 
 there into `<folder>/<name>.glb` through the same pipeline as any other import, so the model's
 `<name>.glb.model.ron` records the received file as its source. The first send imports; every
 later send of the same name is a reimport, which keeps entity placement and material
-overrides. Side-car files are copied beside the model. The whole send is one undo step.
+overrides, and imports with the settings the model's `<name>.glb.model.ron` holds at the time,
+so an import setting changed in the editor survives the next send. Side-car files are copied
+beside the model, at their paths under `<folder>`; one whose name starts with the model file's
+name and a dot is renamed to start with `<name>.glb` instead, so it stays the model's. A
+`<name>.glb.model.ron` is not copied, since that file is the import's own record of where the
+model came from, and the answer says so in its warnings. The whole send is one undo step.
 
 ## The answer
 
@@ -86,3 +96,9 @@ closes it:
 ```
 
 A client should wait up to thirty seconds for the answer: the editor imports between frames.
+
+A request the editor refuses is still read to its end before the answer is sent — the files
+the header announced are read and dropped — so a client that writes the whole request before
+reading sees why. The exception is a header announcing more than 1 GiB, which is answered at
+once; a client that is still writing may then find the connection closed instead. The editor
+gives a connection thirty seconds between bytes before it gives up on it.

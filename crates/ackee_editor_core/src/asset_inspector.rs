@@ -10,9 +10,13 @@
 
 use std::path::{Path, PathBuf};
 
-use ackee_engine::asset::{ModelData, TextureEncoding, TextureUsage, mip_level_count};
+use ackee_engine::asset::{
+    CookedTexture, ModelData, SourceImage, SourceTexels, TextureEncoding, TextureProcessing,
+    TextureUsage, mip_level_count,
+};
 use ackee_engine::import_report::{ImportReport, LARGE_TEXTURE, LICENCE_FILE};
 use ackee_engine::scene::format::{ImportSettings, ModelSettings};
+use ackee_engine::scene::texture_settings::TextureSettings;
 
 use crate::editor::Editor;
 use crate::history::Edit;
@@ -66,6 +70,104 @@ pub fn encoding_label(encoding: TextureEncoding) -> String {
 /// [`DOWNLEVEL_MAX_TEXTURE`] on a side and has its blocks decoded to RGBA8 where the GPU has no
 /// BC formats (WebGL2 has none).
 pub fn texture_cost(width: u32, height: u32, usage: TextureUsage) -> [TierCost; 2] {
+    texture_cost_with(
+        width,
+        height,
+        usage,
+        &TextureSettings::default(),
+        TexelKind::default(),
+    )
+}
+
+/// What a texture's header says about its texels: all the cook's choice of block format needs
+/// to know beyond its size, its use and its settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TexelKind {
+    /// Floating point, linear light: an EXR or an `.hdr`.
+    pub float: bool,
+    /// The file has an alpha channel. The cook looks at the texels, and to it a channel that
+    /// is all ones is opaque; from the header alone, a channel is taken to mean alpha.
+    pub alpha: bool,
+}
+
+impl TexelKind {
+    /// Reads a texture's header, not its pixels.
+    pub fn of(path: &Path) -> Self {
+        use image::ImageDecoder;
+        let decoder = image::ImageReader::open(path)
+            .and_then(|reader| reader.with_guessed_format())
+            .ok()
+            .and_then(|reader| reader.into_decoder().ok());
+        let Some(decoder) = decoder else {
+            return Self::default();
+        };
+        let color = decoder.color_type();
+        Self {
+            float: matches!(color, image::ColorType::Rgb32F | image::ColorType::Rgba32F),
+            alpha: color.has_alpha(),
+        }
+    }
+}
+
+/// The largest mip level of a `width` × `height` chain that fits `limit` on its longer side:
+/// what a size limit leaves of a texture, which is halved, never resampled.
+pub fn limited_size(width: u32, height: u32, limit: Option<u32>) -> (u32, u32) {
+    let (mut w, mut h) = (width.max(1), height.max(1));
+    if let Some(limit) = limit {
+        while w.max(h) > limit.max(1) {
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+    }
+    (w, h)
+}
+
+/// The block format the cook gives a texture, asked of the cook itself: a stand-in of four by
+/// four texels of the same kind is cooked with the settings' processing, and its format is the
+/// answer. The stand-in is whole blocks when the real top level is and a single texel when it
+/// is not, so the rule about sizes is the cook's as well.
+fn cooked_encoding(
+    (width, height): (u32, u32),
+    usage: TextureUsage,
+    processing: &TextureProcessing,
+    kind: TexelKind,
+) -> TextureEncoding {
+    let side: u32 = match width.is_multiple_of(4) && height.is_multiple_of(4) {
+        true => 4,
+        false => 1,
+    };
+    let texels = (side * side) as usize;
+    let proxy = SourceImage {
+        width: side,
+        height: side,
+        texels: match kind.float {
+            true => {
+                let alpha = if kind.alpha { 0.5 } else { 1.0 };
+                SourceTexels::Rgba32F([0.5, 0.5, 0.5, alpha].repeat(texels))
+            }
+            false => {
+                let alpha = if kind.alpha { 128 } else { 255 };
+                SourceTexels::Rgba8([128, 128, 128, alpha].repeat(texels))
+            }
+        },
+    };
+    let processing = TextureProcessing {
+        max_size: None,
+        ..*processing
+    };
+    CookedTexture::cook_source(&proxy, usage, &processing, true).encoding
+}
+
+/// What a `width` × `height` texture used as `usage` costs on each tier with its settings
+/// file applied: the Full tier's size limit and block format, and the Downlevel tier's limit
+/// on top of the one it always has, with its blocks decoded.
+pub fn texture_cost_with(
+    width: u32,
+    height: u32,
+    usage: TextureUsage,
+    settings: &TextureSettings,
+    kind: TexelKind,
+) -> [TierCost; 2] {
     let chain = |encoding: TextureEncoding, width: u32, height: u32| -> u64 {
         (0..mip_level_count(width, height))
             .map(|level| {
@@ -74,26 +176,36 @@ pub fn texture_cost(width: u32, height: u32, usage: TextureUsage) -> [TierCost; 
             })
             .sum()
     };
-    let full = usage.encoding(width, height, true);
-    let (mut small_w, mut small_h) = (width.max(1), height.max(1));
-    while small_w > DOWNLEVEL_MAX_TEXTURE || small_h > DOWNLEVEL_MAX_TEXTURE {
-        small_w = (small_w / 2).max(1);
-        small_h = (small_h / 2).max(1);
-    }
+    let processing = ackee_engine::texture_settings::processing(settings);
+    let (full_w, full_h) = limited_size(width, height, settings.max_size.full);
+    let full = cooked_encoding((full_w, full_h), usage, &processing, kind);
+    let downlevel_limit = settings
+        .max_size
+        .downlevel
+        .map_or(DOWNLEVEL_MAX_TEXTURE, |limit| {
+            limit.min(DOWNLEVEL_MAX_TEXTURE)
+        });
+    let (small_w, small_h) = limited_size(full_w, full_h, Some(downlevel_limit));
+    // A GPU without BC formats is given the levels decoded: half floats for a floating-point
+    // format, bytes for the rest.
+    let decoded = match full.is_float() {
+        true => TextureEncoding::Rgba16f,
+        false => TextureEncoding::Rgba8,
+    };
     [
         TierCost {
             tier: "Full",
             encoding: full,
-            width,
-            height,
-            bytes: chain(full, width, height),
+            width: full_w,
+            height: full_h,
+            bytes: chain(full, full_w, full_h),
         },
         TierCost {
             tier: "Downlevel",
-            encoding: TextureEncoding::Rgba8,
+            encoding: decoded,
             width: small_w,
             height: small_h,
-            bytes: chain(TextureEncoding::Rgba8, small_w, small_h),
+            bytes: chain(decoded, small_w, small_h),
         },
     ]
 }
@@ -161,15 +273,50 @@ pub struct TextureInfo {
     pub file_bytes: u64,
     /// What it is taken to be used as, by its name.
     pub usage: TextureUsage,
+    /// What its header says about its texels.
+    pub kind: TexelKind,
+    /// Its `<texture>.texture.ron`: `None` without one, or the reason it does not read.
+    pub settings: Option<Result<TextureSettings, String>>,
+    /// What it costs with its settings applied.
     pub tiers: [TierCost; 2],
     pub warnings: Vec<String>,
 }
 
-/// Reads a texture's header (not its pixels) and works out what it costs.
+impl TextureInfo {
+    /// The settings the cook applies: the file's, or none when it has none or it does not
+    /// read (the cook refuses such a file, and a loose run ignores it).
+    pub fn applied_settings(&self) -> TextureSettings {
+        match &self.settings {
+            Some(Ok(settings)) => settings.clone(),
+            _ => TextureSettings::default(),
+        }
+    }
+
+    /// What it would cost with `settings` instead, for a form being edited.
+    pub fn cost_with(&self, settings: &TextureSettings) -> [TierCost; 2] {
+        texture_cost_with(self.width, self.height, self.usage, settings, self.kind)
+    }
+}
+
+/// A texture's settings file, if it has one: parsed, or why it does not parse.
+pub fn read_texture_settings(texture: &Path) -> Option<Result<TextureSettings, String>> {
+    let path = TextureSettings::path_for(texture);
+    let text = std::fs::read_to_string(&path).ok()?;
+    Some(TextureSettings::parse(&text, &path).map_err(|e| e.to_string()))
+}
+
+/// Reads a texture's header (not its pixels) and its settings file, and works out what it
+/// costs.
 pub fn inspect_texture(path: &Path) -> Result<TextureInfo, String> {
     let (width, height) =
         image::image_dimensions(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
     let usage = usage_by_name(path);
+    let kind = TexelKind::of(path);
+    let settings = read_texture_settings(path);
+    let applied = match &settings {
+        Some(Ok(settings)) => settings.clone(),
+        _ => TextureSettings::default(),
+    };
     Ok(TextureInfo {
         path: path.to_path_buf(),
         width,
@@ -183,8 +330,41 @@ pub fn inspect_texture(path: &Path) -> Result<TextureInfo, String> {
             .unwrap_or_default(),
         file_bytes: std::fs::metadata(path).map_or(0, |m| m.len()),
         usage,
-        tiers: texture_cost(width, height, usage),
+        kind,
+        tiers: texture_cost_with(width, height, usage, &applied, kind),
+        settings,
         warnings: texture_warnings(width, height),
+    })
+}
+
+/// A texture as its settings make it, fitted into `side` pixels for a viewer: its channels
+/// moved, a DirectX normal map's green turned over, and no larger than its Full tier's limit.
+pub fn processed_texture(
+    path: &Path,
+    settings: &TextureSettings,
+    side: u32,
+) -> Result<ackee_engine::asset::ImageData, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+    let source = SourceImage::decode(path, &bytes).map_err(|e| e.to_string())?;
+    let processing = ackee_engine::texture_settings::processing(settings);
+    let source = match processing.channels.is_some() || processing.flip_green {
+        true => source.remap(processing.channels, processing.flip_green),
+        false => source,
+    };
+    let space = ackee_engine::texture_settings::color_space(settings)
+        .unwrap_or_else(|| usage_by_name(path).color_space());
+    let image = source.into_rgba8(space);
+    let (limit_w, limit_h) = limited_size(image.width, image.height, settings.max_size.full);
+    let fit = side.min(limit_w.max(limit_h)).max(1);
+    let buffer = image::RgbaImage::from_raw(image.width, image.height, image.rgba8)
+        .ok_or("the image's size and its texels disagree")?;
+    let shown = image::DynamicImage::ImageRgba8(buffer)
+        .thumbnail(fit, fit)
+        .into_rgba8();
+    Ok(ackee_engine::asset::ImageData {
+        width: shown.width(),
+        height: shown.height(),
+        rgba8: shown.into_raw(),
     })
 }
 
@@ -452,6 +632,59 @@ impl Editor {
         }
         self.history.seal();
         Ok(reimport)
+    }
+}
+
+impl Editor {
+    /// Writes a texture's `<texture>.texture.ron` as an undo step, or removes it with `None`.
+    /// Default settings are still written, as `()`: a file that says nothing is what
+    /// **Create Settings** makes, for the form to fill in.
+    pub fn save_texture_settings(
+        &mut self,
+        texture: &Path,
+        settings: Option<&TextureSettings>,
+    ) -> Result<(), String> {
+        self.require_editing()?;
+        let path = TextureSettings::path_for(texture);
+        let relative = path
+            .strip_prefix(self.asset_root())
+            .map_err(|_| "the texture is outside the asset directory".to_owned())?
+            .to_path_buf();
+        let after = match settings {
+            Some(settings) => {
+                settings.validate()?;
+                let text = settings.to_ron() + "\n";
+                // Read back through the parser, so the form cannot save a file the cook
+                // would refuse.
+                TextureSettings::parse(&text, &path).map_err(|e| e.to_string())?;
+                Some(text)
+            }
+            None => None,
+        };
+        let before = std::fs::read_to_string(&path).ok();
+        if before == after {
+            return Ok(());
+        }
+        let name = texture
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let label = match (&before, &after) {
+            (None, Some(_)) => format!("Create Texture Settings of {name}"),
+            (Some(_), None) => format!("Remove Texture Settings of {name}"),
+            _ => format!("Texture Settings of {name}"),
+        };
+        self.perform(
+            Edit::File {
+                path: relative,
+                before,
+                after,
+            },
+            &label,
+            None,
+        )?;
+        self.history.seal();
+        Ok(())
     }
 }
 

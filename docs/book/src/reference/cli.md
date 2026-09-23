@@ -57,12 +57,21 @@ scene).
 
 ```text
 ackee edit [project-dir] [--scene level.ron] [--mute] [--frames N]
+           [--mcp [--allow list]] [--live-link]
            [--screenshot out.png [--size WxH] [--select Name] [--play frames] [--graph file.graph.ron]]
 ```
 
 Builds, then opens the project in the editor. With `--screenshot`, it renders the editor
 headless and exits (`--graph` opens a graph file in a graph tab first); `--frames` quits after
 N frames.
+
+`--mcp` has the editor listen for an assistant, which `ackee mcp --attach` connects to (see
+[`ackee mcp`](#ackee-mcp)). `--live-link` has it listen for Blender's Ackee add-on for this
+session, as the **Live link** preference does for every session: it listens on a port of
+`127.0.0.1`, writes the port and a token into `<project>/.ackee/livelink.json` (removed when the
+editor closes) and imports each model the add-on sends as one undo step. See
+[The live link](../editor.md#the-live-link) and the
+[Live link protocol](live-link.md).
 
 ## `ackee import`
 

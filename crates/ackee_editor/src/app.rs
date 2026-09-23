@@ -45,6 +45,8 @@ pub enum Tab {
     Debugger,
     /// Compile problems in the open graphs, and the errors the log has seen.
     Problems,
+    /// Poly Haven and ambientCG, searched and imported from (Phase 24i).
+    Library,
     /// A client world's view in networked play (opened by Play, closed by Stop).
     Client(u8),
     /// A graph open in the graph editor, by its id in `UiState::graphs`.
@@ -53,7 +55,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -61,6 +63,7 @@ impl Tab {
         Self::Preview,
         Self::Inspector,
         Self::Content,
+        Self::Library,
         Self::Console,
         Self::Scene,
         Self::Profiler,
@@ -90,6 +93,7 @@ impl Tab {
             Self::History => "History",
             Self::Debugger => "Debugger",
             Self::Problems => "Problems",
+            Self::Library => "Library",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
         }
@@ -370,6 +374,8 @@ pub struct UiState {
     pub asset_selection: Option<(PathBuf, Option<Entity>)>,
     /// The asset inspector's and the Preview tab's state.
     pub asset: crate::asset::AssetPanel,
+    /// The Library tab's searches, results and downloads.
+    pub library: crate::library::LibraryPanel,
     pub hierarchy_filter: String,
     /// The primary selection the hierarchy last scrolled to: when the selection changes
     /// (a click in the scene view), the hierarchy opens the entity's parents and shows it.
@@ -530,6 +536,10 @@ pub struct EditorApp {
     pub ui: UiState,
     /// Set by `ackee edit --mcp`: a socket an assistant can attach to.
     assistant: Option<Assistant>,
+    /// The Blender live link, while it listens.
+    live_link: Option<ackee_editor_core::live_link::LiveLink>,
+    /// `ackee edit --live-link` asked for it, whatever the preference says.
+    live_link_forced: bool,
 }
 
 impl EditorApp {
@@ -537,6 +547,8 @@ impl EditorApp {
         let mut app = Self {
             editor: EditorSlot(Some(editor)),
             assistant: None,
+            live_link: None,
+            live_link_forced: false,
             dock: default_layout(),
             ui: UiState {
                 gizmo: transform_gizmo_egui::Gizmo::default(),
@@ -592,6 +604,7 @@ impl EditorApp {
                 import_warnings: Vec::new(),
                 asset_selection: None,
                 asset: Default::default(),
+                library: Default::default(),
                 hierarchy_filter: String::new(),
                 hierarchy_follow: None,
                 hierarchy_scroll: None,
@@ -652,6 +665,77 @@ impl EditorApp {
         self.ui.layout = prefs.layout;
         self.editor.camera.speed = prefs.camera_speed;
         self.editor.camera.fov_y_degrees = prefs.camera_fov;
+        self.sync_live_link();
+    }
+
+    /// Turns the live link on for this session, as `ackee edit --live-link` does, whatever
+    /// the preference says. Returns the port it listens on.
+    pub fn force_live_link(&mut self) -> Result<u16, String> {
+        self.live_link_forced = true;
+        self.sync_live_link();
+        self.live_link_port()
+            .ok_or_else(|| "the live link could not start; see the log".to_owned())
+    }
+
+    /// The port the live link listens on, while it does.
+    pub fn live_link_port(&self) -> Option<u16> {
+        self.live_link.as_ref().map(|link| link.port())
+    }
+
+    /// Starts or stops the live link to match the preference (or the command line). It needs
+    /// a project, since the add-on finds it through the project's `.ackee/livelink.json`.
+    fn sync_live_link(&mut self) {
+        let wanted = self.ui.prefs.live_link || self.live_link_forced;
+        match (wanted, self.live_link.is_some()) {
+            (true, false) => {
+                let Some(project) = self.editor.project().map(|p| p.dir.clone()) else {
+                    if self.live_link_forced {
+                        self.ui
+                            .error("the live link needs a project: open the editor on one");
+                    }
+                    return;
+                };
+                match ackee_editor_core::live_link::LiveLink::start(&project) {
+                    Ok(link) => self.live_link = Some(link),
+                    Err(error) => self
+                        .ui
+                        .error(format!("cannot start the live link: {error}")),
+                }
+            }
+            (false, true) => self.live_link = None,
+            _ => {}
+        }
+    }
+
+    /// Imports whatever the live link has received, between frames.
+    fn poll_live_link(&mut self) {
+        let Some(link) = self.live_link.as_mut() else {
+            return;
+        };
+        for received in link.poll(&mut self.editor) {
+            match received.result {
+                Ok(done) => {
+                    let verb = if done.reimported {
+                        "Updated"
+                    } else {
+                        "Imported"
+                    };
+                    self.ui
+                        .notify(format!("Live link: {verb} {}", done.model_reference));
+                    for warning in done.warnings {
+                        self.ui.import_warnings.push((done.model.clone(), warning));
+                    }
+                    self.ui.content_listing = None;
+                    self.ui.content_tree = None;
+                    if let Some(preview) = &mut self.ui.asset.preview {
+                        preview.reload();
+                    }
+                }
+                Err(error) => self
+                    .ui
+                    .error(format!("Live link: {} was refused: {error}", received.name)),
+            }
+        }
     }
 
     /// Takes what the toolbar and the view were last set to into the preferences and saves
@@ -948,6 +1032,8 @@ impl EditorApp {
     /// Advances the editor (gameplay while playing) and collects build output.
     pub fn update(&mut self, delta: Duration) {
         self.poll_mcp();
+        self.poll_live_link();
+        crate::library::finish_download(&mut self.editor, &mut self.ui);
         self.autosave();
         self.ui.frame_time = delta;
         self.editor.update(delta.min(Duration::from_millis(100)));
@@ -1923,7 +2009,9 @@ impl EditorApp {
                     .add_enabled(!open, egui::Button::new(tab.title()))
                     .clicked()
                 {
-                    self.dock.push_to_focused_leaf(tab);
+                    // Where the palette would open it: the library beside the content browser,
+                    // an editor of one thing beside the inspector, the rest where the focus is.
+                    self.show_tab(tab);
                 }
             }
             ui.separator();
@@ -2011,6 +2099,13 @@ impl EditorApp {
             {
                 self.dock
                     .set_focused_node_and_surface(inspector.node_path());
+            }
+            // The library is another place assets come from, so it sits with the content
+            // browser it imports into.
+            if tab == Tab::Library
+                && let Some(content) = self.dock.find_tab(&Tab::Content)
+            {
+                self.dock.set_focused_node_and_surface(content.node_path());
             }
             self.dock.push_to_focused_leaf(tab);
         }
@@ -2664,6 +2759,13 @@ impl EditorApp {
                             "This GPU has no ray queries: reflections stay screen-space"
                         });
                 }
+                if let Some(port) = self.live_link_port() {
+                    ui.label(RichText::new(format!("Live link · {port}")).color(theme::OK))
+                        .on_hover_text(
+                            "Listening for Blender's Ackee add-on on this machine; \
+                             Edit > Preferences > Live link turns it off",
+                        );
+                }
                 if self.game_wants_input() {
                     ui.label(
                         RichText::new("Game has keyboard focus (Esc to release)")
@@ -2890,6 +2992,7 @@ impl TabViewer for Panels<'_> {
             Tab::History => crate::history::show(ui, self.editor, self.ui),
             Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),
             Tab::Problems => crate::problems::show(ui, self.editor, self.ui),
+            Tab::Library => crate::library::show(ui, self.editor, self.ui),
             Tab::Client(index) => {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }
@@ -2943,6 +3046,7 @@ impl TabViewer for Panels<'_> {
             | Tab::History
             | Tab::Debugger
             | Tab::Preview
+            | Tab::Library
             | Tab::Problems => [false, false],
             _ => [true, true],
         }

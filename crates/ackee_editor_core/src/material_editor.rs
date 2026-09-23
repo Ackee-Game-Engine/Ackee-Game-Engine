@@ -491,7 +491,7 @@ pub fn thumbnail_key(asset: &Path) -> Option<String> {
         .is_some_and(|e| e.eq_ignore_ascii_case("gltf"))
     {
         let dir = asset.parent().unwrap_or(Path::new("."));
-        for dependency in crate::import::gltf_dependencies(asset) {
+        for dependency in ackee_import::external_files(asset).unwrap_or_default() {
             if let Ok(more) = std::fs::read(dir.join(dependency)) {
                 bytes.extend_from_slice(&more);
             }

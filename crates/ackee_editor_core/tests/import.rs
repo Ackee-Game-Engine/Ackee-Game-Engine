@@ -492,3 +492,196 @@ fn a_folder_of_maps_becomes_a_material_in_the_same_step() {
     assert!(into.join("rock.material.ron").is_file());
     assert!(into.join("decal.png").is_file());
 }
+
+fn sphere_model(segments: u32, rings: u32) -> ModelData {
+    let mut model = ModelData::default();
+    model.materials.push(MaterialData::default());
+    model.primitives.push(Primitive::new(
+        MeshData::sphere(0.5, segments, rings),
+        Some(0),
+        Mat4::IDENTITY.to_cols_array_2d(),
+    ));
+    model
+}
+
+#[test]
+fn undoing_a_reimport_restores_the_model_its_settings_and_its_levels() {
+    let (mut editor, assets, art) = setup("reimport-levels");
+    let source = write_glb(&art, "boulder.glb", &sphere_model(32, 16));
+    let into = assets.join("imported");
+    let mut item = ImportItem::new(&source);
+    item.settings.lods = Some(ackee_import::AutoLods {
+        count: 1,
+        ratio: 0.5,
+    });
+    editor
+        .import_batch(&ImportBatch {
+            items: vec![item],
+            into: into.clone(),
+            place_at: None,
+        })
+        .unwrap();
+    let files = [
+        into.join("boulder.glb"),
+        into.join("boulder.glb.model.ron"),
+        into.join("boulder_LOD1.glb"),
+    ];
+    let before: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+
+    // A different export at the same path: every file the import wrote changes.
+    write_glb(&art, "boulder.glb", &sphere_model(24, 12));
+    editor.reimport_model(&files[0]).unwrap();
+    for (file, old) in files.iter().zip(&before) {
+        assert_ne!(
+            &std::fs::read(file).unwrap(),
+            old,
+            "{} was rewritten",
+            file.display()
+        );
+    }
+
+    editor.undo().unwrap();
+    for (file, old) in files.iter().zip(&before) {
+        assert_eq!(
+            &std::fs::read(file).unwrap(),
+            old,
+            "{} is back as it was, byte for byte",
+            file.display()
+        );
+    }
+}
+
+#[test]
+fn a_placed_model_brings_its_colliders_and_undo_takes_them_away() {
+    let (mut editor, assets, art) = setup("colliders");
+    let mut model = ModelData::default();
+    model.materials.push(MaterialData::default());
+    let mut body = Primitive::new(
+        MeshData::cube(1.0),
+        Some(0),
+        Mat4::IDENTITY.to_cols_array_2d(),
+    );
+    body.name = Some("Crate".into());
+    let mut hull = Primitive::new(MeshData::cube(1.2), None, Mat4::IDENTITY.to_cols_array_2d());
+    hull.name = Some("UCX_Crate".into());
+    let mut lid = Primitive::new(
+        MeshData::cube(0.5),
+        None,
+        Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)).to_cols_array_2d(),
+    );
+    lid.name = Some("UBX_Lid".into());
+    model.primitives = vec![body, hull, lid];
+    let source = write_glb(&art, "crate.glb", &model);
+    let into = assets.join("imported");
+    let before = names(&editor);
+    let point = Vec3::new(2.0, 0.0, -3.0);
+    let outcome = editor
+        .import_batch(&ImportBatch {
+            items: vec![ImportItem::new(&source)],
+            into: into.clone(),
+            place_at: Some(point),
+        })
+        .unwrap();
+    let entity = outcome.placed[0];
+
+    // The hull names the mesh written beside the model, in the model's frame; the box sits
+    // where the lid was.
+    use ackee_engine::scene::format::ShapeDesc;
+    let children = editor.children_of(entity);
+    assert_eq!(children.len(), 2);
+    let shapes: Vec<ShapeDesc> = children
+        .iter()
+        .map(|&child| editor.description(child).unwrap().collider.unwrap().shape)
+        .collect();
+    assert_eq!(
+        shapes[0],
+        ShapeDesc::ConvexHull {
+            mesh: "imported/crate_UCX0.glb".into()
+        }
+    );
+    assert!(into.join("crate_UCX0.glb").is_file());
+    let ShapeDesc::Cuboid { half_extents } = shapes[1] else {
+        panic!("{:?}", shapes[1]);
+    };
+    for h in half_extents {
+        assert!((h - 0.25).abs() < 1e-4, "{half_extents:?}");
+    }
+    let lid = editor.world_transform(children[1]).unwrap();
+    assert!(
+        (lid.translation - (point + Vec3::Y)).length() < 1e-4,
+        "the box is on the lid: {lid:?}"
+    );
+    let hull = editor.world_transform(children[0]).unwrap();
+    assert!((hull.translation - point).length() < 1e-4, "{hull:?}");
+
+    // Dragging it in from the content browser does the same.
+    let again = editor
+        .instantiate(&into.join("crate.glb"), Vec3::ZERO)
+        .unwrap();
+    assert_eq!(editor.children_of(again).len(), 2);
+    editor.undo().unwrap();
+
+    // The colliders are part of the import's step and go with it.
+    editor.undo().unwrap();
+    assert_eq!(names(&editor), before);
+    assert!(!into.join("crate_UCX0.glb").exists());
+}
+
+#[test]
+fn texture_settings_save_as_one_step_and_undo_takes_them_back() {
+    use ackee_engine::scene::texture_settings::{Channel, ChannelMap, TextureSettings};
+    let (mut editor, assets, _) = setup("texture-settings");
+    let texture = assets.join("textures/grid.png");
+    let sidecar = TextureSettings::path_for(&texture);
+    assert!(!sidecar.exists());
+    let steps = editor.history().undo_labels().count();
+
+    // Create Settings: a file that says nothing.
+    editor
+        .save_texture_settings(&texture, Some(&TextureSettings::default()))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&sidecar).unwrap().trim(), "()");
+
+    let mut settings = TextureSettings::default();
+    settings.max_size.full = Some(128);
+    settings.max_size.downlevel = Some(64);
+    settings.flip_green = true;
+    settings.channels = Some(ChannelMap {
+        r: Channel::Green,
+        g: Channel::InvertedAlpha,
+        b: Channel::Red,
+        a: Channel::One,
+    });
+    editor
+        .save_texture_settings(&texture, Some(&settings))
+        .unwrap();
+    let text = std::fs::read_to_string(&sidecar).unwrap();
+    assert_eq!(TextureSettings::parse(&text, &sidecar).unwrap(), settings);
+    assert_eq!(editor.history().undo_labels().count(), steps + 2);
+    assert_eq!(
+        editor.history().undo_label(),
+        Some("Texture Settings of grid.png")
+    );
+
+    // The inspector's cost follows the file.
+    let info = ackee_editor_core::asset_inspector::inspect_texture(&texture).unwrap();
+    assert_eq!(info.applied_settings(), settings);
+    assert_eq!((info.tiers[0].width, info.tiers[1].width), (128, 64));
+
+    // Undo puts the empty file back, and undo again removes it.
+    editor.undo().unwrap();
+    assert_eq!(std::fs::read_to_string(&sidecar).unwrap().trim(), "()");
+    editor.undo().unwrap();
+    assert!(!sidecar.exists());
+    editor.redo().unwrap();
+    editor.redo().unwrap();
+    assert_eq!(
+        TextureSettings::parse(&std::fs::read_to_string(&sidecar).unwrap(), &sidecar).unwrap(),
+        settings
+    );
+
+    // A form cannot save what the cook would refuse.
+    let mut bad = settings;
+    bad.max_size.downlevel = Some(1024);
+    assert!(editor.save_texture_settings(&texture, Some(&bad)).is_err());
+}

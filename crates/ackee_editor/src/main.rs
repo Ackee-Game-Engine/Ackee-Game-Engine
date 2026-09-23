@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... [--input input.ron]
-//!              [--mute] [--frames N] [--screenshot out.png [--size 1600x900] [--select Name] [--play N]]
+//!              [--mute] [--mcp [--allow list]] [--live-link] [--frames N]
+//!              [--screenshot out.png [--size 1600x900] [--select Name] [--play N]]
 //! ```
 
 use std::path::PathBuf;
@@ -12,7 +13,7 @@ use ackee_editor::{EditorApp, ViewCamera};
 use ackee_editor_core::EditorOptions;
 
 const USAGE: &str = "usage: ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... \
-                     [--input input.ron] [--mute] \
+                     [--input input.ron] [--mute] [--mcp [--allow list]] [--live-link] \
                      [--screenshot out.png [--size WxH] [--frames N] [--select Name] [--play frames] [--graph file.graph.ron]...]";
 
 #[derive(Debug, Default)]
@@ -29,6 +30,8 @@ struct Args {
     mcp: bool,
     /// What an attached assistant may do.
     allow: Option<String>,
+    /// Listen for the Blender add-on's live link this session.
+    live_link: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -50,6 +53,7 @@ fn parse_args() -> Result<Args, String> {
             "--input" => args.options.input_map = Some(value("--input")?.into()),
             "--mute" => args.options.audio = false,
             "--mcp" => args.mcp = true,
+            "--live-link" => args.live_link = true,
             "--allow" => args.allow = Some(value("--allow")?),
             "--screenshot" => args.screenshot = Some(value("--screenshot")?.into()),
             "--size" => {
@@ -111,7 +115,15 @@ fn run() -> Result<(), String> {
                     .transpose()
             })
             .transpose()?;
-        return ackee_editor::run_with_mcp(args.options, log, args.frames.map(u64::from), mcp);
+        return ackee_editor::run_with_launch(
+            args.options,
+            log,
+            args.frames.map(u64::from),
+            ackee_editor::Launch {
+                mcp,
+                live_link: args.live_link,
+            },
+        );
     };
 
     args.options.audio = false;

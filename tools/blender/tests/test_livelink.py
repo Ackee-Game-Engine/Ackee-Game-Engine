@@ -83,6 +83,8 @@ class TestFraming(unittest.TestCase):
         with self.assertRaises(link.LiveLinkError):
             link.check_name("a/b")
         with self.assertRaises(link.LiveLinkError):
+            link.check_name("..")
+        with self.assertRaises(link.LiveLinkError):
             link.check_folder("../outside")
         self.assertEqual(link.check_folder("models\\blender/"), "models/blender")
         self.assertEqual(link.check_folder(""), link.DEFAULT_FOLDER)

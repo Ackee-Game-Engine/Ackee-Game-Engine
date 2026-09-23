@@ -93,7 +93,8 @@ def read_endpoint(project):
 def check_name(name):
     """A model name the editor will take: letters, digits, `_ - .` and spaces."""
     name = name.strip()
-    if not name or not _NAME.match(name):
+    # A name of dots alone would name a folder (`.` or `..`) rather than a model.
+    if not name or not _NAME.match(name) or set(name) == {"."}:
         raise LiveLinkError(
             f"'{name}' cannot name a model: use letters, digits, spaces, _ - and ."
         )

@@ -33,3 +33,6 @@ samples/breachline_assets/level_dev.ron
 # so nothing reads theirs and an 8 MB generated file has no business in the history.
 samples/terrain_assets/terrain/island.expo
 samples/portrait_assets/terrain/portrait.expo
+
+# Python bytecode from running the Blender add-on's tests.
+__pycache__/

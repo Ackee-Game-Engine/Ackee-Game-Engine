@@ -30,6 +30,7 @@ mod fbx;
 mod gltf_ext;
 mod gltf_source;
 mod hash;
+pub mod library;
 pub mod lods;
 mod material_maps;
 mod obj;

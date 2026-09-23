@@ -44,6 +44,13 @@ tobj = { version = "4.0", default-features = false }
 # named from.
 ackee_project.workspace = true
 
+# The asset library (Poly Haven, ambientCG): HTTPS through rustls, MIT OR Apache-2.0.
+ureq = "3.4"
+# ambientCG ships each download as a zip: MIT. Deflate through flate2's pure Rust backend.
+zip = { version = "8", default-features = false, features = ["deflate-flate2"] }
+# Poly Haven lists an MD5 for every file, which a download is checked against: MIT OR Apache-2.0.
+md5 = { package = "md-5", version = "0.10" }
+
 [dev-dependencies]
 # The Draco encoder, to make the compressed test fixtures: Apache-2.0.
 draco-core = { version = "2.1", default-features = false, features = ["encoder", "decoder"] }

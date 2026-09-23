@@ -50,7 +50,8 @@
 //!   pack with everything else the character names.
 //! - Character meshes are quantized and animation keys reduced as `[cook]` says
 //!   ([`CookOptions::quantize_meshes`] and [`CookOptions::compress_animations`]).
-//! - `saves/`, hidden files, `*.creator.ron` recipes and unknown file types are left out.
+//! - `saves/`, hidden files, `*.creator.ron` recipes, the files models were imported from
+//!   (the `import.source` a `<model>.model.ron` names) and unknown file types are left out.
 //!
 //! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
 //! paths are relative to, and every load reads from it.
@@ -271,6 +272,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
     collect(root, root, &mut files, &mut report.skipped)
         .map_err(|e| format!("cannot list `{}`: {e}", root.display()))?;
     files.sort();
+    skip_import_sources(&mut files, &mut report.skipped);
 
     let scene_name = options
         .scene
@@ -1418,6 +1420,50 @@ fn collect(
     Ok(())
 }
 
+/// Takes out of `files` every file a model's settings name as the source it was imported from
+/// (`import.source` in a `<model>.model.ron` among them).
+///
+/// A source is what a model was made from, not part of the game, as a character's recipe is:
+/// the model the import wrote is cooked and the source never is. Most sources would be left
+/// out anyway as a type the cook does not know, an FBX or an OBJ, but a glTF compressed with an
+/// extension only the importer decodes is a `.glb` like any other, and cooking it fails -- so a
+/// project that keeps its sources beside its assets, as the import pipeline allows, could not
+/// be packaged without this.
+fn skip_import_sources(
+    files: &mut Vec<(String, PathBuf)>,
+    skipped: &mut Vec<(String, &'static str)>,
+) {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let sources: HashSet<PathBuf> = files
+        .iter()
+        .filter(|(name, _)| name.ends_with(ackee_scene::format::MODEL_SETTINGS_SUFFIX))
+        .filter_map(|(_, path)| {
+            let text = std::fs::read_to_string(path).ok()?;
+            let source = ModelSettings::parse(&text, path).ok()?.import?.source;
+            let source = Path::new(&source);
+            // Relative to the model's own directory, as the importer writes it.
+            let full = match source.is_absolute() {
+                true => source.to_owned(),
+                false => path.parent()?.join(source),
+            };
+            Some(canonical(&full))
+        })
+        .collect();
+    if sources.is_empty() {
+        return;
+    }
+    files.retain(|(name, path)| {
+        let source = sources.contains(&canonical(path));
+        if source {
+            skipped.push((
+                name.clone(),
+                "import sources are what a model was made from",
+            ));
+        }
+        !source
+    });
+}
+
 fn relative_name(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -1454,6 +1500,48 @@ fn utf8<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A source kept beside the assets is left out of the pack and the model made from it is
+    /// not, whatever the source's type -- the compressed glTF the import gallery keeps would
+    /// otherwise fail the cook.
+    #[test]
+    fn the_files_models_were_imported_from_are_left_out() {
+        let root = std::env::temp_dir().join(format!("ackee-cook-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        std::fs::create_dir_all(root.join("source")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("source/vase.glb", "compressed");
+        write("source/loose.glb", "not anybody's source");
+        write("models/vase.glb", "decoded");
+        write(
+            "models/vase.glb.model.ron",
+            "(import: Some((source: \"../source/vase.glb\")))",
+        );
+        let mut files: Vec<(String, PathBuf)> = [
+            "models/vase.glb",
+            "models/vase.glb.model.ron",
+            "source/loose.glb",
+            "source/vase.glb",
+        ]
+        .iter()
+        .map(|name| (name.to_string(), root.join(name)))
+        .collect();
+        let mut skipped = Vec::new();
+        skip_import_sources(&mut files, &mut skipped);
+        let kept: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            kept,
+            [
+                "models/vase.glb",
+                "models/vase.glb.model.ron",
+                "source/loose.glb"
+            ]
+        );
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].0, "source/vase.glb");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn pack_names_must_be_inside_the_root() {

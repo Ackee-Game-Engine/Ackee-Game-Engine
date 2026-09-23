@@ -162,3 +162,16 @@ frames = 405
 replay = "seasons_assets/replays/day.ron"
 simulate_frames = 1800
 package = true
+
+[[sample]]
+# The import gallery (Phase 24). At frame 120 -- two seconds in -- the ball has landed on the
+# right-hand plinth's hull and stopped, the camera is fifteen degrees into its sweep to the
+# right with all three plinths in the frame, the nearest drawn at its finest level and the
+# other two at the FBX's `_LOD1`, and the knot has turned a tenth of the way round. The engine
+# simulates 600 so the sweep has gone out and come back past the middle by the end of the
+# report.
+name = "import_gallery"
+frames = 120
+replay = "import_gallery_assets/replays/tour.ron"
+simulate_frames = 600
+package = true

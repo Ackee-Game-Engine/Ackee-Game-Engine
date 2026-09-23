@@ -1,0 +1,6 @@
+# The knot's gold, written by make_import_gallery_assets for the Ackee engine.
+# CC0 1.0: no rights reserved.
+newmtl Gold
+Kd 1.000 0.766 0.336
+Pr 0.24
+Pm 1.0

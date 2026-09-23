@@ -1,0 +1,6 @@
+// The gallery drives itself: the camera sweeps round the plinths, the knot and the vase turn
+// and the ball drops onto its plinth's hull, all from the elapsed time and the physics. There
+// is nothing to press, so the replay is empty and its job is to say how long a run is.
+(
+    events: [],
+)

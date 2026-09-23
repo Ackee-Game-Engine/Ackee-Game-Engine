@@ -1,0 +1,15 @@
+[project]
+name = "import_gallery_rust"
+language = "rust"
+
+[game]
+scene = "../import_gallery_assets/level.ron"
+input = "../import_gallery_assets/input.ron"
+
+[window]
+title = "Ackee Import Gallery (Rust)"
+
+[cook]
+# The packaged run has to render exactly like the loose files for the parity check, and
+# block compression is lossy.
+compress_textures = false

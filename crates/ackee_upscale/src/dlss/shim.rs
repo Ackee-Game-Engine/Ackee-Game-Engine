@@ -18,6 +18,9 @@ const INTERFACE: u32 = 1;
 /// The shim interface that added Ray Reconstruction.
 pub(crate) const RR_INTERFACE: u32 = 2;
 
+/// The shim interface that added Frame Generation.
+pub(crate) const FG_INTERFACE: u32 = 3;
+
 const OK: i32 = 0;
 const UNAVAILABLE: i32 = 1;
 
@@ -132,6 +135,111 @@ pub(crate) struct VkRrImages {
     pub roughness: *const VkImage,
     pub specular_hit_distance: *const VkImage,
     pub specular_motion: *const VkImage,
+}
+
+/// Mirrors `AckeeNgxFgCreate`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FgCreate {
+    pub output_width: u32,
+    pub output_height: u32,
+    pub render_width: u32,
+    pub render_height: u32,
+    pub backbuffer_format: u32,
+    pub dynamic_resolution: u32,
+}
+
+/// Mirrors `AckeeNgxFgFrame`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FgFrame {
+    pub clip_to_prev_clip: [f32; 16],
+    pub prev_clip_to_clip: [f32; 16],
+    pub view_to_clip: [f32; 16],
+    pub clip_to_view: [f32; 16],
+    pub camera_position: [f32; 3],
+    pub camera_up: [f32; 3],
+    pub camera_right: [f32; 3],
+    pub camera_forward: [f32; 3],
+    pub near_plane: f32,
+    pub far_plane: f32,
+    pub vertical_fov: f32,
+    pub aspect_ratio: f32,
+    pub jitter_x: f32,
+    pub jitter_y: f32,
+    pub motion_scale_x: f32,
+    pub motion_scale_y: f32,
+    pub render_width: u32,
+    pub render_height: u32,
+    pub reset: i32,
+    pub depth_inverted: i32,
+    pub colour_hdr: i32,
+    pub not_rendering_game_frames: i32,
+    pub orthographic: i32,
+}
+
+/// Mirrors `AckeeNgxD3d12FgImages`: `ID3D12Resource*`s, null where absent.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct D3d12FgImages {
+    pub backbuffer: *mut c_void,
+    pub depth: *mut c_void,
+    pub motion: *mut c_void,
+    pub output: *mut c_void,
+    pub hudless: *mut c_void,
+    pub ui: *mut c_void,
+}
+
+/// Mirrors `AckeeNgxVkFgImages`: image descriptions, null where absent.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VkFgImages {
+    pub backbuffer: *const VkImage,
+    pub depth: *const VkImage,
+    pub motion: *const VkImage,
+    pub output: *const VkImage,
+    pub hudless: *const VkImage,
+    pub ui: *const VkImage,
+}
+
+type FgAvailable = unsafe extern "C" fn(*mut c_void, *const u8, *mut c_char, usize) -> i32;
+type D3d12CreateFg =
+    unsafe extern "C" fn(*mut c_void, *const FgCreate, *mut *mut c_void, *mut c_char, usize) -> i32;
+type D3d12EvaluateFg = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *const D3d12FgImages,
+    *const FgFrame,
+    *mut c_char,
+    usize,
+) -> i32;
+type VulkanCreateFg = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *const FgCreate,
+    *mut *mut c_void,
+    *mut c_char,
+    usize,
+) -> i32;
+type VulkanEvaluateFg = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *const VkFgImages,
+    *const FgFrame,
+    *mut c_char,
+    usize,
+) -> i32;
+
+/// The Frame Generation entry points of an interface-3 shim.
+pub(crate) struct FgEntryPoints {
+    available: FgAvailable,
+    d3d12_create: D3d12CreateFg,
+    d3d12_evaluate: D3d12EvaluateFg,
+    d3d12_release: Release,
+    vulkan_create: VulkanCreateFg,
+    vulkan_evaluate: VulkanEvaluateFg,
+    vulkan_release: Release,
 }
 
 type Version = unsafe extern "C" fn() -> u32;
@@ -279,6 +387,8 @@ pub(crate) struct Shim {
     pub version: u32,
     /// Ray Reconstruction's entry points, when the shim speaks [`RR_INTERFACE`] or later.
     rr: Option<RrEntryPoints>,
+    /// Frame Generation's entry points, when the shim speaks [`FG_INTERFACE`] or later.
+    fg: Option<FgEntryPoints>,
 }
 
 impl std::fmt::Debug for Shim {
@@ -403,6 +513,20 @@ fn open(path: &Path) -> Result<Shim, UpscaleError> {
                 d3d12_evaluate: symbol!(b"ackee_ngx_d3d12_evaluate_rr\0"),
                 vulkan_create: symbol!(b"ackee_ngx_vulkan_create_rr\0"),
                 vulkan_evaluate: symbol!(b"ackee_ngx_vulkan_evaluate_rr\0"),
+            })
+        } else {
+            None
+        },
+        // Likewise an interface-2 shim serves everything but Frame Generation.
+        fg: if version >= FG_INTERFACE {
+            Some(FgEntryPoints {
+                available: symbol!(b"ackee_ngx_fg_available\0"),
+                d3d12_create: symbol!(b"ackee_ngx_d3d12_create_fg\0"),
+                d3d12_evaluate: symbol!(b"ackee_ngx_d3d12_evaluate_fg\0"),
+                d3d12_release: symbol!(b"ackee_ngx_d3d12_release_fg\0"),
+                vulkan_create: symbol!(b"ackee_ngx_vulkan_create_fg\0"),
+                vulkan_evaluate: symbol!(b"ackee_ngx_vulkan_evaluate_fg\0"),
+                vulkan_release: symbol!(b"ackee_ngx_vulkan_release_fg\0"),
             })
         } else {
             None
@@ -808,6 +932,143 @@ impl Shim {
                 self.version
             ))
         })
+    }
+
+    /// Frame Generation's entry points, or why the shim has none.
+    pub fn fg(&self) -> Result<&FgEntryPoints, UpscaleError> {
+        self.fg.as_ref().ok_or_else(|| {
+            UpscaleError::Unavailable(format!(
+                "{} speaks shim interface {}; DLSS Frame Generation needs {FG_INTERFACE} \
+                 (rebuild ackee_ngx with DLSS_SDK set)",
+                self.path.display(),
+                self.version
+            ))
+        })
+    }
+}
+
+impl FgEntryPoints {
+    /// Whether Frame Generation can run on a context's device. `adapter_luid` is the adapter's
+    /// LUID for the hardware-scheduling check (the device's own on D3D12 when `None`).
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a live context from this shim.
+    pub unsafe fn available(
+        &self,
+        context: *mut c_void,
+        adapter_luid: Option<[u8; 8]>,
+    ) -> Result<(), UpscaleError> {
+        let luid = adapter_luid
+            .as_ref()
+            .map_or(std::ptr::null(), |luid| luid.as_ptr());
+        call("ackee_ngx_fg_available", |err, len| {
+            // SAFETY: the caller promises a live context; the LUID (8 bytes or null) and the
+            // error buffer are ours.
+            unsafe { (self.available)(context, luid, err, len) }
+        })
+    }
+
+    /// Creates a Frame Generation feature on a D3D12 context.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a live D3D12 context from this shim.
+    pub unsafe fn d3d12_create(
+        &self,
+        context: *mut c_void,
+        desc: &FgCreate,
+    ) -> Result<*mut c_void, UpscaleError> {
+        let mut feature = std::ptr::null_mut();
+        call("ackee_ngx_d3d12_create_fg", |err, len| {
+            // SAFETY: the caller promises a live context; the description and outputs are ours.
+            unsafe { (self.d3d12_create)(context, desc, &mut feature, err, len) }
+        })?;
+        Ok(feature)
+    }
+
+    /// Evaluates Frame Generation on a D3D12 context's queue.
+    ///
+    /// # Safety
+    ///
+    /// `context` and `feature` must be live and belong together, and the images must be live
+    /// `ID3D12Resource*`s (or null where optional) in the states `ackee_ngx.h` describes.
+    pub unsafe fn d3d12_evaluate(
+        &self,
+        context: *mut c_void,
+        feature: *mut c_void,
+        images: &D3d12FgImages,
+        frame: &FgFrame,
+    ) -> Result<(), UpscaleError> {
+        call("ackee_ngx_d3d12_evaluate_fg", |err, len| {
+            // SAFETY: the caller promises live objects in the right states; the image list,
+            // the frame and the error buffer are ours.
+            unsafe { (self.d3d12_evaluate)(context, feature, images, frame, err, len) }
+        })
+    }
+
+    /// Waits for the context's work and releases a D3D12 Frame Generation feature.
+    ///
+    /// # Safety
+    ///
+    /// `context` and `feature` must be live and belong together; `feature` is dead afterwards.
+    pub unsafe fn d3d12_release(&self, context: *mut c_void, feature: *mut c_void) {
+        // SAFETY: as the caller promises.
+        unsafe { (self.d3d12_release)(context, feature) }
+    }
+
+    /// Records a Frame Generation feature's creation into a Vulkan command buffer.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a live Vulkan context and `command_buffer` a `VkCommandBuffer` in the
+    /// recording state on its device.
+    pub unsafe fn vulkan_create(
+        &self,
+        context: *mut c_void,
+        command_buffer: *mut c_void,
+        desc: &FgCreate,
+    ) -> Result<*mut c_void, UpscaleError> {
+        let mut feature = std::ptr::null_mut();
+        call("ackee_ngx_vulkan_create_fg", |err, len| {
+            // SAFETY: as the caller promises; the description and outputs are ours.
+            unsafe { (self.vulkan_create)(context, command_buffer, desc, &mut feature, err, len) }
+        })?;
+        Ok(feature)
+    }
+
+    /// Records a Frame Generation evaluation into a Vulkan command buffer.
+    ///
+    /// # Safety
+    ///
+    /// As [`FgEntryPoints::vulkan_create`], `feature` must belong to `context`, and every image
+    /// `images` points at must be live, in the layouts `ackee_ngx.h` describes, and stay alive
+    /// until the command buffer has executed.
+    pub unsafe fn vulkan_evaluate(
+        &self,
+        context: *mut c_void,
+        command_buffer: *mut c_void,
+        feature: *mut c_void,
+        images: &VkFgImages,
+        frame: &FgFrame,
+    ) -> Result<(), UpscaleError> {
+        call("ackee_ngx_vulkan_evaluate_fg", |err, len| {
+            // SAFETY: as the caller promises; the image list, frame and error buffer are ours.
+            unsafe {
+                (self.vulkan_evaluate)(context, command_buffer, feature, images, frame, err, len)
+            }
+        })
+    }
+
+    /// Releases a Vulkan Frame Generation feature.
+    ///
+    /// # Safety
+    ///
+    /// `context` and `feature` must be live and belong together, and no command buffer using
+    /// the feature may still be executing; `feature` is dead afterwards.
+    pub unsafe fn vulkan_release(&self, context: *mut c_void, feature: *mut c_void) {
+        // SAFETY: as the caller promises.
+        unsafe { (self.vulkan_release)(context, feature) }
     }
 }
 

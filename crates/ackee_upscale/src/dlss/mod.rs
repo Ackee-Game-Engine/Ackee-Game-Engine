@@ -1,5 +1,6 @@
 //! NVIDIA DLSS Super Resolution and DLAA through `ackee_ngx`, a C shim over NGX that is loaded
-//! at run time (Phase 22, milestone 22e).
+//! at run time (Phase 22, milestone 22e), with Ray Reconstruction (22f) and Frame Generation
+//! (22g) on the same shim.
 //!
 //! The engine builds and runs without DLSS: [`Dlss::new`] returns
 //! [`UpscaleError::Unavailable`] with the reason whenever it cannot run -- another vendor's GPU,
@@ -72,7 +73,20 @@
 //! needs shim interface 2 (an interface-1 `ackee_ngx.dll` still serves [`Dlss`]) and
 //! `nvngx_dlssd.dll` beside the shim, and it records the way [`Dlss`] does. Its module
 //! documentation lists what the renderer must write.
+//!
+//! # Frame Generation
+//!
+//! [`DlssFrameGeneration`] (milestone 22g) generates a frame halfway between two rendered ones
+//! and implements [`crate::frame_generation::FrameGenerator`], taking the same inputs as the
+//! FSR 3 generator. It needs shim interface 3, `nvngx_dlssg.dll` beside the shim, an RTX 40
+//! series GPU or later and hardware-accelerated GPU scheduling, and it records the way [`Dlss`]
+//! does. Besides the trait's inputs it wants the camera's matrices
+//! ([`FrameGenerationCamera`], through [`DlssFrameGeneration::set_camera`]); its module
+//! documentation says how the inputs map onto NGX's and what presenting is left to the engine.
 
+mod dlssg;
+#[cfg(windows)]
+mod dlssg_native;
 mod ray_reconstruction;
 #[cfg(windows)]
 mod rr_native;
@@ -83,6 +97,7 @@ mod vulkan;
 
 use crate::{Quality, UpscaleError, UpscaleInputs, Upscaler};
 
+pub use dlssg::{DlssFrameGeneration, FrameGenerationCamera};
 pub use ray_reconstruction::{
     DlssRayReconstruction, NormalRoughness, RayReconstructionGuides, RayReconstructionMatrices,
     SKY_DIFFUSE_ALBEDO, SKY_HIT_DISTANCE, SPECULAR_ALBEDO_WGSL,

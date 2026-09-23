@@ -600,6 +600,15 @@ impl Prepare {
 
     /// A pass binding `sampled` textures and then one `Rgba16Float` storage texture.
     pub(super) fn with_sampled(device: &wgpu::Device, sampled: u32) -> Self {
+        Self::with_sampled_and_storage(device, sampled, wgpu::TextureFormat::Rgba16Float)
+    }
+
+    /// A pass binding `sampled` textures and then one storage texture of `storage` format.
+    pub(super) fn with_sampled_and_storage(
+        device: &wgpu::Device,
+        sampled: u32,
+        storage: wgpu::TextureFormat,
+    ) -> Self {
         let mut entries: Vec<wgpu::BindGroupLayoutEntry> = (0..sampled)
             .map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
@@ -617,7 +626,7 @@ impl Prepare {
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::StorageTexture {
                 access: wgpu::StorageTextureAccess::WriteOnly,
-                format: wgpu::TextureFormat::Rgba16Float,
+                format: storage,
                 view_dimension: wgpu::TextureViewDimension::D2,
             },
             count: None,

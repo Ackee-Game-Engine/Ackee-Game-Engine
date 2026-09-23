@@ -96,7 +96,10 @@ fn rr_specular_albedo(f0: vec3<f32>, roughness: f32, n_dot_v_in: f32) -> vec3<f3
 /// Decodes [`NormalRoughness::Octahedral`] into NGX's layout. `octahedral_decode` mirrors
 /// `crates/ackee_render/src/shaders/common/octahedral.wgsl`, which this crate cannot include;
 /// a unit test checks the two functions are the same token for token.
-#[cfg_attr(not(windows), allow(dead_code, reason = "the decode pass only runs where DLSS can"))]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "the decode pass only runs where DLSS can")
+)]
 pub(super) const DECODE_NORMALS_WGSL: &str = r#"
 @group(0) @binding(0) var packed: texture_2d<f32>;
 @group(0) @binding(1) var depth: texture_2d<f32>;

@@ -1,5 +1,6 @@
 //! A C shim over NVIDIA NGX (DLSS Super Resolution, DLAA and, from interface version 2, Ray
-//! Reconstruction), loaded at run time by `ackee_upscale::dlss` (Phase 22).
+//! Reconstruction, and from interface version 3, Frame Generation), loaded at run time by
+//! `ackee_upscale::dlss` (Phase 22).
 //!
 //! The work is in `src/shim.cpp`, which `build.rs` compiles against NVIDIA's DLSS SDK when
 //! `DLSS_SDK` names it on 64-bit Windows. Its functions are called `ackee_ngx_impl_*`; this file
@@ -73,8 +74,9 @@ macro_rules! shim {
     };
 }
 
-/// The shim's interface version: 2 when built with the DLSS SDK, 0 without. Version 2 adds Ray
-/// Reconstruction to version 1 and changes nothing of it.
+/// The shim's interface version: 3 when built with the DLSS SDK, 0 without. Version 2 adds Ray
+/// Reconstruction to version 1 and version 3 adds Frame Generation, each changing nothing of the
+/// versions before it.
 #[unsafe(no_mangle)]
 pub extern "C" fn ackee_ngx_version() -> u32 {
     #[cfg(ackee_ngx_sdk)]
@@ -275,4 +277,64 @@ shim! {
         err: *mut c_char,
         err_len: usize,
     ) -> i32 = unavailable(err, err_len);
+
+    /// Whether DLSS Frame Generation can run on a context's device (interface version 3).
+    fn ackee_ngx_fg_available => ackee_ngx_impl_fg_available(
+        context: *mut c_void,
+        adapter_luid: *const u8,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Creates a Frame Generation feature on a D3D12 context.
+    fn ackee_ngx_d3d12_create_fg => ackee_ngx_impl_d3d12_create_fg(
+        context: *mut c_void,
+        desc: *const c_void,
+        out_feature: *mut *mut c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Evaluates Frame Generation on a D3D12 context's queue.
+    fn ackee_ngx_d3d12_evaluate_fg => ackee_ngx_impl_d3d12_evaluate_fg(
+        context: *mut c_void,
+        feature: *mut c_void,
+        images: *const c_void,
+        frame: *const c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Releases a D3D12 Frame Generation feature.
+    fn ackee_ngx_d3d12_release_fg => ackee_ngx_impl_d3d12_release_fg(
+        context: *mut c_void,
+        feature: *mut c_void,
+    ) = ();
+
+    /// Records a Frame Generation feature's creation into a Vulkan command buffer.
+    fn ackee_ngx_vulkan_create_fg => ackee_ngx_impl_vulkan_create_fg(
+        context: *mut c_void,
+        command_buffer: *mut c_void,
+        desc: *const c_void,
+        out_feature: *mut *mut c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Records a Frame Generation evaluation into a Vulkan command buffer.
+    fn ackee_ngx_vulkan_evaluate_fg => ackee_ngx_impl_vulkan_evaluate_fg(
+        context: *mut c_void,
+        command_buffer: *mut c_void,
+        feature: *mut c_void,
+        images: *const c_void,
+        frame: *const c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Releases a Vulkan Frame Generation feature.
+    fn ackee_ngx_vulkan_release_fg => ackee_ngx_impl_vulkan_release_fg(
+        context: *mut c_void,
+        feature: *mut c_void,
+    ) = ();
 }

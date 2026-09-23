@@ -15,6 +15,7 @@ fn main() {
     println!("cargo::rerun-if-env-changed=DLSS_SDK");
     println!("cargo::rerun-if-changed=src/shim.cpp");
     println!("cargo::rerun-if-changed=src/vk_min.h");
+    println!("cargo::rerun-if-changed=src/vulkan/vulkan.h");
     println!("cargo::rerun-if-changed=include/ackee_ngx.h");
 
     let Some(sdk) = env::var_os("DLSS_SDK").filter(|sdk| !sdk.is_empty()) else {

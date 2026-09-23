@@ -367,9 +367,9 @@ impl FrameGeneration {
             .generator
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !slot
+        if slot
             .as_ref()
-            .is_some_and(|generator| generator.is_dlss() == wants_dlss)
+            .is_none_or(|generator| generator.is_dlss() != wants_dlss)
         {
             *slot = None;
             let mut made = None;

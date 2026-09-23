@@ -51,6 +51,10 @@ const NEEDS_FULL: &[&str] = &[
 const NEEDS_MESH_SHADERS: &[&str] = &["meshlet_mesh.wgsl"];
 
 fn compiles(source: &str) -> Result<naga::Module, String> {
+    validated(source).map(|(module, _)| module)
+}
+
+fn validated(source: &str) -> Result<(naga::Module, naga::valid::ModuleInfo), String> {
     let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
     let mut validator = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
@@ -59,10 +63,10 @@ fn compiles(source: &str) -> Result<naga::Module, String> {
         // built only where the renderer has checked for it.
         naga::valid::Capabilities::all(),
     );
-    validator
+    let info = validator
         .validate(&module)
         .map_err(|e| e.emit_to_string(source))?;
-    Ok(module)
+    Ok((module, info))
 }
 
 #[test]
@@ -96,6 +100,140 @@ fn every_built_in_shader_compiles_for_every_tier_it_is_built_for() {
         }
     }
     assert!(checked > 40, "only {checked} shader builds were checked");
+}
+
+/// The names of a function signature's parameters, from the text between its parentheses:
+/// `uint3 group : SV_GroupID` is `group`, and `out indices uint3 idx[124]` is `idx`.
+fn parameter_names(list: &str) -> Vec<String> {
+    let mut parameters = Vec::new();
+    let mut depth = 0;
+    let mut start = 0;
+    for (i, c) in list.char_indices() {
+        match c {
+            '(' | '[' | '<' => depth += 1,
+            ')' | ']' | '>' => depth -= 1,
+            ',' if depth == 0 => {
+                parameters.push(&list[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parameters.push(&list[start..]);
+    parameters
+        .into_iter()
+        .filter_map(|parameter| {
+            // Drop the semantic and any array size; the name is the last word left.
+            let declaration = parameter.split(':').next()?.split('[').next()?;
+            declaration.split_whitespace().last().map(str::to_string)
+        })
+        .collect()
+}
+
+/// Every function definition in HLSL that naga wrote, as `(signature line, parameter names)`.
+///
+/// naga writes a definition's signature on one line, with the opening brace either at its end
+/// (the mesh shader's outer wrapper) or alone on the next line (everything else).
+fn hlsl_definitions(hlsl: &str) -> Vec<(String, Vec<String>)> {
+    let lines: Vec<&str> = hlsl.lines().collect();
+    let mut definitions = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if line.starts_with([' ', '\t', '[', '#', '/']) || !line.contains('(') {
+            continue;
+        }
+        let trimmed = line.trim_end();
+        let opens_here = trimmed.ends_with('{');
+        let opens_next = lines.get(i + 1).is_some_and(|next| next.trim() == "{");
+        if !opens_here && !opens_next {
+            continue;
+        }
+        let (Some(open), Some(close)) = (trimmed.find('('), trimmed.rfind(')')) else {
+            continue;
+        };
+        definitions.push((
+            trimmed.to_string(),
+            parameter_names(&trimmed[open + 1..close]),
+        ));
+    }
+    definitions
+}
+
+/// What naga hands DXC for every task and mesh shader declares each parameter once.
+///
+/// naga 30 writes a task or mesh entry point as a nested function and an outer wrapper around
+/// it, and passes the wrapper `SV_GroupIndex` under the name of the entry point's own
+/// `@builtin(local_invocation_index)` parameter *as well as* in that parameter's own place --
+/// so an entry point that took one declared it twice, and DXC refused the whole shader
+/// ("redefinition of 'lane'"). The meshlet shaders take `local_invocation_id` instead, which
+/// naga has no second use for. FXC never sees these shaders (mesh shaders are Shader Model
+/// 6.5), and no other test here compiles HLSL, so without this the first to hear of it would be
+/// a D3D12 machine with DXC beside the player: the Vulkan suite cannot see it at all.
+#[test]
+fn the_hlsl_for_every_mesh_and_task_shader_declares_each_parameter_once() {
+    use naga::back::hlsl;
+
+    let sources = ShaderSources::Builtin;
+    let defines = &["TIER_FULL", "MESH_SHADERS"];
+    let mut checked = Vec::new();
+    for (name, _) in BUILTIN_SHADERS {
+        if name.starts_with("common/") || name.starts_with("clustered/common") {
+            continue;
+        }
+        if NEEDS_RAY_QUERY.contains(name) {
+            continue;
+        }
+        let source = sources
+            .build(name, defines)
+            .unwrap_or_else(|e| panic!("{name} does not preprocess for {defines:?}: {e}"));
+        let (module, info) = validated(&source).unwrap_or_else(|e| panic!("{name}:\n{e}"));
+        for entry in &module.entry_points {
+            if !matches!(
+                entry.stage,
+                naga::ShaderStage::Mesh | naga::ShaderStage::Task
+            ) {
+                continue;
+            }
+            // What wgpu's D3D12 back end asks of naga where DXC is present: mesh shaders
+            // are Shader Model 6.5, and it writes one entry point at a time.
+            let options = hlsl::Options {
+                shader_model: hlsl::ShaderModel::V6_5,
+                ..Default::default()
+            };
+            let pipeline = hlsl::PipelineOptions {
+                entry_point: Some((entry.stage, entry.name.clone())),
+            };
+            let mut out = String::new();
+            hlsl::Writer::new(&mut out, &options, &pipeline)
+                .write(&module, &info, None)
+                .unwrap_or_else(|e| panic!("{name} {}: no HLSL: {e}", entry.name));
+            let definitions = hlsl_definitions(&out);
+            assert!(
+                definitions
+                    .iter()
+                    .any(|(line, _)| line.contains(&format!(" {}(", entry.name))),
+                "{name}: found no definition of {} in:\n{out}",
+                entry.name
+            );
+            for (line, parameters) in &definitions {
+                let mut seen = std::collections::HashSet::new();
+                for parameter in parameters {
+                    assert!(
+                        seen.insert(parameter),
+                        "{name} {}: `{parameter}` is declared twice, which DXC refuses:\n\
+                         {line}\n\nthe whole HLSL:\n{out}",
+                        entry.name
+                    );
+                }
+            }
+            checked.push(format!("{name} {}", entry.name));
+        }
+    }
+    for wanted in ["ms_meshlet", "ms_meshlet_motion", "ms_meshlet_shadow"] {
+        assert!(
+            checked.iter().any(|c| c.ends_with(&format!(" {wanted}"))),
+            "{wanted} was checked: {checked:?}"
+        );
+    }
 }
 
 /// The GPU-driven path's entry points, by the names the renderer asks for them by. A typo in

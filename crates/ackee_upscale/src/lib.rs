@@ -1,0 +1,245 @@
+//! Upscalers (Phase 22): the renderer draws at a fraction of the output and one of these
+//! reconstructs the output from the jittered frame, its depth and its motion.
+//!
+//! The crate depends on wgpu and nothing of the engine's, so the renderer can pick an upscaler
+//! without the upscalers knowing about render graphs, materials or tiers. Every upscaler takes
+//! the same [`UpscaleInputs`] and records its work into the caller's command encoder:
+//!
+//! - [`fsr3`]: AMD's FidelityFX FSR 3.1 upscaler ported to WGSL compute. It runs on every GPU
+//!   the Full tier runs on, and it is our shader and our history, so a frame drawn twice is the
+//!   same frame twice.
+//! - [`fsr1`]: FSR 1's EASU and RCAS as two fragment passes, for the Downlevel tier.
+//! - [`dlss`]: NVIDIA DLSS through `ackee_ngx`, a shim loaded at run time from beside the
+//!   executable. The engine builds and runs without it.
+//! - [`bilinear`]: a plain stretch, the reference the others are measured against.
+//!
+//! # Conventions
+//!
+//! The inputs are the renderer's own, and each upscaler converts them to what its algorithm
+//! expects:
+//!
+//! - **Colour** is linear HDR (`Rgba16Float`) before exposure and tonemapping, at the render
+//!   size, drawn with the jittered projection.
+//! - **Depth** is device depth in an `R32Float` texture at the render size: 0 at the near
+//!   plane, 1 at the far plane (not reversed), 1 where nothing was drawn.
+//! - **Motion** is an `Rg16Float` NDC delta, *current minus previous*, with the jitter removed:
+//!   a full screen is 2 across and +y is up. To find where a pixel was last frame,
+//!   `previous_uv = uv - motion * (0.5, -0.5)`. The renderer fills in the camera's motion
+//!   where the pre-pass wrote none (the sky), so every pixel carries a vector.
+//! - **Jitter** is the offset added to the projection, in render pixels, x to the right and
+//!   **y up** (the NDC direction): the clip-space translation is `2 * jitter / render_size`.
+//! - **Output** is an `Rgba16Float` texture at the output size created with
+//!   `STORAGE_BINDING | TEXTURE_BINDING`, still linear HDR: exposure, bloom and tonemapping come
+//!   after the upscaler.
+
+pub mod bilinear;
+pub mod dlss;
+pub mod fsr1;
+pub mod fsr3;
+
+/// How far below the output the renderer draws. `Native` draws at the output size and uses the
+/// upscaler as anti-aliasing alone (DLAA, or FSR's native anti-aliasing).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Quality {
+    /// 1×: anti-aliasing at the output size.
+    Native,
+    /// 1.5× per axis.
+    #[default]
+    Quality,
+    /// 1.7× per axis.
+    Balanced,
+    /// 2× per axis.
+    Performance,
+    /// 3× per axis.
+    UltraPerformance,
+}
+
+impl Quality {
+    /// Every mode, in the order of [`Quality::index`].
+    pub const ALL: [Quality; 5] = [
+        Quality::Native,
+        Quality::Quality,
+        Quality::Balanced,
+        Quality::Performance,
+        Quality::UltraPerformance,
+    ];
+
+    /// The output size divided by the render size, per axis.
+    pub fn ratio(self) -> f32 {
+        match self {
+            Quality::Native => 1.0,
+            Quality::Quality => 1.5,
+            Quality::Balanced => 1.7,
+            Quality::Performance => 2.0,
+            Quality::UltraPerformance => 3.0,
+        }
+    }
+
+    /// The render scale this mode asks for: the reciprocal of [`Quality::ratio`].
+    pub fn render_scale(self) -> f32 {
+        1.0 / self.ratio()
+    }
+
+    /// The mode's number in the settings by name (`upscaler_quality`), 0 to 4.
+    pub fn index(self) -> u32 {
+        self as u32
+    }
+
+    /// The mode for a number from the settings by name; `None` outside 0 to 4.
+    pub fn from_index(index: u32) -> Option<Quality> {
+        Quality::ALL.get(index as usize).copied()
+    }
+
+    /// A short name for logs and the editor.
+    pub fn label(self) -> &'static str {
+        match self {
+            Quality::Native => "Native",
+            Quality::Quality => "Quality",
+            Quality::Balanced => "Balanced",
+            Quality::Performance => "Performance",
+            Quality::UltraPerformance => "Ultra Performance",
+        }
+    }
+}
+
+/// How many phases the jitter sequence needs so that every output pixel is covered by render
+/// samples: eight at the output size, growing with the square of the ratio, as both the FSR and
+/// the DLSS integration guides ask.
+pub fn jitter_phases(render_width: u32, output_width: u32) -> u32 {
+    let ratio = output_width.max(1) as f32 / render_width.max(1) as f32;
+    ((8.0 * ratio * ratio).ceil() as u32).max(8)
+}
+
+/// The texture mip bias for drawing at `render_width` and upscaling to `output_width`, so
+/// textures are as sharp as they would be at the output size: `log2(render / output)`, zero at
+/// the output size.
+pub fn mip_bias(render_width: u32, output_width: u32) -> f32 {
+    if render_width >= output_width {
+        return 0.0;
+    }
+    (render_width.max(1) as f32 / output_width.max(1) as f32).log2()
+}
+
+/// One frame's worth of what an upscaler reads and writes. See the crate documentation for the
+/// formats and conventions.
+pub struct UpscaleInputs<'a> {
+    /// Linear HDR colour at the render size (`Rgba16Float`, `TEXTURE_BINDING`).
+    pub colour: &'a wgpu::Texture,
+    /// Device depth at the render size (`R32Float`, `TEXTURE_BINDING`).
+    pub depth: &'a wgpu::Texture,
+    /// NDC motion at the render size (`Rg16Float`, `TEXTURE_BINDING`).
+    pub motion: &'a wgpu::Texture,
+    /// How much each pixel should trust the current frame over the history, 0 to 1
+    /// (`R8Unorm` at the render size): particles, precipitation, transparent surfaces and
+    /// anything else drawn without motion. `None` means no pixel is reactive.
+    pub reactive: Option<&'a wgpu::Texture>,
+    /// Where transparent or composited content lies over the opaque scene, 0 to 1 (`R8Unorm`
+    /// at the render size). `None` means nothing is.
+    pub transparency: Option<&'a wgpu::Texture>,
+    /// The output (`Rgba16Float` at the output size, `STORAGE_BINDING | TEXTURE_BINDING`).
+    pub output: &'a wgpu::Texture,
+    /// The render size the inputs were drawn at; the textures may be larger (a pool), in
+    /// which case only this rectangle from the top left is valid.
+    pub render_size: [u32; 2],
+    /// The output size.
+    pub output_size: [u32; 2],
+    /// The projection's offset this frame, in render pixels, +y up.
+    pub jitter: [f32; 2],
+    /// The number of phases in the jitter sequence ([`jitter_phases`]).
+    pub jitter_phases: u32,
+    /// Throw the history away: the first frame, a camera cut, a resize, a mode change.
+    pub reset: bool,
+    /// Sharpening, 0 (none) to 1 (most).
+    pub sharpness: f32,
+    /// Seconds since the previous frame, for the upscalers that use it.
+    pub delta_seconds: f32,
+    /// The camera's near plane in metres.
+    pub near: f32,
+    /// The camera's far plane in metres.
+    pub far: f32,
+    /// The camera's vertical field of view in radians.
+    pub vertical_fov: f32,
+    /// The exposure the tonemapper will apply (a multiplier on the linear colour), 1 when not
+    /// known. Upscalers that weigh history by brightness use it.
+    pub exposure: f32,
+}
+
+impl std::fmt::Debug for UpscaleInputs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpscaleInputs")
+            .field("render_size", &self.render_size)
+            .field("output_size", &self.output_size)
+            .field("jitter", &self.jitter)
+            .field("jitter_phases", &self.jitter_phases)
+            .field("reset", &self.reset)
+            .field("sharpness", &self.sharpness)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why an upscaler could not run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpscaleError {
+    /// The upscaler cannot run on this device (a missing library, GPU, backend or feature),
+    /// with the reason for the log.
+    Unavailable(String),
+    /// The upscaler ran and failed.
+    Failed(String),
+}
+
+impl std::fmt::Display for UpscaleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UpscaleError::Unavailable(why) => write!(f, "unavailable: {why}"),
+            UpscaleError::Failed(why) => write!(f, "failed: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for UpscaleError {}
+
+/// An upscaler. It owns its history and any size-dependent resources, and reallocates them
+/// when the sizes in [`UpscaleInputs`] change.
+pub trait Upscaler: Send {
+    /// A short name for logs and the profiler.
+    fn name(&self) -> &'static str;
+
+    /// Records one frame's upscale into `encoder`.
+    fn record(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        inputs: &UpscaleInputs<'_>,
+    ) -> Result<(), UpscaleError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quality_modes_round_trip_and_scale() {
+        for quality in Quality::ALL {
+            assert_eq!(Quality::from_index(quality.index()), Some(quality));
+        }
+        assert_eq!(Quality::from_index(5), None);
+        assert_eq!(Quality::Native.render_scale(), 1.0);
+        assert_eq!(Quality::Performance.render_scale(), 0.5);
+    }
+
+    #[test]
+    fn the_jitter_grows_with_the_ratio() {
+        assert_eq!(jitter_phases(1920, 1920), 8);
+        assert_eq!(jitter_phases(1280, 1920), 18);
+        assert_eq!(jitter_phases(960, 1920), 32);
+        assert_eq!(jitter_phases(640, 1920), 72);
+    }
+
+    #[test]
+    fn the_mip_bias_is_the_log_of_the_ratio() {
+        assert_eq!(mip_bias(1920, 1920), 0.0);
+        assert_eq!(mip_bias(960, 1920), -1.0);
+        assert!((mip_bias(1280, 1920) - (1280.0f32 / 1920.0).log2()).abs() < 1e-6);
+    }
+}

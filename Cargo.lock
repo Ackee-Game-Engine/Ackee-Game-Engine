@@ -258,6 +258,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_ngx"
+version = "0.1.0"
+
+[[package]]
 name = "ackee_physics"
 version = "0.1.0"
 dependencies = [
@@ -409,6 +413,16 @@ dependencies = [
  "ackee_vfs",
  "ron",
  "serde",
+]
+
+[[package]]
+name = "ackee_upscale"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "pollster",
+ "tracing",
+ "wgpu",
 ]
 
 [[package]]

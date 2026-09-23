@@ -104,7 +104,13 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
   use) become *cooked textures* under the same name: the full mip chain, block-compressed as
   BC7 (color, metallic-roughness and occlusion maps) or BC5 (normal maps). Textures that are
   also sprites, that mix normal and other uses, or whose size isn't a multiple of 4 keep their
-  mips as uncompressed RGBA8. GPUs without BC support decode them when they load.
+  mips as uncompressed RGBA8. GPUs without BC support decode them when they load. PNG, JPEG,
+  EXR, TIFF, TGA, WebP and DDS are all read; 16-bit and floating-point images keep their
+  precision through the mip chain, and an HDR colour map with no transparency cooks to BC6H.
+- **Texture settings** (`<texture>.texture.ron`) are checked, packed and applied: the Full
+  tier's size limit is applied here, the Downlevel limit when the game loads on a Downlevel GPU,
+  and a DirectX normal map is flipped. A settings file whose texture is missing fails the cook.
+  See [Importing assets](importing.md#textures-and-texture-sets).
 - **Baked light probes** (`.probes`) are checked and packed. A scene whose volume hasn't been
   baked fails to cook; run `ackee bake` first.
 - **Convex hull colliders** get their hull computed once, stored next to the model as

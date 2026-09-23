@@ -78,7 +78,7 @@ fn FrameIndexSinceLastReset() -> u32 {
 }
 
 fn StoreFrameinterpolationOutput(iPxPos: vec2<i32>, val: vec4<f32>) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_output)))) {
+    if (InBounds(iPxPos, DisplaySize())) {
         var v = val;
         // The output format's own rounding, for outputs with fewer bits than the intermediate.
         let steps = cbFI.fIntermediateSteps;

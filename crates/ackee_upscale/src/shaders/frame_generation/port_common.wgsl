@@ -89,6 +89,12 @@ fn InBounds(pos: vec2<i32>, size: vec2<i32>) -> bool {
     return all(bitcast<vec2<u32>>(pos) < bitcast<vec2<u32>>(size));
 }
 
+// For sampled textures only. A storage texture's bounds come from the constants (the maximum
+// render size or the display size the resources were made for), never from textureDimensions:
+// naga's HLSL backend wraps that query in one `NagaRWDimensions2D` function per storage format
+// but types the parameter by the HLSL element type, so two formats sharing one (rg32float and
+// rgba16float are both `RWTexture2D<float4>`) define the same function twice, which FXC and DXC
+// both refuse.
 fn TextureSize(dims: vec2<u32>) -> vec2<i32> {
     return vec2<i32>(dims);
 }

@@ -5,9 +5,16 @@ games that upscale with DLSS.
 
 .DESCRIPTION
 DLSS is optional at run time. `ackee_upscale` loads the `ackee_ngx.dll` shim when it finds one
-beside the binary, and the shim loads NVIDIA's `nvngx_dlss.dll`; without them the engine runs
-exactly as before and upscales with FSR instead. `ackee package` carries whatever this script
-and the shim build put beside `ackee` into Windows games (see `paths::dlss_libraries`).
+beside the binary, and the shim loads NVIDIA's libraries; without them the engine runs exactly
+as before and upscales with FSR instead. Three are copied:
+
+  * nvngx_dlss.dll   Super Resolution and DLAA. Required: the SDK must have it.
+  * nvngx_dlssd.dll  Ray Reconstruction. Copied when the SDK has it.
+  * nvngx_dlssg.dll  Frame Generation. Copied when the SDK has it.
+
+`ackee package` carries whatever this script and the shim build put beside `ackee` into Windows
+games (see `paths::dlss_libraries`): the shim and nvngx_dlss.dll or nothing, then whichever of
+the other two are there, then DLSS-LICENSE.txt, and it names each one it carried.
 
 The libraries come from NVIDIA's DLSS SDK (https://github.com/NVIDIA/DLSS), under the "NVIDIA
 RTX SDKs LICENSE" in the SDK's LICENSE.txt. Its grant lets the SDK's files be distributed in
@@ -82,12 +89,19 @@ if (-not (Test-Path $Destination)) {
 }
 $Destination = (Resolve-Path $Destination).Path
 
-# nvngx_dlss.dll is Super Resolution and DLAA; the other two -- Ray Reconstruction and Frame
-# Generation -- are for later milestones and travel when the SDK has them.
+# nvngx_dlss.dll is Super Resolution and DLAA (checked above); Ray Reconstruction
+# (nvngx_dlssd.dll) and Frame Generation (nvngx_dlssg.dll) are optional, and copied and packaged
+# when the SDK has them.
 foreach ($file in 'nvngx_dlss.dll', 'nvngx_dlssd.dll', 'nvngx_dlssg.dll') {
     $from = Join-Path $source $file
     if (-not (Test-Path $from)) {
         "skipped $file (not in this SDK)"
+        # One left by an earlier SDK would be packaged beside libraries of another version.
+        $stale = Join-Path $Destination $file
+        if (Test-Path $stale) {
+            Remove-Item $stale -Force
+            "removed $stale (from an earlier SDK)"
+        }
         continue
     }
     # A git checkout without LFS leaves a pointer file of a few hundred bytes in its place.

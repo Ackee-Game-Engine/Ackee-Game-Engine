@@ -260,6 +260,40 @@ fn InputSize(dims: vec2<u32>) -> vec2<i32> {
     return min(RenderSize(), TextureSize(dims));
 }
 
+// The sizes of the storage textures the passes write, which are the context's resources
+// (fsr3/resources.rs) and the output. They come from the constants, never from
+// textureDimensions on a storage texture: naga's HLSL backend wraps that query in one
+// `NagaRWDimensions2D` function per storage format, but names and types the parameter after
+// the HLSL element type, so two formats that share one (rg32float and rgba16float are both
+// `RWTexture2D<float4>`) define the same function twice, and FXC and DXC both refuse the
+// module. Sampled textures are all `Texture2D<float4>` here, so querying them is safe.
+
+// The resources at the maximum render size (the colour texture's).
+fn MaxRenderResourceSize() -> vec2<i32> {
+    return MaxRenderSize();
+}
+
+// maxRenderSizeDiv2: the shading change and the farthest depth's mip 1.
+fn MaxRenderSizeDiv2() -> vec2<i32> {
+    return max(MaxRenderSize() / 2, vec2<i32>(1));
+}
+
+// A mip of the SPD texture, which is at least four texels a side at mip 0.
+fn SpdMipSize(uMip: u32) -> vec2<i32> {
+    return max(max(MaxRenderSizeDiv2(), vec2<i32>(4)) >> vec2<u32>(uMip), vec2<i32>(1));
+}
+
+// The internal upscaled colour, at the output size the context was made for.
+fn MaxUpscaleResourceSize() -> vec2<i32> {
+    return MaxUpscaleSize();
+}
+
+// The output texture may be larger than the output size (the frame refuses a smaller one);
+// nothing outside the output size is written.
+fn UpscaledOutputSize() -> vec2<i32> {
+    return UpscaleSize();
+}
+
 // The reconstructed previous nearest depth: the SDK's R32_UINT texture, written with
 // InterlockedMin, is a storage buffer here (WebGPU has no texture atomics).
 const RECONSTRUCTED_DEPTH_FAR_BITS: u32 = 0x3f800000u;

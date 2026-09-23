@@ -65,15 +65,15 @@ fn LoadDilatedMotionVector(iPxInput: vec2<i32>) -> vec2<f32> {
 fn StorePyramid(iPxPos: vec2<i32>, outValue: vec2<f32>, index: u32) {
     let value = vec4<f32>(outValue, 0.0, 0.0);
     if (index == 0u) {
-        if (InBounds(iPxPos, TextureSize(textureDimensions(rw_spd_mip0)))) {
+        if (InBounds(iPxPos, SpdMipSize(0u))) {
             textureStore(rw_spd_mip0, iPxPos, value);
         }
     } else if (index == 1u) {
-        if (InBounds(iPxPos, TextureSize(textureDimensions(rw_spd_mip1)))) {
+        if (InBounds(iPxPos, SpdMipSize(1u))) {
             textureStore(rw_spd_mip1, iPxPos, value);
         }
     } else if (index == 2u) {
-        if (InBounds(iPxPos, TextureSize(textureDimensions(rw_spd_mip2)))) {
+        if (InBounds(iPxPos, SpdMipSize(2u))) {
             textureStore(rw_spd_mip2, iPxPos, value);
         }
     }

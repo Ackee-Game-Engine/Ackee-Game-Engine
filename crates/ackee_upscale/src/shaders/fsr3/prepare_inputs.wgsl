@@ -77,25 +77,25 @@ fn StoreReconstructedDepth(iPxSample: vec2<i32>, fDepth: f32) {
 }
 
 fn StoreDilatedDepth(iPxPos: vec2<i32>, fDepth: f32) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_dilated_depth)))) {
+    if (InBounds(iPxPos, MaxRenderResourceSize())) {
         textureStore(rw_dilated_depth, iPxPos, vec4<f32>(fDepth, 0.0, 0.0, 0.0));
     }
 }
 
 fn StoreDilatedMotionVector(iPxPos: vec2<i32>, fMotionVector: vec2<f32>) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_dilated_motion_vectors)))) {
+    if (InBounds(iPxPos, MaxRenderResourceSize())) {
         textureStore(rw_dilated_motion_vectors, iPxPos, vec4<f32>(QuantizeF16x2(fMotionVector), 0.0, 0.0));
     }
 }
 
 fn StoreFarthestDepth(iPxPos: vec2<i32>, fDepth: f32) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_farthest_depth)))) {
+    if (InBounds(iPxPos, MaxRenderResourceSize())) {
         textureStore(rw_farthest_depth, iPxPos, vec4<f32>(QuantizeF16(fDepth), 0.0, 0.0, 0.0));
     }
 }
 
 fn StoreCurrentLuma(iPxPos: vec2<i32>, fLuma: f32) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_current_luma)))) {
+    if (InBounds(iPxPos, MaxRenderResourceSize())) {
         textureStore(rw_current_luma, iPxPos, vec4<f32>(fLuma, 0.0, 0.0, 0.0));
     }
 }

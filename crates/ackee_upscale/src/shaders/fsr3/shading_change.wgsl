@@ -40,7 +40,7 @@ fn SampleSPDMipLevel(fUV: vec2<f32>, mipLevel: u32) -> vec2<f32> {
 }
 
 fn StoreShadingChange(iPxPos: vec2<i32>, fShadingChange: f32) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_shading_change)))) {
+    if (InBounds(iPxPos, MaxRenderSizeDiv2())) {
         textureStore(rw_shading_change, iPxPos, vec4<f32>(fShadingChange, 0.0, 0.0, 0.0));
     }
 }

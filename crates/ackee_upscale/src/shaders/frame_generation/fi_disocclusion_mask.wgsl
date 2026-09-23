@@ -64,7 +64,7 @@ fn LoadEstimatedInterpolationFrameDepth(iPxInput: vec2<i32>) -> f32 {
 }
 
 fn StoreDisocclusionMask(iPxPos: vec2<i32>, val: vec2<f32>) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_disocclusion_mask)))) {
+    if (InBounds(iPxPos, GetMaxRenderSize())) {
         textureStore(rw_disocclusion_mask, iPxPos, vec4<f32>(val, 0.0, 0.0));
     }
 }

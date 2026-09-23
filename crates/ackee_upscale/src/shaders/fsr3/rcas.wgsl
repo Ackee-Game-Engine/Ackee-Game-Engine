@@ -40,7 +40,7 @@ fn LoadRCAS_Input(iPxPos: vec2<i32>) -> vec4<f32> {
 
 fn StoreUpscaledOutput(iPxPos: vec2<i32>, fColor: vec3<f32>) {
     // The output texture may be larger than the output size; nothing outside it is written.
-    if (InBounds(iPxPos, min(UpscaleSize(), TextureSize(textureDimensions(rw_upscaled_output))))) {
+    if (InBounds(iPxPos, UpscaledOutputSize())) {
         textureStore(rw_upscaled_output, iPxPos, vec4<f32>(fColor, 1.0));
     }
 }

@@ -495,9 +495,31 @@ fn packages_carry_dlss_when_it_is_beside_the_tools() {
         !out_dir.join("nvngx_dlssg.dll").exists(),
         "nvngx_dlssg.dll came from nowhere"
     );
+    // The line names what travelled: the pair, Ray Reconstruction's library and the licence,
+    // and not Frame Generation's.
     assert!(
-        text(&out).contains("with DLSS"),
-        "the package said nothing about it: {}",
+        text(&out).contains(
+            "with DLSS (ackee_ngx.dll, nvngx_dlss.dll, nvngx_dlssd.dll (Ray Reconstruction), \
+             DLSS-LICENSE.txt)"
+        ),
+        "the package did not say what it carried: {}",
+        text(&out)
+    );
+    assert!(!text(&out).contains("nvngx_dlssg.dll"), "{}", text(&out));
+
+    // With Frame Generation's library there too, everything travels, and the line says so.
+    std::fs::write(dlss_dir.join("nvngx_dlssg.dll"), b"stub").unwrap();
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in dlss_files {
+        assert!(out_dir.join(file).is_file(), "missing {file}");
+    }
+    assert!(
+        text(&out).contains(
+            "with DLSS (ackee_ngx.dll, nvngx_dlss.dll, nvngx_dlssd.dll (Ray Reconstruction), \
+             nvngx_dlssg.dll (Frame Generation), DLSS-LICENSE.txt)"
+        ),
+        "the package did not say what it carried: {}",
         text(&out)
     );
 }

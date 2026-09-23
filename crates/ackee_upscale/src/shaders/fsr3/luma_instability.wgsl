@@ -65,13 +65,13 @@ fn SampleCurrentLuma(fUV: vec2<f32>) -> f32 {
 }
 
 fn StoreLumaHistory(iPxPos: vec2<i32>, fLumaHistory: vec4<f32>) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_luma_history)))) {
+    if (InBounds(iPxPos, MaxRenderResourceSize())) {
         textureStore(rw_luma_history, iPxPos, fLumaHistory);
     }
 }
 
 fn StoreLumaInstability(iPxPos: vec2<i32>, fLumaInstability: f32) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_luma_instability)))) {
+    if (InBounds(iPxPos, MaxRenderResourceSize())) {
         textureStore(rw_luma_instability, iPxPos, vec4<f32>(fLumaInstability, 0.0, 0.0, 0.0));
     }
 }

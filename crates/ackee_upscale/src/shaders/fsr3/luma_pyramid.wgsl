@@ -67,7 +67,7 @@ fn StorePyramid5(iPxPos: vec2<i32>, outValue: vec2<f32>) {
 }
 
 fn StoreFarthestDepthMip1(iPxPos: vec2<i32>, fDepth: f32) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_farthest_depth_mip1)))) {
+    if (InBounds(iPxPos, MaxRenderSizeDiv2())) {
         textureStore(rw_farthest_depth_mip1, iPxPos, vec4<f32>(fDepth, 0.0, 0.0, 0.0));
     }
 }

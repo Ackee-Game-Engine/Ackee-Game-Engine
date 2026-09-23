@@ -840,13 +840,21 @@ protected:
     ///
     /// `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion` and
     /// `tonemapping` read back 0 or 1; `reflection_resolution` is 0 half, 1 full; `bloom`,
-    /// `exposure` and `virtual_geometry_error` read their value; `anti_aliasing` is 0 off,
-    /// 1 FXAA, 2 TAA, 3 FSR, 4 DLSS; `upscaler_quality` is 0 Native, 1 Quality, 2 Balanced,
-    /// 3 Performance, 4 Ultra Performance, and `sharpness` 0 to 1, for the two upscalers;
-    /// `render_scale` is the scene's size over the window's (0.25 to 2, and no more than 1 while
-    /// an upscaler draws), which the composite or the upscaler scales up while the UI stays at
-    /// the window's size. `upscaler_available_fsr` and `upscaler_available_dlss` read 1 where
-    /// that upscaler runs as itself here and cannot be written. An unknown name reads 0.
+    /// `exposure` and `virtual_geometry_error` read their value.
+    ///
+    /// `anti_aliasing` is 0 off, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. On the Full tier FSR is the FSR 3.1
+    /// port, and DLSS runs where it can (an NVIDIA GPU, the `ackee_ngx` shim beside the
+    /// executable, and only in the windowed player) and falls back to FSR 3 elsewhere. Below the
+    /// Full tier both draw at the quality mode's scale with TAA and upscale with FSR 1.
+    /// `upscaler_quality` is 0 Native (DLAA), 1 Quality (1.5x per axis), 2 Balanced (1.7x),
+    /// 3 Performance (2x), 4 Ultra Performance (3x); DLSS draws at NGX's recommended size for the
+    /// mode. `sharpness` is FSR's sharpening, 0 (off) to 1, 0.8 by default; DLSS ignores it.
+    /// `render_scale` is the scene's size over the window's (0.25 to 2; the UI stays at the
+    /// window's); while FSR or DLSS is chosen it is the upscaler's scale, and setting it overrides
+    /// the quality mode's, up to 1.
+    ///
+    /// `upscaler_available_fsr` (always 1) and `upscaler_available_dlss` read 1 where that
+    /// upscaler runs as itself here, and cannot be written. An unknown name reads 0.
     [[nodiscard]] float graphics(std::string_view name) const {
         return api().graphics_get(context().host, name.data(), name.size());
     }

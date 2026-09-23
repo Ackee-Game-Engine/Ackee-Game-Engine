@@ -1303,15 +1303,28 @@ pub struct AckeeApi {
     /// Settings are named rather than enumerated because the renderer keeps gaining them and a
     /// name costs no ABI. The names are `dynamic_gi`, `reflections`, `ray_traced_reflections`,
     /// `reflection_resolution` (0 half, 1 full), `ambient_occlusion`, `bloom`, `tonemapping`,
-    /// `anti_aliasing` (0 off, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS), `upscaler_quality` (0 Native,
-    /// 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance), `sharpness` (0 to 1),
-    /// `exposure` and `render_scale`
-    /// (the scene's size over the window's, 0.25 to 2; the UI keeps the window's; no more than 1
-    /// while an upscaler draws, whose quality mode sets it); a switch reads back 0 or 1.
-    /// `upscaler_available_fsr` and `upscaler_available_dlss` are read-only: 1 where that
-    /// upscaler runs as itself on this machine, 0 where asking for it falls back (DLSS to FSR,
-    /// either to TAA below the Full tier). An unknown name reads 0 and writes false, so a game
-    /// built against a later engine degrades rather than breaking.
+    /// `anti_aliasing`, `upscaler_quality`, `sharpness`, `exposure`, `virtual_geometry_error` and
+    /// `render_scale`; a switch reads back 0 or 1.
+    ///
+    /// `anti_aliasing` is 0 off, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. On the Full tier FSR is the FSR 3.1
+    /// port, and DLSS runs where it can -- an NVIDIA GPU, the `ackee_ngx` shim beside the
+    /// executable, and only in the windowed player, the one host that offers it -- and falls back
+    /// to FSR 3 elsewhere. Below the Full tier (or on a device that cannot run a temporal
+    /// upscaler) both draw the scene at the quality mode's scale with TAA and upscale the
+    /// tonemapped frame with FSR 1.
+    ///
+    /// `upscaler_quality` is how far below the output the scene is drawn: 0 Native (DLAA, or FSR's
+    /// native anti-aliasing), 1 Quality (1.5x per axis), 2 Balanced (1.7x), 3 Performance (2x),
+    /// 4 Ultra Performance (3x); DLSS draws at NGX's recommended size for the mode instead.
+    /// `sharpness` is FSR's RCAS sharpening, 0 (off) to 1, 0.8 by default; DLSS ignores it.
+    /// `render_scale` is the scene's size over the window's, 0.25 to 2, while the UI keeps the
+    /// window's; while FSR or DLSS is chosen it reads the scale the upscaler draws at, and setting
+    /// it overrides the quality mode's (and NGX's), up to 1.
+    ///
+    /// `upscaler_available_fsr` (always 1) and `upscaler_available_dlss` are read-only: 1 where
+    /// that upscaler runs as itself on this machine, 0 where asking for it falls back. An unknown
+    /// name reads 0 and writes false, so a game built against a later engine degrades rather than
+    /// breaking.
     pub graphics_get:
         unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> f32,
     /// Sets a named graphics setting. False if the name is unknown, or the GPU cannot do it

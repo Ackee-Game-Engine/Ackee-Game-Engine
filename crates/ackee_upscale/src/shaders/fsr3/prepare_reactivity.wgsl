@@ -93,7 +93,7 @@ fn LoadCurrentLuma(iPxPos: vec2<i32>) -> f32 {
 }
 
 fn StoreDilatedReactiveMasks(iPxPos: vec2<i32>, fDilatedReactiveMasks: vec4<f32>) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_dilated_reactive_masks)))) {
+    if (InBounds(iPxPos, MaxRenderResourceSize())) {
         textureStore(rw_dilated_reactive_masks, iPxPos, fDilatedReactiveMasks);
     }
 }
@@ -105,7 +105,7 @@ fn StoreNewLocks(iPxPos: vec2<i32>, newLock: f32) {
 }
 
 fn StoreAccumulation(iPxPos: vec2<i32>, fAccumulation: f32) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_accumulation)))) {
+    if (InBounds(iPxPos, MaxRenderResourceSize())) {
         textureStore(rw_accumulation, iPxPos, vec4<f32>(fAccumulation, 0.0, 0.0, 0.0));
     }
 }

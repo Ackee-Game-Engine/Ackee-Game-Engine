@@ -203,12 +203,18 @@ struct Gpu {
 }
 
 fn gpu() -> Option<Gpu> {
-    let instance = wgpu::Instance::default();
+    // WGPU_BACKEND (and WGPU_DX12_COMPILER) pick the backend, as they do for the engine.
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     })) {
-        Ok(adapter) => adapter,
+        Ok(adapter) => {
+            let info = adapter.get_info();
+            println!("adapter: {} ({:?})", info.name, info.backend);
+            adapter
+        }
         Err(error) => {
             if std::env::var_os("ACKEE_REQUIRE_GPU").is_some() {
                 panic!("no GPU adapter: {error}");

@@ -73,7 +73,7 @@ fn cs_setup(@builtin(global_invocation_id) globalId: vec3<u32>) {
         rw_optical_flow_motion_vector_field[index + 1u] = 0u;
     }
 
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_disocclusion_mask)))) {
+    if (InBounds(iPxPos, GetMaxRenderSize())) {
         textureStore(rw_disocclusion_mask, iPxPos, vec4<f32>(0.0, 0.0, 0.0, 0.0));
     }
 }

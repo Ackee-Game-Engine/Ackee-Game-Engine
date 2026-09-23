@@ -708,7 +708,7 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     // its absence is not worth a note; its presence is worth a line, since it ships NVIDIA's
     // files and their licence with the game.
     if !packaged.dlss.is_empty() {
-        println!("  with DLSS (ackee_ngx.dll, nvngx_dlss.dll)");
+        println!("  with DLSS ({})", package::dlss_summary(&packaged.dlss));
     }
     if parsed.has("--server") {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;

@@ -65,13 +65,13 @@ fn LoadInputMotionVector(iPxDilatedMotionVectorPos: vec2<i32>) -> vec2<f32> {
 }
 
 fn StoreDilatedDepth(iPxPos: vec2<i32>, val: f32) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_dilated_depth)))) {
+    if (InBounds(iPxPos, GetMaxRenderSize())) {
         textureStore(rw_dilated_depth, iPxPos, vec4<f32>(val, 0.0, 0.0, 0.0));
     }
 }
 
 fn StoreDilatedMotionVectors(iPxPos: vec2<i32>, val: vec2<f32>) {
-    if (InBounds(iPxPos, TextureSize(textureDimensions(rw_dilated_motion_vectors)))) {
+    if (InBounds(iPxPos, GetMaxRenderSize())) {
         textureStore(rw_dilated_motion_vectors, iPxPos, vec4<f32>(QuantizeF16x2(val), 0.0, 0.0));
     }
 }

@@ -12,7 +12,10 @@
 //!   dxcompiler.dll         Windows only, when this installation has them: the shader
 //!   dxil.dll               compiler D3D12 needs to trace rays (see [`dxc`])
 //!   ackee_ngx.dll          Windows only, when this installation has them: the DLSS shim
-//!   nvngx_dlss*.dll        and NVIDIA's DLSS libraries (see [`dlss`])
+//!   nvngx_dlss.dll         and NVIDIA's Super Resolution and DLAA library, with
+//!   nvngx_dlssd.dll        Ray Reconstruction's and
+//!   nvngx_dlssg.dll        Frame Generation's when they are there too, and
+//!   DLSS-LICENSE.txt       the DLSS SDK's licence (see [`dlss`])
 //! ```
 //!
 //! With `--static` the module is linked into the executable instead (see
@@ -299,6 +302,25 @@ fn dlss(out: &Path) -> Result<Vec<PathBuf>, String> {
         copied.push(to);
     }
     Ok(copied)
+}
+
+/// What [`dlss`] carried, for `ackee package` to say: the file names, NVIDIA's optional
+/// libraries marked with what they add ("ackee_ngx.dll, nvngx_dlss.dll, nvngx_dlssd.dll (Ray
+/// Reconstruction), DLSS-LICENSE.txt").
+pub fn dlss_summary(copied: &[PathBuf]) -> String {
+    let names: Vec<String> = copied
+        .iter()
+        .filter_map(|path| path.file_name())
+        .map(|name| {
+            let name = name.to_string_lossy();
+            match name.as_ref() {
+                "nvngx_dlssd.dll" => format!("{name} (Ray Reconstruction)"),
+                "nvngx_dlssg.dll" => format!("{name} (Frame Generation)"),
+                _ => name.into_owned(),
+            }
+        })
+        .collect();
+    names.join(", ")
 }
 
 /// Adds the dedicated server to a package: `server` renamed after the game, and `server.toml`

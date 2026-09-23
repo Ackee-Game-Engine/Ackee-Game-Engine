@@ -203,6 +203,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             hdr: window.hdr.wanted(),
             close_on_escape: window.close_on_escape,
             frame_generation: window.frame_generation,
+            dynamic_resolution: window.dynamic_resolution,
         },
         physics: LauncherPhysics {
             layers: project.manifest.physics.layers.clone(),

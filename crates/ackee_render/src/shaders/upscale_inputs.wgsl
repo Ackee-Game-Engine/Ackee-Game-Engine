@@ -147,3 +147,31 @@ fn fs_debug(in: VertexOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
 }
+
+// Ray Reconstruction's guide buffers in quadrants, each the whole frame at half size: the
+// diffuse albedo (`first_texture`) top left, the specular albedo (`second_texture`) top right,
+// and the reflection rays' hit distance (`depth_texture`) bottom left, white at the surface and
+// fading to black by 50 metres, black where nothing was traced. The bottom right is black.
+@fragment
+fn fs_guides(in: VertexOut) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(textureDimensions(first_texture));
+    let half = max(size / 2, vec2<i32>(1));
+    let pixel = vec2<i32>(in.position.xy);
+    let quadrant = min(pixel / half, vec2<i32>(1));
+    let source = min((pixel - quadrant * half) * 2, size - 1);
+    if quadrant.y == 0 {
+        if quadrant.x == 0 {
+            return vec4<f32>(textureLoad(first_texture, source, 0).rgb, 1.0);
+        }
+        return vec4<f32>(textureLoad(second_texture, source, 0).rgb, 1.0);
+    }
+    if quadrant.x == 0 {
+        let distance = textureLoad(depth_texture, source, 0).r;
+        if distance <= 0.0 {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+        let near = 1.0 - clamp(distance / 50.0, 0.0, 1.0);
+        return vec4<f32>(near, near, near, 1.0);
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+}

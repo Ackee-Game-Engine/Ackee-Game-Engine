@@ -304,6 +304,33 @@ impl Inner {
         .map(|s| [s.render_width, s.render_height])
     }
 
+    pub(super) fn render_size_range(
+        &self,
+        output: [u32; 2],
+        quality: Quality,
+    ) -> Option<([u32; 2], [u32; 2])> {
+        let settings = match self.settings.get(&(output, quality)) {
+            Some(settings) => *settings,
+            // SAFETY: the context is live for as long as `self`.
+            None => unsafe {
+                self.shim
+                    .optimal_settings(self.context, output, ngx_quality(quality))
+            }
+            .ok()
+            .filter(|s| s.render_width > 0 && s.render_height > 0),
+        }?;
+        // A range NGX left empty is the recommended size alone.
+        let min = [
+            settings.min_width.max(1).min(settings.render_width),
+            settings.min_height.max(1).min(settings.render_height),
+        ];
+        let max = [
+            settings.max_width.max(settings.render_width),
+            settings.max_height.max(settings.render_height),
+        ];
+        Some((min, max))
+    }
+
     /// The feature a frame at `render` → `output` needs: DLAA at 1:1, otherwise the chosen mode
     /// if its range holds the render size, else whichever mode's does, else the chosen mode
     /// created at the render size itself.

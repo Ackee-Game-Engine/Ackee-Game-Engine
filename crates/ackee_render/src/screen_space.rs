@@ -689,19 +689,20 @@ impl ScreenSpace {
             DEPTH_FORMAT,
             U::RENDER_ATTACHMENT,
         );
+        // Both are copied into the upscaler's pool while dynamic resolution runs.
         let depth = texture(
             "ackee scene depth",
             width,
             height,
             depth_copy_format(self.packed_depth),
-            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC,
         );
         let velocity = texture(
             "ackee motion vectors",
             width,
             height,
             VELOCITY_FORMAT,
-            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC,
         );
         let normal = texture(
             "ackee normals and roughness",

@@ -24,6 +24,7 @@ pub mod ddgi;
 pub mod debug_lines;
 pub mod decals;
 mod dlss_device;
+pub mod dynamic_resolution;
 mod environment;
 mod error;
 pub mod exposure;
@@ -91,6 +92,7 @@ pub use components::{
 };
 pub use debug_lines::DebugLine;
 pub use dlss_device::allow_dlss;
+pub use dynamic_resolution::{DynamicResolution, FrameTiming, ResolutionController};
 pub use error::RenderError;
 pub use exposure::{
     AutoExposure, Exposure, MIDDLE_GREY, PhysicalCamera, ev100_from_luminance, exposure_from_ev100,

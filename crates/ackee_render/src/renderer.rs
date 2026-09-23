@@ -816,10 +816,16 @@ pub enum DebugView {
     /// where it reaches past it: where particles, rain, hair strands and transparent surfaces
     /// tell the upscaler to trust this frame over its history. Black when no upscaler draws.
     ReactiveMask,
+    /// DLSS Ray Reconstruction's guide buffers in quadrants: the diffuse albedo top left, the
+    /// specular albedo top right, and the reflection rays' hit distance bottom left (white at
+    /// the surface, black by 50 metres and where nothing was traced). Turns the traced
+    /// reflections on for the frame, like the reflection views; black wherever Ray
+    /// Reconstruction does not draw the frame.
+    GuideBuffers,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -846,6 +852,7 @@ impl DebugView {
         Self::CloudShadow,
         Self::MotionVectors,
         Self::ReactiveMask,
+        Self::GuideBuffers,
     ];
 
     pub fn label(self) -> &'static str {
@@ -876,6 +883,7 @@ impl DebugView {
             Self::CloudShadow => "Cloud shadow",
             Self::MotionVectors => "Motion vectors",
             Self::ReactiveMask => "Reactive mask",
+            Self::GuideBuffers => "Guide buffers",
         }
     }
 
@@ -893,7 +901,8 @@ impl DebugView {
             | Self::RainOcclusion
             | Self::CloudShadow
             | Self::MotionVectors
-            | Self::ReactiveMask => 0,
+            | Self::ReactiveMask
+            | Self::GuideBuffers => 0,
             other => other as u32,
         }
     }
@@ -901,7 +910,10 @@ impl DebugView {
     /// Whether this view shows the traced reflections, which asks for them to be traced even
     /// where a surface would have skipped them.
     fn shows_reflections(self) -> bool {
-        matches!(self, Self::Reflections | Self::ReflectionRays)
+        matches!(
+            self,
+            Self::Reflections | Self::ReflectionRays | Self::GuideBuffers
+        )
     }
 }
 
@@ -1725,6 +1737,11 @@ pub struct Renderer {
     /// reads, the real frame waiting to be presented, and what was presented
     /// ([`crate::frame_generation`]).
     frame_generation: crate::frame_generation::FrameGeneration,
+    /// Dynamic resolution: the setting, and the controller and frame timer while it runs
+    /// ([`crate::dynamic_resolution`]).
+    dynamic: crate::dynamic_resolution::DynamicResolutionState,
+    /// How many upscaled frames started the upscaler's history over.
+    upscaler_resets: u64,
     /// Cascade and spot/point shadow maps for the current tier.
     shadow_maps: ShadowMaps,
     /// How far the shadows reach, how finely they are sampled and how soft they are.
@@ -2662,6 +2679,8 @@ impl Renderer {
             upscale_key: None,
             upscale_fallbacks_logged: [false; 2],
             frame_generation: crate::frame_generation::FrameGeneration::new(),
+            dynamic: Default::default(),
+            upscaler_resets: 0,
             caps,
             detected_caps: caps,
             graph_pool: TexturePool::new(),
@@ -4013,11 +4032,14 @@ impl Renderer {
         (self.width, self.height)
     }
 
-    /// Render size over output size, along each axis: the upscaler's while one draws (the
+    /// Render size over output size, along each axis: dynamic resolution's while it runs
+    /// ([`Renderer::dynamic_resolution_running`]), the upscaler's while one draws (the
     /// horizontal ratio of NGX's recommended size while DLSS draws at it), and the one
     /// [`Renderer::set_render_scale`] last set otherwise.
     pub fn render_scale(&self) -> f32 {
-        if self.dlss_sized {
+        if let Some(scale) = self.dynamic.scale() {
+            scale
+        } else if self.dlss_sized {
             self.width as f32 / self.output_width.max(1) as f32
         } else if self.upscale_mode() {
             self.upscale_scale
@@ -4041,6 +4063,9 @@ impl Renderer {
     /// draws at instead, over what its quality mode chose (and over NGX's recommended size,
     /// for DLSS), and no higher than 1: an upscaler reconstructs the output from below it. The
     /// scale without one is kept for when it is turned off.
+    ///
+    /// While dynamic resolution runs, the scale set here is stored and waits: the controller
+    /// chooses the scale until it stops ([`Renderer::set_dynamic_resolution`]).
     pub fn set_render_scale(&mut self, scale: f32) {
         let scale = if scale.is_finite() {
             scale.clamp(0.25, 2.0)
@@ -4071,11 +4096,7 @@ impl Renderer {
         self.dlss_sized = recommended.is_some();
         let (width, height) = match recommended {
             Some([width, height]) => (width.clamp(1, 16384), height.clamp(1, 16384)),
-            None => {
-                let scale = self.render_scale();
-                let scaled = |v: u32| ((v as f32 * scale).round() as u32).clamp(1, 16384);
-                (scaled(self.output_width), scaled(self.output_height))
-            }
+            None => self.size_at(self.render_scale()),
         };
         if (width, height) == (self.width, self.height) {
             return false;
@@ -4086,13 +4107,29 @@ impl Renderer {
         true
     }
 
+    /// The render size at `scale` of the output's. While dynamic resolution runs and DLSS
+    /// draws, each side is kept inside the range NGX evaluates the quality mode at without
+    /// recreating its feature.
+    fn size_at(&self, scale: f32) -> (u32, u32) {
+        let scaled = |v: u32| ((v as f32 * scale).round() as u32).clamp(1, 16384);
+        let (width, height) = (scaled(self.output_width), scaled(self.output_height));
+        match (self.dynamic.scale(), self.dynamic.dlss_range) {
+            (Some(_), Some((min, max))) => {
+                (width.clamp(min[0], max[0]), height.clamp(min[1], max[1]))
+            }
+            _ => (width, height),
+        }
+    }
+
     /// The render size NGX recommends for the output and the quality mode, while DLSS draws
-    /// and no scale was set by name; `None` otherwise, and where NGX has no recommendation.
-    /// Makes the upscaler if it is not made yet, since the recommendation is its to give.
+    /// and neither a scale set by name nor dynamic resolution chooses it; `None` otherwise,
+    /// and where NGX has no recommendation. Makes the upscaler if it is not made yet, since
+    /// the recommendation is its to give.
     fn dlss_recommended_size(&mut self) -> Option<[u32; 2]> {
         if !self.upscaling()
             || self.post.settings.anti_aliasing != AntiAliasing::Dlss
             || self.upscale_scale_by_name
+            || self.dynamic.controller.is_some()
             || !self.dlss()
         {
             return None;
@@ -4638,6 +4675,217 @@ impl Renderer {
             Target::Recording { images, .. } => std::mem::take(images),
             _ => Vec::new(),
         }
+    }
+
+    // ----- Dynamic resolution ------------------------------------------------------------
+
+    /// Asks for dynamic resolution, or not (`[window] dynamic_resolution`, `dynamic_resolution`
+    /// by name). It runs on a renderer that presents -- a window's -- and has not been held
+    /// ([`Renderer::hold_dynamic_resolution`]): the render scale then moves between the
+    /// bounds of [`Renderer::dynamic_resolution_settings`] to hold its frame budget, while the
+    /// output size stays where it is ([`crate::dynamic_resolution`]). Any other renderer
+    /// (headless runs, screenshots, captures, parity, `ackee render`, the editor) stores it,
+    /// reads it back, and draws at the scale it draws at without it. Off by default.
+    pub fn set_dynamic_resolution(&mut self, enabled: bool) {
+        self.dynamic.enabled = enabled;
+    }
+
+    /// What [`Renderer::set_dynamic_resolution`] last set.
+    pub fn dynamic_resolution(&self) -> bool {
+        self.dynamic.enabled
+    }
+
+    /// Sets dynamic resolution's frame budget and bounds, sanitized
+    /// ([`DynamicResolution::sanitized`](crate::DynamicResolution::sanitized)). Kept while
+    /// it is off. While an upscaler draws, the upper bound is at most 1; while DLSS does, the
+    /// bounds are also kept inside the range NGX evaluates the quality mode at.
+    pub fn set_dynamic_resolution_settings(&mut self, settings: crate::DynamicResolution) {
+        self.dynamic.settings = settings.sanitized();
+    }
+
+    /// The frame budget and bounds dynamic resolution holds to.
+    pub fn dynamic_resolution_settings(&self) -> crate::DynamicResolution {
+        self.dynamic.settings
+    }
+
+    /// Holds the scale although this renderer presents: the windowed runner does this for a
+    /// run that must reproduce itself (a replay, on a fixed time step), which then draws at
+    /// the scale it would draw at with dynamic resolution off.
+    pub fn hold_dynamic_resolution(&mut self, held: bool) {
+        self.dynamic.held = held;
+    }
+
+    /// Whether the controller is choosing the render scale: dynamic resolution is asked for,
+    /// this renderer presents and is not held, and a frame has been drawn since.
+    pub fn dynamic_resolution_running(&self) -> bool {
+        self.dynamic.controller.is_some()
+    }
+
+    /// The render scale in use: the render width over the output width while dynamic
+    /// resolution runs, and [`Renderer::render_scale`] otherwise. What
+    /// `dynamic_resolution_scale` reads by name.
+    pub fn dynamic_resolution_scale(&self) -> f32 {
+        match self.dynamic.controller {
+            Some(_) => self.width as f32 / self.output_width.max(1) as f32,
+            None => self.render_scale(),
+        }
+    }
+
+    /// How the frames are timed while dynamic resolution runs; `None` while it does not.
+    pub fn dynamic_resolution_timing(&self) -> Option<crate::FrameTiming> {
+        self.dynamic.timing()
+    }
+
+    /// How many times dynamic resolution has changed the scale since it started running.
+    pub fn dynamic_resolution_changes(&self) -> u64 {
+        self.dynamic
+            .controller
+            .as_ref()
+            .map_or(0, crate::ResolutionController::changes)
+    }
+
+    /// The last frame time dynamic resolution measured, in milliseconds (see
+    /// [`Renderer::dynamic_resolution_timing`] for what was measured).
+    pub fn frame_time_ms(&self) -> Option<f32> {
+        self.dynamic.last_ms
+    }
+
+    /// Replaces the GPU's frame times with `source`'s, for tests and tools: after each frame
+    /// dynamic resolution asks it how long a frame at that render size took, and the next frame
+    /// takes the answer as if the GPU had given it. `None` goes back to measuring.
+    pub fn set_frame_time_source(
+        &mut self,
+        source: Option<crate::dynamic_resolution::FrameTimeSource>,
+    ) {
+        self.dynamic.source = source;
+        self.dynamic.injected.clear();
+    }
+
+    /// How many upscaled frames have started the upscaler's history over: the first, a cut, a
+    /// new mode, quality or output size, or a render size that no longer fits the textures.
+    /// A render size changed by dynamic resolution inside them does not count.
+    pub fn upscaler_resets(&self) -> u64 {
+        self.upscaler_resets
+    }
+
+    /// Whether dynamic resolution should run on this renderer now.
+    fn dynamic_resolution_wanted(&self) -> bool {
+        !cfg!(target_arch = "wasm32")
+            && self.dynamic.enabled
+            && !self.dynamic.held
+            && self.presents()
+    }
+
+    /// The bounds the controller keeps to: the setting's, at most 1 while an upscaling mode
+    /// is chosen, and inside NGX's range while DLSS draws.
+    fn dynamic_bounds(&self) -> (f32, f32) {
+        let settings = self.dynamic.settings.sanitized();
+        let (mut lower, mut upper) = (settings.min, settings.max);
+        if self.upscale_mode() {
+            upper = upper.min(1.0);
+            lower = lower.min(upper);
+        }
+        if let Some((min, max)) = self.dynamic.dlss_range {
+            let (width, height) = (
+                self.output_width.max(1) as f32,
+                self.output_height.max(1) as f32,
+            );
+            let low = (min[0] as f32 / width).max(min[1] as f32 / height);
+            let high = (max[0] as f32 / width).min(max[1] as f32 / height).max(low);
+            upper = upper.clamp(low, high);
+            lower = lower.clamp(low, high).min(upper);
+        }
+        (lower, upper)
+    }
+
+    /// NGX's range of render sizes for the quality mode at the output, while DLSS draws.
+    fn dlss_dynamic_range(&mut self) -> Option<([u32; 2], [u32; 2])> {
+        if !self.upscaling() || self.post.settings.anti_aliasing != AntiAliasing::Dlss {
+            return None;
+        }
+        let key = (
+            [self.output_width, self.output_height],
+            self.post.settings.upscaler_quality,
+        );
+        if let Some((cached, range)) = self.dynamic.dlss_range_cache
+            && cached == key
+        {
+            return range;
+        }
+        let slot = self
+            .upscaler
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some((_, ActiveUpscaler::Dlss(dlss))) = slot.as_ref() else {
+            return None;
+        };
+        let range = dlss.render_size_range(key.0, key.1);
+        self.dynamic.dlss_range_cache = Some((key, range));
+        range
+    }
+
+    /// Runs dynamic resolution for the frame about to be drawn: starts or stops the
+    /// controller, hands it the measurements that have arrived, and sizes the frame at the
+    /// scale it chose. Does nothing at all while dynamic resolution is off, which is what
+    /// keeps every other frame as it was.
+    fn step_dynamic_resolution(&mut self) {
+        if !self.dynamic_resolution_wanted() {
+            self.dynamic.last_draw = None;
+            self.dynamic.dlss_range = None;
+            if self.dynamic.controller.take().is_some() {
+                // Back to the fixed scale: the quality mode's, or the one set by name.
+                self.apply_render_size();
+            }
+            return;
+        }
+        let now = ackee_core::profile::now();
+        if !std::mem::replace(&mut self.dynamic.timer_tried, true) {
+            self.dynamic.timer =
+                crate::dynamic_resolution::FrameTimer::new(&self.device, &self.queue);
+            if self.dynamic.timer.is_none() {
+                tracing::warn!(
+                    "dynamic resolution: this device has no timestamps inside encoders, so the \
+                     CPU's frame interval stands in for the GPU's frame time"
+                );
+            }
+        }
+        self.dynamic.dlss_range = self.dlss_dynamic_range();
+        let (lower, upper) = self.dynamic_bounds();
+        let budget = self.dynamic.settings.sanitized().budget_ms;
+        let mut samples = std::mem::take(&mut self.dynamic.injected);
+        if self.dynamic.source.is_none() {
+            match self.dynamic.timer.as_mut() {
+                Some(timer) => samples.extend(timer.collect(&self.device)),
+                None => {
+                    if let Some((at, scale)) = self.dynamic.last_draw
+                        && let Some(interval) = now.checked_sub(at)
+                    {
+                        samples.push((scale, interval.as_secs_f32() * 1000.0));
+                    }
+                }
+            }
+        }
+        let state = &mut self.dynamic;
+        let controller = state
+            .controller
+            .get_or_insert_with(|| crate::ResolutionController::new(budget, lower, upper));
+        controller.set_budget(budget);
+        controller.set_bounds(lower, upper);
+        for (scale, ms) in samples {
+            state.last_ms = Some(ms);
+            controller.update(scale, ms);
+        }
+        state.last_draw = Some((now, controller.scale()));
+        self.apply_render_size();
+    }
+
+    /// The size an upscaler's inputs are pooled at while dynamic resolution runs: the render
+    /// size at the upper bound, so a render size the controller moves inside it keeps the
+    /// same textures and the upscaler's history. `None` while it does not run.
+    fn dynamic_capacity(&self) -> Option<(u32, u32)> {
+        let controller = self.dynamic.controller.as_ref()?;
+        let (width, height) = self.size_at(controller.bounds().1);
+        Some((width.max(self.width), height.max(self.height)))
     }
 
     /// Acquires the texture this frame presents: the window's next one, or a recording
@@ -7453,19 +7701,29 @@ impl Renderer {
     /// the mode asked for, the post-processing pointed at what it writes, and the numbers the
     /// upscale pass hands over. `clip_jitter` is the offset the frame is drawn with, in clip
     /// space.
+    ///
+    /// `pooled` asks for the inputs to be pooled at dynamic resolution's capacity, where it
+    /// runs: the render size may then change inside the same textures without resetting the
+    /// upscaler's history (`upscaling.rs`). Ray Reconstruction is never pooled; it is recreated
+    /// at each new render size whatever the textures.
     fn prepare_upscale(
         &mut self,
         camera: &FrameCamera,
         clip_jitter: Vec2,
         jitter_phases: u32,
+        pooled: bool,
     ) -> UpscaleFrame {
         let settings = self.post.settings;
         let mode = settings.anti_aliasing;
         let render_size = (self.width, self.height);
         let output_size = (self.output_width, self.output_height);
-        let mut reset = self
-            .upscale
-            .ensure_targets(&self.device, render_size, output_size);
+        let capacity = self.dynamic_capacity().filter(|_| pooled);
+        let mut reset = self.upscale.ensure_targets(
+            &self.device,
+            capacity.unwrap_or(render_size),
+            output_size,
+            capacity.map(|_| self.screen_space.depth_copy_format()),
+        );
         if let Some(targets) = self.upscale.targets() {
             self.post
                 .set_upscaled(&self.device, Some((targets.id, &targets.output_view)));
@@ -7488,7 +7746,9 @@ impl Renderer {
         let key = UpscaleKey {
             mode,
             quality: settings.upscaler_quality,
-            render_size,
+            // Pooled, the textures are what the upscaler's history is sized by, and the
+            // render size moves inside them.
+            render_size: capacity.unwrap_or(render_size),
             output_size,
         };
         reset |= self.upscale_key != Some(key) || self.screen_space.history.view_proj.is_none();
@@ -7536,6 +7796,9 @@ impl Renderer {
         if upscaling && self.ensure_upscaler() {
             self.apply_render_size();
         }
+        // Dynamic resolution chooses this frame's render size from the frames measured so far,
+        // where it runs (a window); everywhere else this does nothing.
+        self.step_dynamic_resolution();
         self.parameters.set_mip_bias(match upscaling {
             true => ackee_upscale::mip_bias(self.width, self.output_width),
             false => 0.0,
@@ -7766,6 +8029,8 @@ impl Renderer {
                 Some(crate::upscaling::UpscaleDebug::ReactiveMask)
             }
             DebugView::ReactiveMask => Some(crate::upscaling::UpscaleDebug::Black),
+            // Black, and the guides drawn over it where Ray Reconstruction draws the frame.
+            DebugView::GuideBuffers => Some(crate::upscaling::UpscaleDebug::Black),
             _ => None,
         };
         let ambient_occlusion = settings.ambient_occlusion;
@@ -9472,11 +9737,16 @@ impl Renderer {
         // one the textures go and the post-processing reads the scene target, as it always did.
         let upscale_frame = match upscaling {
             true => {
-                let mut frame =
-                    self.prepare_upscale(camera, clip_jitter.unwrap_or(Vec2::ZERO), jitter_phases);
+                let mut frame = self.prepare_upscale(
+                    camera,
+                    clip_jitter.unwrap_or(Vec2::ZERO),
+                    jitter_phases,
+                    !ray_reconstruction,
+                );
                 // Ray Reconstruction and Super Resolution keep histories of their own, and the
                 // one that did not draw the last frame has none of it.
                 frame.reset |= ray_reconstruction != self.ray_reconstructed;
+                self.upscaler_resets += u64::from(frame.reset);
                 Some(frame)
             }
             false => {
@@ -9778,6 +10048,11 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ackee frame"),
             });
+        // Dynamic resolution's clock starts with the frame's first command.
+        let frame_timed = self.dynamic.controller.is_some() && self.dynamic.source.is_none();
+        if frame_timed && let Some(timer) = self.dynamic.timer.as_mut() {
+            timer.begin(&mut encoder);
+        }
         self.stats.debug_lines = self.debug_lines.prepare(
             &self.device,
             &self.queue,
@@ -9850,6 +10125,7 @@ impl Renderer {
             ref cloth,
             grooms: ref hair_grooms,
             ref frame_generation,
+            ref dynamic,
             ..
         } = *self;
         // Every pass below that reaches into the arena also needs the ray scene, which only
@@ -11136,6 +11412,7 @@ impl Renderer {
         // the hair strands did to the opaque scene. Here, before the subsurface blur and the
         // lens: those change opaque pixels too, and a mask made after them would call every
         // blurred pixel reactive.
+        let render_size = (self.width, self.height);
         if let (Some((opaque, reactive, transparency, _)), Some((scene_depth, ..))) =
             (upscale_ids, motion_targets)
         {
@@ -11149,6 +11426,7 @@ impl Renderer {
                         ctx.encoder,
                         screen_space.depth_view(),
                         &post.hdr_view,
+                        render_size,
                     );
                 },
             );
@@ -11368,6 +11646,19 @@ impl Renderer {
         let guide_textures = guide_ids
             .and(ray_reconstruction_guides.as_ref())
             .and_then(crate::ray_reconstruction::RayReconstructionGuides::textures);
+        // The guide buffers' debug view, over the black the debug pass above left: after the
+        // guides are made and before the upscale reads the frame, like the other views.
+        if let (true, Some((finished, _)), Some(guides)) = (
+            self.debug_view == DebugView::GuideBuffers,
+            guide_ids,
+            ray_reconstruction_guides
+                .as_ref()
+                .and_then(crate::ray_reconstruction::RayReconstructionGuides::guide_views),
+        ) {
+            graph.add_pass("guide buffers debug", &finished, &[hdr], move |ctx| {
+                upscale.record_guide_debug(device, ctx.encoder, guides, &post.hdr_view);
+            });
+        }
         let mut post_source = hdr;
         if let (
             Some(frame),
@@ -11389,10 +11680,24 @@ impl Renderer {
                 reads.push(normals);
             }
             graph.add_pass("upscale", &reads, &[upscaled], move |ctx| {
+                // Pooled (dynamic resolution), the upscaler reads copies at the capacity, with
+                // this frame's render size in their corner.
+                let drawn = [
+                    colour,
+                    screen_space.depth_texture(),
+                    screen_space.velocity_texture(),
+                ];
+                let [colour, depth, motion] = match targets.pool.as_ref() {
+                    Some(pool) => {
+                        pool.copy(ctx.encoder, drawn, frame.render_size);
+                        [&pool.colour, &pool.depth, &pool.motion]
+                    }
+                    None => drawn,
+                };
                 let inputs = ackee_upscale::UpscaleInputs {
                     colour,
-                    depth: screen_space.depth_texture(),
-                    motion: screen_space.velocity_texture(),
+                    depth,
+                    motion,
                     reactive: Some(&targets.reactive),
                     transparency: Some(&targets.transparency),
                     output: &targets.output,
@@ -11522,6 +11827,11 @@ impl Renderer {
                         &[output, layer, scene_depth, velocity],
                         &[generated],
                         move |ctx| {
+                            // Dynamic resolution holds the real frame to its budget, so its
+                            // clock stops before the generated frame is drawn.
+                            if let Some(timer) = dynamic.timer.as_ref() {
+                                timer.end(ctx.encoder);
+                            }
                             frame_generation.record(
                                 device,
                                 queue,
@@ -11609,7 +11919,21 @@ impl Renderer {
             .gpu_timer
             .as_mut()
             .and_then(|timer| timer.resolve(&self.device, &mut encoder));
+        let drawn_scale = self.dynamic.scale();
+        if let (true, Some(timer), Some(scale)) =
+            (frame_timed, self.dynamic.timer.as_mut(), drawn_scale)
+        {
+            timer.finish(&self.device, &mut encoder, scale);
+        }
         self.queue.submit([encoder.finish()]);
+        if let Some(timer) = self.dynamic.timer.as_mut() {
+            timer.submitted();
+        }
+        // A frame time source standing in for the GPU's is asked about the frame just drawn.
+        if let (Some(scale), Some(source)) = (drawn_scale, self.dynamic.source.as_mut()) {
+            let ms = source([self.width, self.height]);
+            self.dynamic.injected.push((scale, ms));
+        }
         if let Some(meshlets) = self
             .meshlets
             .as_mut()
@@ -12493,7 +12817,9 @@ fn keep_opaque<'e>(
     color: &wgpu::TextureView,
     depth: &wgpu::TextureView,
 ) -> wgpu::RenderPass<'e> {
-    encoder.copy_texture_to_texture(scene.as_image_copy(), opaque.as_image_copy(), opaque.size());
+    // The scene's size: pooled (dynamic resolution), the copy is bigger and keeps the scene in
+    // its corner.
+    encoder.copy_texture_to_texture(scene.as_image_copy(), opaque.as_image_copy(), scene.size());
     begin_forward_pass(
         encoder,
         "ackee forward pass over the opaque scene",

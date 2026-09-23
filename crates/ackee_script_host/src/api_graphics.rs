@@ -99,6 +99,14 @@ fn get(world: &World, name: &str) -> f32 {
         // only a window acts on it. And whether this renderer can: a window, on the Full tier.
         "frame_generation" => f32::from(renderer.frame_generation()),
         "frame_generation_available" => f32::from(renderer.frame_generation_available()),
+        // Dynamic resolution, as set: whether it is on, the GPU budget in milliseconds and
+        // the render scales it moves between. Only a window acts on it. And the scale in use,
+        // which is the fixed scale wherever it does not run.
+        "dynamic_resolution" => f32::from(renderer.dynamic_resolution()),
+        "dynamic_resolution_budget" => renderer.dynamic_resolution_settings().budget_ms,
+        "dynamic_resolution_min" => renderer.dynamic_resolution_settings().min,
+        "dynamic_resolution_max" => renderer.dynamic_resolution_settings().max,
+        "dynamic_resolution_scale" => renderer.dynamic_resolution_scale(),
         _ => 0.0,
     }
 }
@@ -143,12 +151,45 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         "upscaler_available_fsr"
         | "upscaler_available_dlss"
         | "upscaler_available_ray_reconstruction"
-        | "frame_generation_available" => return false,
+        | "frame_generation_available"
+        | "dynamic_resolution_scale" => return false,
         // Written straight to the renderer, like the render scale: no scene or volume sets it.
         // Stored everywhere and acted on only by a window, so a game's options menu reads back
         // what it wrote on any machine; `frame_generation_available` says whether it will show.
         "frame_generation" => {
             renderer.set_frame_generation(on);
+            return true;
+        }
+        // Written straight to the renderer and acted on only by a window outside a replay, like
+        // frame generation. The budget is in milliseconds (1 to 1000) and the bounds are render
+        // scales (0.25 to 2); a bound set past the other one moves the other with it.
+        "dynamic_resolution" => {
+            renderer.set_dynamic_resolution(on);
+            return true;
+        }
+        "dynamic_resolution_budget" | "dynamic_resolution_min" | "dynamic_resolution_max" => {
+            let mut settings = renderer.dynamic_resolution_settings();
+            let valid = match name {
+                "dynamic_resolution_budget" => {
+                    ackee_render::DynamicResolution::BUDGETS.contains(&value)
+                }
+                _ => ackee_render::DynamicResolution::SCALES.contains(&value),
+            };
+            if !valid {
+                return false;
+            }
+            match name {
+                "dynamic_resolution_budget" => settings.budget_ms = value,
+                "dynamic_resolution_min" => {
+                    settings.min = value;
+                    settings.max = settings.max.max(value);
+                }
+                _ => {
+                    settings.max = value;
+                    settings.min = settings.min.min(value);
+                }
+            }
+            renderer.set_dynamic_resolution_settings(settings);
             return true;
         }
         "virtual_geometry_error" => {
@@ -505,6 +546,63 @@ mod tests {
         assert!(set(&mut world, "frame_generation", 0.0));
         assert_eq!(get(&world, "frame_generation"), 0.0);
         assert!(!world.resource::<Renderer>().unwrap().frame_generation());
+    }
+
+    /// Phase 22h: dynamic resolution is written to the renderer and read back as written on
+    /// any renderer, with its budget and bounds; the scale in use is read-only, and on a
+    /// renderer that does not present it is the fixed scale whatever is set.
+    #[test]
+    fn dynamic_resolution_is_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "dynamic_resolution"), 0.0, "off by default");
+        assert_eq!(get(&world, "dynamic_resolution_budget"), 16.6);
+        assert_eq!(get(&world, "dynamic_resolution_min"), 0.5);
+        assert_eq!(get(&world, "dynamic_resolution_max"), 1.0);
+        assert_eq!(get(&world, "dynamic_resolution_scale"), 1.0);
+
+        assert!(set(&mut world, "dynamic_resolution", 1.0));
+        assert!(set(&mut world, "dynamic_resolution_budget", 8.3));
+        assert!(set(&mut world, "dynamic_resolution_max", 0.9));
+        assert!(set(&mut world, "dynamic_resolution_min", 0.6));
+        assert_eq!(get(&world, "dynamic_resolution"), 1.0);
+        assert_eq!(get(&world, "dynamic_resolution_budget"), 8.3);
+        assert_eq!(get(&world, "dynamic_resolution_min"), 0.6);
+        assert_eq!(get(&world, "dynamic_resolution_max"), 0.9);
+        let renderer = world.resource::<Renderer>().unwrap();
+        assert!(renderer.dynamic_resolution());
+        assert_eq!(renderer.dynamic_resolution_settings().budget_ms, 8.3);
+        // Out of range, and read-only, is refused and changes nothing.
+        assert!(!set(&mut world, "dynamic_resolution_budget", 0.0));
+        assert!(!set(&mut world, "dynamic_resolution_min", 0.1));
+        assert!(!set(&mut world, "dynamic_resolution_max", 3.0));
+        assert!(!set(&mut world, "dynamic_resolution_scale", 0.5));
+        assert_eq!(get(&world, "dynamic_resolution_budget"), 8.3);
+        // A bound past the other moves it.
+        assert!(set(&mut world, "dynamic_resolution_min", 0.95));
+        assert_eq!(get(&world, "dynamic_resolution_max"), 0.95);
+        assert!(set(&mut world, "dynamic_resolution_max", 0.7));
+        assert_eq!(get(&world, "dynamic_resolution_min"), 0.7);
+
+        // An offscreen renderer draws at the fixed scale whatever is set, frames and all.
+        world
+            .resource_mut::<Renderer>()
+            .unwrap()
+            .render_world(&World::new())
+            .unwrap();
+        let renderer = world.resource::<Renderer>().unwrap();
+        assert!(!renderer.dynamic_resolution_running());
+        assert_eq!(get(&world, "dynamic_resolution_scale"), 1.0);
+        assert_eq!(renderer.render_size(), renderer.size());
+
+        // The blend leaves it alone, and it turns off again.
+        apply(&mut world);
+        assert_eq!(get(&world, "dynamic_resolution"), 1.0);
+        assert!(set(&mut world, "dynamic_resolution", 0.0));
+        assert_eq!(get(&world, "dynamic_resolution"), 0.0);
+        // The numbers are kept while it is off.
+        assert_eq!(get(&world, "dynamic_resolution_budget"), 8.3);
     }
 
     /// Phase 22f: Ray Reconstruction is a blended switch, on by default, and whether this

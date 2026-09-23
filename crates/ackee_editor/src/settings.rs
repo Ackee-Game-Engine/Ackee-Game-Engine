@@ -774,6 +774,8 @@ struct MachineUpscalers {
     dlss: Result<String, String>,
     ray_reconstruction: Result<String, String>,
     frame_generation: Result<String, String>,
+    /// How dynamic resolution would time the frames on this GPU.
+    dynamic_resolution: Result<String, String>,
 }
 
 fn machine_upscalers(renderer: &Renderer) -> MachineUpscalers {
@@ -855,6 +857,13 @@ fn probe_machine(renderer: &Renderer, info: &wgpu::AdapterInfo) -> MachineUpscal
         dlss,
         ray_reconstruction,
         frame_generation,
+        dynamic_resolution: Ok(if renderer.gpu_timing_supported() {
+            "timed by the GPU's own timestamps".to_owned()
+        } else {
+            "timed by the CPU's frame interval: this GPU has no timestamps inside encoders, so \
+             with vsync set the budget a little above the display's refresh"
+                .to_owned()
+        }),
     }
 }
 
@@ -935,6 +944,17 @@ fn machine_ui(ui: &mut egui::Ui, machine: &MachineUpscalers, frame_generation: O
             .wrap(),
         );
     }
+    row(
+        ui,
+        "Dynamic resolution",
+        machine
+            .dynamic_resolution
+            .as_deref()
+            .map_err(String::as_str),
+        "The render scale moved to hold a GPU frame budget, in the windowed player outside a \
+         replay: the editor, headless runs, replays, screenshots and parity keep the fixed \
+         scale. Set in Project Settings",
+    );
 }
 
 /// What the renderer is drawing with now, read back from it every frame.
@@ -1120,6 +1140,7 @@ pub fn project_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiSt
             );
             ui.checkbox(&mut window.frame_generation, "");
             ui.end_row();
+            dynamic_resolution_rows(ui, &mut window.dynamic_resolution);
         });
     if manifest.game.as_ref().is_some_and(|g| g.scene.is_empty()) {
         manifest.game = None;
@@ -1133,6 +1154,62 @@ pub fn project_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiSt
             Err(error) => state.error(error),
         }
     }
+}
+
+/// `[window] dynamic_resolution` in the Project Settings grid: a checkbox, and the budget and
+/// bounds beneath it while it is on. The bounds keep `min` at most `max` as either is dragged.
+fn dynamic_resolution_rows(
+    ui: &mut egui::Ui,
+    setting: &mut ackee_project::DynamicResolutionSetting,
+) {
+    ui.label("Dynamic resolution").on_hover_text(
+        "Move the render scale between the bounds to hold the GPU frame budget, with the \
+         output size fixed (an upscaler reconstructs it, or the frame is stretched). Only the \
+         windowed player does, outside a replay; the editor, headless runs, replays, \
+         screenshots and parity keep the fixed scale",
+    );
+    ui.checkbox(&mut setting.enabled, "");
+    ui.end_row();
+    if !setting.enabled {
+        return;
+    }
+    ui.label("  GPU budget").on_hover_text(
+        "The GPU time a frame may take, in milliseconds: 16.6 holds 60 frames a second, 8.3 \
+         holds 120",
+    );
+    ui.add(
+        egui::DragValue::new(&mut setting.budget_ms)
+            .range(1.0..=1000.0)
+            .speed(0.1)
+            .suffix(" ms"),
+    );
+    ui.end_row();
+    ui.label("  Render scale").on_hover_text(
+        "The lowest and highest render scale (render size over the window's); the player \
+         starts at the highest and returns to it when the load goes",
+    );
+    ui.horizontal(|ui| {
+        let min = ui.add(
+            egui::DragValue::new(&mut setting.min)
+                .range(0.25..=2.0)
+                .speed(0.01)
+                .max_decimals(2),
+        );
+        ui.label("to");
+        let max = ui.add(
+            egui::DragValue::new(&mut setting.max)
+                .range(0.25..=2.0)
+                .speed(0.01)
+                .max_decimals(2),
+        );
+        if min.changed() {
+            setting.max = setting.max.max(setting.min);
+        }
+        if max.changed() {
+            setting.min = setting.min.min(setting.max);
+        }
+    });
+    ui.end_row();
 }
 
 /// The project's collision layers: add, rename and remove layers, and tick which pairs collide.

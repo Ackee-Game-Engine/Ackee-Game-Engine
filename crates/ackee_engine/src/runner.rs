@@ -121,6 +121,23 @@ fn wait_until(deadline: std::time::Duration) {
     }
 }
 
+/// Hands a window's `[window] dynamic_resolution` to its renderer: on with the budget and
+/// bounds where it is set, off otherwise. The renderer acts on it only where it presents
+/// and is not held ([`Renderer::hold_dynamic_resolution`]).
+pub(crate) fn apply_dynamic_resolution(
+    renderer: &mut Renderer,
+    window: &ackee_platform::WindowConfig,
+) {
+    if let Some(config) = window.dynamic_resolution {
+        renderer.set_dynamic_resolution_settings(ackee_render::DynamicResolution {
+            budget_ms: config.budget_ms,
+            min: config.min,
+            max: config.max,
+        });
+    }
+    renderer.set_dynamic_resolution(window.dynamic_resolution.is_some());
+}
+
 struct Runner {
     app: App,
     /// Set once the renderer exists and startup has run.
@@ -180,6 +197,11 @@ impl Runner {
         renderer.resize(size.width, size.height);
         // Frame generation takes effect here, in the window, and nowhere else (Phase 22).
         renderer.set_frame_generation(self.app.window.frame_generation);
+        // So does dynamic resolution, except in a run that must reproduce itself: a fixed time
+        // step (a replay) keeps the fixed scale, so its screenshots and reports never depend
+        // on how fast this GPU was.
+        apply_dynamic_resolution(&mut renderer, &self.app.window);
+        renderer.hold_dynamic_resolution(self.app.fixed_delta.is_some());
         self.app.pacer = Some(FramePacer::new(self.app.window.vsync));
         self.app.world.insert_resource(renderer);
         self.app.run_startup();

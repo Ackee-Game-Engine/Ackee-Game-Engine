@@ -15,6 +15,14 @@
 //! - **Somewhere to write.** An `Rgba16Float` texture at the output's size, which the bloom,
 //!   the metering and the composite then read instead of the scene target.
 //!
+//! While dynamic resolution runs (Phase 22h), the render size moves from frame to frame
+//! inside a fixed capacity: the masks are made at the capacity and drawn into the render size's
+//! corner, and the colour, depth and motion are copied into a pool at the capacity before the
+//! upscaler reads them. The upscaler then sees the same textures every frame with a render
+//! size inside them, which FSR 3 and DLSS both take as dynamic resolution and keep their
+//! history across; without the pool, a new render size is new textures and a history thrown
+//! away. With dynamic resolution off nothing is pooled and every texture is the render size.
+//!
 //! The upscaler itself is the renderer's (`Renderer::make_upscaler`): this module holds no
 //! history, so it is the same for every upscaler, and the step that runs one is in one place in
 //! the frame for DLSS, ray reconstruction and frame generation to hook into.
@@ -36,6 +44,7 @@ pub(crate) enum UpscaleDebug {
     MotionVectors = 0,
     ReactiveMask = 1,
     /// The reactive mask's view with no upscaler drawing: there is no mask, so it is black.
+    /// Also the guide buffers' view where Ray Reconstruction draws nothing.
     Black = 2,
 }
 
@@ -47,10 +56,44 @@ struct Params {
     settings: [f32; 4],
 }
 
-/// The textures the upscaled frame is made with, at one render size and one output size.
+/// The colour, depth and motion copied to the pool's capacity for the upscaler, while
+/// dynamic resolution runs.
+pub(crate) struct InputPool {
+    pub colour: wgpu::Texture,
+    pub depth: wgpu::Texture,
+    pub motion: wgpu::Texture,
+}
+
+impl InputPool {
+    /// Copies the render size's corner of each input into the pool, in `encoder`.
+    pub fn copy(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        [colour, depth, motion]: [&wgpu::Texture; 3],
+        render_size: [u32; 2],
+    ) {
+        let extent = wgpu::Extent3d {
+            width: render_size[0],
+            height: render_size[1],
+            depth_or_array_layers: 1,
+        };
+        for (from, to) in [
+            (colour, &self.colour),
+            (depth, &self.depth),
+            (motion, &self.motion),
+        ] {
+            encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), extent);
+        }
+    }
+}
+
+/// The textures the upscaled frame is made with, at one size and one output size. The size is
+/// the render size, or the capacity dynamic resolution moves the render size inside.
 pub(crate) struct UpscaleTargets {
-    render_size: (u32, u32),
+    size: (u32, u32),
     output_size: (u32, u32),
+    /// The inputs' pool, while dynamic resolution runs.
+    pub pool: Option<InputPool>,
     /// The opaque scene and its sky, copied out of the scene target before the first
     /// transparent draw.
     pub opaque: wgpu::Texture,
@@ -72,6 +115,7 @@ pub(crate) struct UpscaleGpu {
     sky_motion: wgpu::RenderPipeline,
     masks: wgpu::RenderPipeline,
     debug: wgpu::RenderPipeline,
+    guides: wgpu::RenderPipeline,
     params: wgpu::Buffer,
     targets: Option<UpscaleTargets>,
 }
@@ -163,6 +207,11 @@ impl UpscaleGpu {
             &[target(MASK_FORMAT), target(MASK_FORMAT)],
         );
         let debug = pipeline("ackee upscale debug", "fs_debug", &[target(HDR_FORMAT)]);
+        let guides = pipeline(
+            "ackee guide buffers debug",
+            "fs_guides",
+            &[target(HDR_FORMAT)],
+        );
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee upscale inputs"),
             size: size_of::<Params>() as u64,
@@ -174,24 +223,28 @@ impl UpscaleGpu {
             sky_motion,
             masks,
             debug,
+            guides,
             params,
             targets: None,
         }
     }
 
-    /// The textures, made at these sizes if they are not already. Returns whether they were
+    /// The textures, made at these sizes if they are not already: `size` is the render size,
+    /// or with `pool` (the pre-pass depth's format) the capacity dynamic resolution moves the
+    /// render size inside, with the inputs' pool made at it too. Returns whether they were
     /// made, which is a reason to reset the upscaler's history.
     pub fn ensure_targets(
         &mut self,
         device: &wgpu::Device,
-        render_size: (u32, u32),
+        size: (u32, u32),
         output_size: (u32, u32),
+        pool: Option<wgpu::TextureFormat>,
     ) -> bool {
-        if self
-            .targets
-            .as_ref()
-            .is_some_and(|t| t.render_size == render_size && t.output_size == output_size)
-        {
+        if self.targets.as_ref().is_some_and(|t| {
+            t.size == size
+                && t.output_size == output_size
+                && t.pool.as_ref().map(|pool| pool.depth.format()) == pool
+        }) {
             return false;
         }
         let texture = |label, (width, height): (u32, u32), format, usage| {
@@ -215,29 +268,34 @@ impl UpscaleGpu {
         use wgpu::TextureUsages as U;
         let (opaque, opaque_view) = texture(
             "ackee opaque colour",
-            render_size,
+            size,
             HDR_FORMAT,
             U::COPY_DST | U::TEXTURE_BINDING,
         );
         let mask_usage = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
         let (reactive, reactive_view) =
-            texture("ackee reactive mask", render_size, MASK_FORMAT, mask_usage);
-        let (transparency, transparency_view) = texture(
-            "ackee transparency mask",
-            render_size,
-            MASK_FORMAT,
-            mask_usage,
-        );
+            texture("ackee reactive mask", size, MASK_FORMAT, mask_usage);
+        let (transparency, transparency_view) =
+            texture("ackee transparency mask", size, MASK_FORMAT, mask_usage);
         let (output, output_view) = texture(
             "ackee upscaled",
             output_size,
             HDR_FORMAT,
             U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC,
         );
+        let pool = pool.map(|depth_format| {
+            let usage = U::COPY_DST | U::TEXTURE_BINDING;
+            InputPool {
+                colour: texture("ackee upscaler colour pool", size, HDR_FORMAT, usage).0,
+                depth: texture("ackee upscaler depth pool", size, depth_format, usage).0,
+                motion: texture("ackee upscaler motion pool", size, VELOCITY_FORMAT, usage).0,
+            }
+        });
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.targets = Some(UpscaleTargets {
-            render_size,
+            size,
             output_size,
+            pool,
             opaque,
             opaque_view,
             reactive,
@@ -317,29 +375,59 @@ impl UpscaleGpu {
             &[velocity],
             &self.sky_motion,
             &group,
-        );
+        )
+        .draw(0..3, 0..1);
     }
 
     /// Writes the reactive and transparency masks from the finished colour and the opaque
-    /// scene kept before the first transparent draw.
+    /// scene kept before the first transparent draw, into the render size's corner of them.
     pub fn record_masks(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         depth: &wgpu::TextureView,
         finished: &wgpu::TextureView,
+        render_size: (u32, u32),
     ) {
         let Some(targets) = self.targets.as_ref() else {
             return;
         };
         let group = self.group(device, depth, finished, &targets.opaque_view);
-        fullscreen(
+        let mut pass = fullscreen(
             encoder,
             "ackee reactive mask",
             &[&targets.reactive_view, &targets.transparency_view],
             &self.masks,
             &group,
         );
+        // Pooled masks are bigger than the frame: only its corner is drawn, and only the
+        // corner is read.
+        if targets.size != render_size {
+            pass.set_scissor_rect(0, 0, render_size.0, render_size.1);
+        }
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Draws Ray Reconstruction's guide buffers over `hdr` in quadrants: the diffuse albedo top
+    /// left, the specular albedo top right, and the reflection rays' hit distance bottom left
+    /// (white at the surface, fading to black by 50 metres; black where nothing was traced).
+    /// The bottom right is black.
+    pub fn record_guide_debug(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        [diffuse, specular, hit_distance]: [&wgpu::TextureView; 3],
+        hdr: &wgpu::TextureView,
+    ) {
+        let group = self.group(device, hit_distance, diffuse, specular);
+        fullscreen(
+            encoder,
+            "ackee guide buffers debug",
+            &[hdr],
+            &self.guides,
+            &group,
+        )
+        .draw(0..3, 0..1);
     }
 
     /// Draws the motion-vector or reactive-mask debug view over `hdr`. `motion` is the
@@ -360,19 +448,20 @@ impl UpscaleGpu {
             _ => (motion, depth),
         };
         let group = self.group(device, depth, first, second);
-        fullscreen(encoder, "ackee upscale debug", &[hdr], &self.debug, &group);
+        fullscreen(encoder, "ackee upscale debug", &[hdr], &self.debug, &group).draw(0..3, 0..1);
     }
 }
 
-/// One fullscreen triangle into `targets`, loading what is there: the sky's motion keeps the
-/// geometry's where it discards, and the masks and the debug views cover every pixel anyway.
-fn fullscreen(
-    encoder: &mut wgpu::CommandEncoder,
+/// A pass for one fullscreen triangle into `targets`, set up for the caller to draw, loading
+/// what is there: the sky's motion keeps the geometry's where it discards, and the masks and
+/// the debug views cover every pixel anyway.
+fn fullscreen<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
     label: &str,
     targets: &[&wgpu::TextureView],
     pipeline: &wgpu::RenderPipeline,
     group: &wgpu::BindGroup,
-) {
+) -> wgpu::RenderPass<'e> {
     let attachments: Vec<Option<wgpu::RenderPassColorAttachment<'_>>> = targets
         .iter()
         .map(|view| {
@@ -397,5 +486,5 @@ fn fullscreen(
     });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, group, &[]);
-    pass.draw(0..3, 0..1);
+    pass
 }

@@ -317,6 +317,21 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if !window.vsync {
         command.arg("--no-vsync");
     }
+    // The picture settings the player would otherwise only take from a packaged game's
+    // `game.toml`: HDR output, frame generation and dynamic resolution.
+    if window.hdr.wanted() {
+        command.arg("--hdr");
+    }
+    if window.frame_generation {
+        command.arg("--frame-generation");
+    }
+    let dynamic = window.dynamic_resolution;
+    if dynamic.enabled {
+        command.args([
+            "--dynamic-resolution",
+            &format!("{},{},{}", dynamic.budget_ms, dynamic.min, dynamic.max),
+        ]);
+    }
     if !window.close_on_escape {
         command.arg("--keep-open-on-escape");
     }

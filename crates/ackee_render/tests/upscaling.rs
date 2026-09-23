@@ -866,3 +866,32 @@ fn upscale_cost_at_1080p() {
         }
     }
 }
+
+/// The guide buffers' view is Ray Reconstruction's: where FSR (or anything else) draws the
+/// frame there are no guides, and the view says so in black.
+#[test]
+fn the_guide_buffers_view_is_black_without_ray_reconstruction() {
+    let _gpu = one_at_a_time();
+    let Some(mut renderer) = full_renderer() else {
+        return;
+    };
+    renderer.set_debug_view(DebugView::GuideBuffers);
+    assert!(DebugView::ALL.contains(&DebugView::GuideBuffers));
+    let world = edge_scene(&mut renderer);
+    for mode in [AntiAliasing::Fsr, AntiAliasing::Taa] {
+        set(&mut renderer, |s| s.anti_aliasing = mode);
+        let image = (0..2)
+            .map(|_| render(&mut renderer, &world))
+            .last()
+            .unwrap();
+        assert!(
+            image
+                .rgba8
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[..3] == [0, 0, 0]),
+            "{mode:?}: the guide buffers' view is not black"
+        );
+    }
+}

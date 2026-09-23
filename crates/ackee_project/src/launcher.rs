@@ -16,6 +16,11 @@
 //! vsync = true
 //! hdr = "off"
 //! frame_generation = true   # only while on
+//!
+//! [window.dynamic_resolution]   # only while on, or off with numbers of its own
+//! budget_ms = 16.6
+//! min = 0.5
+//! max = 1.0
 //! ```
 //!
 //! `modules` and `pack` are relative to the file; `scene` and `input` are names inside the pack.
@@ -114,6 +119,13 @@ pub struct LauncherWindow {
     /// frame_generation`); left out of the file while off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub frame_generation: bool,
+    /// Hold a GPU frame budget by moving the render scale (`[window] dynamic_resolution`);
+    /// left out of the file while off with the default numbers.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::DynamicResolutionSetting::is_default"
+    )]
+    pub dynamic_resolution: crate::DynamicResolutionSetting,
 }
 
 impl Default for LauncherWindow {
@@ -126,6 +138,7 @@ impl Default for LauncherWindow {
             hdr: false,
             close_on_escape: true,
             frame_generation: false,
+            dynamic_resolution: crate::DynamicResolutionSetting::default(),
         }
     }
 }
@@ -300,6 +313,19 @@ mod tests {
         let text = generating.to_toml();
         assert!(text.contains("frame_generation = true"), "{text}");
         assert_eq!(LauncherConfig::parse(&text).unwrap(), generating);
+
+        // Dynamic resolution likewise, with its numbers written as they were given.
+        assert!(!config.to_toml().contains("dynamic_resolution"));
+        let mut dynamic = config.clone();
+        dynamic.window.dynamic_resolution = crate::DynamicResolutionSetting {
+            enabled: true,
+            budget_ms: 8.3,
+            min: 0.6,
+            max: 0.9,
+        };
+        let text = dynamic.to_toml();
+        assert!(text.contains("budget_ms = 8.3"), "{text}");
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), dynamic);
 
         let mut graphs = config.clone();
         graphs.game.graphs = vec![crate::GraphModuleSection {

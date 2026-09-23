@@ -257,6 +257,31 @@ impl Dlss {
             match self.inner {}
         }
     }
+
+    /// The inclusive range of render sizes NGX evaluates `quality` at, at `output`, without
+    /// recreating the feature (its dynamic resolution): `(min, max)`, or `None` where NGX does
+    /// not offer the mode. [`Quality::Native`] asks for the range of the mode a frame below
+    /// the output is drawn with, [`Quality::default`]; a frame at the output's own size is
+    /// DLAA, which is another feature.
+    pub fn render_size_range(
+        &self,
+        output: [u32; 2],
+        quality: Quality,
+    ) -> Option<([u32; 2], [u32; 2])> {
+        #[cfg(windows)]
+        {
+            let quality = match quality {
+                Quality::Native => Quality::default(),
+                other => other,
+            };
+            self.inner.render_size_range(output, quality)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (output, quality);
+            match self.inner {}
+        }
+    }
 }
 
 impl Upscaler for Dlss {

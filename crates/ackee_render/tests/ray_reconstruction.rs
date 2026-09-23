@@ -655,3 +655,55 @@ fn ray_reconstruction_cost_at_1080p() {
         }
     }
 }
+
+/// The guide buffers' debug view shows what Ray Reconstruction is handed, in quadrants: the
+/// diffuse albedo top left, the specular albedo top right, the reflection rays' hit distance
+/// bottom left, and black bottom right.
+#[test]
+fn the_guide_buffers_view_shows_the_guides_in_quadrants() {
+    let _gpu = gpu();
+    let Some((_instance, mut renderer)) = rr_renderer(Backends::VULKAN, "Vulkan") else {
+        return;
+    };
+    let (world, _) = mirror_and_rough_floor(&mut renderer);
+    renderer.set_post_settings(settings(true));
+    renderer.set_debug_view(ackee_render::DebugView::GuideBuffers);
+    let image = (0..16)
+        .map(|_| render(&mut renderer, &world))
+        .last()
+        .unwrap();
+    assert!(renderer.ray_reconstruction_active());
+    save(&image, "rr_guide_buffers_view.png");
+    let (half_width, half_height) = (image.width / 2, image.height / 2);
+    // The mean and the brightest luma of a quadrant, a few pixels in from its edges.
+    let measure = |x0: u32, y0: u32| {
+        let (mut total, mut brightest) = (0.0, 0.0f64);
+        for y in y0 + 4..y0 + half_height - 4 {
+            for x in x0 + 4..x0 + half_width - 4 {
+                let value = luma(&image, x, y);
+                total += value;
+                brightest = brightest.max(value);
+            }
+        }
+        (
+            total / f64::from((half_width - 8) * (half_height - 8)),
+            brightest,
+        )
+    };
+    let [diffuse, specular, hit, empty] = [
+        measure(0, 0),
+        measure(half_width, 0),
+        measure(0, half_height),
+        measure(half_width, half_height),
+    ];
+    eprintln!(
+        "quadrants (mean, brightest luma): diffuse {diffuse:.1?}, specular {specular:.1?}, \
+         hit distance {hit:.1?}, empty {empty:.1?}"
+    );
+    assert!(diffuse.0 > 3.0, "no diffuse albedo: {diffuse:?}");
+    assert!(specular.0 > 3.0, "no specular albedo: {specular:?}");
+    // Most of the floor reflects the sky, which is a miss and black; the sphere and the
+    // blocks in it are hits.
+    assert!(hit.1 > 20.0, "no hit distances: {hit:?}");
+    assert!(empty.1 < 3.0, "the empty quadrant is not black: {empty:?}");
+}

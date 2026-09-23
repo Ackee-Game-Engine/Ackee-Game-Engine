@@ -178,8 +178,10 @@ impl App {
         mut times: Option<&mut Vec<Duration>>,
     ) -> Result<ImageData, EngineError> {
         let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
-        // Stored and read back by name, and ignored: an offscreen renderer never generates.
+        // Stored and read back by name, and ignored: an offscreen renderer never generates,
+        // and never lets a timer choose its render scale.
         renderer.set_frame_generation(self.window.frame_generation);
+        crate::runner::apply_dynamic_resolution(&mut renderer, &self.window);
         self.fixed_delta
             .get_or_insert(Duration::from_secs_f64(1.0 / 60.0));
         self.world.insert_resource(renderer);
@@ -241,8 +243,10 @@ impl App {
     ) -> Result<(), EngineError> {
         let samples = samples.max(1);
         let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
-        // Stored and read back by name, and ignored: a capture never sees a generated frame.
+        // Stored and read back by name, and ignored: a capture never sees a generated frame,
+        // and is drawn at the fixed scale whatever dynamic resolution says.
         renderer.set_frame_generation(self.window.frame_generation);
+        crate::runner::apply_dynamic_resolution(&mut renderer, &self.window);
         let frame_delta = self
             .fixed_delta
             .unwrap_or(Duration::from_secs_f64(1.0 / 60.0));

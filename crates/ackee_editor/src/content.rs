@@ -1,5 +1,9 @@
 //! The content browser: the asset directory's folders, scenes, prefabs, models, textures
-//! and sounds. Drag prefabs and models into the viewport, textures onto materials.
+//! and sounds. Drag prefabs and models into the viewport, textures onto materials. Search
+//! the whole directory; right-click to rename (references follow), duplicate, delete (into
+//! the trash), find what refers to an asset, show it in the file manager or copy its path.
+
+use ackee_editor_core::asset_ops;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -8,7 +12,7 @@ use ackee_editor_core::Editor;
 use ackee_editor_core::assets::{AssetEntry, AssetKind, list_directory};
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Vec2};
 
-use crate::app::{PendingAction, UiState};
+use crate::app::{Dialog, PendingAction, UiState};
 use crate::icons::{self, Icon};
 use crate::theme;
 use crate::viewport::AssetPayload;
@@ -50,8 +54,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     ui.horizontal_wrapped(|ui| {
         breadcrumbs(ui, state, &root, &dir);
         if widgets::icon_button(ui, Icon::Refresh, "List the folder again").clicked() {
-            state.content_listing = None;
-            state.content_tree = None;
+            refresh(state);
         }
         ui.add_space(4.0);
         if widgets::chip(ui, state.content_kind.is_none(), "All").clicked() {
@@ -63,22 +66,44 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 state.content_kind = (!selected).then_some(kinds[0]);
             }
         }
+        ui.add_space(4.0);
+        widgets::filter_field(ui, &mut state.content_search, "Search assets", 170.0)
+            .on_hover_text("Every folder under this one, by name");
     });
     ui.add_space(2.0);
 
-    let stale = match &state.content_listing {
-        Some((listed, at, _)) => *listed != dir || at.elapsed() > Duration::from_secs(2),
-        None => true,
+    let query = state.content_search.trim().to_owned();
+    let entries = if query.is_empty() {
+        let stale = match &state.content_listing {
+            Some((listed, at, _)) => *listed != dir || at.elapsed() > Duration::from_secs(2),
+            None => true,
+        };
+        if stale {
+            let entries = list_directory(&dir).unwrap_or_default();
+            state.content_listing = Some((dir.clone(), Instant::now(), entries));
+        }
+        state
+            .content_listing
+            .as_ref()
+            .map(|(_, _, e)| e.clone())
+            .unwrap_or_default()
+    } else {
+        let stale = match &state.content_results {
+            Some((searched, folder, at, _)) => {
+                *searched != query || *folder != dir || at.elapsed() > Duration::from_secs(2)
+            }
+            None => true,
+        };
+        if stale {
+            let found = asset_ops::search(&dir, &query, 500);
+            state.content_results = Some((query.clone(), dir.clone(), Instant::now(), found));
+        }
+        state
+            .content_results
+            .as_ref()
+            .map(|(_, _, _, e)| e.clone())
+            .unwrap_or_default()
     };
-    if stale {
-        let entries = list_directory(&dir).unwrap_or_default();
-        state.content_listing = Some((dir.clone(), Instant::now(), entries));
-    }
-    let entries = state
-        .content_listing
-        .as_ref()
-        .map(|(_, _, e)| e.clone())
-        .unwrap_or_default();
     let shown_kinds = state.content_kind.and_then(|kind| {
         FILTERS
             .iter()
@@ -94,11 +119,19 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         .collect();
 
     let mut action = None;
+    let mut command = None;
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
             if visible.is_empty() {
-                if entries.is_empty() {
+                if !query.is_empty() {
+                    widgets::empty_state(
+                        ui,
+                        Icon::Search,
+                        "No asset matches the search",
+                        "The search looks through every folder under this one.",
+                    );
+                } else if entries.is_empty() {
                     widgets::empty_state(
                         ui,
                         Icon::Folder,
@@ -132,6 +165,34 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     if response.double_clicked() {
                         action = Some(entry.clone());
                     }
+                    response.context_menu(|ui| {
+                        if let Some(chosen) = asset_menu(ui, entry) {
+                            command = Some(chosen);
+                        }
+                    });
+                }
+            });
+            // Right-clicking between the tiles is about the folder itself.
+            let rest = ui.allocate_response(
+                ui.available_size().max(egui::vec2(0.0, 40.0)),
+                Sense::click(),
+            );
+            rest.context_menu(|ui| {
+                if ui.button("New Folder").clicked() {
+                    command = Some(AssetCommand::NewFolder);
+                    ui.close();
+                }
+                if ui.button("New Material").clicked() {
+                    command = Some(AssetCommand::NewMaterial);
+                    ui.close();
+                }
+                if ui.button("Show in File Manager").clicked() {
+                    command = Some(AssetCommand::Reveal(dir.clone()));
+                    ui.close();
+                }
+                if ui.button("Refresh").clicked() {
+                    command = Some(AssetCommand::Refresh);
+                    ui.close();
                 }
             });
         });
@@ -139,6 +200,376 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     if let Some(entry) = action {
         open(editor, state, entry);
     }
+    if let Some(command) = command {
+        run(ui.ctx(), editor, state, &dir, command);
+    }
+}
+
+/// Something the content browser's menus do to an asset or a folder.
+#[derive(Debug, Clone)]
+enum AssetCommand {
+    Open(AssetEntry),
+    Reveal(PathBuf),
+    CopyPath(PathBuf),
+    Assign(PathBuf),
+    NewMaterial,
+    Rename(PathBuf),
+    Duplicate(PathBuf),
+    Delete(PathBuf),
+    References(PathBuf),
+    NewFolder,
+    Refresh,
+}
+
+/// The right-click menu of a tile.
+fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
+    let mut chosen = None;
+    let mut item = |ui: &mut egui::Ui, label: &str, command: AssetCommand| {
+        if ui.button(label).clicked() {
+            chosen = Some(command);
+            ui.close();
+        }
+    };
+    let path = entry.path.clone();
+    item(ui, "Open", AssetCommand::Open(entry.clone()));
+    item(
+        ui,
+        "Show in File Manager",
+        AssetCommand::Reveal(path.clone()),
+    );
+    item(ui, "Copy Path", AssetCommand::CopyPath(path.clone()));
+    if matches!(entry.kind, AssetKind::Material | AssetKind::Texture) {
+        item(
+            ui,
+            "Assign to Selection",
+            AssetCommand::Assign(path.clone()),
+        );
+    }
+    if entry.kind != AssetKind::Folder {
+        item(
+            ui,
+            "Find References",
+            AssetCommand::References(path.clone()),
+        );
+    }
+    ui.separator();
+    item(ui, "Rename...", AssetCommand::Rename(path.clone()));
+    item(ui, "Duplicate", AssetCommand::Duplicate(path.clone()));
+    item(ui, "Delete...", AssetCommand::Delete(path));
+    ui.separator();
+    item(ui, "New Folder", AssetCommand::NewFolder);
+    item(ui, "New Material", AssetCommand::NewMaterial);
+    chosen
+}
+
+/// Forgets the listings, so the next frame reads the disk again.
+fn refresh(state: &mut UiState) {
+    state.content_listing = None;
+    state.content_tree = None;
+    state.content_results = None;
+}
+
+fn run(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+    state: &mut UiState,
+    dir: &Path,
+    command: AssetCommand,
+) {
+    let root = editor.asset_root().to_path_buf();
+    match command {
+        AssetCommand::Open(entry) => open(editor, state, entry),
+        AssetCommand::Reveal(path) => {
+            if let Err(error) = reveal(&path) {
+                state.error(error);
+            }
+        }
+        AssetCommand::CopyPath(path) => {
+            let text = asset_ops::asset_reference(&root, &path)
+                .unwrap_or_else(|| path.display().to_string());
+            ctx.copy_text(text.clone());
+            state.notify(format!("Copied {text}"));
+        }
+        AssetCommand::Rename(path) => {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            state.dialog = Some(Dialog::RenameAsset { path, name });
+        }
+        AssetCommand::Duplicate(path) => {
+            if let Some(copy) = state.report(asset_ops::duplicate(&path)) {
+                state.notify(format!(
+                    "Made {}",
+                    copy.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+            refresh(state);
+        }
+        AssetCommand::Delete(path) => {
+            let (files, in_scene) = referrers(editor, &path);
+            state.dialog = Some(Dialog::DeleteAsset {
+                path,
+                files,
+                in_scene,
+            });
+        }
+        AssetCommand::References(path) => {
+            let (files, in_scene) = referrers(editor, &path);
+            state.dialog = Some(Dialog::AssetReferences {
+                path,
+                files,
+                in_scene,
+            });
+        }
+        AssetCommand::NewFolder => {
+            if let Some(folder) = state.report(asset_ops::new_folder(dir)) {
+                state.dialog = Some(Dialog::RenameAsset {
+                    name: folder
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    path: folder,
+                });
+            }
+            refresh(state);
+        }
+        AssetCommand::Refresh => refresh(state),
+        AssetCommand::Assign(path) => {
+            if editor.selection().is_none() {
+                state.error("select the entities to assign it to");
+            }
+            for entity in editor.selected() {
+                let result = if ackee_editor_core::assets::classify(&path) == AssetKind::Texture {
+                    editor.assign_texture(entity, &path)
+                } else {
+                    editor.assign_material(entity, &path)
+                };
+                state.report(result);
+            }
+        }
+        AssetCommand::NewMaterial => {
+            if let Some(path) = state.report(editor.new_material_file(dir)) {
+                state.pending = Some(PendingAction::OpenMaterial(path));
+            }
+            refresh(state);
+        }
+    }
+}
+
+/// The files that refer to an asset (the open scene's file left out: what counts for it is
+/// the scene in memory) and how many entities of the open scene do.
+fn referrers(editor: &Editor, path: &Path) -> (Vec<PathBuf>, usize) {
+    let root = editor.asset_root();
+    let Some(reference) = asset_ops::asset_reference(root, path) else {
+        return (Vec::new(), 0);
+    };
+    let scene = editor.scene_path();
+    let files = asset_ops::references(root, &reference)
+        .into_iter()
+        .filter(|f| Some(f.as_path()) != scene)
+        .collect();
+    (files, editor.scene_references(&reference))
+}
+
+/// Shows a file or folder in the system's file manager.
+fn reveal(path: &Path) -> Result<(), String> {
+    let mut command = if cfg!(target_os = "windows") {
+        let mut command = std::process::Command::new("explorer");
+        command.arg(format!("/select,{}", path.display()));
+        command
+    } else if cfg!(target_os = "macos") {
+        let mut command = std::process::Command::new("open");
+        command.arg("-R").arg(path);
+        command
+    } else {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        });
+        command
+    };
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("cannot open the file manager: {e}"))
+}
+
+/// The content browser's dialogs: rename, delete and references. Returns whether to close.
+pub(crate) fn dialog(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+    state: &mut UiState,
+    dialog: Dialog,
+) -> bool {
+    let root = editor.asset_root().to_path_buf();
+    let shown = |path: &Path| {
+        asset_ops::asset_reference(&root, path).unwrap_or_else(|| path.display().to_string())
+    };
+    let mut close = false;
+    match dialog {
+        Dialog::RenameAsset { path, mut name } => {
+            egui::Modal::new(egui::Id::new("ackee_rename_asset")).show(ctx, |ui| {
+                ui.heading("Rename");
+                ui.label(shown(&path));
+                let response = ui.text_edit_singleline(&mut name);
+                response.request_focus();
+                ui.label(
+                    RichText::new("Scenes, prefabs and other assets that refer to it are updated.")
+                        .size(11.5)
+                        .color(theme::TEXT_SECONDARY),
+                );
+                ui.horizontal(|ui| {
+                    let enter =
+                        response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.button("Rename").clicked() || enter {
+                        if let Some(renamed) = state.report(editor.rename_asset(&path, &name)) {
+                            if !renamed.updated.is_empty() {
+                                state.notify(format!(
+                                    "Renamed; updated {} file{} that referred to it",
+                                    renamed.updated.len(),
+                                    if renamed.updated.len() == 1 { "" } else { "s" }
+                                ));
+                            }
+                            if state.content_dir.as_deref() == Some(path.as_path()) {
+                                state.content_dir = Some(renamed.path);
+                            }
+                            close = true;
+                        }
+                        refresh(state);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if !close {
+                state.dialog = Some(Dialog::RenameAsset { path, name });
+            }
+        }
+        Dialog::DeleteAsset {
+            path,
+            files,
+            in_scene,
+        } => {
+            egui::Modal::new(egui::Id::new("ackee_delete_asset")).show(ctx, |ui| {
+                ui.heading("Delete");
+                ui.label(shown(&path));
+                if files.is_empty() && in_scene == 0 {
+                    ui.label("Nothing refers to it.");
+                } else {
+                    ui.label(
+                        RichText::new(format!(
+                            "Still used by {}{} — they will be missing it.",
+                            if in_scene > 0 {
+                                format!("{in_scene} entities of the open scene")
+                            } else {
+                                String::new()
+                            },
+                            if files.is_empty() {
+                                String::new()
+                            } else {
+                                format!(
+                                    "{}{} file{}",
+                                    if in_scene > 0 { " and " } else { "" },
+                                    files.len(),
+                                    if files.len() == 1 { "" } else { "s" }
+                                )
+                            }
+                        ))
+                        .color(theme::WARNING),
+                    );
+                    for file in files.iter().take(8) {
+                        ui.label(RichText::new(shown(file)).monospace().size(11.0));
+                    }
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "It goes to {}, where it can be recovered.",
+                        editor.trash_dir().display()
+                    ))
+                    .size(11.5)
+                    .color(theme::TEXT_SECONDARY),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Delete").clicked() {
+                        let trash = editor.trash_dir();
+                        if state
+                            .report(asset_ops::move_to_trash(&root, &path, &trash))
+                            .is_some()
+                        {
+                            close = true;
+                        }
+                        refresh(state);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        }
+        Dialog::AssetReferences {
+            path,
+            files,
+            in_scene,
+        } => {
+            egui::Modal::new(egui::Id::new("ackee_asset_references")).show(ctx, |ui| {
+                ui.heading("References");
+                ui.label(shown(&path));
+                ui.add_space(4.0);
+                if in_scene > 0 {
+                    ui.label(format!(
+                        "{in_scene} entit{} of the open scene",
+                        if in_scene == 1 { "y" } else { "ies" }
+                    ));
+                }
+                if files.is_empty() && in_scene == 0 {
+                    ui.label("Nothing refers to it.");
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        for file in &files {
+                            let link = ui.add(
+                                egui::Label::new(RichText::new(shown(file)).monospace().size(11.5))
+                                    .sense(Sense::click()),
+                            );
+                            if link
+                                .on_hover_text(
+                                    "Open it (scenes and graphs) or show it in its folder",
+                                )
+                                .clicked()
+                            {
+                                let entry = AssetEntry {
+                                    kind: ackee_editor_core::assets::classify(file),
+                                    name: file
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_default(),
+                                    path: file.clone(),
+                                };
+                                match entry.kind {
+                                    AssetKind::Scene
+                                    | AssetKind::Graph
+                                    | AssetKind::AnimationGraph => {
+                                        open(editor, state, entry);
+                                    }
+                                    _ => state.content_dir = file.parent().map(Path::to_path_buf),
+                                }
+                                close = true;
+                            }
+                        }
+                    });
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        }
+        _ => close = true,
+    }
+    close
 }
 
 /// The path from the asset root to `dir`, each part a link to it.
@@ -396,13 +827,7 @@ pub(crate) fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) 
             }
             None => state.error("select an entity to assign the texture to"),
         },
-        AssetKind::Material => match editor.selection() {
-            Some(entity) => {
-                let result = editor.assign_material(entity, &entry.path);
-                state.report(result);
-            }
-            None => state.error("select an entity to assign the material to"),
-        },
+        AssetKind::Material => state.pending = Some(PendingAction::OpenMaterial(entry.path)),
         _ => {}
     }
 }
@@ -448,7 +873,8 @@ fn hint(kind: AssetKind) -> &'static str {
         }
         AssetKind::Texture => "\nDrag onto a material, or double-click to assign to the selection",
         AssetKind::Material => {
-            "\nDrag onto a material's file field, or double-click to assign to the selection"
+            "\nDouble-click to edit it; drag onto a material's file field, or right-click to \
+             assign it to the selection"
         }
         AssetKind::PhysicsMaterial => "\nDrag onto a collider's material field",
         AssetKind::Ragdoll => "\nName it in an entity's ragdoll field",

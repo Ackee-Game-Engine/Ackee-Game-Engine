@@ -280,6 +280,9 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
 
     switch frame.debug.x {
         case 0u: {}
+        case 24u, 25u: {
+            albedo = vec3<f32>(0.5);
+        }
         case 2u: {
             return vec4<f32>(n * 0.5 + 0.5, 1.0);
         }

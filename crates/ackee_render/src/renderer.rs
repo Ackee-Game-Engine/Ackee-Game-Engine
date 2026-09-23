@@ -807,6 +807,11 @@ pub enum DebugView {
     /// cascade. Deep blue in a scene with no clouds, which is not the same picture as a sky
     /// that lets everything through.
     CloudShadow,
+    /// Only the light: every surface a plain mid grey, lit as usual, with its mesh's own
+    /// normals (normal maps left out), so the lighting shows without the materials over it.
+    LightingOnly,
+    /// The same with the normal maps: the light as the surface detail catches it.
+    DetailLighting,
     /// The motion vectors an upscaler or TAA reprojects by: the direction in red (right) and
     /// green (down), brighter the longer, full at eight render pixels a frame, and black where
     /// nothing moved. The sky shows the camera's own motion. Drawn in any anti-aliasing mode,
@@ -825,7 +830,7 @@ pub enum DebugView {
 }
 
 impl DebugView {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 29] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -850,6 +855,8 @@ impl DebugView {
         Self::SkyExposure,
         Self::Wetness,
         Self::CloudShadow,
+        Self::LightingOnly,
+        Self::DetailLighting,
         Self::MotionVectors,
         Self::ReactiveMask,
         Self::GuideBuffers,
@@ -881,10 +888,18 @@ impl DebugView {
             Self::SkyExposure => "Sky exposure",
             Self::Wetness => "Wetness",
             Self::CloudShadow => "Cloud shadow",
+            Self::LightingOnly => "Lighting only",
+            Self::DetailLighting => "Detail lighting",
             Self::MotionVectors => "Motion vectors",
             Self::ReactiveMask => "Reactive mask",
             Self::GuideBuffers => "Guide buffers",
         }
+    }
+
+    /// Whether the view is the scene lit as usual on grey surfaces, which keeps the post chain
+    /// (exposure, bloom, tone mapping) the lit view has.
+    pub fn is_lighting(self) -> bool {
+        matches!(self, Self::LightingOnly | Self::DetailLighting)
     }
 
     /// The shader's code for this view. The voxel view is a pass of its own over the finished
@@ -1806,6 +1821,11 @@ pub struct Renderer {
     /// Compiled pipelines kept between runs (Vulkan, when a directory is set).
     pipeline_cache: Option<crate::pipeline_cache::PipelineCacheFile>,
     debug_view: DebugView,
+    /// Entities left out of every frame: what an editor has hidden in its scene view.
+    hidden: std::collections::HashSet<Entity>,
+    /// Draw a 3D camera orthographically, this many metres above and below its centre: an
+    /// editor's Top, Front and Side views.
+    orthographic: Option<f32>,
     ui: crate::ui::UiRenderer,
     debug_lines: crate::debug_lines::DebugLinesGpu,
     /// Lines for the next frame (see [`Renderer::draw_debug_lines`]).
@@ -2774,6 +2794,8 @@ impl Renderer {
             pipeline_cache,
             gpu_driven: caps.gpu_driven,
             debug_view: DebugView::None,
+            hidden: std::collections::HashSet::new(),
+            orthographic: None,
             ui,
             debug_lines,
             queued_debug_lines: Vec::new(),
@@ -3312,12 +3334,26 @@ impl Renderer {
             .then(|| voxels.snapshot(&self.device, &self.queue, cascade))
     }
 
+    /// Leaves these entities out of the frames drawn from now on: their meshes, sprites,
+    /// particles and local lights. For an editor hiding entities in its scene view; the
+    /// game never sets it.
+    pub fn set_hidden(&mut self, hidden: std::collections::HashSet<Entity>) {
+        self.hidden = hidden;
+    }
+
+    /// Draws the 3D camera orthographically, `half_height` metres above and below the middle
+    /// of the view, as an editor's axis views do; `None` goes back to perspective. It sees
+    /// what the 2D camera does: no local lights, depth of field or motion blur.
+    pub fn set_orthographic(&mut self, half_height: Option<f32>) {
+        self.orthographic = half_height.filter(|h| h.is_finite() && *h > 0.0);
+    }
+
     pub fn set_debug_view(&mut self, view: DebugView) {
         if view == self.debug_view {
             return;
         }
         self.debug_view = view;
-        self.post.debug = view != DebugView::None;
+        self.post.debug = view != DebugView::None && !view.is_lighting();
         self.post.debug_exposure = view == DebugView::Exposure;
         self.post.resize(&self.device, self.width, self.height);
     }
@@ -7069,12 +7105,14 @@ impl Renderer {
         directional.truncate(MAX_DIRECTIONAL_LIGHTS - 1);
         let points = world
             .query_ref::<(
+                Entity,
                 &Transform,
                 Option<&GlobalTransform>,
                 Option<&Interpolated>,
                 &PointLight,
             )>()
-            .map(|(t, g, i, l)| LocalLight {
+            .filter(|(e, ..)| !self.hidden.contains(e))
+            .map(|(_, t, g, i, l)| LocalLight {
                 kind: LightKind::Point,
                 position: render_transform(t, g, i, alpha).translation,
                 direction: Vec3::NEG_Z,
@@ -7088,12 +7126,14 @@ impl Renderer {
             });
         let spots = world
             .query_ref::<(
+                Entity,
                 &Transform,
                 Option<&GlobalTransform>,
                 Option<&Interpolated>,
                 &SpotLight,
             )>()
-            .map(|(t, g, i, l)| {
+            .filter(|(e, ..)| !self.hidden.contains(e))
+            .map(|(_, t, g, i, l)| {
                 let transform = render_transform(t, g, i, alpha);
                 let outer = l.outer_angle.clamp(1e-3, std::f32::consts::FRAC_PI_2);
                 LocalLight {
@@ -7113,12 +7153,14 @@ impl Renderer {
             });
         let rects = world
             .query_ref::<(
+                Entity,
                 &Transform,
                 Option<&GlobalTransform>,
                 Option<&Interpolated>,
                 &RectLight,
             )>()
-            .map(|(t, g, i, l)| {
+            .filter(|(e, ..)| !self.hidden.contains(e))
+            .map(|(_, t, g, i, l)| {
                 let transform = render_transform(t, g, i, alpha);
                 let half = [l.size[0].max(0.0) * 0.5, l.size[1].max(0.0) * 0.5];
                 let area = (4.0 * half[0] * half[1]).max(1e-6f32);
@@ -7140,12 +7182,14 @@ impl Renderer {
             });
         let discs = world
             .query_ref::<(
+                Entity,
                 &Transform,
                 Option<&GlobalTransform>,
                 Option<&Interpolated>,
                 &DiscLight,
             )>()
-            .map(|(t, g, i, l)| {
+            .filter(|(e, ..)| !self.hidden.contains(e))
+            .map(|(_, t, g, i, l)| {
                 let transform = render_transform(t, g, i, alpha);
                 let radius = l.radius.max(1e-4);
                 let area = std::f32::consts::PI * radius * radius;
@@ -7176,6 +7220,31 @@ impl Renderer {
             .map(|(t, g, i, c)| (render_transform(t, g, i, alpha), *c));
 
         let view = match (camera, camera_2d) {
+            (Some((transform, camera)), _) if self.orthographic.is_some() => {
+                let half_height = self.orthographic.unwrap_or(1.0);
+                let half_width = half_height * aspect;
+                let depth = camera.far.max(1.0);
+                let proj = ackee_core::math::camera::rh::proj::directx::orthographic(
+                    -half_width,
+                    half_width,
+                    -half_height,
+                    half_height,
+                    -depth,
+                    depth,
+                );
+                FrameCamera {
+                    view_proj: proj * transform.matrix().inverse(),
+                    projection: proj,
+                    near: 1.0,
+                    far: depth,
+                    perspective: false,
+                    position: transform.translation,
+                    forward: transform.forward(),
+                    right: transform.right(),
+                    up: transform.up(),
+                    clear_color: camera.clear_color,
+                }
+            }
             (Some((transform, camera)), _) => {
                 // wgpu clip space matches DirectX: depth in [0, 1], Y up.
                 let proj = ackee_core::math::camera::rh::proj::directx::perspective(
@@ -7259,6 +7328,7 @@ impl Renderer {
                     Option<&crate::components::MeshLods>,
                     Option<&MeshParts>,
                 )>()
+                .filter(|(e, ..)| !self.hidden.contains(e))
                 .flat_map(|(e, t, g, i, r, lods, parts)| {
                     let model = render_transform(t, g, i, alpha).matrix();
                     let mut levels = self.levels_for(&view, Some(e), model, *r, lods);
@@ -7282,6 +7352,7 @@ impl Renderer {
                     Option<&Interpolated>,
                     &VirtualMeshRenderer,
                 )>()
+                .filter(|(e, ..)| !self.hidden.contains(e))
                 .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), *r))
                 .collect(),
             skinned: world
@@ -7295,6 +7366,7 @@ impl Renderer {
                     Option<&crate::skinning::SkinningMode>,
                     Option<&crate::components::MeshLods>,
                 )>()
+                .filter(|(e, ..)| !self.hidden.contains(e))
                 .map(|(e, t, g, i, r, parts, mode, lods)| {
                     let parts = parts.map_or(&[][..], |parts| parts.parts.as_slice());
                     let model = render_transform(t, g, i, alpha).matrix();
@@ -7322,6 +7394,7 @@ impl Renderer {
                     &HairRenderer,
                     Option<&SkinnedMeshRenderer>,
                 )>()
+                .filter(|(e, ..)| !self.hidden.contains(e))
                 .map(|(e, t, g, i, hair, skinned)| {
                     (
                         e,
@@ -7339,18 +7412,25 @@ impl Renderer {
                     Option<&Interpolated>,
                     &crate::cloth::ClothRenderer,
                 )>()
+                .filter(|(e, ..)| !self.hidden.contains(e))
                 .map(|(e, t, g, i, cloth)| (e, render_transform(t, g, i, alpha).matrix(), cloth))
                 .collect(),
             sprites: world
                 .query_ref::<(
+                    Entity,
                     &Transform,
                     Option<&GlobalTransform>,
                     Option<&Interpolated>,
                     &Sprite,
                 )>()
-                .map(|(t, g, i, s)| (render_transform(t, g, i, alpha).matrix(), *s))
+                .filter(|(e, ..)| !self.hidden.contains(e))
+                .map(|(_, t, g, i, s)| (render_transform(t, g, i, alpha).matrix(), *s))
                 .collect(),
-            particles: world.query_ref::<&ParticleEmitter>().collect(),
+            particles: world
+                .query_ref::<(Entity, &ParticleEmitter)>()
+                .filter(|(e, _)| !self.hidden.contains(e))
+                .map(|(_, emitter)| emitter)
+                .collect(),
             ui: world.resource::<ackee_scene::ui::UiCanvas>(),
             ui_textures: world.resource::<crate::ui::UiTextures>(),
             extra_directional: directional,

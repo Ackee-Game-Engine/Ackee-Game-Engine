@@ -12,8 +12,9 @@ either language.
 
 The window reads from the top down: the menu bar, with the project and the open scene in the
 middle of it (and a dot while there are unsaved changes); the toolbar, with the move, rotate
-and scale tools, world or local axes, snapping and **Simulate** on the left, **Play**, pause
-and step in the middle, and **Build** on the right; the docked panels; and the status bar.
+and scale tools, world or local axes, snapping and the three snap sizes (metres, degrees and
+scale steps), and **Simulate** on the left, **Play**, pause and step in the middle, and
+**Build** on the right; the docked panels; and the status bar.
 While the game runs, the window wears a Rust-orange line along its top, the scene's name
 becomes `PLAYING`, and the view is framed in the same color, so a running game is never
 mistaken for the scene.
@@ -47,20 +48,56 @@ as it is everywhere else.
 ## Panels
 
 - **Viewport:** the scene camera, or the game camera while playing. Right-drag to look (with
-  WASD/QE to fly), middle-drag to pan, Alt+left-drag to orbit, the wheel to zoom, **F** to
-  frame the selection. Click to select, Ctrl+click to add to the selection. **W / E / R**
-  switch between the move, rotate and scale gizmos, with local/world space and snapping in the
-  toolbar; the gizmo works in world space, also on children. The strip above the view holds what
-  belongs to the view: the **Scene / Game** camera switch, the shading menu, and the
-  **Physics** and **Collider** overlays. Drag prefabs and models from the
-  content browser into the view to place them.
+  WASD/QE to fly, and the wheel to set how fast), middle-drag to pan, Alt+left-drag to orbit,
+  the wheel to zoom, **F** to frame the selection and **Home** everything. Click to select,
+  Ctrl+click to add or take away, Shift+click to add, and drag a rectangle over empty space to
+  select what is inside it. **W / E / R** (or **Space**, which goes round them) switch between
+  the move, rotate and scale gizmos, with local/world space and snapping in the toolbar; the
+  gizmo works in world space, also on children, and moves the whole selection around the
+  primary entity. Alt-drag a gizmo handle to copy the selection and move the copies. Drag
+  prefabs and models from the content browser into the view to place them on whatever is under
+  the cursor. Right-click the scene for a menu about the selection and the point under the
+  cursor: **Create Here**, cut, copy, **Paste Here**, duplicate, delete, select, hide, lock,
+  **Snap to Floor** and framing.
+  - The strip above the view holds what belongs to the view. On its left: the view angle —
+    **Perspective**, or **Top**, **Bottom**, **Front**, **Back**, **Left** and **Right**, which
+    look straight down an axis without perspective (the grid stands up to face the front and
+    side views; turning the view goes back to perspective, and the right button pans an axis
+    view); the **Show** menu — **Game View (G)**, which hides everything the editor draws over
+    the scene, the grid and its spacing, camera and light icons, selection bounds and gizmos,
+    physics shapes, the world axes in the corner, and **Stats** (frame rate, meshes drawn and
+    culled, draw calls, lights, particles and entity counts); and the **Camera** menu — fly
+    speed, field of view, bookmarks, piloting and snapping. On its right: the **Scene / Game**
+    camera switch, the shading menu, and the **Physics** and **Collider** overlays.
+  - **Split views:** the number at the strip's left splits the scene view in two, or in four
+    as Unreal's 4-up. The first view is the rendered scene; the others are wireframe views,
+    Top, Front and Side at first, each with its own camera, a view angle menu and a button to
+    frame the selection in it. Everything works in them: selecting, rectangles, the gizmo, the
+    context menu, snapping and measuring.
+  - **Snapping to surfaces and vertices:** with **Surface** on in the toolbar, moving with the
+    gizmo puts the selection on the surface under the cursor, its bottom resting there (and
+    with **Align** on, turned to stand on it). Holding **V** while moving puts the pivot on the
+    nearest vertex of another entity instead.
+  - **Pivots:** Entity > Pivot puts the gizmo on the primary entity, the middle of the
+    selection or the middle of its bottom, and right-click > **Set Pivot Here** on the point
+    clicked; the selection turns and scales around it.
+  - **Measure** (M, or the ruler in the toolbar): drag between two points to measure them,
+    vertex to vertex with V held; the distance and its X, Y and Z stay up until the next
+    measurement or Esc.
+  - **Bookmarks:** Ctrl+1 to Ctrl+9 save the view, 1 to 9 go back to it.
+  - **Piloting** (Camera > Pilot Selection, or Ctrl+Shift+P) looks through the selected
+    entity, a camera or a light, and moving the view moves it; **Snap View to Selection** and
+    **Snap Selection to View** do either once.
   - A selected point light shows how far it reaches, a spot light its cone (and the brighter
     inner cone), and a light probe volume its box with a dot for every probe.
-  - The view's shading menu shows the scene **Lit** or as a debug view: **Albedo** (material
-    colors), **Normals**, **Light clusters** (how many point and spot lights reach each part of
-    the view: blue for none, green, red at 16, white beyond), **Shadow cascades** (red, green,
-    blue and yellow bands for the sun's shadow cascades) and **Overdraw** (brighter where
-    surfaces are drawn over each other).
+  - The view's shading menu has Unreal's view modes first: **Lit**; **Unlit** (material
+    colors); **Wireframe** (every entity's edges over a dark background, colliders in green, the
+    selection in the accent color); **Lighting Only** (every surface a plain grey, lit as usual,
+    with the mesh's own normals) and **Detail Lighting** (the same with the normal maps). Below
+    them are the buffer and optimization views: **Normals**, **Light clusters** (how many point
+    and spot lights reach each part of the view: blue for none, green, red at 16, white beyond),
+    **Shadow cascades** (red, green, blue and yellow bands for the sun's shadow cascades),
+    **Overdraw** (brighter where surfaces are drawn over each other) and the rest.
   - The view's **Physics** toggle outlines every collider, joint and contact, while editing
     (colliders where the scene puts them) and in play mode (where the simulation has them).
   - The selection's own collider is outlined in green and its joint drawn in orange: the
@@ -81,12 +118,22 @@ as it is everywhere else.
     outlined in the scene view (magenta) with their swing cones and twist ranges, and
     **Preview** simulates the ragdoll loose in a copy of the scene for three seconds and draws
     where its bones go (cyan) without changing anything.
+- **Place Actors** (a tab beside the hierarchy): every preset by category — Basic, Lights,
+  Cameras, Visual Effects, Volumes, Physics and 2D — with a search and the ones placed lately at
+  the top. Click one to place it in front of the camera, or drag it into the scene view to put
+  it on the surface under the cursor. Besides the primitives, lights and cameras there are rect
+  and disc lights, a sky atmosphere, a fog volume, a decal, a post process volume, light probe
+  and reflection probe volumes, a wind zone, trigger boxes and spheres and a blocking volume.
 - **Hierarchy:** the scene as a tree, with a filter and an icon for what each entity is
   (light, camera, mesh, physics body, script, sprite, particles). Create entities from presets (Empty, Cube,
   Sphere, Plane, Capsule, Physics Cube, Directional Light, Point Light, Spot Light, Camera,
-  Sprite, 2D Camera, Particle Emitter), at the top level or as children (right-click > Create Child); rename, duplicate
+  Sprite, 2D Camera, Particle Emitter), at the top level or as children (right-click > Create Child); rename (double-click or **F2**), duplicate
   (Ctrl+D) and delete them. Ctrl+click adds to the selection and Shift+click selects a range;
-  duplicate, delete and dragging act on the whole selection as one undo step.
+  duplicate, delete and dragging act on the whole selection as one undo step. Selecting in the
+  scene view opens the entity's parents and scrolls it into sight.
+  - The eye and the lock at the end of a row (shown when the row is hovered, and always once
+    they are on) hide the entity in the scene view and lock it; on a selected row they change
+    the whole selection. Hidden entities fade in the list, with their children.
   - Drag entities onto another entity to make them its children, or onto the top or bottom
     edge of a row to place them before or after it. Dropping below the last row moves them to
     the top level (so does right-click > Unparent). Entities keep their place in the world.
@@ -94,9 +141,10 @@ as it is everywhere else.
     prefab, so they can't be edited, moved or deleted on their own; children you add to an
     instance are saved on the instance.
 - **Inspector:** edits every engine component (transform, mesh, material, camera, directional,
-  point and spot light, light probes, terrain, streaming source, rigid body, collider, joint,
-  character controller, replicated, sprite, 2D camera, particles, wind zone, animator, ragdoll,
-  character, socket) and gameplay
+  point, spot, rect and disc light, light probes, reflection probe, sky atmosphere, fog volume,
+  decal, terrain, streaming source, rigid body, collider, joint, character controller,
+  replicated, sprite, 2D camera, particles, wind zone, animator, ragdoll, character, socket) and
+  gameplay
   component properties. Each component is a card that folds away, with its icon, a language
   tag on gameplay components (Rust in the mark's orange, C++ in its blue) and a menu at its
   right end that removes it; a component that comes from a prefab is tagged **PREFAB** and
@@ -104,7 +152,13 @@ as it is everywhere else.
   component among a dozen. On a prefab instance, a property the instance overrides is marked
   with a dot in the accent color; the arrow at the end of its row, or a right-click on its
   label, puts it back to what the prefab says. **Add component** adds any of them except a
-  joint.
+  joint. A card's menu also **copies** its values, **pastes** them into the same kind of
+  component on any entity, and **resets** them to the defaults.
+  - With several entities selected the inspector shows the primary one and says the others
+    follow: a change is made to every selected entity that has the component, field by field
+    (setting the X of three positions leaves their Y and Z alone), as one undo step. Adding or
+    removing a component does so on all of them, and a gameplay property is set on every
+    selected entity with that component.
   - Engine components are drawn from their reflected fields (ranges become sliders, colors
     color pickers, asset paths drop targets).
   - To set an entity property, drag an entity from the hierarchy onto the field. Copies made with
@@ -118,6 +172,19 @@ as it is everywhere else.
   texture's tile is the texture itself; thumbnails are made off the UI thread and remade when
   the file changes. Open scenes, place prefabs and models, and drag textures onto
   material or sprite texture fields.
+  - **Search assets** looks through every folder under the open one, by name.
+  - Right-click a tile to open it, show it in the file manager, copy its path, **Find
+    References** (every file, and every entity of the open scene, that names it), **Rename**
+    (every scene, prefab and asset that refers to it is rewritten; the open scene in memory, as
+    an undo step, so its unsaved edits stay), **Duplicate**, or **Delete**, which says what
+    still uses it and moves it into `<project>/.ackee/trash` rather than deleting it.
+    Right-click between the tiles for **New Folder** or **New Material**; a material or a
+    texture's menu also has **Assign to Selection**.
+- **Material:** double-click a material file to edit it here: the material on a sphere, a cube
+  or a plane in a preview of its own (lit by the scene's sky and a sun; drag it to turn it),
+  and every property below. The preview changes as you edit; **Save** writes the file as an
+  undo step and the scene's entities that use it update, **Revert** goes back to the file, and
+  **Assign to Selection** puts it on the selected entities.
 - **Console:** the engine log and build output. Each severity (info, warnings, errors, build
   output) has a switch with its count, **Collapse** folds a run of the same line into one with
   a count, and the filter narrows by text.
@@ -141,6 +208,47 @@ as it is everywhere else.
   [Visual scripting](visual-scripting.md#the-graph-editor). An animation graph
   (`*.animgraph.ron`) opens in the same editor, with pose pins and state machines; see
   [Animation graphs](animation-graphs.md).
+
+## Working in the scene
+
+The menus follow Unreal's: **Edit** holds undo, the clipboard, duplicate, delete and the
+editor's preferences; **Select** and **Entity** hold what the table below does; right-clicking
+the scene view or a hierarchy row shows the same commands for what was clicked. Every one is in
+the command palette too.
+
+| Keys | What they do |
+|---|---|
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut and paste entities (with their children). The clipboard is text, so entities paste into another scene or another editor. Pasted copies get fresh names and ids and land where the originals were; **Paste Here** puts them under the cursor. |
+| Ctrl+A, Ctrl+I, Esc | Select everything, the inverse, nothing. **Select > Select Children**, **Select All Descendants** and **Select Parent** walk the tree; **Select Matching** picks every entity of the same kind, prefab, mesh or material as the primary one. |
+| H, Shift+H, Ctrl+H | Hide the selection in the scene view, show only the selection, show everything again. Hidden entities aren't drawn, picked or selected by Ctrl+A; the game still has them. |
+| Ctrl+L | Lock the selection, or unlock it: the scene view won't pick a locked entity and the gizmo won't move it, though the hierarchy still selects it. |
+| End | Snap the selection to the floor: each entity drops until the bottom of its bounds rests on what is under it (another entity or a terrain). |
+| Ctrl+G, Ctrl+Shift+G | Group the selection under a new entity, "Group", at the bottom of their bounds; take groups apart again. Each is one undo step. |
+| M, V | Measure; hold V to snap a move or a measure to a vertex. |
+| G | Game view: hide everything the editor draws over the scene. |
+| F2 | Rename the selected entity. |
+
+Every command's shortcut can be changed: **Edit > Editor Preferences > Keyboard** lists them
+all; click one and press the keys, clear it, or reset them all. A key given to one command is
+taken from any other that had it, and the menus and the palette show the shortcuts as bound.
+
+What is hidden and locked, and the camera bookmarks, are the editor's and not the scene's: they
+are kept per scene in `<project>/.ackee/user.ron`, beside the graph breakpoints, so they last
+between sessions without showing up in the scene file.
+
+## Preferences, recent scenes and autosave
+
+**Edit > Editor Preferences** sets how often the scene is autosaved, the snap sizes, the
+camera's speed and field of view, the grid's spacing and what the scene view shows, and, on its
+Keyboard page, every shortcut. They are kept per project in `<project>/.ackee/editor.ron`, and the
+toolbar's and the view's settings are saved there when the editor closes, so it opens the way
+it was left.
+
+**File > Open Recent** lists the last ten scenes. While the open scene has unsaved edits it is
+autosaved every five minutes (or as often as the preferences say; 0 turns it off) to
+`<project>/.ackee/autosave/`. If the editor closes without saving them, the next time the
+scene opens the editor says so, and **File > Recover Autosave** brings the edits back as
+unsaved changes of that scene; saving keeps them.
 
 ## Weather
 
@@ -294,7 +402,8 @@ See [Networking](networking.md) for what the worlds exchange.
 ## Undo, saving and building
 
 - **Ctrl+Z / Ctrl+Y** undo and redo every edit; drags merge into a single step.
-- **Ctrl+S** saves the scene; **Ctrl+Shift+S** saves it under a new name.
+- **Ctrl+S** saves the scene; **Ctrl+Shift+S** saves it under a new name. Unsaved edits are
+  autosaved too (see [Preferences, recent scenes and autosave](#preferences-recent-scenes-and-autosave)).
 - **Build** (toolbar, or Project > Build Gameplay Module) runs `ackee build`, and the editor
   hot-reloads the module when it finishes.
 - **Project > Bake Lighting** bakes the scene's light probe volumes as the scene is now, saved

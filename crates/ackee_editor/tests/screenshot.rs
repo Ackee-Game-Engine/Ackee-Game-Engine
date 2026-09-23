@@ -229,6 +229,63 @@ fn the_weather_card_draws_with_the_days_arc() {
     assert!(panel > 4, "the weather card drew ({panel} colors)");
 }
 
+/// Scene Settings with the Upscaling card, the scene set to FSR at Balanced: the card draws,
+/// and the viewport previews the upscaler -- it draws the scene below its own size.
+#[test]
+fn the_upscaling_card_draws_and_the_viewport_upscales() {
+    use ackee_editor::Tab;
+    use ackee_engine::render::Renderer;
+    use ackee_engine::scene::format::{AntiAliasingDesc, UpscalerQualityDesc};
+
+    let mut sizes = None;
+    // As tall as the weather card's picture, and for the same reason: the environment's rows
+    // come first in the panel.
+    let Some(image) = render_sized(
+        [1280, 1600],
+        |app| {
+            let mut environment = app.editor.environment();
+            environment.anti_aliasing = AntiAliasingDesc::Fsr;
+            environment.upscaler_quality = UpscalerQualityDesc::Balanced;
+            environment.sharpness = 0.5;
+            app.editor.set_environment(environment, None).unwrap();
+            let scene = app
+                .dock
+                .find_tab(&Tab::Scene)
+                .expect("Scene Settings is docked");
+            let _ = app.dock.set_active_tab(scene);
+        },
+        4,
+    ) else {
+        return;
+    };
+    save(&image, "editor_upscaling.png");
+    let panel = distinct_colors(&image, 960..1270, 700..1400);
+    assert!(panel > 4, "the upscaling card drew ({panel} colors)");
+
+    // The same editor again, to read its renderer after a few frames of FSR.
+    let Some(_) = render_sized(
+        [1280, 720],
+        |app| {
+            let mut environment = app.editor.environment();
+            environment.anti_aliasing = AntiAliasingDesc::Fsr;
+            environment.upscaler_quality = UpscalerQualityDesc::Performance;
+            app.editor.set_environment(environment, None).unwrap();
+            app.render_scene();
+            let renderer = app.editor.world().resource::<Renderer>().unwrap();
+            sizes = Some((renderer.render_size(), renderer.size()));
+        },
+        1,
+    ) else {
+        return;
+    };
+    let (render, output) = sizes.expect("the setup ran");
+    assert_eq!(
+        (render.0 * 2, render.1 * 2),
+        output,
+        "Performance draws the viewport at half its size on each axis"
+    );
+}
+
 /// The command palette draws over the editor, and its rows do what they say.
 #[test]
 fn the_command_palette_runs_what_it_lists() {

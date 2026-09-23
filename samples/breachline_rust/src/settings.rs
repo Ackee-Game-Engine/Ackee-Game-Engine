@@ -202,7 +202,27 @@ pub const WINDOW_SIZES: [(u32, u32); 5] =
     [(0, 0), (1280, 720), (1600, 900), (1920, 1080), (2560, 1440)];
 pub const PRESET_NAMES: [&str; 5] = ["Low", "Medium", "High", "Ultra", "Custom"];
 pub const PRESET_CUSTOM: usize = 4;
-pub const AA_NAMES: [&str; 3] = ["Off", "FXAA", "TAA"];
+/// Anti-aliasing, as the engine numbers it by name: the first three smooth edges at the render
+/// resolution, and the last two are upscalers that draw below the window's size and reconstruct
+/// it (Phase 22). Saved as its place here, so the first three mean what they always have.
+pub const AA_NAMES: [&str; 5] = ["Off", "FXAA", "TAA", "FSR", "DLSS"];
+/// The first upscaler in [`AA_NAMES`]: AMD's FSR, which runs on every GPU.
+pub const AA_FSR: usize = 3;
+/// NVIDIA's DLSS, where the GPU and its libraries are there.
+pub const AA_DLSS: usize = 4;
+/// How far below the window an upscaler draws, as the engine numbers `upscaler_quality`: at
+/// the window's size (DLAA, or FSR's native anti-aliasing), then 1.5, 1.7, 2 and 3 times below.
+pub const QUALITY_NAMES: [&str; 5] = [
+    "Native",
+    "Quality",
+    "Balanced",
+    "Performance",
+    "Ultra Performance",
+];
+/// The render scale each quality asks for, to say what it means beside its name.
+pub const QUALITY_SCALES: [f32; 5] = [1.0, 1.0 / 1.5, 1.0 / 1.7, 0.5, 1.0 / 3.0];
+/// FidelityFX's own default, which is the engine's too.
+pub const DEFAULT_SHARPNESS: f32 = 0.8;
 /// Reflections: 0 off, 1 marched across the screen, 2 traced against the scene itself.
 pub const REFLECTION_NAMES: [&str; 3] = ["Off", "Screen space", "Ray traced"];
 pub const REFLECTION_TRACED: usize = 2;
@@ -221,7 +241,17 @@ pub struct Settings {
     pub reflections: usize,
     pub reflection_detail: usize,
     pub ambient_occlusion: bool,
+    /// Index into [`AA_NAMES`].
     pub anti_aliasing: usize,
+    /// Index into [`QUALITY_NAMES`]. While an upscaler draws it sets the render resolution, and
+    /// `render_target` waits for the upscaler to be turned off.
+    pub upscaler_quality: usize,
+    /// How much the upscaler sharpens, 0 to 1.
+    pub sharpness: f32,
+    /// Whether DLSS denoises traced reflections itself, where it can.
+    pub ray_reconstruction: bool,
+    /// Whether the window presents a generated frame between every two drawn ones.
+    pub frame_generation: bool,
     pub bloom: usize,
     /// Exposure, as a multiple of what the level was lit for.
     pub brightness: f32,
@@ -234,6 +264,13 @@ pub struct Settings {
     pub base_exposure: f32,
     /// Settings the GPU refused, so the menu can say so instead of pretending.
     pub refused: Vec<&'static str>,
+    /// The render resolution is to be asked for again next frame. Not saved.
+    ///
+    /// A render scale by name goes to whichever mode the renderer is in when it is set, and
+    /// turning an upscaler off only reaches the renderer with the next frame's settings: asked
+    /// for in the same frame, the render resolution would land on the upscaler that is on its
+    /// way out and be lost. So it is asked for once now and once more after.
+    pub render_target_due: bool,
 }
 
 /// Two sets of settings are equal if the player chose the same things: what the GPU refused
@@ -247,6 +284,12 @@ impl PartialEq for Settings {
                 (s.reflections, s.reflection_detail, s.ambient_occlusion),
                 (s.anti_aliasing, s.bloom, s.brightness, s.render_target),
                 (s.window_size, s.difficulty, s.volume),
+                (
+                    s.upscaler_quality,
+                    s.sharpness,
+                    s.ray_reconstruction,
+                    s.frame_generation,
+                ),
             )
         };
         choices(self) == choices(other)
@@ -265,6 +308,10 @@ impl Default for Settings {
             reflection_detail: 0,
             ambient_occlusion: true,
             anti_aliasing: 2,
+            upscaler_quality: 1,
+            sharpness: DEFAULT_SHARPNESS,
+            ray_reconstruction: true,
+            frame_generation: false,
             bloom: 2,
             brightness: 1.0,
             render_target: 0,
@@ -273,6 +320,7 @@ impl Default for Settings {
             volume: 0.8,
             base_exposure: 1.0,
             refused: Vec::new(),
+            render_target_due: false,
         }
     }
 }
@@ -327,8 +375,17 @@ impl Settings {
         self.reflections = reflections;
         self.reflection_detail = detail;
         self.ambient_occlusion = ao;
-        self.anti_aliasing = aa;
+        // An upscaler is a choice about the frame rate that the presets leave alone: they
+        // choose how edges are smoothed only while nothing is upscaling.
+        if !self.upscales() {
+            self.anti_aliasing = aa;
+        }
         self.bloom = bloom;
+    }
+
+    /// Whether an upscaler (FSR or DLSS) is chosen.
+    pub fn upscales(&self) -> bool {
+        self.anti_aliasing >= AA_FSR
     }
 
     /// Reads the player settings, or keeps the defaults where there are none. Called on begin
@@ -368,6 +425,17 @@ impl Settings {
             index(ctx, "opt_reflection_detail", REFLECTION_DETAIL_NAMES.len());
         settings.ambient_occlusion = number(ctx, "opt_ao") > 0.5;
         settings.anti_aliasing = index(ctx, "opt_aa", AA_NAMES.len());
+        // The upscaler's settings came after version 2, and are read with their defaults where
+        // a file from before them has none.
+        let or = |ctx: &Context<'_>, name: &str, default: f64| ctx.setting(name).unwrap_or(default);
+        settings.upscaler_quality =
+            (or(ctx, "opt_upscaler_quality", 1.0).max(0.0) as usize).min(QUALITY_NAMES.len() - 1);
+        settings.sharpness =
+            (or(ctx, "opt_sharpness", f64::from(DEFAULT_SHARPNESS)) as f32).clamp(0.0, 1.0);
+        settings.ray_reconstruction = or(ctx, "opt_ray_reconstruction", 1.0) > 0.5;
+        // Until the player has chosen, whatever the project's `[window] frame_generation` set.
+        let generating = f64::from(ctx.graphics("frame_generation"));
+        settings.frame_generation = or(ctx, "opt_frame_generation", generating) > 0.5;
         settings.bloom = index(ctx, "opt_bloom", BLOOM_LEVELS.len());
         settings.brightness = (number(ctx, "opt_brightness") as f32).clamp(0.5, 2.0);
         settings.render_target = index(ctx, "opt_render_target", RENDER_TARGETS.len());
@@ -396,6 +464,10 @@ impl Settings {
         ctx.set_setting("opt_reflection_detail", self.reflection_detail as f64);
         ctx.set_setting("opt_ao", flag(self.ambient_occlusion));
         ctx.set_setting("opt_aa", self.anti_aliasing as f64);
+        ctx.set_setting("opt_upscaler_quality", self.upscaler_quality as f64);
+        ctx.set_setting("opt_sharpness", f64::from(self.sharpness));
+        ctx.set_setting("opt_ray_reconstruction", flag(self.ray_reconstruction));
+        ctx.set_setting("opt_frame_generation", flag(self.frame_generation));
         ctx.set_setting("opt_bloom", self.bloom as f64);
         ctx.set_setting("opt_brightness", f64::from(self.brightness));
         ctx.set_setting("opt_render_target", self.render_target as f64);
@@ -435,11 +507,47 @@ impl Settings {
                 self.refused.push(name);
             }
         }
-        self.apply_render_target(ctx);
+        // An upscaler's own settings are only handed over with one, so a player who never
+        // chooses one leaves the scene's as they are.
+        if self.upscales() {
+            ctx.set_graphics("upscaler_quality", self.upscaler_quality as f32);
+            ctx.set_graphics("sharpness", self.sharpness);
+            ctx.set_graphics("ray_reconstruction", flag(self.ray_reconstruction));
+        }
+        self.apply_frame_generation(ctx);
+        // With an upscaler its quality is the render resolution, and a scale by name would
+        // override it; without one, the resolution the player asked for comes back.
+        if !self.upscales() {
+            self.apply_render_target(ctx);
+            self.render_target_due = true;
+        }
     }
 
-    /// The render scale that makes the scene the height the player asked for.
+    // ----- Frame generation ------------------------------------------------------------------
+    //
+    // Only the windowed player generates frames, and only on a GPU that can. Where
+    // `frame_generation_available` reads 0 -- a headless run, a WebGL2-class GPU, or an engine
+    // from before Phase 22, which reads 0 for any name it does not know -- the option is not
+    // offered and nothing is written, so the project's `[window] frame_generation` stands.
+
+    /// Whether this machine and window can present generated frames.
+    pub fn frame_generation_available(ctx: &Context<'_>) -> bool {
+        ctx.graphics("frame_generation_available") > 0.5
+    }
+
+    fn apply_frame_generation(&self, ctx: &mut Context<'_>) {
+        if Self::frame_generation_available(ctx) {
+            let on = if self.frame_generation { 1.0 } else { 0.0 };
+            ctx.set_graphics("frame_generation", on);
+        }
+    }
+
+    /// The render scale that makes the scene the height the player asked for. Nothing while an
+    /// upscaler draws: its quality says how far below the window it draws.
     pub fn apply_render_target(&self, ctx: &mut Context<'_>) {
+        if self.upscales() {
+            return;
+        }
         let target = RENDER_TARGETS[self.render_target];
         let (_, window_height) = ctx.resolution();
         let scale = if target == 0 || window_height == 0 {

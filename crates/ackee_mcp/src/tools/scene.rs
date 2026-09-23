@@ -404,12 +404,18 @@ pub const TOOLS: &[ToolDesc] = &[
     ToolDesc {
         name: "scene.set_environment",
         title: "Scene environment",
-        summary: "Changes the scene's sky, exposure, gravity, post-processing and seed.",
+        summary: "Changes the scene's sky, exposure, gravity, post-processing, upscaler and seed.",
         details: "`environment` holds only the fields to change; the rest are kept. The \
                   field names are the ones `scene.hierarchy` reports, such as `skybox`, \
                   `exposure`, `gravity`, `tonemapping`, `dynamic_gi`, `reflections` and \
                   `seed`. With no argument nothing changes and the current settings come \
-                  back.",
+                  back. `anti_aliasing` is `None`, `Fxaa`, `Taa`, `Fsr` or `Dlss`; the last \
+                  two draw below the window's size and reconstruct it, at an \
+                  `upscaler_quality` of `Native` (1x), `Quality` (1.5x, the default), \
+                  `Balanced` (1.7x), `Performance` (2x) or `UltraPerformance` (3x), with a \
+                  `sharpness` from 0 to 1 (0.8 by default). DLSS runs only in the player, and \
+                  only where the GPU and its libraries are there; everywhere else, the \
+                  editor's viewport included, it draws with FSR.",
         permission: Permission::Edit,
         params: &[Param::optional(
             "environment",
@@ -1199,6 +1205,14 @@ fn set_environment(session: &mut Session, args: &Args) -> Result<ToolOutput, Too
         }
         let environment: EnvironmentDesc = serde_json::from_value(merged)
             .map_err(|error| ToolError::new(format!("invalid environment: {error}")))?;
+        // The one number the format does not bound itself. The editor's slider and the
+        // setting by name both keep it in range, and a client should not get round them.
+        if !(0.0..=1.0).contains(&environment.sharpness) {
+            return Err(ToolError::new(format!(
+                "invalid environment: sharpness is 0 to 1, not {}",
+                environment.sharpness
+            )));
+        }
         failed(session.editor_mut().set_environment(environment, None))?;
     }
     Ok(ToolOutput::json(

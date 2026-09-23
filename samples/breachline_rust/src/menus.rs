@@ -6,7 +6,8 @@ use ackee::prelude::*;
 use crate::hud::clock_text;
 use crate::layout::SECTORS;
 use crate::settings::{
-    AA_NAMES, ACTION_COUNT, ACTION_NAMES, BLOOM_LEVELS, Binding, PRESET_CUSTOM, PRESET_NAMES,
+    AA_DLSS, AA_FSR, AA_NAMES, ACTION_COUNT, ACTION_NAMES, BLOOM_LEVELS, Binding,
+    DEFAULT_SHARPNESS, PRESET_CUSTOM, PRESET_NAMES, QUALITY_NAMES, QUALITY_SCALES,
     REFLECTION_DETAIL_NAMES, REFLECTION_NAMES, RENDER_TARGETS, Settings, WINDOW_SIZES,
 };
 use crate::tuning::DIFFICULTY_NAMES;
@@ -442,6 +443,12 @@ impl Game {
                     self.pending.invert_y = defaults.invert_y;
                 }
                 1 => {
+                    // The preset leaves an upscaler alone, so it goes back first.
+                    self.pending.anti_aliasing = defaults.anti_aliasing;
+                    self.pending.upscaler_quality = defaults.upscaler_quality;
+                    self.pending.sharpness = defaults.sharpness;
+                    self.pending.ray_reconstruction = defaults.ray_reconstruction;
+                    self.pending.frame_generation = defaults.frame_generation;
                     self.pending.apply_preset(defaults.preset);
                     self.pending.brightness = defaults.brightness;
                     self.pending.render_target = defaults.render_target;
@@ -586,10 +593,24 @@ impl Game {
     }
 
     fn graphics_tab(&mut self, ctx: &mut Context<'_>, left: f32, width: f32) {
+        // What this machine can run, asked of the engine by name every frame the tab is open:
+        // an engine that does not know a name reads it as 0, which is "not here".
+        let dlss_available = ctx.graphics("upscaler_available_dlss") > 0.5;
+        let reconstruction_available = ctx.graphics("upscaler_available_ray_reconstruction") > 0.5;
+        let generation_available = Settings::frame_generation_available(ctx);
+        // Two rows come and go with the machine. With both there, the rows close up a little
+        // so the tab still ends above the Apply line; without them it is laid out as it always
+        // was, which is what the recorded menu tests click on.
+        let rows = 11 + usize::from(reconstruction_available) + usize::from(generation_available);
+        let (pitch, height) = if rows > 11 {
+            (35.0, ROW - 4.0)
+        } else {
+            (ROW + 2.0, ROW - 3.0)
+        };
         let mut y = 134.0;
         let row = |y: &mut f32| {
-            let rect = Rect::new(left, *y, width, ROW - 3.0);
-            *y += ROW + 2.0;
+            let rect = Rect::new(left, *y, width, height);
+            *y += pitch;
             rect
         };
         // A setting the GPU refused says so, as long as it is still what is being asked for.
@@ -628,26 +649,58 @@ impl Game {
                 step_index(self.pending.window_size, step, WINDOW_SIZES.len());
         }
 
-        let target = RENDER_TARGETS[self.pending.render_target];
-        let target_text = if target == 0 {
-            "Native".to_string()
+        // With an upscaler, how far below the window it draws is the render resolution: the
+        // row asks for its quality instead, and the resolution chosen here waits, untouched,
+        // for the upscaler to be turned off again.
+        if self.pending.upscales() {
+            let quality = self.pending.upscaler_quality;
+            let name = match (quality, self.pending.anti_aliasing) {
+                (0, AA_DLSS) => "Native (DLAA)",
+                (0, _) => "Native (FSR AA)",
+                _ => QUALITY_NAMES[quality],
+            };
+            let text = format!("{name}  {:.0}%", QUALITY_SCALES[quality] * 100.0);
+            let step = self
+                .ui
+                .cycle(ctx, row(&mut y), "Upscaler quality", &text, true);
+            if step != 0 {
+                self.pending.upscaler_quality = step_index(quality, step, QUALITY_NAMES.len());
+            }
         } else {
-            format!("{target}p")
-        };
-        let step = self
-            .ui
-            .cycle(ctx, row(&mut y), "Render resolution", &target_text, true);
-        if step != 0 {
-            self.pending.render_target =
-                step_index(self.pending.render_target, step, RENDER_TARGETS.len());
+            let target = RENDER_TARGETS[self.pending.render_target];
+            let target_text = if target == 0 {
+                "Native".to_string()
+            } else {
+                format!("{target}p")
+            };
+            let step = self
+                .ui
+                .cycle(ctx, row(&mut y), "Render resolution", &target_text, true);
+            if step != 0 {
+                self.pending.render_target =
+                    step_index(self.pending.render_target, step, RENDER_TARGETS.len());
+            }
         }
         let scale = ctx.graphics("render_scale").max(0.01);
-        let note = format!(
-            "Now rendering at {} x {}, shown at {window_width} x {window_height} ({:.0}%). Menus and HUD stay sharp.",
+        let (render_width, render_height) = (
             (window_width as f32 * scale).round() as u32,
             (window_height as f32 * scale).round() as u32,
-            scale * 100.0,
         );
+        // What is in force, not what is being edited: the upscaler that draws now.
+        let note = match self.settings.anti_aliasing {
+            AA_DLSS if !dlss_available => format!(
+                "DLSS is not available here, so FSR draws at {render_width} x {render_height} and rebuilds {window_width} x {window_height}."
+            ),
+            aa @ (AA_FSR | AA_DLSS) => format!(
+                "{} draws at {render_width} x {render_height} and rebuilds {window_width} x {window_height} ({:.0}%). Menus and HUD stay sharp.",
+                AA_NAMES[aa],
+                scale * 100.0,
+            ),
+            _ => format!(
+                "Now rendering at {render_width} x {render_height}, shown at {window_width} x {window_height} ({:.0}%). Menus and HUD stay sharp.",
+                scale * 100.0,
+            ),
+        };
         ctx.ui_text(
             Vec2::new(left + 14.0, y - 1.0),
             13.0,
@@ -709,14 +762,86 @@ impl Game {
             self.pending.ambient_occlusion = !self.pending.ambient_occlusion;
             custom = true;
         }
-        let smoothing = AA_NAMES[self.pending.anti_aliasing];
+        // Off, FXAA and TAA smooth edges at the render resolution; FSR and DLSS are upscalers,
+        // drawn below the window's size and rebuilt at it. DLSS is only offered where it runs:
+        // stepping passes over it, and the row says why it is not there.
+        let aa = self.pending.anti_aliasing;
+        let smoothing = if aa == AA_DLSS && !dlss_available {
+            "DLSS - not available"
+        } else {
+            AA_NAMES[aa]
+        };
+        let rect = row(&mut y);
         let step = self
             .ui
-            .cycle(ctx, row(&mut y), "Anti-aliasing", smoothing, true);
+            .cycle(ctx, rect, "Anti-aliasing / upscaler", smoothing, true);
         if step != 0 {
-            self.pending.anti_aliasing =
-                step_index(self.pending.anti_aliasing, step, AA_NAMES.len());
+            let mut next = step_index(aa, step, AA_NAMES.len());
+            if next == AA_DLSS && !dlss_available {
+                next = step_index(next, step, AA_NAMES.len());
+            }
+            self.pending.anti_aliasing = next;
             custom = true;
+        }
+        if !dlss_available {
+            ctx.ui_text(
+                Vec2::new(
+                    rect.x + rect.width * 0.5 - 10.0,
+                    rect.y + (rect.height - 12.0) / 2.0,
+                ),
+                12.0,
+                "DLSS not available",
+                DIM,
+                Align::Right,
+            );
+        }
+
+        // The upscaler's own settings. Not part of a preset, so they leave it alone.
+        let sharpness_rect = row(&mut y);
+        if self.pending.upscales() {
+            let sharpness = self.pending.sharpness;
+            let text = format!("{:.0}%", sharpness * 100.0);
+            if let Some(value) =
+                self.ui
+                    .slider(ctx, sharpness_rect, "Upscaler sharpness", sharpness, &text)
+            {
+                self.pending.sharpness = (value * 20.0).round() / 20.0;
+            }
+        } else {
+            let text = format!("{:.0}% with FSR or DLSS", DEFAULT_SHARPNESS * 100.0);
+            self.ui
+                .cycle(ctx, sharpness_rect, "Upscaler sharpness", &text, false);
+        }
+        if reconstruction_available {
+            // DLSS denoising the traced reflections itself: only with DLSS and traced
+            // reflections both chosen.
+            let enabled = self.pending.anti_aliasing == AA_DLSS
+                && self.pending.reflections == crate::settings::REFLECTION_TRACED;
+            let text = if enabled {
+                on_off(self.pending.ray_reconstruction)
+            } else {
+                "With DLSS and ray-traced reflections"
+            };
+            if self
+                .ui
+                .cycle(ctx, row(&mut y), "Ray Reconstruction", text, enabled)
+                != 0
+            {
+                self.pending.ray_reconstruction = !self.pending.ray_reconstruction;
+            }
+        }
+        // ----- Frame generation -----
+        // Offered only where the window can present generated frames. It doubles what is
+        // shown, not what is simulated or drawn, and adds a frame of latency.
+        if generation_available {
+            let text = on_off(self.pending.frame_generation);
+            if self
+                .ui
+                .cycle(ctx, row(&mut y), "Frame generation", text, true)
+                != 0
+            {
+                self.pending.frame_generation = !self.pending.frame_generation;
+            }
         }
         let bloom = BLOOM_LEVELS[self.pending.bloom].1;
         let step = self.ui.cycle(ctx, row(&mut y), "Bloom", bloom, true);

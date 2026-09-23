@@ -161,7 +161,44 @@ pub fn simulate_scene_with_layers(
     frames: u64,
     save_dir: &Path,
 ) -> GameReport {
+    simulate_scene_with_graphics(
+        module,
+        graphs,
+        scene,
+        input_map,
+        physics_layers,
+        &Default::default(),
+        recording,
+        frames,
+        save_dir,
+    )
+}
+
+/// [`simulate_scene_with_layers`] with graphics settings by name in force from the first
+/// frame, as a parity row's `graphics` are: gameplay's overrides, set before it runs. Without
+/// a GPU there is no renderer for `render_scale` to reach, so it is left out.
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_scene_with_graphics(
+    module: Option<&Path>,
+    graphs: &[(String, PathBuf)],
+    scene: &Path,
+    input_map: Option<&Path>,
+    physics_layers: ackee_engine::physics::CollisionLayers,
+    graphics: &std::collections::BTreeMap<String, f32>,
+    recording: InputRecording,
+    frames: u64,
+    save_dir: &Path,
+) -> GameReport {
     let mut app = App::new();
+    if !graphics.is_empty() {
+        let overrides = graphics
+            .iter()
+            .filter(|(name, _)| name.as_str() != "render_scale")
+            .map(|(name, value)| (name.clone(), *value))
+            .collect();
+        app.world_mut()
+            .insert_resource(ackee_engine::scene::GraphicsOverrides(overrides));
+    }
     if let Some(module) = module {
         app.load_module(module).unwrap_or_else(|e| panic!("{e}"));
     }

@@ -27,11 +27,137 @@ pub struct ActiveRenderSettings {
 /// Runs after the transforms so the camera's world position is this frame's. A world with no
 /// renderer still gets the resource, which is what the headless tests read.
 pub fn update_render_volumes(world: &mut World) {
+    let render_scale = lay_in_graphics(world, startup_graphics());
     let Some(active) = blended_settings(world) else {
         return;
     };
     apply(world, active);
+    // After the blend, so the scale lands on the mode the settings just chose: while an
+    // upscaler draws, a render scale by name is its scale rather than the one without it.
+    if let Some(scale) = render_scale
+        && let Some(renderer) = world.resource_mut::<Renderer>()
+    {
+        renderer.set_render_scale(scale);
+    }
     apply_material_parameter_components(world);
+}
+
+/// The environment variable a run is handed graphics settings by name in, before its first
+/// frame: `ACKEE_GRAPHICS=anti_aliasing=3,upscaler_quality=1`.
+///
+/// It is how `ackee parity` holds a renderer mode no scene asks for -- an upscaler above all --
+/// to the same byte-for-byte parity as the scenes' own: a row's `graphics` table
+/// (`ackee_project::parity::GRAPHICS_ENV`, the same name) reaches every run, dynamic and
+/// packaged, in both languages. The settings go where an options menu's choices go, the
+/// [`ackee_scene::GraphicsOverrides`] laid over the blend, as if gameplay had set them before
+/// the first frame; `render_scale` goes to the renderer, as it does by name. Gameplay that
+/// sets one of them afterwards has the last word, as it would over a menu's.
+pub const GRAPHICS_ENV: &str = "ACKEE_GRAPHICS";
+
+/// The names [`GRAPHICS_ENV`] takes: the settings by name the blend's last layer knows
+/// ([`apply_overrides`]) and `render_scale`. `dynamic_gi` is not among them: by name it also
+/// switches the voxel clipmap, which only gameplay's own call does.
+pub const GRAPHICS_ENV_NAMES: [&str; 12] = [
+    "anti_aliasing",
+    "upscaler_quality",
+    "sharpness",
+    "ray_reconstruction",
+    "reflections",
+    "ray_traced_reflections",
+    "reflection_resolution",
+    "ambient_occlusion",
+    "bloom",
+    "tonemapping",
+    "exposure",
+    "render_scale",
+];
+
+/// Reads [`GRAPHICS_ENV`]'s `name=value` pairs, comma-separated. An unknown name or a value
+/// that is not a number is an error rather than a setting quietly not applied: a parity row
+/// that tested nothing would pass.
+pub fn parse_graphics_settings(text: &str) -> Result<Vec<(String, f32)>, String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (name, value) = pair
+                .split_once('=')
+                .ok_or_else(|| format!("`{pair}` is not name=value"))?;
+            let name = name.trim();
+            if !GRAPHICS_ENV_NAMES.contains(&name) {
+                return Err(format!(
+                    "`{name}` is not a graphics setting a run can be given; the names are {}",
+                    GRAPHICS_ENV_NAMES.join(", ")
+                ));
+            }
+            let value: f32 = value
+                .trim()
+                .parse()
+                .map_err(|_| format!("`{name}` is not a number: `{}`", value.trim()))?;
+            if !value.is_finite() {
+                return Err(format!("`{name}` is not a finite number"));
+            }
+            Ok((name.to_owned(), value))
+        })
+        .collect()
+}
+
+/// This process's [`GRAPHICS_ENV`], read once. One that does not parse is an error in the log
+/// and none of it is applied; `ackee parity` checks its table before it runs anything, so a
+/// row never gets that far.
+fn startup_graphics() -> &'static [(String, f32)] {
+    static SETTINGS: std::sync::OnceLock<Vec<(String, f32)>> = std::sync::OnceLock::new();
+    SETTINGS.get_or_init(|| {
+        let Ok(text) = std::env::var(GRAPHICS_ENV) else {
+            return Vec::new();
+        };
+        match parse_graphics_settings(&text) {
+            Ok(settings) => {
+                if !settings.is_empty() {
+                    ackee_core::log::info!(settings = %text, "graphics settings from {GRAPHICS_ENV}");
+                }
+                settings
+            }
+            Err(error) => {
+                ackee_core::log::error!(%error, "{GRAPHICS_ENV} is not applied");
+                Vec::new()
+            }
+        }
+    })
+}
+
+/// Whether a world has had [`GRAPHICS_ENV`]'s settings laid in. Once per world, on its first
+/// frame with a scene: after it they are gameplay's to change, and they outlive a scene load
+/// as gameplay's own do.
+struct StartupGraphicsApplied;
+
+/// Lays `settings` into the world's [`ackee_scene::GraphicsOverrides`] the first time the
+/// world has a scene to blend, leaving any gameplay set first alone; returns the
+/// `render_scale` among them for the caller to hand the renderer after the blend. `None` on
+/// every later frame.
+fn lay_in_graphics(world: &mut World, settings: &[(String, f32)]) -> Option<f32> {
+    if settings.is_empty()
+        || world.resource::<StartupGraphicsApplied>().is_some()
+        || world.resource::<crate::game::SceneEnvironment>().is_none()
+    {
+        return None;
+    }
+    world.insert_resource(StartupGraphicsApplied);
+    if world.resource::<ackee_scene::GraphicsOverrides>().is_none() {
+        world.insert_resource(ackee_scene::GraphicsOverrides::default());
+    }
+    let overrides = world
+        .resource_mut::<ackee_scene::GraphicsOverrides>()
+        .expect("inserted above");
+    let mut render_scale = None;
+    for (name, value) in settings {
+        if name == "render_scale" {
+            render_scale = Some(*value);
+        } else {
+            overrides.0.entry(name.clone()).or_insert(*value);
+        }
+    }
+    render_scale
 }
 
 /// Every [`MaterialParameter`] component, applied after the volumes.
@@ -257,4 +383,70 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
         }
     }
     world.insert_resource(active);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graphics_settings_parse_from_their_environment_variable() {
+        assert_eq!(
+            parse_graphics_settings("anti_aliasing=3, upscaler_quality=1,render_scale=0.5,")
+                .unwrap(),
+            [
+                ("anti_aliasing".to_owned(), 3.0),
+                ("upscaler_quality".to_owned(), 1.0),
+                ("render_scale".to_owned(), 0.5),
+            ]
+        );
+        assert!(parse_graphics_settings("").unwrap().is_empty());
+        let error = |text| parse_graphics_settings(text).unwrap_err();
+        assert!(error("anti_aliasing").contains("not name=value"));
+        assert!(error("antialiasing=3").contains("not a graphics setting"));
+        assert!(error("dynamic_gi=1").contains("not a graphics setting"));
+        assert!(error("sharpness=soft").contains("not a number"));
+        assert!(error("sharpness=NaN").contains("not a finite number"));
+    }
+
+    /// The settings go in once, on the first frame with a scene, as gameplay's overrides --
+    /// under any gameplay set first -- and `render_scale` comes back for the renderer.
+    #[test]
+    fn graphics_settings_are_laid_in_once_under_gameplays() {
+        let settings =
+            parse_graphics_settings("anti_aliasing=3,sharpness=0.5,render_scale=0.75").unwrap();
+        let mut world = World::new();
+        assert_eq!(
+            lay_in_graphics(&mut world, &settings),
+            None,
+            "nothing before there is a scene"
+        );
+        world.insert_resource(crate::game::SceneEnvironment(Default::default()));
+        let mut gameplay = ackee_scene::GraphicsOverrides::default();
+        gameplay.0.insert("sharpness".into(), 0.2);
+        world.insert_resource(gameplay);
+        assert_eq!(lay_in_graphics(&mut world, &settings), Some(0.75));
+        let overrides = &world
+            .resource::<ackee_scene::GraphicsOverrides>()
+            .unwrap()
+            .0;
+        assert_eq!(overrides["anti_aliasing"], 3.0);
+        assert_eq!(overrides["sharpness"], 0.2, "gameplay's own is kept");
+        assert!(!overrides.contains_key("render_scale"));
+
+        world
+            .resource_mut::<ackee_scene::GraphicsOverrides>()
+            .unwrap()
+            .0
+            .insert("anti_aliasing".into(), 2.0);
+        assert_eq!(lay_in_graphics(&mut world, &settings), None, "only once");
+        assert_eq!(
+            world
+                .resource::<ackee_scene::GraphicsOverrides>()
+                .unwrap()
+                .0["anti_aliasing"],
+            2.0,
+            "and afterwards gameplay has the last word"
+        );
+    }
 }

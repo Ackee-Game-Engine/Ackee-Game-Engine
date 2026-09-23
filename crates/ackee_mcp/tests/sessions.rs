@@ -61,6 +61,25 @@ fn settings_are_written_back_with_the_files_comments_kept() {
     assert!(manifest.contains("[physics.layers]"), "{manifest}");
     // What was written loads again.
     ackee_project::Project::load(&dir).expect("the manifest still parses");
+    assert!(
+        !manifest.contains("frame_generation"),
+        "a project that never asked for frame generation is not given the key: {manifest}"
+    );
+    assert_eq!(info["window"]["frameGeneration"], false);
+
+    // Frame generation is the player's, and a window setting like the rest.
+    let result = harness.call(
+        "project.set_settings",
+        json!({ "window": { "frame_generation": true } }),
+    );
+    let info = ok(&result);
+    assert_eq!(info["window"]["frameGeneration"], true);
+    assert_eq!(
+        info["window"]["width"], 800,
+        "the rest of the window is kept"
+    );
+    let project = ackee_project::Project::load(&dir).expect("the manifest still parses");
+    assert!(project.manifest.window.frame_generation);
 }
 
 #[test]

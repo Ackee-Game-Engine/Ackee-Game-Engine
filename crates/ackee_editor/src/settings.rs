@@ -4,9 +4,14 @@
 use std::path::Path;
 
 use ackee_editor_core::Editor;
-use ackee_engine::render::RenderVolume;
+use ackee_engine::render::{
+    AntiAliasing, RenderCaps, RenderVolume, Renderer, Tier, UpscalerQuality, wgpu,
+};
 use ackee_engine::render_volumes::blended_settings_at;
-use ackee_engine::scene::format::{AutoExposureDesc, ExposureModeDesc, WeatherDesc};
+use ackee_engine::scene::format::{
+    AntiAliasingDesc, AutoExposureDesc, EnvironmentDesc, ExposureModeDesc, UpscalerQualityDesc,
+    WeatherDesc,
+};
 use egui::RichText;
 
 use crate::app::{UiState, scene_files};
@@ -150,16 +155,22 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
         // of doing it this way -- `tonemapping` and `seed` had been in the format for years
         // and in this panel never.
         //
-        // Three fields are not rows and are drawn elsewhere: `grading`, which is long enough
-        // to want a section; `exposure_mode`, an enum carrying a struct; and `weather`, which
+        // Some fields are not rows and are drawn elsewhere: `grading`, which is long enough
+        // to want a section; `exposure_mode`, an enum carrying a struct; `weather`, which
         // has a card of its own below because it is a dozen dials, a clock and a state the
-        // running game owns instead of the scene.
+        // running game owns instead of the scene; and the anti-aliasing with its upscaler
+        // quality and sharpness, which the Upscaling card below draws beside what this
+        // machine can run.
         crate::inspector::reflected_ui_except(
             ui,
             "environment",
             &mut environment,
             editor.asset_root(),
-            &["grading", "weather"],
+            &UPSCALING_FIELDS
+                .iter()
+                .copied()
+                .chain(["grading", "weather"])
+                .collect::<Vec<_>>(),
         );
         egui::Grid::new("exposure").num_columns(2).show(ui, |ui| {
             ui.label("Exposure").on_hover_text(
@@ -237,6 +248,7 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
     });
 
     weather_settings(ui, editor, state);
+    upscaling_settings(ui, editor, state);
     settings_in_force(ui, editor);
 
     let mut globals = editor.globals();
@@ -575,6 +587,447 @@ fn weather_ui(
         });
 }
 
+/// The environment fields the Upscaling card draws, which the Environment card leaves out.
+const UPSCALING_FIELDS: [&str; 3] = ["anti_aliasing", "upscaler_quality", "sharpness"];
+
+/// `anti_aliasing`'s choices, in the order the settings by name number them (0 to 4).
+const ANTI_ALIASING: [(AntiAliasingDesc, &str, &str); 5] = [
+    (AntiAliasingDesc::None, "None", "No edge smoothing"),
+    (
+        AntiAliasingDesc::Fxaa,
+        "FXAA",
+        "Fast approximate anti-aliasing: cheap, slightly soft",
+    ),
+    (
+        AntiAliasingDesc::Taa,
+        "TAA",
+        "Temporal anti-aliasing at the window's size",
+    ),
+    (
+        AntiAliasingDesc::Fsr,
+        "FSR",
+        "AMD FSR: drawn below the window's size and reconstructed at it. FSR 3.1 on the Full \
+         tier; TAA with FSR 1 on WebGL2-class GPUs",
+    ),
+    (
+        AntiAliasingDesc::Dlss,
+        "DLSS",
+        "NVIDIA DLSS in the player where the GPU and its libraries are there; FSR everywhere \
+         else, the editor's viewport included",
+    ),
+];
+
+/// `upscaler_quality`'s choices, in the order the settings by name number them (0 to 4).
+const QUALITY: [UpscalerQualityDesc; 5] = [
+    UpscalerQualityDesc::Native,
+    UpscalerQualityDesc::Quality,
+    UpscalerQualityDesc::Balanced,
+    UpscalerQualityDesc::Performance,
+    UpscalerQualityDesc::UltraPerformance,
+];
+
+/// The Upscaling card: the scene's anti-aliasing, upscaler quality and sharpness, what this
+/// machine can run in the player and why not, and what the viewport is drawing with now.
+///
+/// The three settings are `EnvironmentDesc` fields, so the reflected Environment card above
+/// could draw them as three more rows, and did. They are drawn here instead, and left out of
+/// that card, because they only mean something together and next to the machine: a quality and
+/// a sharpness do nothing without an upscaler and go grey without one, the quality is only
+/// worth choosing with the render size it gives beside it, and "DLSS" is a choice the editor
+/// cannot show and has to explain. Editing goes the same way the Environment card's does,
+/// through `Edit::Environment`: one undo step per change (a slider's drag is one), saved with
+/// the scene. While playing, the scene's settings are read-only and the live numbers are the
+/// game's.
+fn upscaling_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    let editing = editor.is_editing();
+    let mut environment = editor.environment();
+    let before = environment.clone();
+    let machine = editor
+        .world()
+        .resource::<Renderer>()
+        .map(|renderer| (machine_upscalers(renderer), live_upscaling(renderer)));
+    let frame_generation = project_frame_generation(editor);
+    widgets::card(
+        ui,
+        "scene upscaling",
+        Icon::Image,
+        theme::GRAPH,
+        "Upscaling",
+        (!editing).then_some(("live", theme::LIVE)),
+        |_| {},
+        |ui| {
+            ui.add_enabled_ui(editing, |ui| upscaling_ui(ui, &mut environment));
+            let Some((machine, live)) = &machine else {
+                return;
+            };
+            sub_heading(ui, "This machine");
+            machine_ui(ui, machine, frame_generation.as_deref());
+            sub_heading(
+                ui,
+                if editing {
+                    "In the viewport"
+                } else {
+                    "In the viewport, playing"
+                },
+            );
+            live_ui(ui, live);
+        },
+    );
+    if editing && environment != before {
+        let result = editor.set_environment(environment, Some("upscaling".into()));
+        state.report(result);
+    }
+}
+
+/// The scene's three settings.
+fn upscaling_ui(ui: &mut egui::Ui, environment: &mut EnvironmentDesc) {
+    let upscales = matches!(
+        environment.anti_aliasing,
+        AntiAliasingDesc::Fsr | AntiAliasingDesc::Dlss
+    );
+    egui::Grid::new("upscaling").num_columns(2).show(ui, |ui| {
+        ui.label("Anti-aliasing")
+            .on_hover_text("How edges are smoothed, and whether an upscaler draws the frame");
+        let chosen = ANTI_ALIASING
+            .iter()
+            .find(|(mode, ..)| *mode == environment.anti_aliasing)
+            .map_or("", |(_, label, _)| label);
+        egui::ComboBox::from_id_salt("anti_aliasing")
+            .selected_text(chosen)
+            .show_ui(ui, |ui| {
+                for (mode, label, tip) in ANTI_ALIASING {
+                    ui.selectable_value(&mut environment.anti_aliasing, mode, label)
+                        .on_hover_text(tip);
+                }
+            });
+        ui.end_row();
+
+        ui.add_enabled_ui(upscales, |ui| {
+            ui.label("Quality").on_hover_text(
+                "How far below the window the upscaler draws. Native draws at the \
+                     window's size and uses the upscaler as anti-aliasing alone (DLAA, or \
+                     FSR's native anti-aliasing)",
+            )
+        });
+        ui.add_enabled_ui(upscales, |ui| {
+            egui::ComboBox::from_id_salt("upscaler_quality")
+                .selected_text(quality_label(environment.upscaler_quality))
+                .show_ui(ui, |ui| {
+                    for quality in QUALITY {
+                        ui.selectable_value(
+                            &mut environment.upscaler_quality,
+                            quality,
+                            quality_label(quality),
+                        );
+                    }
+                });
+        });
+        ui.end_row();
+
+        ui.add_enabled_ui(upscales, |ui| {
+            ui.label("Sharpness").on_hover_text(
+                "How much the upscaler sharpens what it reconstructs: FSR's RCAS, and \
+                     DLSS's own. 0.8 is FidelityFX's default",
+            )
+        });
+        ui.add_enabled(
+            upscales,
+            egui::Slider::new(&mut environment.sharpness, 0.0..=1.0),
+        );
+        ui.end_row();
+    });
+    if !upscales {
+        ui.label(
+            RichText::new("Quality and sharpness are for FSR and DLSS.")
+                .size(11.0)
+                .color(theme::TEXT_TERTIARY),
+        );
+    }
+}
+
+/// A quality mode with the render scale it asks for: "Balanced · 59%".
+fn quality_label(quality: UpscalerQualityDesc) -> String {
+    let index = QUALITY.iter().position(|q| *q == quality).unwrap_or(1);
+    let mode = UpscalerQuality::from_index(index as u32).unwrap_or_default();
+    format!(
+        "{} · {:.0}%",
+        mode.label(),
+        (mode.render_scale() * 100.0).round()
+    )
+}
+
+/// What this machine can run in the player, and why not, as the card shows it.
+///
+/// Worked out once per adapter. The editor's renderer never asks for DLSS -- only the windowed
+/// player does, so that everything else (the editor, headless runs, tests, screenshots) keeps
+/// the plain instance and device byte for byte -- so its own caps say "no" to DLSS on every
+/// machine, which is true of the editor and useless to anyone deciding on a setting. These
+/// answers come from the adapter instead, without a device: its vendor and backend, and the
+/// `ackee_ngx` shim beside the binary. The driver and NVIDIA's own libraries are only checked
+/// when the player starts DLSS, which says so in its log if they disagree.
+#[derive(Debug, Clone)]
+struct MachineUpscalers {
+    /// FSR's path here: the FSR 3.1 port, or TAA with FSR 1 where there is no temporal
+    /// upscaler to run.
+    fsr: &'static str,
+    /// `Ok` with what was found, or why DLSS cannot run in the player here.
+    dlss: Result<String, String>,
+    ray_reconstruction: Result<String, String>,
+    frame_generation: Result<String, String>,
+}
+
+fn machine_upscalers(renderer: &Renderer) -> MachineUpscalers {
+    static PROBED: std::sync::Mutex<Option<(String, MachineUpscalers)>> =
+        std::sync::Mutex::new(None);
+    let info = renderer.adapter().get_info();
+    let key = format!(
+        "{}/{:?}/{:?}",
+        info.name,
+        info.backend,
+        renderer.caps().tier
+    );
+    let mut probed = PROBED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((probed_key, answer)) = probed.as_ref()
+        && *probed_key == key
+    {
+        return answer.clone();
+    }
+    let answer = probe_machine(renderer, &info);
+    *probed = Some((key, answer.clone()));
+    answer
+}
+
+fn probe_machine(renderer: &Renderer, info: &wgpu::AdapterInfo) -> MachineUpscalers {
+    let caps = renderer.caps();
+    // What `Renderer::upscaler_available` asks of a device for a temporal upscaler.
+    let temporal = caps.tier == Tier::Full && caps.compute_shaders && caps.float_render_targets;
+    let why = |error: ackee_upscale::UpscaleError| match error {
+        ackee_upscale::UpscaleError::Unavailable(why)
+        | ackee_upscale::UpscaleError::Failed(why) => why,
+    };
+    let dlss = if !temporal {
+        Err("DLSS needs the Full tier".to_owned())
+    } else if RenderCaps::dlss_forced_off() {
+        Err("ACKEE_DLSS asks for the fallback".to_owned())
+    } else {
+        ackee_upscale::dlss::probe(info)
+            .map(|()| {
+                format!(
+                    "{} on {:?}, with the ackee_ngx shim; the driver and NVIDIA's libraries \
+                     are checked when the player starts it",
+                    info.name, info.backend
+                )
+            })
+            .map_err(why)
+    };
+    let ray_reconstruction = match &dlss {
+        Err(_) => Err("Ray Reconstruction needs DLSS".to_owned()),
+        Ok(_) if RenderCaps::ray_reconstruction_forced_off() => {
+            Err("ACKEE_RAY_RECONSTRUCTION asks for the engine's denoiser".to_owned())
+        }
+        Ok(_) if !caps.ray_query => Err(RenderCaps::why_no_ray_query(renderer.adapter())
+            .unwrap_or("it denoises ray-traced reflections, and this GPU has no ray queries")
+            .to_owned()),
+        Ok(_) => ackee_upscale::dlss::DlssRayReconstruction::available(info)
+            .map(|()| "on the traced reflections, while DLSS draws the frame".to_owned())
+            .map_err(why),
+    };
+    let frame_generation = if !temporal {
+        Err("frame generation needs the Full tier".to_owned())
+    } else {
+        Ok(
+            match ackee_upscale::dlss::DlssFrameGeneration::available(info) {
+                Ok(()) => "DLSS Frame Generation where the GPU is RTX 40 or later, FSR 3's \
+                           otherwise"
+                    .to_owned(),
+                Err(_) => "FSR 3's, which runs on any Full-tier GPU".to_owned(),
+            },
+        )
+    };
+    MachineUpscalers {
+        fsr: if temporal {
+            "FSR 3.1, temporal, in compute"
+        } else {
+            "TAA at the render size, then FSR 1's spatial upscale: no temporal upscaler here"
+        },
+        dlss,
+        ray_reconstruction,
+        frame_generation,
+    }
+}
+
+/// The project's `[window] frame_generation`, as the card shows it; `None` without a project.
+///
+/// Frame generation is the windowed player's alone -- the editor, headless runs, replays,
+/// screenshots and parity never see a generated frame -- so the card only reports the
+/// project's setting, and Project Settings is where it is changed.
+fn project_frame_generation(editor: &Editor) -> Option<String> {
+    editor.project().map(|project| {
+        format!(
+            "and this project has it {} ([window] frame_generation, in Project Settings)",
+            if project.manifest.window.frame_generation {
+                "on"
+            } else {
+                "off"
+            }
+        )
+    })
+}
+
+/// One line per path, "yes" or "no" in colour, and what was found or why not beneath it in
+/// small print that wraps -- the reasons are sentences (an adapter's name, a directory that
+/// was searched), and a grid would have clipped them at the panel's edge.
+fn machine_ui(ui: &mut egui::Ui, machine: &MachineUpscalers, frame_generation: Option<&str>) {
+    let row = |ui: &mut egui::Ui, name: &str, answer: Result<&str, &str>, tip: &str| {
+        ui.horizontal(|ui| {
+            ui.label(name).on_hover_text(tip);
+            let (word, colour) = match answer {
+                Ok(_) => ("yes", theme::OK),
+                Err(_) => ("no", theme::TEXT_TERTIARY),
+            };
+            ui.label(RichText::new(word).strong().color(colour));
+        });
+        let (Ok(detail) | Err(detail)) = answer;
+        ui.add(
+            egui::Label::new(RichText::new(detail).size(11.0).color(theme::TEXT_TERTIARY)).wrap(),
+        );
+    };
+    row(
+        ui,
+        "FSR",
+        Ok(machine.fsr),
+        "Runs everywhere: the portable FSR 3.1 on any Full-tier GPU, TAA with FSR 1's spatial \
+         upscale below it",
+    );
+    row(
+        ui,
+        "DLSS",
+        machine.dlss.as_deref().map_err(String::as_str),
+        "Runs in the windowed player only: the editor never loads NGX, and its viewport draws \
+         DLSS with FSR. Where the player cannot run it, it draws with FSR too",
+    );
+    row(
+        ui,
+        "Ray Reconstruction",
+        machine
+            .ray_reconstruction
+            .as_deref()
+            .map_err(String::as_str),
+        "DLSS denoising the traced reflections in the same pass it upscales, in the player; \
+         the engine's denoiser everywhere else",
+    );
+    row(
+        ui,
+        "Frame generation",
+        machine.frame_generation.as_deref().map_err(String::as_str),
+        "A frame generated between each two drawn ones, in the windowed player only: the \
+         editor, headless runs, replays, screenshots and parity never see one",
+    );
+    if let Some(setting) = frame_generation {
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!("Player only, {setting}"))
+                    .size(11.0)
+                    .color(theme::TEXT_TERTIARY),
+            )
+            .wrap(),
+        );
+    }
+}
+
+/// What the renderer is drawing with now, read back from it every frame.
+#[derive(Debug, Clone, PartialEq)]
+struct LiveUpscaling {
+    /// What draws the frame: an upscaler's name, or the anti-aliasing without one.
+    drawing: String,
+    render: (u32, u32),
+    output: (u32, u32),
+    mip_bias: f32,
+    jitter_phases: u32,
+    ray_reconstruction: bool,
+}
+
+fn live_upscaling(renderer: &Renderer) -> LiveUpscaling {
+    let mode = renderer.post_settings().anti_aliasing;
+    let drawing = match renderer.active_upscaler() {
+        Some("fsr3") => "FSR 3.1".to_owned(),
+        Some("dlss") => "DLSS".to_owned(),
+        Some("bilinear") => "a bilinear stretch (the upscaler failed; see the log)".to_owned(),
+        Some(other) => other.to_owned(),
+        None if renderer.spatial_upscaling() => "TAA, then FSR 1".to_owned(),
+        // An upscaler asked for but not made yet, before its first frame.
+        None if renderer.upscaling() => format!("{mode:?}, starting"),
+        None => match mode {
+            AntiAliasing::None => "no anti-aliasing".to_owned(),
+            AntiAliasing::Fxaa => "FXAA".to_owned(),
+            other => format!("{other:?}"),
+        },
+    };
+    LiveUpscaling {
+        drawing,
+        render: renderer.render_size(),
+        output: renderer.size(),
+        mip_bias: renderer.texture_mip_bias(),
+        jitter_phases: renderer.jitter_phases(),
+        ray_reconstruction: renderer.ray_reconstruction_active(),
+    }
+}
+
+fn live_ui(ui: &mut egui::Ui, live: &LiveUpscaling) {
+    egui::Grid::new("upscaling live")
+        .num_columns(2)
+        .show(ui, |ui| {
+            let mut row = |name: &str, value: String, tip: &str| {
+                ui.label(name).on_hover_text(tip);
+                ui.label(
+                    RichText::new(value)
+                        .monospace()
+                        .size(11.0)
+                        .color(theme::TEXT_SECONDARY),
+                );
+                ui.end_row();
+            };
+            row(
+                "Drawing with",
+                live.drawing.clone(),
+                "What drew the last frame",
+            );
+            let percent = live.render.0 as f32 / live.output.0.max(1) as f32 * 100.0;
+            row(
+                "Render size",
+                format!("{} × {} ({percent:.0}%)", live.render.0, live.render.1),
+                "The size the scene is drawn at",
+            );
+            row(
+                "Output size",
+                format!("{} × {}", live.output.0, live.output.1),
+                "The viewport's size, which the upscaler reconstructs the scene at and the UI \
+                 is drawn at",
+            );
+            row(
+                "Mip bias",
+                format!("{:+.2}", live.mip_bias),
+                "log2(render / output): textures sampled as sharp as they would be at the \
+                 output's size. Zero without an upscaler",
+            );
+            row(
+                "Jitter phases",
+                live.jitter_phases.to_string(),
+                "The camera's sub-pixel jitter cycle: eight for TAA, more the further below \
+                 the output an upscaler draws",
+            );
+            if live.ray_reconstruction {
+                row(
+                    "Ray Reconstruction",
+                    "denoising the reflections".to_owned(),
+                    "DLSS Ray Reconstruction drew the last frame",
+                );
+            }
+        });
+}
+
 /// A heading between two grids inside a card.
 fn sub_heading(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
@@ -658,6 +1111,14 @@ pub fn project_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiSt
             ui.end_row();
             ui.label("V-sync");
             ui.checkbox(&mut window.vsync, "");
+            ui.end_row();
+            ui.label("Frame generation").on_hover_text(
+                "Present a generated frame between every two rendered ones: FSR 3's, or \
+                 DLSS's where DLSS draws. Only the windowed player generates frames; the \
+                 editor, headless runs, replays and screenshots never do. Adds a frame of \
+                 latency",
+            );
+            ui.checkbox(&mut window.frame_generation, "");
             ui.end_row();
         });
     if manifest.game.as_ref().is_some_and(|g| g.scene.is_empty()) {

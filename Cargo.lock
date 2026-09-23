@@ -141,6 +141,7 @@ dependencies = [
  "ackee_geometry",
  "ackee_mcp",
  "ackee_project",
+ "ackee_upscale",
  "egui",
  "egui-wgpu",
  "egui-winit",

@@ -21,6 +21,11 @@ const WINDOW: &[Param] = &[
     Param::optional("width", ParamType::COUNT, "Width in pixels"),
     Param::optional("height", ParamType::COUNT, "Height in pixels"),
     Param::optional("vsync", ParamType::Bool, "Wait for the display's refresh"),
+    Param::optional(
+        "frame_generation",
+        ParamType::Bool,
+        "Present a generated frame between every two rendered ones, in the windowed player only",
+    ),
 ];
 
 const LAYERS: &[Param] = &[
@@ -186,6 +191,7 @@ fn info(session: &Shared) -> Result<Value, ToolError> {
             "width": manifest.window.width,
             "height": manifest.window.height,
             "vsync": manifest.window.vsync,
+            "frameGeneration": manifest.window.frame_generation,
         }),
         "physics": json!({
             "deterministic": manifest.physics.deterministic,
@@ -259,6 +265,9 @@ fn set_settings(shared: &Shared, args: &Args) -> Result<ToolOutput, ToolError> {
             }
             if let Some(vsync) = window.get("vsync").and_then(Value::as_bool) {
                 settings.vsync = vsync;
+            }
+            if let Some(on) = window.get("frame_generation").and_then(Value::as_bool) {
+                settings.frame_generation = on;
             }
         }
         if project.manifest.window.width == 0 || project.manifest.window.height == 0 {

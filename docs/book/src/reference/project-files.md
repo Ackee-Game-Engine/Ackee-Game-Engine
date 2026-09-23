@@ -136,6 +136,33 @@ without a module or scene, or with `--config path/to/server.toml`. It has the sa
 listen = "0.0.0.0:7777"               # the project's [net] port, on every interface
 ```
 
+## Asset settings files
+
+Two kinds of file sit beside an asset and say how it is cooked. Both are named after the file
+they describe with a suffix added, so `crate.glb` has `crate.glb.model.ron` and `wall.png` has
+`wall.png.texture.ron`, and a `.glb` and a `.gltf` of the same name keep their own.
+
+**`<model>.model.ron`** holds a model's virtual geometry flag, its levels of detail and their
+screen error ([Rendering](../rendering.md)), and, for a model an import wrote, three more
+sections:
+
+| Section | |
+|---|---|
+| `import` | The source (relative to the model inside the project), a hash of its bytes, the preset, and every import setting. Reimport reads this and nothing else. |
+| `colliders` | The colliders the model gets when it is placed: a `ShapeDesc` with a translation and a rotation each. |
+| `sockets` | `SOCKET_` nodes of a model without a skeleton to carry them, by name, with where they are. |
+
+Levels of detail an import made are marked `imported: true`; the ones without it were written by
+hand, and no import touches them. See [Importing assets](../importing.md).
+
+**`<texture>.texture.ron`** holds a texture's largest size per tier, colour space, compression,
+mip filter, whether to flip a DirectX normal map's green channel, and a channel remapping. Every
+field is optional, unknown fields are an error, and a texture without one cooks as it always did.
+See [Importing assets](../importing.md#textures-and-texture-sets).
+
+**`import_presets/*.importpreset.ron`**, beside `ackee.toml` or in the asset directory, are the
+project's own import presets, and replace the engine's of the same name.
+
 ## Rust projects
 
 `Cargo.toml` builds a `cdylib` that depends on the `ackee` SDK crate, with `edition = "2024"`

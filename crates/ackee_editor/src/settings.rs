@@ -726,8 +726,8 @@ fn upscaling_ui(ui: &mut egui::Ui, environment: &mut EnvironmentDesc) {
 
         ui.add_enabled_ui(upscales, |ui| {
             ui.label("Sharpness").on_hover_text(
-                "How much the upscaler sharpens what it reconstructs: FSR's RCAS, and \
-                     DLSS's own. 0.8 is FidelityFX's default",
+                "How much FSR sharpens what it reconstructs, through RCAS; DLSS ignores it. \
+                     0.8 is FidelityFX's default",
             )
         });
         ui.add_enabled(

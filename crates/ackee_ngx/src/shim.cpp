@@ -34,8 +34,9 @@
 
 #include "ackee_ngx.h"
 
-// The shim uses nothing of the C++ standard library beyond its C headers, so ackee_ngx.dll needs
-// only the VC runtime every Rust program on Windows already needs, and not msvcp140.dll.
+// The shim itself uses nothing of the C++ standard library beyond its C headers, but NVIDIA's
+// nvsdk_ngx_d.lib does, so ackee_ngx.dll imports msvcp140.dll and vcruntime140_1.dll: a machine
+// that runs it needs the Visual C++ 2015-2022 redistributable.
 
 namespace {
 

@@ -1,0 +1,666 @@
+//! The Windows side of [`super::Dlss`]: an NGX context on wgpu's D3D12 or Vulkan device, the
+//! DLSS feature, and the per-frame evaluation (see the module documentation for the order of
+//! submissions and how resource states are arranged).
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+
+use ash::vk::Handle as _;
+use windows_core::Interface as _;
+
+use super::shim::{self, DlssCreate, DlssFrame, OptimalSettings, Shim};
+use crate::{Quality, UpscaleError, UpscaleInputs};
+
+type Dx12 = wgpu::hal::api::Dx12;
+type Vulkan = wgpu::hal::api::Vulkan;
+
+/// Binds nothing it reads: the pass exists for the states its bindings put resources in.
+const PREPARE_SHADER: &str = "@compute @workgroup_size(1)\nfn cs_prepare() {}\n";
+
+/// Which API NGX runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Api {
+    D3d12,
+    Vulkan,
+}
+
+/// What a DLSS feature was created for; a different key recreates it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FeatureKey {
+    output: [u32; 2],
+    /// The render size the feature was created at (NGX's optimal size for the mode).
+    render: [u32; 2],
+    quality: Quality,
+}
+
+struct Feature {
+    handle: *mut c_void,
+    key: FeatureKey,
+}
+
+/// The pass that puts DLSS's inputs and output in the states NGX expects.
+struct Prepare {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+}
+
+pub(super) struct Inner {
+    shim: &'static Shim,
+    api: Api,
+    device: wgpu::Device,
+    context: *mut c_void,
+    feature: Option<Feature>,
+    pub(super) quality: Quality,
+    prepare: Prepare,
+    exposure: wgpu::Texture,
+    /// NGX's answers per output size and mode, which do not change for a device.
+    settings: HashMap<([u32; 2], Quality), Option<OptimalSettings>>,
+}
+
+// SAFETY: the raw pointers are an NGX context and feature, which NGX allows on any thread as
+// long as calls do not overlap. `Inner` is only reached through `&mut Dlss` (or dropped), so
+// calls on it never overlap.
+unsafe impl Send for Inner {}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if self.api == Api::Vulkan {
+            // NGX's Vulkan release and shutdown need the feature's command buffers finished.
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+        self.release_feature();
+        match self.api {
+            // SAFETY: the context is live and its feature was just released; the D3D12 destroy
+            // waits for the shim's own queue work first.
+            Api::D3d12 => unsafe { self.shim.d3d12_destroy_context(self.context) },
+            // SAFETY: as above, and the device is idle after the poll.
+            Api::Vulkan => unsafe { self.shim.vulkan_destroy_context(self.context) },
+        }
+    }
+}
+
+fn ngx_quality(quality: Quality) -> i32 {
+    quality.index() as i32
+}
+
+/// A texture's `ID3D12Resource*`.
+fn d3d12_resource(texture: &wgpu::Texture) -> Result<*mut c_void, UpscaleError> {
+    // SAFETY: the resource is only read for its pointer here and is not destroyed through it.
+    let hal = unsafe { texture.as_hal::<Dx12>() }
+        .ok_or_else(|| UpscaleError::Failed("a DLSS texture is not a D3D12 texture".into()))?;
+    // SAFETY: the pointer is used while `texture` is alive, which the caller of `record` keeps.
+    Ok(unsafe { hal.raw_resource() }.as_raw())
+}
+
+/// The `VkFormat` of the formats DLSS is given.
+fn vk_format(format: wgpu::TextureFormat) -> Result<u32, UpscaleError> {
+    use ash::vk::Format;
+    let format = match format {
+        wgpu::TextureFormat::Rgba16Float => Format::R16G16B16A16_SFLOAT,
+        wgpu::TextureFormat::Rg16Float => Format::R16G16_SFLOAT,
+        wgpu::TextureFormat::R32Float => Format::R32_SFLOAT,
+        wgpu::TextureFormat::Rg32Float => Format::R32G32_SFLOAT,
+        wgpu::TextureFormat::R16Float => Format::R16_SFLOAT,
+        other => {
+            return Err(UpscaleError::Failed(format!(
+                "DLSS on Vulkan is not given {other:?} textures"
+            )));
+        }
+    };
+    Ok(format.as_raw() as u32)
+}
+
+/// A texture and its mip-0 view as NGX sees them on Vulkan.
+fn vk_image(
+    texture: &wgpu::Texture,
+    view: &wgpu::TextureView,
+    read_write: bool,
+) -> Result<shim::VkImage, UpscaleError> {
+    // Each guard holds wgpu's snatch lock, which may not be taken twice, so each is dropped
+    // before the next is taken.
+    let image = {
+        // SAFETY: the image and view are only read for their handles, which are used while the
+        // texture and view are alive (the caller keeps both until the work is submitted, and
+        // the keep-alive pass holds them until it has executed).
+        let hal = unsafe { texture.as_hal::<Vulkan>() }
+            .ok_or_else(|| UpscaleError::Failed("a DLSS texture is not a Vulkan texture".into()))?;
+        // SAFETY: as above.
+        unsafe { hal.raw_handle() }.as_raw()
+    };
+    let image_view = {
+        // SAFETY: as above.
+        let hal = unsafe { view.as_hal::<Vulkan>() }
+            .ok_or_else(|| UpscaleError::Failed("a DLSS view is not a Vulkan view".into()))?;
+        // SAFETY: as above.
+        unsafe { hal.raw_handle() }.as_raw()
+    };
+    let size = texture.size();
+    Ok(shim::VkImage {
+        image_view,
+        image,
+        format: vk_format(texture.format())?,
+        width: size.width,
+        height: size.height,
+        read_write: u32::from(read_write),
+    })
+}
+
+/// A dispatchable Vulkan handle as the pointer the shim takes.
+fn vk_pointer(handle: impl ash::vk::Handle) -> *mut c_void {
+    handle.as_raw() as usize as *mut c_void
+}
+
+impl Inner {
+    pub(super) fn new(
+        shim: &'static Shim,
+        device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+    ) -> Result<Self, UpscaleError> {
+        let (api, context) = if let Some(context) = Self::d3d12_context(shim, device)? {
+            (Api::D3d12, context)
+        } else if let Some(context) = Self::vulkan_context(shim, device)? {
+            (Api::Vulkan, context)
+        } else {
+            return Err(UpscaleError::Unavailable(
+                "DLSS runs on D3D12 and Vulkan; this device is on neither".into(),
+            ));
+        };
+        let exposure = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ackee dlss exposure"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        Ok(Self {
+            shim,
+            api,
+            device: device.clone(),
+            context,
+            feature: None,
+            quality: Quality::default(),
+            prepare: Prepare::new(device),
+            exposure,
+            settings: HashMap::new(),
+        })
+    }
+
+    fn d3d12_context(
+        shim: &'static Shim,
+        device: &wgpu::Device,
+    ) -> Result<Option<*mut c_void>, UpscaleError> {
+        let (raw_device, raw_queue) = {
+            // SAFETY: the device and queue are only read for their pointers, which the shim
+            // AddRefs and keeps for as long as the NGX context lives.
+            let Some(hal) = (unsafe { device.as_hal::<Dx12>() }) else {
+                return Ok(None);
+            };
+            (hal.raw_device().as_raw(), hal.raw_queue().as_raw())
+        };
+        // SAFETY: both pointers are live D3D12 objects of one device (the queue is wgpu's
+        // direct queue on it).
+        unsafe { shim.d3d12_create_context(raw_device, raw_queue) }.map(Some)
+    }
+
+    fn vulkan_context(
+        shim: &'static Shim,
+        device: &wgpu::Device,
+    ) -> Result<Option<*mut c_void>, UpscaleError> {
+        // SAFETY: the device is only read for its handles, and the NGX context made from them
+        // is destroyed (in `Drop`) before `Inner` lets go of its clone of the device.
+        let Some(hal) = (unsafe { device.as_hal::<Vulkan>() }) else {
+            return Ok(None);
+        };
+        let shared = hal.shared_instance();
+        let instance = vk_pointer(shared.raw_instance().handle());
+        let physical_device = vk_pointer(hal.raw_physical_device());
+
+        // NGX needs its extensions enabled when the instance and device were created.
+        let mut missing = Vec::new();
+        let enabled_instance = shared.extensions();
+        for extension in shim.vulkan_instance_extensions()? {
+            if !enabled_instance.contains(&extension.as_c_str()) {
+                missing.push(extension.to_string_lossy().into_owned());
+            }
+        }
+        let enabled_device = hal.enabled_device_extensions();
+        // SAFETY: the instance and physical device are live and belong together.
+        for extension in unsafe { shim.vulkan_device_extensions(instance, physical_device) }? {
+            if !enabled_device.contains(&extension.as_c_str()) {
+                missing.push(extension.to_string_lossy().into_owned());
+            }
+        }
+        if !missing.is_empty() {
+            return Err(UpscaleError::Unavailable(format!(
+                "the Vulkan instance or device was created without {} (create them with \
+                 ackee_upscale::dlss::create_vulkan_instance and request_vulkan_device)",
+                missing.join(", ")
+            )));
+        }
+
+        let get_instance_proc_addr = shared.entry().static_fn().get_instance_proc_addr;
+        let get_device_proc_addr = shared.raw_instance().fp_v1_0().get_device_proc_addr;
+        // SAFETY: the handles are wgpu's live instance, physical device and device, created
+        // with every extension NGX asked for (checked above), and the function pointers are
+        // the ones the instance was loaded with.
+        unsafe {
+            shim.vulkan_create_context(
+                instance,
+                physical_device,
+                vk_pointer(hal.raw_device().handle()),
+                get_instance_proc_addr as *mut c_void,
+                get_device_proc_addr as *mut c_void,
+            )
+        }
+        .map(Some)
+    }
+
+    pub(super) fn backend(&self) -> wgpu::Backend {
+        match self.api {
+            Api::D3d12 => wgpu::Backend::Dx12,
+            Api::Vulkan => wgpu::Backend::Vulkan,
+        }
+    }
+
+    fn settings(&mut self, output: [u32; 2], quality: Quality) -> Option<OptimalSettings> {
+        let (shim, context) = (self.shim, self.context);
+        *self.settings.entry((output, quality)).or_insert_with(|| {
+            // SAFETY: the context is live for as long as `self`.
+            unsafe { shim.optimal_settings(context, output, ngx_quality(quality)) }
+                .ok()
+                .filter(|settings| settings.render_width > 0 && settings.render_height > 0)
+        })
+    }
+
+    pub(super) fn optimal_render_size(
+        &self,
+        output: [u32; 2],
+        quality: Quality,
+    ) -> Option<[u32; 2]> {
+        if let Some(settings) = self.settings.get(&(output, quality)) {
+            return settings.map(|s| [s.render_width, s.render_height]);
+        }
+        // SAFETY: the context is live for as long as `self`.
+        unsafe {
+            self.shim
+                .optimal_settings(self.context, output, ngx_quality(quality))
+        }
+        .ok()
+        .filter(|s| s.render_width > 0 && s.render_height > 0)
+        .map(|s| [s.render_width, s.render_height])
+    }
+
+    /// The feature a frame at `render` → `output` needs: DLAA at 1:1, otherwise the chosen mode
+    /// if its range holds the render size, else whichever mode's does, else the chosen mode
+    /// created at the render size itself.
+    fn feature_key(&mut self, render: [u32; 2], output: [u32; 2]) -> FeatureKey {
+        if render == output {
+            return FeatureKey {
+                output,
+                render: output,
+                quality: Quality::Native,
+            };
+        }
+        let chosen = if self.quality == Quality::Native {
+            Quality::default()
+        } else {
+            self.quality
+        };
+        let candidates = std::iter::once(chosen).chain(
+            Quality::ALL
+                .into_iter()
+                .filter(move |quality| *quality != Quality::Native && *quality != chosen),
+        );
+        for quality in candidates {
+            if let Some(settings) = self.settings(output, quality)
+                && (settings.min_width..=settings.max_width).contains(&render[0])
+                && (settings.min_height..=settings.max_height).contains(&render[1])
+            {
+                return FeatureKey {
+                    output,
+                    render: [settings.render_width, settings.render_height],
+                    quality,
+                };
+            }
+        }
+        FeatureKey {
+            output,
+            render,
+            quality: chosen,
+        }
+    }
+
+    fn release_feature(&mut self) {
+        let Some(feature) = self.feature.take() else {
+            return;
+        };
+        match self.api {
+            // SAFETY: the feature belongs to the context; the shim waits for its own queue
+            // work before releasing it.
+            Api::D3d12 => unsafe { self.shim.d3d12_release_dlss(self.context, feature.handle) },
+            Api::Vulkan => {
+                // The feature's last evaluation must have executed.
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                // SAFETY: the feature belongs to the context and the device is idle.
+                unsafe { self.shim.vulkan_release_dlss(self.context, feature.handle) }
+            }
+        }
+    }
+
+    /// Makes sure the feature matches `key`, recreating it if not. Returns whether it did.
+    fn ensure_feature(
+        &mut self,
+        queue: &wgpu::Queue,
+        key: FeatureKey,
+    ) -> Result<bool, UpscaleError> {
+        if self
+            .feature
+            .as_ref()
+            .is_some_and(|feature| feature.key == key)
+        {
+            return Ok(false);
+        }
+        self.release_feature();
+        let desc = DlssCreate {
+            render_width: key.render[0],
+            render_height: key.render[1],
+            output_width: key.output[0],
+            output_height: key.output[1],
+            quality: ngx_quality(key.quality),
+            flags: shim::FLAG_HDR | shim::FLAG_MV_LOW_RES,
+        };
+        let handle = match self.api {
+            // SAFETY: the context is live; the shim executes the creation on wgpu's queue and
+            // waits for it.
+            Api::D3d12 => unsafe { self.shim.d3d12_create_dlss(self.context, &desc) }?,
+            Api::Vulkan => {
+                let mut encoder =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("ackee dlss create"),
+                        });
+                let (shim, context) = (self.shim, self.context);
+                // SAFETY: the encoder is fresh and used only raw; NGX records into its command
+                // buffer, which wgpu ends at `finish`, and nothing else touches it meanwhile.
+                let handle = unsafe {
+                    encoder.as_hal_mut::<Vulkan, _, _>(|encoder| {
+                        let encoder = encoder.ok_or_else(|| {
+                            UpscaleError::Failed("the DLSS encoder is not a Vulkan encoder".into())
+                        })?;
+                        shim.vulkan_create_dlss(context, vk_pointer(encoder.raw_handle()), &desc)
+                    })
+                }?;
+                queue.submit([encoder.finish()]);
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                handle
+            }
+        };
+        self.feature = Some(Feature { handle, key });
+        Ok(true)
+    }
+
+    pub(super) fn record(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        inputs: &UpscaleInputs<'_>,
+    ) -> Result<(), UpscaleError> {
+        let render = inputs.render_size;
+        let output = inputs.output_size;
+        let colour_size = inputs.colour.size();
+        if render[0] == 0
+            || render[1] == 0
+            || render[0] > colour_size.width
+            || render[1] > colour_size.height
+            || inputs.output.size().width < output[0]
+            || inputs.output.size().height < output[1]
+        {
+            return Err(UpscaleError::Failed(format!(
+                "DLSS was given a {render:?} render rectangle in a {}x{} colour texture and a \
+                 {output:?} output in a {}x{} one",
+                colour_size.width,
+                colour_size.height,
+                inputs.output.size().width,
+                inputs.output.size().height
+            )));
+        }
+
+        // The prepare pass binds these as the crate's conventions describe them; anything else
+        // would be a wgpu validation error rather than a DLSS one.
+        let sampled = [inputs.colour, inputs.depth, inputs.motion];
+        if sampled.iter().any(|texture| {
+            !texture
+                .usage()
+                .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+        }) || inputs.output.format() != wgpu::TextureFormat::Rgba16Float
+            || !inputs
+                .output
+                .usage()
+                .contains(wgpu::TextureUsages::STORAGE_BINDING)
+        {
+            return Err(UpscaleError::Failed(
+                "DLSS needs sampled inputs and an Rgba16Float storage output".into(),
+            ));
+        }
+
+        let key = self.feature_key(render, output);
+        let recreated = self.ensure_feature(queue, key)?;
+        let feature = self.feature.as_ref().map(|feature| feature.handle);
+        let feature = feature.expect("ensure_feature leaves a feature");
+
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.exposure,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::bytes_of(&inputs.exposure.max(f32::MIN_POSITIVE)),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let view = |texture: &wgpu::Texture| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("ackee dlss"),
+                base_mip_level: 0,
+                mip_level_count: Some(1),
+                base_array_layer: 0,
+                array_layer_count: Some(1),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                ..Default::default()
+            })
+        };
+        let views = [
+            view(inputs.colour),
+            view(inputs.depth),
+            view(inputs.motion),
+            view(&self.exposure),
+            view(inputs.output),
+        ];
+        let bind_group = self.prepare.bind_group(device, &views);
+
+        // 1. Put the inputs in the read state and the output in the write state.
+        self.prepare.record(encoder, &bind_group);
+        // 2. Submit everything so far.
+        let previous = std::mem::replace(
+            encoder,
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee after dlss"),
+            }),
+        );
+        queue.submit([previous.finish()]);
+
+        // 3. Evaluate.
+        let frame = DlssFrame {
+            jitter_x: inputs.jitter[0],
+            jitter_y: -inputs.jitter[1],
+            motion_scale_x: -0.5 * render[0] as f32,
+            motion_scale_y: 0.5 * render[1] as f32,
+            render_width: render[0],
+            render_height: render[1],
+            reset: i32::from(inputs.reset || recreated),
+            frame_time_ms: inputs.delta_seconds * 1000.0,
+            pre_exposure: 1.0,
+        };
+        let result = match self.api {
+            Api::D3d12 => {
+                let colour = d3d12_resource(inputs.colour)?;
+                let depth = d3d12_resource(inputs.depth)?;
+                let motion = d3d12_resource(inputs.motion)?;
+                let exposure = d3d12_resource(&self.exposure)?;
+                let output = d3d12_resource(inputs.output)?;
+                // SAFETY: the resources are alive (the caller holds the inputs, `self` the
+                // exposure) and were left in the states NGX needs by the pass submitted above;
+                // the keep-alive pass below keeps them alive until NGX's list has executed.
+                unsafe {
+                    self.shim.d3d12_evaluate_dlss(
+                        self.context,
+                        feature,
+                        colour,
+                        depth,
+                        motion,
+                        exposure,
+                        output,
+                        &frame,
+                    )
+                }
+            }
+            Api::Vulkan => {
+                let colour = vk_image(inputs.colour, &views[0], false)?;
+                let depth = vk_image(inputs.depth, &views[1], false)?;
+                let motion = vk_image(inputs.motion, &views[2], false)?;
+                let exposure = vk_image(&self.exposure, &views[3], false)?;
+                let output = vk_image(inputs.output, &views[4], true)?;
+                let mut raw = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("ackee dlss"),
+                });
+                let (shim, context) = (self.shim, self.context);
+                // SAFETY: the encoder is fresh and used only raw; the images are alive and in
+                // the layouts NGX needs (the pass submitted above left them there), and the
+                // keep-alive pass below holds them until this command buffer has executed.
+                let result = unsafe {
+                    raw.as_hal_mut::<Vulkan, _, _>(|encoder| {
+                        let encoder = encoder.ok_or_else(|| {
+                            UpscaleError::Failed("the DLSS encoder is not a Vulkan encoder".into())
+                        })?;
+                        shim.vulkan_evaluate_dlss(
+                            context,
+                            vk_pointer(encoder.raw_handle()),
+                            feature,
+                            &colour,
+                            &depth,
+                            &motion,
+                            Some(&exposure),
+                            &output,
+                            &frame,
+                        )
+                    })
+                };
+                if result.is_ok() {
+                    queue.submit([raw.finish()]);
+                }
+                result
+            }
+        };
+
+        // 4. Keep everything alive until NGX's work has run, and order what follows after it.
+        self.prepare.record(encoder, &bind_group);
+        result
+    }
+}
+
+impl Prepare {
+    fn new(device: &wgpu::Device) -> Self {
+        let texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee dlss prepare"),
+            entries: &[
+                texture(0),
+                texture(1),
+                texture(2),
+                texture(3),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee dlss prepare"),
+            source: wgpu::ShaderSource::Wgsl(PREPARE_SHADER.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee dlss prepare"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("ackee dlss prepare"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("cs_prepare"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self { layout, pipeline }
+    }
+
+    /// Colour, depth, motion, exposure (sampled) and output (storage).
+    fn bind_group(&self, device: &wgpu::Device, views: &[wgpu::TextureView; 5]) -> wgpu::BindGroup {
+        let entries: Vec<wgpu::BindGroupEntry<'_>> = views
+            .iter()
+            .enumerate()
+            .map(|(binding, view)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: wgpu::BindingResource::TextureView(view),
+            })
+            .collect();
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee dlss prepare"),
+            layout: &self.layout,
+            entries: &entries,
+        })
+    }
+
+    fn record(&self, encoder: &mut wgpu::CommandEncoder, bind_group: &wgpu::BindGroup) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("ackee dlss prepare"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, bind_group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+}

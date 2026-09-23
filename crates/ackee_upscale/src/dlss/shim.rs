@@ -1,0 +1,683 @@
+//! Loading `ackee_ngx.dll` and calling it. The C interface is documented in
+//! `crates/ackee_ngx/include/ackee_ngx.h`; this module mirrors its structures and wraps each
+//! call so a failure comes back as an [`UpscaleError`] carrying the shim's reason.
+
+use std::collections::HashMap;
+use std::ffi::{CStr, c_char, c_void};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use crate::UpscaleError;
+
+/// The file the shim is built as.
+pub(crate) const LIBRARY: &str = "ackee_ngx.dll";
+
+/// The lowest shim interface this crate speaks.
+const INTERFACE: u32 = 1;
+
+const OK: i32 = 0;
+const UNAVAILABLE: i32 = 1;
+
+/// Mirrors `AckeeNgxOptimalSettings`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct OptimalSettings {
+    pub render_width: u32,
+    pub render_height: u32,
+    pub min_width: u32,
+    pub min_height: u32,
+    pub max_width: u32,
+    pub max_height: u32,
+}
+
+/// Mirrors `AckeeNgxDlssCreate`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DlssCreate {
+    pub render_width: u32,
+    pub render_height: u32,
+    pub output_width: u32,
+    pub output_height: u32,
+    pub quality: i32,
+    pub flags: u32,
+}
+
+/// `ACKEE_NGX_FLAG_HDR`.
+pub(crate) const FLAG_HDR: u32 = 1 << 0;
+/// `ACKEE_NGX_FLAG_MV_LOW_RES`.
+pub(crate) const FLAG_MV_LOW_RES: u32 = 1 << 2;
+
+/// Mirrors `AckeeNgxDlssFrame`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DlssFrame {
+    pub jitter_x: f32,
+    pub jitter_y: f32,
+    pub motion_scale_x: f32,
+    pub motion_scale_y: f32,
+    pub render_width: u32,
+    pub render_height: u32,
+    pub reset: i32,
+    pub frame_time_ms: f32,
+    pub pre_exposure: f32,
+}
+
+/// Mirrors `AckeeNgxVkImage`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VkImage {
+    pub image_view: u64,
+    pub image: u64,
+    pub format: u32,
+    pub width: u32,
+    pub height: u32,
+    pub read_write: u32,
+}
+
+type Version = unsafe extern "C" fn() -> u32;
+type OptimalSettingsFn = unsafe extern "C" fn(
+    *mut c_void,
+    u32,
+    u32,
+    i32,
+    *mut OptimalSettings,
+    *mut c_char,
+    usize,
+) -> i32;
+type D3d12CreateContext = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *const u16,
+    *const c_char,
+    *mut *mut c_void,
+    *mut c_char,
+    usize,
+) -> i32;
+type D3d12CreateDlss = unsafe extern "C" fn(
+    *mut c_void,
+    *const DlssCreate,
+    *mut *mut c_void,
+    *mut c_char,
+    usize,
+) -> i32;
+type D3d12EvaluateDlss = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *const DlssFrame,
+    *mut c_char,
+    usize,
+) -> i32;
+type Release = unsafe extern "C" fn(*mut c_void, *mut c_void);
+type Destroy = unsafe extern "C" fn(*mut c_void);
+type VulkanInstanceExtensions =
+    unsafe extern "C" fn(*mut c_char, usize, *mut usize, *mut c_char, usize) -> i32;
+type VulkanDeviceExtensions = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *mut c_char,
+    usize,
+    *mut usize,
+    *mut c_char,
+    usize,
+) -> i32;
+type VulkanCreateContext = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *const u16,
+    *const c_char,
+    *mut *mut c_void,
+    *mut c_char,
+    usize,
+) -> i32;
+type VulkanCreateDlss = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *const DlssCreate,
+    *mut *mut c_void,
+    *mut c_char,
+    usize,
+) -> i32;
+type VulkanEvaluateDlss = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *const VkImage,
+    *const VkImage,
+    *const VkImage,
+    *const VkImage,
+    *const VkImage,
+    *const DlssFrame,
+    *mut c_char,
+    usize,
+) -> i32;
+
+/// The loaded shim: its entry points, resolved once. The library is never unloaded, because
+/// NGX keeps state (and threads) inside the process for as long as it has been initialised.
+pub(crate) struct Shim {
+    /// Where it was loaded from, for messages.
+    pub path: PathBuf,
+    optimal_settings: OptimalSettingsFn,
+    d3d12_create_context: D3d12CreateContext,
+    d3d12_create_dlss: D3d12CreateDlss,
+    d3d12_evaluate_dlss: D3d12EvaluateDlss,
+    d3d12_release_dlss: Release,
+    d3d12_destroy_context: Destroy,
+    vulkan_instance_extensions: VulkanInstanceExtensions,
+    vulkan_device_extensions: VulkanDeviceExtensions,
+    vulkan_create_context: VulkanCreateContext,
+    vulkan_create_dlss: VulkanCreateDlss,
+    vulkan_evaluate_dlss: VulkanEvaluateDlss,
+    vulkan_release_dlss: Release,
+    vulkan_destroy_context: Destroy,
+}
+
+impl std::fmt::Debug for Shim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shim")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The directories searched for the shim, in order: `ACKEE_DLSS_DIR`, the executable's
+/// directory, and -- for a test or bench binary in `target/<profile>/deps` -- the profile
+/// directory above it, where `cargo build -p ackee_ngx` puts the DLL.
+pub(crate) fn search_directories() -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    if let Some(dir) = std::env::var_os("ACKEE_DLSS_DIR").filter(|dir| !dir.is_empty()) {
+        directories.push(PathBuf::from(dir));
+    }
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        if exe_dir.file_name().is_some_and(|name| name == "deps")
+            && let Some(profile) = exe_dir.parent()
+        {
+            directories.push(exe_dir.clone());
+            directories.push(profile.to_path_buf());
+        } else {
+            directories.push(exe_dir);
+        }
+    }
+    directories
+}
+
+/// Loads the shim from the first of `directories` that has it, once per path per process.
+pub(crate) fn load(directories: &[PathBuf]) -> Result<&'static Shim, UpscaleError> {
+    let Some(path) = directories
+        .iter()
+        .map(|dir| dir.join(LIBRARY))
+        .find(|path| path.is_file())
+    else {
+        let searched: Vec<String> = directories
+            .iter()
+            .map(|d| d.display().to_string())
+            .collect();
+        return Err(UpscaleError::Unavailable(format!(
+            "no {LIBRARY} in {} (build it with DLSS_SDK set, or set ACKEE_DLSS_DIR)",
+            if searched.is_empty() {
+                "any search directory".to_owned()
+            } else {
+                searched.join(", ")
+            }
+        )));
+    };
+    static LOADED: OnceLock<Mutex<HashMap<PathBuf, Result<&'static Shim, UpscaleError>>>> =
+        OnceLock::new();
+    let mut loaded = LOADED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    loaded
+        .entry(path.clone())
+        .or_insert_with(|| open(&path).map(|shim| &*Box::leak(Box::new(shim))))
+        .clone()
+}
+
+fn open(path: &Path) -> Result<Shim, UpscaleError> {
+    let unavailable = |why: String| UpscaleError::Unavailable(format!("{}: {why}", path.display()));
+    // SAFETY: loading runs the DLL's initialisers. ackee_ngx.dll is our shim, whose only
+    // initialisers are the C runtime's and NGX's static loader, neither of which does anything
+    // at load beyond setting up its own state.
+    let library = unsafe { libloading::Library::new(path) }
+        .map_err(|error| unavailable(format!("could not be loaded: {error}")))?;
+
+    macro_rules! symbol {
+        ($name:literal) => {{
+            // SAFETY: the symbol's type is the one include/ackee_ngx.h declares for it, which
+            // the matching type alias above mirrors.
+            let symbol = unsafe { library.get($name) }.map_err(|error| {
+                unavailable(format!(
+                    "has no {}: {error}",
+                    String::from_utf8_lossy(&$name[..$name.len() - 1])
+                ))
+            })?;
+            *symbol
+        }};
+    }
+
+    let version: Version = symbol!(b"ackee_ngx_version\0");
+    // SAFETY: ackee_ngx_version takes nothing and returns a constant.
+    let version = unsafe { version() };
+    if version < INTERFACE {
+        return Err(unavailable(if version == 0 {
+            "was built without the NVIDIA DLSS SDK (rebuild ackee_ngx with DLSS_SDK set)".to_owned()
+        } else {
+            format!("speaks interface {version}; this engine needs {INTERFACE}")
+        }));
+    }
+    let shim = Shim {
+        path: path.to_path_buf(),
+        optimal_settings: symbol!(b"ackee_ngx_optimal_settings\0"),
+        d3d12_create_context: symbol!(b"ackee_ngx_d3d12_create_context\0"),
+        d3d12_create_dlss: symbol!(b"ackee_ngx_d3d12_create_dlss\0"),
+        d3d12_evaluate_dlss: symbol!(b"ackee_ngx_d3d12_evaluate_dlss\0"),
+        d3d12_release_dlss: symbol!(b"ackee_ngx_d3d12_release_dlss\0"),
+        d3d12_destroy_context: symbol!(b"ackee_ngx_d3d12_destroy_context\0"),
+        vulkan_instance_extensions: symbol!(b"ackee_ngx_vulkan_instance_extensions\0"),
+        vulkan_device_extensions: symbol!(b"ackee_ngx_vulkan_device_extensions\0"),
+        vulkan_create_context: symbol!(b"ackee_ngx_vulkan_create_context\0"),
+        vulkan_create_dlss: symbol!(b"ackee_ngx_vulkan_create_dlss\0"),
+        vulkan_evaluate_dlss: symbol!(b"ackee_ngx_vulkan_evaluate_dlss\0"),
+        vulkan_release_dlss: symbol!(b"ackee_ngx_vulkan_release_dlss\0"),
+        vulkan_destroy_context: symbol!(b"ackee_ngx_vulkan_destroy_context\0"),
+    };
+    // The function pointers above stay valid because the library is never unloaded.
+    std::mem::forget(library);
+    Ok(shim)
+}
+
+/// An error buffer for one call.
+struct ErrorText([u8; 1024]);
+
+impl ErrorText {
+    fn new() -> Self {
+        Self([0; 1024])
+    }
+
+    fn ptr(&mut self) -> *mut c_char {
+        self.0.as_mut_ptr().cast()
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn into_error(self, status: i32, what: &str) -> UpscaleError {
+        let text = CStr::from_bytes_until_nul(&self.0)
+            .map(|text| text.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let why = if text.is_empty() {
+            format!("{what} returned {status}")
+        } else {
+            text
+        };
+        if status == UNAVAILABLE {
+            UpscaleError::Unavailable(why)
+        } else {
+            UpscaleError::Failed(why)
+        }
+    }
+}
+
+/// Runs one shim call with an error buffer and turns its status into a `Result`.
+fn call(what: &str, f: impl FnOnce(*mut c_char, usize) -> i32) -> Result<(), UpscaleError> {
+    let mut error = ErrorText::new();
+    let status = f(error.ptr(), error.len());
+    if status == OK {
+        Ok(())
+    } else {
+        Err(error.into_error(status, what))
+    }
+}
+
+/// A NUL-terminated UTF-16 string.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Splits a NUL-separated, NUL-terminated list.
+fn names(bytes: &[u8]) -> Vec<std::ffi::CString> {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| std::ffi::CString::new(name).ok())
+        .collect()
+}
+
+/// A writable directory for NGX's logs and caches.
+fn data_path() -> Vec<u16> {
+    let dir = std::env::temp_dir().join("ackee-ngx");
+    let _ = std::fs::create_dir_all(&dir);
+    wide(&dir.to_string_lossy())
+}
+
+const ENGINE_VERSION: &CStr =
+    match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
+        Ok(version) => version,
+        Err(_) => panic!("the package version has a NUL in it"),
+    };
+
+impl Shim {
+    /// NGX's optimal settings for a quality index at an output size.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a live context from this shim.
+    pub unsafe fn optimal_settings(
+        &self,
+        context: *mut c_void,
+        output: [u32; 2],
+        quality: i32,
+    ) -> Result<OptimalSettings, UpscaleError> {
+        let mut settings = OptimalSettings::default();
+        call("ackee_ngx_optimal_settings", |err, len| {
+            // SAFETY: the caller promises a live context; the output and error buffers are
+            // ours and sized as the call expects.
+            unsafe {
+                (self.optimal_settings)(
+                    context,
+                    output[0],
+                    output[1],
+                    quality,
+                    &mut settings,
+                    err,
+                    len,
+                )
+            }
+        })?;
+        Ok(settings)
+    }
+
+    /// Initialises NGX on a D3D12 device and its direct queue.
+    ///
+    /// # Safety
+    ///
+    /// `device` and `queue` must be a live `ID3D12Device*` and `ID3D12CommandQueue*` of it.
+    pub unsafe fn d3d12_create_context(
+        &self,
+        device: *mut c_void,
+        queue: *mut c_void,
+    ) -> Result<*mut c_void, UpscaleError> {
+        let path = data_path();
+        let mut context = std::ptr::null_mut();
+        call("ackee_ngx_d3d12_create_context", |err, len| {
+            // SAFETY: the caller promises live D3D12 objects; the strings and outputs are ours.
+            unsafe {
+                (self.d3d12_create_context)(
+                    device,
+                    queue,
+                    path.as_ptr(),
+                    ENGINE_VERSION.as_ptr(),
+                    &mut context,
+                    err,
+                    len,
+                )
+            }
+        })?;
+        Ok(context)
+    }
+
+    /// Creates a DLSS feature on a D3D12 context.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a live D3D12 context from this shim.
+    pub unsafe fn d3d12_create_dlss(
+        &self,
+        context: *mut c_void,
+        desc: &DlssCreate,
+    ) -> Result<*mut c_void, UpscaleError> {
+        let mut feature = std::ptr::null_mut();
+        call("ackee_ngx_d3d12_create_dlss", |err, len| {
+            // SAFETY: the caller promises a live context; the description and outputs are ours.
+            unsafe { (self.d3d12_create_dlss)(context, desc, &mut feature, err, len) }
+        })?;
+        Ok(feature)
+    }
+
+    /// Evaluates DLSS on a D3D12 context's queue.
+    ///
+    /// # Safety
+    ///
+    /// `context` and `feature` must be live and belong together, and the images must be live
+    /// `ID3D12Resource*`s in the states `ackee_ngx.h` describes.
+    #[expect(clippy::too_many_arguments, reason = "mirrors the C call")]
+    pub unsafe fn d3d12_evaluate_dlss(
+        &self,
+        context: *mut c_void,
+        feature: *mut c_void,
+        colour: *mut c_void,
+        depth: *mut c_void,
+        motion: *mut c_void,
+        exposure: *mut c_void,
+        output: *mut c_void,
+        frame: &DlssFrame,
+    ) -> Result<(), UpscaleError> {
+        call("ackee_ngx_d3d12_evaluate_dlss", |err, len| {
+            // SAFETY: the caller promises live objects in the right states; the frame and the
+            // error buffer are ours.
+            unsafe {
+                (self.d3d12_evaluate_dlss)(
+                    context, feature, colour, depth, motion, exposure, output, frame, err, len,
+                )
+            }
+        })
+    }
+
+    /// Waits for the context's work and releases a D3D12 feature.
+    ///
+    /// # Safety
+    ///
+    /// `context` and `feature` must be live and belong together; `feature` is dead afterwards.
+    pub unsafe fn d3d12_release_dlss(&self, context: *mut c_void, feature: *mut c_void) {
+        // SAFETY: as the caller promises.
+        unsafe { (self.d3d12_release_dlss)(context, feature) }
+    }
+
+    /// Destroys a D3D12 context.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be live, with its features released; it is dead afterwards.
+    pub unsafe fn d3d12_destroy_context(&self, context: *mut c_void) {
+        // SAFETY: as the caller promises.
+        unsafe { (self.d3d12_destroy_context)(context) }
+    }
+
+    /// The Vulkan instance extensions NGX needs.
+    pub fn vulkan_instance_extensions(&self) -> Result<Vec<std::ffi::CString>, UpscaleError> {
+        self.extension_list(
+            "ackee_ngx_vulkan_instance_extensions",
+            |out, out_len, needed, err, len| {
+                // SAFETY: every pointer is ours and sized as the call expects.
+                unsafe { (self.vulkan_instance_extensions)(out, out_len, needed, err, len) }
+            },
+        )
+    }
+
+    /// The Vulkan device extensions NGX needs on a physical device.
+    ///
+    /// # Safety
+    ///
+    /// `instance` and `physical_device` must be a live `VkInstance` and one of its physical
+    /// devices.
+    pub unsafe fn vulkan_device_extensions(
+        &self,
+        instance: *mut c_void,
+        physical_device: *mut c_void,
+    ) -> Result<Vec<std::ffi::CString>, UpscaleError> {
+        self.extension_list(
+            "ackee_ngx_vulkan_device_extensions",
+            |out, out_len, needed, err, len| {
+                // SAFETY: the caller promises live Vulkan handles; the buffers are ours.
+                unsafe {
+                    (self.vulkan_device_extensions)(
+                        instance,
+                        physical_device,
+                        out,
+                        out_len,
+                        needed,
+                        err,
+                        len,
+                    )
+                }
+            },
+        )
+    }
+
+    fn extension_list(
+        &self,
+        what: &str,
+        f: impl Fn(*mut c_char, usize, *mut usize, *mut c_char, usize) -> i32,
+    ) -> Result<Vec<std::ffi::CString>, UpscaleError> {
+        let mut buffer = vec![0u8; 4096];
+        loop {
+            let mut needed = 0usize;
+            call(what, |err, len| {
+                f(
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                    &mut needed,
+                    err,
+                    len,
+                )
+            })?;
+            if needed <= buffer.len() {
+                return Ok(names(&buffer[..needed]));
+            }
+            buffer.resize(needed, 0);
+        }
+    }
+
+    /// Initialises NGX on a Vulkan device.
+    ///
+    /// # Safety
+    ///
+    /// The handles must be live and belong together, the device must have been created with
+    /// the extensions NGX asks for, and the two function pointers must be the instance's
+    /// `vkGetInstanceProcAddr` and `vkGetDeviceProcAddr`.
+    pub unsafe fn vulkan_create_context(
+        &self,
+        instance: *mut c_void,
+        physical_device: *mut c_void,
+        device: *mut c_void,
+        get_instance_proc_addr: *mut c_void,
+        get_device_proc_addr: *mut c_void,
+    ) -> Result<*mut c_void, UpscaleError> {
+        let path = data_path();
+        let mut context = std::ptr::null_mut();
+        call("ackee_ngx_vulkan_create_context", |err, len| {
+            // SAFETY: the caller promises live, matching handles; the strings and outputs are
+            // ours.
+            unsafe {
+                (self.vulkan_create_context)(
+                    instance,
+                    physical_device,
+                    device,
+                    get_instance_proc_addr,
+                    get_device_proc_addr,
+                    path.as_ptr(),
+                    ENGINE_VERSION.as_ptr(),
+                    &mut context,
+                    err,
+                    len,
+                )
+            }
+        })?;
+        Ok(context)
+    }
+
+    /// Records a DLSS feature's creation into a Vulkan command buffer.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a live Vulkan context and `command_buffer` a `VkCommandBuffer` in the
+    /// recording state on its device.
+    pub unsafe fn vulkan_create_dlss(
+        &self,
+        context: *mut c_void,
+        command_buffer: *mut c_void,
+        desc: &DlssCreate,
+    ) -> Result<*mut c_void, UpscaleError> {
+        let mut feature = std::ptr::null_mut();
+        call("ackee_ngx_vulkan_create_dlss", |err, len| {
+            // SAFETY: as the caller promises; the description and outputs are ours.
+            unsafe {
+                (self.vulkan_create_dlss)(context, command_buffer, desc, &mut feature, err, len)
+            }
+        })?;
+        Ok(feature)
+    }
+
+    /// Records a DLSS evaluation into a Vulkan command buffer.
+    ///
+    /// # Safety
+    ///
+    /// As [`Shim::vulkan_create_dlss`], and the images must be live, in the layouts
+    /// `ackee_ngx.h` describes, and stay alive until the command buffer has executed.
+    #[expect(clippy::too_many_arguments, reason = "mirrors the C call")]
+    pub unsafe fn vulkan_evaluate_dlss(
+        &self,
+        context: *mut c_void,
+        command_buffer: *mut c_void,
+        feature: *mut c_void,
+        colour: &VkImage,
+        depth: &VkImage,
+        motion: &VkImage,
+        exposure: Option<&VkImage>,
+        output: &VkImage,
+        frame: &DlssFrame,
+    ) -> Result<(), UpscaleError> {
+        let exposure = exposure.map_or(std::ptr::null(), |image| image as *const VkImage);
+        call("ackee_ngx_vulkan_evaluate_dlss", |err, len| {
+            // SAFETY: as the caller promises; the image descriptions and frame are ours.
+            unsafe {
+                (self.vulkan_evaluate_dlss)(
+                    context,
+                    command_buffer,
+                    feature,
+                    colour,
+                    depth,
+                    motion,
+                    exposure,
+                    output,
+                    frame,
+                    err,
+                    len,
+                )
+            }
+        })
+    }
+
+    /// Releases a Vulkan feature.
+    ///
+    /// # Safety
+    ///
+    /// `context` and `feature` must be live and belong together, and no command buffer using
+    /// the feature may still be executing; `feature` is dead afterwards.
+    pub unsafe fn vulkan_release_dlss(&self, context: *mut c_void, feature: *mut c_void) {
+        // SAFETY: as the caller promises.
+        unsafe { (self.vulkan_release_dlss)(context, feature) }
+    }
+
+    /// Destroys a Vulkan context.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be live, with its features released and its device idle; it is dead
+    /// afterwards.
+    pub unsafe fn vulkan_destroy_context(&self, context: *mut c_void) {
+        // SAFETY: as the caller promises.
+        unsafe { (self.vulkan_destroy_context)(context) }
+    }
+}

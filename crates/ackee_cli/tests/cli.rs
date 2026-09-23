@@ -406,6 +406,102 @@ fn packages_carry_the_d3d12_shader_compiler() {
     );
 }
 
+/// A packaged game carries DLSS when this installation has it: the `ackee_ngx.dll` shim,
+/// NVIDIA's `nvngx_dlss.dll`, whichever of the Ray Reconstruction and Frame Generation
+/// libraries are beside them, and the SDK's licence. Both of the pair or neither: the shim
+/// without NVIDIA's library has no model to run, and the library without the shim has nothing
+/// in the engine to call it.
+#[test]
+#[cfg(windows)]
+fn packages_carry_dlss_when_it_is_beside_the_tools() {
+    let dir = scratch("package-dlss");
+    let out_dir = dir.join("blaster");
+    let dlss_dir = dir.join("dlss");
+    std::fs::create_dir_all(&dlss_dir).unwrap();
+
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    let real_player = bin_dir.join(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    let player = if real_player.is_file() {
+        real_player
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_ackee"))
+    };
+    let dlss_files = [
+        "ackee_ngx.dll",
+        "nvngx_dlss.dll",
+        "nvngx_dlssd.dll",
+        "nvngx_dlssg.dll",
+        "DLSS-LICENSE.txt",
+    ];
+    let package = || {
+        Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args([
+                "package",
+                "samples/blaster_rust",
+                "--out",
+                out_dir.to_str().unwrap(),
+            ])
+            .current_dir(repo())
+            // The same sample as the DXC test, so the same release build of its module.
+            .env(
+                "CARGO_TARGET_DIR",
+                repo().join("target/ackee-test-modules/cli-dxc"),
+            )
+            .env("ACKEE_PLAYER", &player)
+            .env("ACKEE_DLSS_DIR", &dlss_dir)
+            .output()
+            .unwrap()
+    };
+
+    // An installation without DLSS packages a game without it, which upscales with FSR.
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in dlss_files {
+        assert!(!out_dir.join(file).exists(), "{file} came from nowhere");
+    }
+
+    // Half of the pair is no DLSS: the shim alone has no model to run, so nothing travels —
+    // not the shim, the extras or the licence.
+    std::fs::write(dlss_dir.join("ackee_ngx.dll"), b"stub").unwrap();
+    std::fs::write(dlss_dir.join("nvngx_dlssd.dll"), b"stub").unwrap();
+    std::fs::write(dlss_dir.join("DLSS-LICENSE.txt"), b"terms").unwrap();
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in dlss_files {
+        assert!(
+            !out_dir.join(file).exists(),
+            "{file} was packaged without nvngx_dlss.dll"
+        );
+    }
+    assert!(!text(&out).contains("DLSS"), "{}", text(&out));
+
+    // With the pair, it travels with the extras that are there and the licence; the Frame
+    // Generation library is not there, so it is not in the package either.
+    std::fs::write(dlss_dir.join("nvngx_dlss.dll"), b"stub").unwrap();
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in [
+        "ackee_ngx.dll",
+        "nvngx_dlss.dll",
+        "nvngx_dlssd.dll",
+        "DLSS-LICENSE.txt",
+    ] {
+        assert!(out_dir.join(file).is_file(), "missing {file}");
+    }
+    assert!(
+        !out_dir.join("nvngx_dlssg.dll").exists(),
+        "nvngx_dlssg.dll came from nowhere"
+    );
+    assert!(
+        text(&out).contains("with DLSS"),
+        "the package said nothing about it: {}",
+        text(&out)
+    );
+}
+
 #[test]
 fn package_assembles_a_runnable_game() {
     let dir = scratch("package");

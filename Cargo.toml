@@ -123,6 +123,12 @@ kira = { version = "0.12", default-features = false, features = [
     "vorbis",
 ] }
 libloading = "0.8.9"
+# Builds ackee_ngx's C++ shim against the DLSS SDK when one is configured.
+cc = "1.4"
+# The raw D3D12 and Vulkan handles behind wgpu's objects, for DLSS (ackee_upscale). These are
+# wgpu-hal 30's own versions, so they add nothing to the build.
+ash = { version = "0.38", default-features = false, features = ["std"] }
+windows-core = "0.62"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
 # MakeHuman ships its morph target library gzipped, and the character importer reads it.
 flate2 = "1.1"

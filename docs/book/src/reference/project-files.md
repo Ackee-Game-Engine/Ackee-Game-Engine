@@ -19,6 +19,8 @@ width = 1280
 height = 720
 vsync = true
 close_on_escape = true     # false for a game with a pause menu of its own, which then offers quitting
+frame_generation = false   # present a generated frame between every two rendered ones (the
+                           # windowed player only); see the upscaling chapter
 
 [engine]
 threads = 8                # engine worker threads; omitted, available parallelism minus one.
@@ -49,6 +51,8 @@ components = ["Rotator"]
 name = "vault"             # module name; graph components are addressed as vault.File
 dir = "../graph_interop_assets/graphs"  # relative to this file
 ```
+
+<!-- 22h: add `[window] dynamic_resolution` to the example above, with its defaults and a comment. -->
 
 The editor's Project Settings dialog rewrites `[game]`, `[physics.layers]` and `[window]` and
 keeps everything else, including comments.
@@ -106,6 +110,7 @@ title = "Ackee Blaster (Rust)"
 width = 1280
 height = 720
 vsync = true
+frame_generation = true               # copied from ackee.toml, only while on
 
 [physics.layers]                      # copied from ackee.toml, when the project has layers
 names = ["ship", "rock"]

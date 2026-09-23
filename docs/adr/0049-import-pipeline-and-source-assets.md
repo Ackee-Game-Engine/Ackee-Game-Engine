@@ -1,4 +1,4 @@
-# ADR 0047: Everything becomes glTF, in a crate games never link, and the settings file is the recipe
+# ADR 0049: Everything becomes glTF, in a crate games never link, and the settings file is the recipe
 
 - **Status:** Accepted
 - **Date:** 2026-09-23

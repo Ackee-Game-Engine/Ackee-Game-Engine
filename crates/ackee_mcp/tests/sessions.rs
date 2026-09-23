@@ -61,6 +61,67 @@ fn settings_are_written_back_with_the_files_comments_kept() {
     assert!(manifest.contains("[physics.layers]"), "{manifest}");
     // What was written loads again.
     ackee_project::Project::load(&dir).expect("the manifest still parses");
+    assert!(
+        !manifest.contains("frame_generation"),
+        "a project that never asked for frame generation is not given the key: {manifest}"
+    );
+    assert_eq!(info["window"]["frameGeneration"], false);
+
+    // Frame generation is the player's, and a window setting like the rest.
+    let result = harness.call(
+        "project.set_settings",
+        json!({ "window": { "frame_generation": true } }),
+    );
+    let info = ok(&result);
+    assert_eq!(info["window"]["frameGeneration"], true);
+    assert_eq!(
+        info["window"]["width"], 800,
+        "the rest of the window is kept"
+    );
+    let project = ackee_project::Project::load(&dir).expect("the manifest still parses");
+    assert!(project.manifest.window.frame_generation);
+
+    // Dynamic resolution likewise: off and absent from the file until asked for, then an
+    // object of the fields to change, with bad numbers refused.
+    assert_eq!(info["window"]["dynamicResolution"]["enabled"], false);
+    let manifest = std::fs::read_to_string(dir.join("ackee.toml")).unwrap();
+    assert!(!manifest.contains("dynamic_resolution"), "{manifest}");
+    let result = harness.call(
+        "project.set_settings",
+        json!({ "window": { "dynamic_resolution": { "budget_ms": 8.3, "min": 0.6 } } }),
+    );
+    let info = ok(&result);
+    let dynamic = &info["window"]["dynamicResolution"];
+    assert_eq!(dynamic["enabled"], true);
+    assert!((dynamic["budgetMs"].as_f64().unwrap() - 8.3).abs() < 1e-5);
+    assert!((dynamic["min"].as_f64().unwrap() - 0.6).abs() < 1e-6);
+    assert_eq!(dynamic["max"], 1.0);
+    let project = ackee_project::Project::load(&dir).expect("the manifest still parses");
+    assert!(project.manifest.window.dynamic_resolution.enabled);
+    assert_eq!(project.manifest.window.dynamic_resolution.budget_ms, 8.3);
+    let result = harness.call(
+        "project.set_settings",
+        json!({ "window": { "dynamic_resolution": false } }),
+    );
+    assert_eq!(ok(&result)["window"]["dynamicResolution"]["enabled"], false);
+    let project = ackee_project::Project::load(&dir).expect("the manifest still parses");
+    assert!(!project.manifest.window.dynamic_resolution.enabled);
+    assert_eq!(
+        project.manifest.window.dynamic_resolution.budget_ms, 8.3,
+        "the numbers are kept while it is off"
+    );
+    for bad in [
+        json!({ "min": 0.1 }),
+        json!({ "budget_ms": -1.0 }),
+        json!({ "budget": 16.6 }),
+        json!("on"),
+    ] {
+        let message = failed(&harness.call(
+            "project.set_settings",
+            json!({ "window": { "dynamic_resolution": bad } }),
+        ));
+        assert!(message.contains("dynamic_resolution"), "{message}");
+    }
 }
 
 #[test]

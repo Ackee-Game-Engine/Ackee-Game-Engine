@@ -15,6 +15,12 @@
 //! height = 720
 //! vsync = true
 //! hdr = "off"
+//! frame_generation = true   # only while on
+//!
+//! [window.dynamic_resolution]   # only while on, or off with numbers of its own
+//! budget_ms = 16.6
+//! min = 0.5
+//! max = 1.0
 //! ```
 //!
 //! `modules` and `pack` are relative to the file; `scene` and `input` are names inside the pack.
@@ -109,6 +115,17 @@ pub struct LauncherWindow {
     pub hdr: bool,
     /// Whether Escape closes the player; a game with its own pause menu turns this off.
     pub close_on_escape: bool,
+    /// Present a generated frame between every two rendered ones (`[window]
+    /// frame_generation`); left out of the file while off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub frame_generation: bool,
+    /// Hold a GPU frame budget by moving the render scale (`[window] dynamic_resolution`);
+    /// left out of the file while off with the default numbers.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::DynamicResolutionSetting::is_default"
+    )]
+    pub dynamic_resolution: crate::DynamicResolutionSetting,
 }
 
 impl Default for LauncherWindow {
@@ -120,6 +137,8 @@ impl Default for LauncherWindow {
             vsync: true,
             hdr: false,
             close_on_escape: true,
+            frame_generation: false,
+            dynamic_resolution: crate::DynamicResolutionSetting::default(),
         }
     }
 }
@@ -286,6 +305,27 @@ mod tests {
                 .is_err()
         );
         assert!(LauncherConfig::parse("[game]\nname = \"g\"\n").is_err());
+
+        // Frame generation is left out while off, and read back where on.
+        assert!(!config.to_toml().contains("frame_generation"));
+        let mut generating = config.clone();
+        generating.window.frame_generation = true;
+        let text = generating.to_toml();
+        assert!(text.contains("frame_generation = true"), "{text}");
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), generating);
+
+        // Dynamic resolution likewise, with its numbers written as they were given.
+        assert!(!config.to_toml().contains("dynamic_resolution"));
+        let mut dynamic = config.clone();
+        dynamic.window.dynamic_resolution = crate::DynamicResolutionSetting {
+            enabled: true,
+            budget_ms: 8.3,
+            min: 0.6,
+            max: 0.9,
+        };
+        let text = dynamic.to_toml();
+        assert!(text.contains("budget_ms = 8.3"), "{text}");
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), dynamic);
 
         let mut graphs = config.clone();
         graphs.game.graphs = vec![crate::GraphModuleSection {

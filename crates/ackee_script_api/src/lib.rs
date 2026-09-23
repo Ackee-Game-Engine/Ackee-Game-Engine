@@ -1303,14 +1303,57 @@ pub struct AckeeApi {
     /// Settings are named rather than enumerated because the renderer keeps gaining them and a
     /// name costs no ABI. The names are `dynamic_gi`, `reflections`, `ray_traced_reflections`,
     /// `reflection_resolution` (0 half, 1 full), `ambient_occlusion`, `bloom`, `tonemapping`,
-    /// `anti_aliasing`, `exposure` and `render_scale`
-    /// (the scene's size over the window's, 0.25 to 2; the UI keeps the window's); a switch
-    /// reads back 0 or 1. An unknown name reads 0 and writes false, so a game built against a
-    /// later engine degrades rather than breaking.
+    /// `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `exposure`,
+    /// `virtual_geometry_error`, `render_scale`, `frame_generation`, `dynamic_resolution`,
+    /// `dynamic_resolution_budget`, `dynamic_resolution_min` and `dynamic_resolution_max`; a switch
+    /// reads back 0 or 1.
+    ///
+    /// `anti_aliasing` is 0 off, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. On the Full tier FSR is the FSR 3.1
+    /// port, and DLSS runs where it can -- an NVIDIA GPU, the `ackee_ngx` shim beside the
+    /// executable, and only in the windowed player, the one host that offers it -- and falls back
+    /// to FSR 3 elsewhere. Below the Full tier (or on a device that cannot run a temporal
+    /// upscaler) both draw the scene at the quality mode's scale with TAA and upscale the
+    /// tonemapped frame with FSR 1.
+    ///
+    /// `upscaler_quality` is how far below the output the scene is drawn: 0 Native (DLAA, or FSR's
+    /// native anti-aliasing), 1 Quality (1.5x per axis), 2 Balanced (1.7x), 3 Performance (2x),
+    /// 4 Ultra Performance (3x); DLSS draws at NGX's recommended size for the mode instead.
+    /// `sharpness` is FSR's RCAS sharpening, 0 (off) to 1, 0.8 by default; DLSS ignores it.
+    /// `render_scale` is the scene's size over the window's, 0.25 to 2, while the UI keeps the
+    /// window's; while FSR or DLSS is chosen it reads the scale the upscaler draws at, and setting
+    /// it overrides the quality mode's (and NGX's), up to 1.
+    ///
+    /// `ray_reconstruction` (0 or 1, on by default) lets DLSS denoise traced reflections with Ray
+    /// Reconstruction where it can: DLSS drawing, ray-traced reflections on, and NVIDIA's library
+    /// there. Everywhere else the engine's own denoiser runs and the switch changes nothing.
+    ///
+    /// `frame_generation` (0 or 1, off by default) presents a generated frame between every two
+    /// rendered ones: DLSS Frame Generation where DLSS draws and NGX offers it, FSR 3's otherwise.
+    /// It is stored and read back on every host, but only the windowed player generates; headless
+    /// runs, screenshots, the editor and parity keep it and never show a generated frame.
+    ///
+    /// `dynamic_resolution` (0 or 1, off by default) moves the render scale between
+    /// `dynamic_resolution_min` and `dynamic_resolution_max` (render scales from 0.25 to 2; 0.5
+    /// and 1 by default) to hold a GPU frame time of `dynamic_resolution_budget` milliseconds (1
+    /// to 1000; 16.6 by default). Setting one bound past the other moves the other with it, and
+    /// the numbers are kept while it is off. Like frame generation it is stored everywhere and
+    /// acted on only by the windowed player, and not while it replays a recording, so reports and
+    /// screenshots never depend on a GPU's speed. While an upscaler draws, the upper bound is at
+    /// most 1 and the output size stays where it is. While the controller runs, `render_scale`
+    /// reads the scale it chose, and a scale written by name waits until it stops.
+    ///
+    /// `upscaler_available_fsr` (always 1), `upscaler_available_dlss` and
+    /// `upscaler_available_ray_reconstruction` are read-only: 1 where that feature runs as itself
+    /// on this machine, 0 where asking for it falls back. So are `frame_generation_available`, 1
+    /// where this host would generate frames (a window, on the Full tier), and
+    /// `dynamic_resolution_scale`, the render scale in use: the controller's while it runs, and
+    /// the fixed scale everywhere else. An unknown name reads 0 and writes false, so a game built
+    /// against a later engine degrades rather than breaking.
     pub graphics_get:
         unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> f32,
-    /// Sets a named graphics setting. False if the name is unknown, or the GPU cannot do it
-    /// (ray tracing without ray queries, anything but the Full tier for GI and reflections).
+    /// Sets a named graphics setting. False if the name is unknown or read-only, the value is out
+    /// of range, or the GPU cannot do it (ray tracing without ray queries, anything but the Full
+    /// tier for GI and reflections).
     pub graphics_set: unsafe extern "C" fn(
         host: *mut c_void,
         name: *const c_char,

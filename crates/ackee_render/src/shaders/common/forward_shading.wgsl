@@ -325,8 +325,8 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
             emissive_texture,
             material_sampler,
             sample_uv,
-            material_uv_ddx,
-            material_uv_ddy,
+            material_bias_gradient(material_uv_ddx),
+            material_bias_gradient(material_uv_ddy),
         );
         // How much of this texel is cornea rather than sclera, with the limbus as the band
         // between them, and where it sits on the surface. Both are asked of the mesh's own uv
@@ -363,8 +363,8 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
             clearcoat_texture,
             material_sampler,
             uv,
-            material_uv_ddx,
-            material_uv_ddy,
+            material_bias_gradient(material_uv_ddx),
+            material_bias_gradient(material_uv_ddy),
         ).r;
         let veined = albedo.rgb * mix(
             vec3<f32>(1.0),

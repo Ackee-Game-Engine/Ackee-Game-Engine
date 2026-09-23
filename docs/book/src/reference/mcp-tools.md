@@ -544,9 +544,9 @@ Returns: the entity's material afterwards.
 
 ### `scene.set_environment`
 
-Changes the scene's sky, exposure, gravity, post-processing and seed.
+Changes the scene's sky, exposure, gravity, post-processing, upscaler and seed.
 
-`environment` holds only the fields to change; the rest are kept. The field names are the ones `scene.hierarchy` reports, such as `skybox`, `exposure`, `gravity`, `tonemapping`, `dynamic_gi`, `reflections` and `seed`. With no argument nothing changes and the current settings come back.
+`environment` holds only the fields to change; the rest are kept. The field names are the ones `scene.hierarchy` reports, such as `skybox`, `exposure`, `gravity`, `tonemapping`, `dynamic_gi`, `reflections` and `seed`. With no argument nothing changes and the current settings come back. `anti_aliasing` is `None`, `Fxaa`, `Taa`, `Fsr` or `Dlss`; the last two draw below the window's size and reconstruct it, at an `upscaler_quality` of `Native` (1x), `Quality` (1.5x, the default), `Balanced` (1.7x), `Performance` (2x) or `UltraPerformance` (3x), with a `sharpness` from 0 to 1 (0.8 by default). DLSS runs only in the player, and only where the GPU and its libraries are there; everywhere else, the editor's viewport included, it draws with FSR.
 
 Permission: `edit`
 
@@ -1708,7 +1708,7 @@ Permission: `read`
 
 Takes no arguments.
 
-Returns: the play state, the selected entities, the scene camera, whether the session has a renderer, and the play-in-editor settings and statistics.
+Returns: the play state, the selected entities, the scene camera, whether the session has a renderer and, with one, what it draws the view with (`upscaling`: the anti-aliasing, the upscaler, the render and output sizes, the mip bias and the jitter cycle), and the play-in-editor settings and statistics.
 
 ### `editor.select`
 

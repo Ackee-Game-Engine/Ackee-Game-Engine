@@ -32,6 +32,9 @@ pub struct App {
     pub(crate) window: WindowConfig,
     pub(crate) frame_limit: Option<u64>,
     pub(crate) fixed_delta: Option<Duration>,
+    /// The windowed runner's pacing of frame generation's real frames; `None` everywhere
+    /// else, where nothing is ever left waiting to be presented.
+    pub(crate) pacer: Option<crate::runner::FramePacer>,
 }
 
 impl std::fmt::Debug for App {
@@ -67,6 +70,7 @@ impl App {
             window: WindowConfig::default(),
             frame_limit: None,
             fixed_delta: None,
+            pacer: None,
         }
     }
 
@@ -173,7 +177,11 @@ impl App {
         frames: u64,
         mut times: Option<&mut Vec<Duration>>,
     ) -> Result<ImageData, EngineError> {
-        let renderer = pollster::block_on(Renderer::headless(width, height))?;
+        let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
+        // Stored and read back by name, and ignored: an offscreen renderer never generates,
+        // and never lets a timer choose its render scale.
+        renderer.set_frame_generation(self.window.frame_generation);
+        crate::runner::apply_dynamic_resolution(&mut renderer, &self.window);
         self.fixed_delta
             .get_or_insert(Duration::from_secs_f64(1.0 / 60.0));
         self.world.insert_resource(renderer);
@@ -234,7 +242,11 @@ impl App {
         mut on_frame: impl FnMut(u64, &ImageData) -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
         let samples = samples.max(1);
-        let renderer = pollster::block_on(Renderer::headless(width, height))?;
+        let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
+        // Stored and read back by name, and ignored: a capture never sees a generated frame,
+        // and is drawn at the fixed scale whatever dynamic resolution says.
+        renderer.set_frame_generation(self.window.frame_generation);
+        crate::runner::apply_dynamic_resolution(&mut renderer, &self.window);
         let frame_delta = self
             .fixed_delta
             .unwrap_or(Duration::from_secs_f64(1.0 / 60.0));
@@ -358,6 +370,15 @@ impl App {
             ackee_core::profile_scope!("render");
             self.world
                 .resource_scope::<Renderer, _>(|world, renderer| renderer.render_world(world))?;
+            // A window generating frames has presented the generated frame; the real one
+            // follows it, paced (`runner.rs`).
+            if let Some(pacer) = self.pacer.as_mut() {
+                let renderer = self
+                    .world
+                    .resource_mut::<Renderer>()
+                    .expect("checked above");
+                pacer.present_real_frame(renderer)?;
+            }
             // A fixed time step is what a run that must reproduce itself uses — a replay, a
             // headless capture, a parity screenshot — and virtual geometry's cluster pages are
             // read on the VFS workers, so which of them is resident on a given frame otherwise

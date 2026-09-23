@@ -258,7 +258,8 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--pack game.ackpak] [--component <Type|module.Type>]...
              [--replay r.ron] [--record r.ron] [--report r.json] [--save-dir dir]
              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
-             [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
+             [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
+             [--frame-generation | --no-frame-generation]   (the window only)
              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
              [--capture dir [--capture-samples N]]
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
@@ -287,6 +288,11 @@ pack.
 for windows only, so a packaged game's configured size doesn't change what a screenshot run
 renders. `--frame-times WARMUP` also times each of those frames, waiting for the GPU before it
 does, and prints a summary — how `docs/perf.md` measures whole samples.
+
+`--frame-generation` and `--no-frame-generation` override `[window] frame_generation` for one
+run. Only a window generates frames; a `--screenshot` or `--simulate` run keeps the setting and
+never generates one ([Frame generation](../upscaling.md#frame-generation)). With `--frames N` a
+windowed run prints how many images it presented, how many were generated and at what rates.
 
 `--capture dir` writes every frame as a PNG while the game runs, accumulating `--capture-samples` sub-frames into each one; it is `ackee render`'s loop in the player, for capturing a replay at the window's own size.
 

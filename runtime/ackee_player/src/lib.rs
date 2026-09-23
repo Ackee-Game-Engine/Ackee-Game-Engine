@@ -7,6 +7,9 @@
 //!              [--report report.json] [--save-dir dir]
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
 //!              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
+//!              [--frame-generation | --no-frame-generation]   (the window only)
+//!              [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution]
+//!                                      (the window only, and not while replaying)
 //!              [--threads N]           (engine worker threads; 1 runs single-threaded)
 //!              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
@@ -32,6 +35,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use ackee_engine::platform::DynamicResolutionConfig;
 use ackee_engine::prelude::*;
 use ackee_engine::vfs;
 use ackee_project::launcher::{LAUNCHER_FILE, LauncherConfig, user_cache_dir, user_save_dir};
@@ -52,7 +56,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--keep-open-on-escape] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
+                     [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--keep-open-on-escape] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -87,6 +91,13 @@ struct Args {
     vsync: bool,
     /// `[window] hdr` from the project, or `--hdr` on the command line.
     hdr: bool,
+    /// `--frame-generation` or `--no-frame-generation`; otherwise `game.toml`'s `[window]
+    /// frame_generation`, and off without one.
+    frame_generation: Option<bool>,
+    /// `--dynamic-resolution` (with its budget and bounds) or `--no-dynamic-resolution` (as
+    /// `Some(None)`); otherwise `game.toml`'s `[window] dynamic_resolution`, and off without
+    /// one.
+    dynamic_resolution: Option<Option<DynamicResolutionConfig>>,
     close_on_escape: bool,
     profile: Option<PathBuf>,
     pack: Option<PathBuf>,
@@ -188,6 +199,14 @@ fn parse_args() -> Result<Args, String> {
             }
             "--no-vsync" => args.vsync = false,
             "--hdr" => args.hdr = true,
+            "--frame-generation" => args.frame_generation = Some(true),
+            "--no-frame-generation" => args.frame_generation = Some(false),
+            "--dynamic-resolution" => {
+                args.dynamic_resolution = Some(Some(parse_dynamic_resolution(&value(
+                    "--dynamic-resolution",
+                )?)?));
+            }
+            "--no-dynamic-resolution" => args.dynamic_resolution = Some(None),
             // A game with a pause menu of its own wants the key.
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
@@ -288,6 +307,15 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
         .get_or_insert((config.window.width, config.window.height));
     args.vsync &= config.window.vsync;
     args.hdr = config.window.hdr;
+    args.frame_generation
+        .get_or_insert(config.window.frame_generation);
+    let dynamic = config.window.dynamic_resolution;
+    args.dynamic_resolution
+        .get_or_insert(dynamic.enabled.then_some(DynamicResolutionConfig {
+            budget_ms: dynamic.budget_ms,
+            min: dynamic.min,
+            max: dynamic.max,
+        }));
     args.close_on_escape &= config.window.close_on_escape;
     if args.save_dir.is_none() {
         args.save_dir =
@@ -450,7 +478,97 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         height,
         vsync: args.vsync,
         hdr: args.hdr,
+        frame_generation: args.frame_generation.unwrap_or(false),
+        dynamic_resolution: args.dynamic_resolution.flatten(),
         ..defaults
+    }
+}
+
+/// `--dynamic-resolution BUDGET_MS[,MIN,MAX]`: the GPU frame budget in milliseconds, and the
+/// render scales to hold it between (0.5 and 1 when left out).
+fn parse_dynamic_resolution(text: &str) -> Result<DynamicResolutionConfig, String> {
+    let usage = || {
+        format!(
+            "--dynamic-resolution expects BUDGET_MS or BUDGET_MS,MIN,MAX (like 16.6,0.5,1), \
+             got `{text}`"
+        )
+    };
+    let numbers = text
+        .split(',')
+        .map(|part| part.trim().parse::<f32>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| usage())?;
+    let defaults = ackee_project::DynamicResolutionSetting::default();
+    let setting = match numbers[..] {
+        [budget_ms] => ackee_project::DynamicResolutionSetting {
+            enabled: true,
+            budget_ms,
+            ..defaults
+        },
+        [budget_ms, min, max] => ackee_project::DynamicResolutionSetting {
+            enabled: true,
+            budget_ms,
+            min,
+            max,
+        },
+        _ => return Err(usage()),
+    };
+    setting.validate().map_err(|e| {
+        let reason = e.trim_start_matches("dynamic_resolution: ");
+        format!("--dynamic-resolution: {reason}")
+    })?;
+    Ok(DynamicResolutionConfig {
+        budget_ms: setting.budget_ms,
+        min: setting.min,
+        max: setting.max,
+    })
+}
+
+/// Says how many images a windowed run presented and how fast, at the end of a run with a
+/// frame limit: the numbers frame generation is measured by. Frames before `warmup` presents
+/// (the first second's loading and pipeline building) are left out of the rates.
+fn report_presents(world: &mut World) {
+    let Some(renderer) = world.resource::<Renderer>() else {
+        return;
+    };
+    let history: Vec<_> = renderer.present_history().collect();
+    let warmup = (history.len() / 10).min(120);
+    let timed = &history[warmup.min(history.len())..];
+    let (presented, generated) = (renderer.presented_frames(), renderer.generated_frames());
+    let rate = match (timed.first(), timed.last()) {
+        (Some(first), Some(last)) if last.at > first.at => {
+            let seconds = (last.at - first.at).as_secs_f64();
+            let real = timed.iter().skip(1).filter(|p| !p.generated).count();
+            Some(((timed.len() - 1) as f64 / seconds, real as f64 / seconds))
+        }
+        _ => None,
+    };
+    let generator = renderer.frame_generator().unwrap_or("none");
+    match rate {
+        Some((shown, real)) => println!(
+            "presented {presented} frames ({generated} generated, generator {generator}): \
+             {shown:.1} fps presented, {real:.1} fps rendered after {warmup} warm-up presents"
+        ),
+        None => println!("presented {presented} frames ({generated} generated)"),
+    }
+    // And where dynamic resolution ran, where it left the scale and what it measured.
+    if let Some(timing) = renderer.dynamic_resolution_timing() {
+        let (render, output) = (renderer.render_size(), renderer.size());
+        let budget = renderer.dynamic_resolution_settings().budget_ms;
+        let last = renderer
+            .frame_time_ms()
+            .map_or_else(|| "nothing".to_owned(), |ms| format!("{ms:.2} ms"));
+        println!(
+            "dynamic resolution: scale {:.2} ({}x{} for {}x{}) after {} changes, budget \
+             {budget} ms, last measured {last} ({})",
+            renderer.dynamic_resolution_scale(),
+            render.0,
+            render.1,
+            output.0,
+            output.1,
+            renderer.dynamic_resolution_changes(),
+            timing.name(),
+        );
     }
 }
 
@@ -770,7 +888,18 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             println!("saved {}", path.display());
             Ok(())
         }
-        None => app.run().map_err(|e| e.to_string()),
+        None => {
+            // The game on screen may upscale with DLSS where the machine can, so its renderer
+            // is made for it. Screenshots and captures above are made as every headless
+            // renderer is, the same with or without the DLSS libraries beside the player.
+            ackee_engine::render::allow_dlss(true);
+            // A run with a frame limit is a measurement or a smoke test: say what reached the
+            // screen.
+            if args.frames.is_some() {
+                app.add_shutdown_system(report_presents);
+            }
+            app.run().map_err(|e| e.to_string())
+        }
     }
 }
 

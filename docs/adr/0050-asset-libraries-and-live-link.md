@@ -1,10 +1,10 @@
-# ADR 0048: The libraries are opt-in and credited, and the live link is a protocol, not a library
+# ADR 0050: The libraries are opt-in and credited, and the live link is a protocol, not a library
 
 - **Status:** Accepted
 - **Date:** 2026-09-23
 
 ## Context
-[ADR 0047](0047-import-pipeline-and-source-assets.md) is how a file becomes an asset. This record
+[ADR 0049](0049-import-pipeline-and-source-assets.md) is how a file becomes an asset. This record
 is two ways files arrive without anyone saving them first: from a free library on the internet,
 and from Blender while an artist is still working.
 

@@ -1,11 +1,23 @@
 //! `ackee parity`: runs every sample in `samples/parity.toml` in both languages and checks
 //! that screenshots and reports are byte-identical, for dynamic and packaged builds.
+//!
+//! A row with `graphics` hands them to every run it makes in `ACKEE_GRAPHICS`, and a row
+//! without has the variable taken away, so a value left in the shell cannot leak into the
+//! scenes' own rows.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ackee_project::Project;
-use ackee_project::parity::{GRAPH, ParitySample, ParityTable};
+use ackee_project::parity::{GRAPH, GRAPHICS_ENV, ParitySample, ParityTable};
+
+/// Gives a run the row's graphics settings, or makes sure it has none.
+fn graphics(command: &mut Command, sample: &ParitySample) {
+    match sample.graphics_env() {
+        Some(settings) => command.env(GRAPHICS_ENV, settings),
+        None => command.env_remove(GRAPHICS_ENV),
+    };
+}
 
 pub struct Options {
     pub samples: PathBuf,
@@ -88,6 +100,7 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
         if has_report {
             command.arg("--report").arg(file(language, "", "json"));
         }
+        graphics(&mut command, sample);
         checks.push((format!("run {language}"), status(&mut command)));
     }
     let compare = |checks: &mut Vec<Check>, what: &str, a: PathBuf, b: PathBuf| {
@@ -157,9 +170,11 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
             if packaged.is_err() {
                 continue;
             }
+            // The player is named after the project, which a row with `sample` shares with
+            // another row; the directory it is packaged into is the row's own.
             let executable = dist.join(format!(
                 "{}_{language}{}",
-                sample.name,
+                sample.project_name(),
                 std::env::consts::EXE_SUFFIX
             ));
             let mut command = Command::new(&executable);
@@ -175,6 +190,7 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
             if has_report {
                 command.arg("--report").arg(file(language, &suffix, "json"));
             }
+            graphics(&mut command, sample);
             checks.push((format!("run {label} {language}"), status(&mut command)));
             compare(
                 &mut checks,

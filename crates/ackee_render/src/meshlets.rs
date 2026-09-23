@@ -7,9 +7,14 @@
 //!
 //! 1. `instance cull` tests each draw's bounds against the view frustum.
 //! 2. `meshlet cull` tests each surviving draw's meshlets one by one — frustum, normal cone,
-//!    and the depth pyramid where there is one — and appends the survivors to their bucket's
-//!    block of the visible list, counting them into that bucket's indirect draw.
-//! 3. One `draw_indirect` per bucket then draws them, the vertex shader finding each vertex
+//!    and the depth pyramid where there is one — and marks the survivors in their bucket's
+//!    block of the visible list.
+//! 3. `meshlet compact` writes each bucket's marked meshlets into its block in draw order and
+//!    meshlet order, and counts them into the bucket's indirect draw. Appending them as the
+//!    lanes finished would be quicker to write, but a bucket is one instanced draw, and the
+//!    order of its instances is the order they rasterize in: where two meshlets meet at
+//!    exactly the same depth, it decides which one shows, and it would differ from run to run.
+//! 4. One `draw_indirect` per bucket then draws them, the vertex shader finding each vertex
 //!    through the geometry arena ([`crate::geometry`], `meshlet_draw.wgsl`).
 //!
 //! Two things fall out of this that the vertex path cannot do. Culling is per cluster rather
@@ -79,7 +84,8 @@ struct InstanceGpu {
     /// x: the object index, y: the mesh's first arena vertex, z: its first meshlet, w: how
     /// many meshlets it has.
     data: [u32; 4],
-    /// x: the bucket, y: flags, zw: unused.
+    /// x: the bucket, y: flags, z: the draw's first slot in its bucket's block (the meshlets
+    /// of the bucket's draws before it), w: unused.
     extra: [u32; 4],
 }
 
@@ -103,7 +109,8 @@ struct CullUniform {
     /// w: unused.
     flags: [u32; 4],
     /// Where this view's own blocks start, since every view culls the same draws into one set
-    /// of buffers. x: its surviving draws in the scratch buffer, y: its control words.
+    /// of buffers. x: its surviving draws in the scratch buffer, y: its control words, z: the
+    /// marks, a bit per slot of the visible list, which follow every view's control words.
     offsets: [u32; 4],
     pyramid_view_proj: [[f32; 4]; 4],
 }
@@ -120,7 +127,11 @@ struct DrawArgs {
     first_vertex: u32,
     first_instance: u32,
     first_visible: u32,
-    pad: [u32; 3],
+    /// The bucket's draws, a run of the instance buffer: the first and how many. What the
+    /// compaction walks.
+    bucket_first_instance: u32,
+    bucket_instances: u32,
+    pad: u32,
 }
 
 /// Which bucket a draw is drawing, bound with a dynamic offset. Must match `MeshletDrawInfo`
@@ -188,6 +199,9 @@ pub(crate) struct MeshletFrame {
     pub path: MeshletPath,
     /// Workgroups the instance cull dispatches.
     instance_groups: u32,
+    /// Where the marks start in the control buffer and how many words they take, in words;
+    /// cleared before the cull sets any.
+    marks: (u32, u32),
 }
 
 /// What one frame needs each of the cull's buffers to hold. Every field is a count of the
@@ -233,6 +247,7 @@ pub(crate) struct MeshletRenderer {
     instance_cull: wgpu::ComputePipeline,
     meshlet_cull: wgpu::ComputePipeline,
     deferred_cull: wgpu::ComputePipeline,
+    compact: wgpu::ComputePipeline,
 
     /// This frame's draws.
     instances: wgpu::Buffer,
@@ -246,8 +261,9 @@ pub(crate) struct MeshletRenderer {
     /// Surviving draws, then the deferred meshlets.
     scratch: wgpu::Buffer,
     scratch_capacity: u32,
-    /// The counters, [`CONTROL_WORDS`] per view. Storage, never indirect: a compute pass is
-    /// one usage scope, and a buffer it writes cannot also be what it dispatches from.
+    /// The counters, [`CONTROL_WORDS`] per view, then the marks: a bit per slot of the visible
+    /// list. Storage, never indirect: a compute pass is one usage scope, and a buffer it writes
+    /// cannot also be what it dispatches from.
     control: wgpu::Buffer,
     control_capacity: u32,
     /// The arguments the two culling passes are dispatched with: one triple per view for the
@@ -527,6 +543,7 @@ impl MeshletRenderer {
             instance_cull: pipeline("cs_instance_cull", "ackee instance cull"),
             meshlet_cull: pipeline("cs_meshlet_cull", "ackee meshlet cull"),
             deferred_cull: pipeline("cs_meshlet_deferred", "ackee deferred meshlet cull"),
+            compact: pipeline("cs_meshlet_compact", "ackee meshlet compact"),
             instances: storage_buffer(device, "ackee meshlet instances", 64 * 64),
             instance_capacity: 64,
             visible: storage_buffer(device, "ackee visible meshlets", 1024 * 8),
@@ -639,17 +656,22 @@ impl MeshletRenderer {
         let mut per_bucket = vec![0u32; buckets as usize];
         // The frame's draws are sorted by bucket, so a bucket's are a run.
         let mut first_draw = vec![0u32; buckets as usize];
+        let mut bucket_draws = vec![0u32; buckets as usize];
         for (index, draw) in draws.iter().enumerate() {
             let bucket = draw.bucket as usize;
-            if per_bucket[bucket] == 0 {
+            if bucket_draws[bucket] == 0 {
                 first_draw[bucket] = index as u32;
             }
+            bucket_draws[bucket] += 1;
             per_bucket[bucket] += draw.mesh.meshlet_count;
         }
         per_bucket.fill(0);
         let instances: Vec<InstanceGpu> = draws
             .iter()
             .map(|draw| {
+                // The draw's meshlets have their own slots in the block, after its bucket's
+                // draws before it: where the cull marks them and the compaction finds them.
+                let slot = per_bucket[draw.bucket as usize];
                 per_bucket[draw.bucket as usize] += draw.mesh.meshlet_count;
                 InstanceGpu {
                     bounds_min: [
@@ -673,7 +695,7 @@ impl MeshletRenderer {
                     extra: [
                         draw.bucket,
                         u32::from(!draw.cone_cullable) * NO_CONE_CULL,
-                        0,
+                        slot,
                         0,
                     ],
                 }
@@ -689,14 +711,16 @@ impl MeshletRenderer {
         let views = view.len() as u32;
         let entries = views * buckets * 2;
         let instance_count = instances.len() as u32;
+        let visible = meshlets * (views + 1);
+        let marks = (views * CONTROL_WORDS as u32, visible.div_ceil(32));
         self.grow(
             device,
             Capacities {
                 instances: instance_count,
-                visible: meshlets * (views + 1),
+                visible,
                 draws: entries,
                 scratch: views * instance_count + meshlets,
-                control: views * CONTROL_WORDS as u32,
+                control: marks.0 + marks.1,
                 cull_uniforms: views * 2,
                 dispatches: views + 1,
             },
@@ -724,7 +748,9 @@ impl MeshletRenderer {
                         first_vertex: 0,
                         first_instance: 0,
                         first_visible,
-                        pad: [0; 3],
+                        bucket_first_instance: first_draw[bucket],
+                        bucket_instances: bucket_draws[bucket],
+                        pad: 0,
                     });
                     if used {
                         first_visible += per_bucket[bucket];
@@ -780,7 +806,12 @@ impl MeshletRenderer {
             ],
             pyramid: against.map_or([0.0; 4], |p| [p.size[0], p.size[1], p.levels as f32, 0.0]),
             flags: [bucket_offset, u32::from(one.show_occluded), 0, 0],
-            offsets: [index * instance_count, index * CONTROL_WORDS as u32, 0, 0],
+            offsets: [
+                index * instance_count,
+                index * CONTROL_WORDS as u32,
+                marks.0,
+                0,
+            ],
             pyramid_view_proj: against
                 .map_or(one.view_proj, |p| p.view_proj)
                 .to_cols_array_2d(),
@@ -820,6 +851,7 @@ impl MeshletRenderer {
             views,
             path,
             instance_groups: instance_count.div_ceil(CULL_WORKGROUP),
+            marks,
         }
     }
 
@@ -1022,11 +1054,20 @@ impl MeshletRenderer {
     }
 
     /// Records the frustum and cone culling: the instance pass, then the meshlet pass over
-    /// whatever it left, dispatched from the count the GPU itself wrote.
+    /// whatever it left, dispatched from the count the GPU itself wrote, then the compaction
+    /// of what that kept.
     pub fn record_cull(&self, encoder: &mut wgpu::CommandEncoder, frame: &MeshletFrame) {
         let Some(group) = self.cull_group.as_ref().filter(|_| !frame.is_empty()) else {
             return;
         };
+        // No meshlet is kept yet, in any view or phase.
+        if frame.marks.1 > 0 {
+            encoder.clear_buffer(
+                &self.control,
+                u64::from(frame.marks.0) * 4,
+                Some(u64::from(frame.marks.1) * 4),
+            );
+        }
         // Every view's instance cull, in one pass: they write different blocks and read the
         // same instances, so nothing here depends on anything else here.
         {
@@ -1059,6 +1100,32 @@ impl MeshletRenderer {
         for view in 0..frame.views {
             pass.set_bind_group(0, group, &[self.cull_offset(view, 0)]);
             pass.dispatch_workgroups_indirect(&self.dispatch, u64::from(view) * DISPATCH_BYTES);
+        }
+        drop(pass);
+        self.record_compact(encoder, frame, 0..frame.views, 0);
+    }
+
+    /// Writes the views' kept meshlets, for one phase, into their buckets' blocks in the
+    /// frame's order, and sets the buckets' draws to them. A pass of its own, after the pass
+    /// that marked them.
+    fn record_compact(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &MeshletFrame,
+        views: std::ops::Range<u32>,
+        phase: u32,
+    ) {
+        let Some(group) = self.cull_group.as_ref() else {
+            return;
+        };
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("ackee meshlet compact"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.compact);
+        for view in views {
+            pass.set_bind_group(0, group, &[self.cull_offset(view, phase)]);
+            pass.dispatch_workgroups(frame.buckets, 1, 1);
         }
     }
 
@@ -1193,6 +1260,8 @@ impl MeshletRenderer {
         pass.set_pipeline(&self.deferred_cull);
         pass.set_bind_group(0, group, &[self.cull_offset(0, 1)]);
         pass.dispatch_workgroups_indirect(&self.dispatch, deferred);
+        drop(pass);
+        self.record_compact(encoder, frame, 0..1, 1);
     }
 
     /// Draws one bucket in one phase. The caller has already bound the frame and the bucket's

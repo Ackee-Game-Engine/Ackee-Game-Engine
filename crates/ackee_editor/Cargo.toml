@@ -17,6 +17,9 @@ ackee_engine.workspace = true
 ackee_geometry.workspace = true
 ackee_import.workspace = true
 ackee_project.workspace = true
+# Whether this machine could run DLSS and its Ray Reconstruction in the player, asked of the
+# adapter without a device: the editor's own renderer never asks for DLSS.
+ackee_upscale.workspace = true
 egui = "0.36"
 egui-wgpu = { version = "0.36", default-features = false, features = ["winit"] }
 egui-winit = { version = "0.36", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }

@@ -163,9 +163,9 @@ as it is everywhere else.
     color pickers, asset paths drop targets).
   - To set an entity property, drag an entity from the hierarchy onto the field. Copies made with
     Duplicate point at each other's copies.
-- **Scene Settings:** the environment (sky and sky intensity, exposure, bloom, anti-aliasing,
-  ambient occlusion, gravity), the weather and the time of day (see [Weather](#weather) below)
-  and globals.
+- **Scene Settings:** the environment (sky and sky intensity, exposure, bloom, ambient
+  occlusion, gravity), the weather and the time of day (see [Weather](#weather) below), the
+  anti-aliasing and upscaler (see [Upscaling](#upscaling) below) and globals.
 - **Content:** the asset directory: its folders as a tree down the left, and the open folder
   as tiles colored by kind, with the path above them and chips that narrow the folder to
   models, textures, materials, prefabs, scenes, graphs or sounds (folders always show). A
@@ -473,6 +473,32 @@ is below the horizon, which is the half of the day that body is down.
 local wind, written in the entity's own frame, that adds to the weather's wind or replaces it
 inside its edge falloff — a fan, a vent, or the shelter of a barn.
 
+## Upscaling
+
+The **Upscaling** card in Scene Settings is the scene's `anti_aliasing`, `upscaler_quality` and
+`sharpness`, drawn together because they only mean something together: the quality lists each
+mode with the render scale it gives ("Balanced · 59%"), and it and the sharpness grey out while
+no upscaler is chosen. Each change is one undo step, saved with the scene.
+
+**This machine** says, in the player, which paths would run here and why not, one line each:
+FSR (FSR 3.1, or TAA with FSR 1 on a device without compute), DLSS, Ray Reconstruction and frame
+generation, and whether the project has frame generation on. The editor never runs DLSS itself
+— its viewport draws a `Dlss` scene with FSR — so these answers come from the GPU and the files
+beside the editor, and the player checks the driver when it starts.
+
+**In the viewport**, and tagged `live` while playing: the upscaler drawing, the render and
+output sizes, the mip bias and the jitter cycle. The viewport's shading menu has **Motion
+vectors**, **Reactive mask** and **Guide buffers** for looking at what an upscaler is given (the
+last is black in the viewport, which never runs Ray Reconstruction). See
+[Upscaling and frame generation](upscaling.md#in-the-editor).
+
+The card's last line, **Dynamic resolution**, says how the player would time the frames on this
+GPU: by the GPU's own timestamps, or by the CPU's frame interval where it has none, in which case
+a budget with vsync on wants to sit a little above the display's refresh. The setting itself is a
+`[window]` one, in **Project Settings**: a switch, and while it is on the GPU budget in
+milliseconds and the lowest and highest render scale, which keep the lower no higher than the
+upper as either is dragged. See [Dynamic resolution](upscaling.md#dynamic-resolution).
+
 ## Characters
 
 Double-clicking a `*.character.ron` in the content browser selects it and opens the
@@ -572,7 +598,9 @@ See [Networking](networking.md) for what the worlds exchange.
   or not, and shows the result right away ([Baked lighting](rendering.md#baked-lighting)).
 - **Project > Package Game** runs `ackee package`
   ([Cooking and packaging](packaging.md)).
-- **Project > Project Settings** edits `ackee.toml`'s startup scene, input map, window and
+- **Project > Project Settings** edits `ackee.toml`'s startup scene, input map, window
+  (title, size, v-sync, [frame generation](upscaling.md#frame-generation) and
+  [dynamic resolution](upscaling.md#dynamic-resolution)) and
   collision layers (names and a matrix of which pairs collide), keeping the file's comments.
   Layer changes apply to the open scene right away.
 

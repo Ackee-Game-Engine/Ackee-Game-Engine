@@ -21,6 +21,18 @@ const WINDOW: &[Param] = &[
     Param::optional("width", ParamType::COUNT, "Width in pixels"),
     Param::optional("height", ParamType::COUNT, "Height in pixels"),
     Param::optional("vsync", ParamType::Bool, "Wait for the display's refresh"),
+    Param::optional(
+        "frame_generation",
+        ParamType::Bool,
+        "Present a generated frame between every two rendered ones, in the windowed player only",
+    ),
+    Param::optional(
+        "dynamic_resolution",
+        ParamType::Any,
+        "Move the render scale to hold a GPU frame budget, in the windowed player outside a \
+         replay: true or false, or an object of `budget_ms` (milliseconds), `min` and `max` \
+         (render scales from 0.25 to 2) and `enabled`, whose fields left out are kept",
+    ),
 ];
 
 const LAYERS: &[Param] = &[
@@ -186,6 +198,13 @@ fn info(session: &Shared) -> Result<Value, ToolError> {
             "width": manifest.window.width,
             "height": manifest.window.height,
             "vsync": manifest.window.vsync,
+            "frameGeneration": manifest.window.frame_generation,
+            "dynamicResolution": json!({
+                "enabled": manifest.window.dynamic_resolution.enabled,
+                "budgetMs": manifest.window.dynamic_resolution.budget_ms,
+                "min": manifest.window.dynamic_resolution.min,
+                "max": manifest.window.dynamic_resolution.max,
+            }),
         }),
         "physics": json!({
             "deterministic": manifest.physics.deterministic,
@@ -260,6 +279,13 @@ fn set_settings(shared: &Shared, args: &Args) -> Result<ToolOutput, ToolError> {
             if let Some(vsync) = window.get("vsync").and_then(Value::as_bool) {
                 settings.vsync = vsync;
             }
+            if let Some(on) = window.get("frame_generation").and_then(Value::as_bool) {
+                settings.frame_generation = on;
+            }
+            if let Some(dynamic) = window.get("dynamic_resolution") {
+                settings.dynamic_resolution =
+                    dynamic_resolution(settings.dynamic_resolution, dynamic)?;
+            }
         }
         if project.manifest.window.width == 0 || project.manifest.window.height == 0 {
             return Err(ToolError::new(
@@ -271,6 +297,59 @@ fn set_settings(shared: &Shared, args: &Args) -> Result<ToolOutput, ToolError> {
     failed(session.editor().save_project_settings())?;
     drop(session);
     Ok(ToolOutput::json(info(shared)?))
+}
+
+/// `window.dynamic_resolution` laid over what the project has: a switch, or an object of the
+/// fields to change (an object turns it on unless it says `enabled: false`).
+fn dynamic_resolution(
+    mut setting: ackee_project::DynamicResolutionSetting,
+    value: &Value,
+) -> Result<ackee_project::DynamicResolutionSetting, ToolError> {
+    match value {
+        Value::Bool(on) => setting.enabled = *on,
+        Value::Object(fields) => {
+            let number = |name: &str| -> Result<Option<f32>, ToolError> {
+                match fields.get(name) {
+                    None => Ok(None),
+                    Some(value) => value.as_f64().map(|v| Some(v as f32)).ok_or_else(|| {
+                        ToolError::new(format!("dynamic_resolution.{name} is a number"))
+                    }),
+                }
+            };
+            if let Some(unknown) = fields
+                .keys()
+                .find(|key| !["enabled", "budget_ms", "min", "max"].contains(&key.as_str()))
+            {
+                return Err(ToolError::new(format!(
+                    "dynamic_resolution has no `{unknown}`: it takes enabled, budget_ms, min and \
+                     max"
+                )));
+            }
+            setting.enabled = match fields.get("enabled") {
+                None => true,
+                Some(value) => value
+                    .as_bool()
+                    .ok_or_else(|| ToolError::new("dynamic_resolution.enabled is true or false"))?,
+            };
+            if let Some(budget) = number("budget_ms")? {
+                setting.budget_ms = budget;
+            }
+            if let Some(min) = number("min")? {
+                setting.min = min;
+            }
+            if let Some(max) = number("max")? {
+                setting.max = max;
+            }
+        }
+        _ => {
+            return Err(ToolError::new(
+                "dynamic_resolution is true, false, or an object of budget_ms, min, max and \
+                 enabled",
+            ));
+        }
+    }
+    failed(setting.validate())?;
+    Ok(setting)
 }
 
 /// Reads a list of strings, ignoring anything that is not one.

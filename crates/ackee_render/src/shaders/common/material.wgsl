@@ -298,8 +298,8 @@ fn material_map(
         map_texture,
         material_sampler,
         map_uv(map, uv, uv1),
-        select(material_uv_ddx, material_uv1_ddx, second),
-        select(material_uv_ddy, material_uv1_ddy, second),
+        material_bias_gradient(select(material_uv_ddx, material_uv1_ddx, second)),
+        material_bias_gradient(select(material_uv_ddy, material_uv1_ddy, second)),
     );
 }
 

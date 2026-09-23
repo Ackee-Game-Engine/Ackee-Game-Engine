@@ -10,6 +10,9 @@
 
 struct MaterialParameters {
     values: array<vec4<f32>, 32>,
+    // The engine's own slot (EngineParameters in parameters.rs), never named: x the texture
+    // mip bias an upscaler asks for, y 2^bias, which scales a sampling gradient by the bias.
+    engine: vec4<f32>,
 };
 
 // The ray path's group 1 holds a binding array, and a bind group may not have both a binding
@@ -31,4 +34,16 @@ fn material_parameter(code: u32) -> vec4<f32> {
         return vec4<f32>(1.0);
     }
     return material_parameters.values[code - 1u];
+}
+
+// A sampling gradient moved by the engine's mip bias: sharper textures while an upscaler draws
+// below the output's size. At a bias of zero the scale is exactly one and the gradient is
+// returned untouched, so a frame with no upscaler samples exactly what it always did.
+fn material_bias_gradient(gradient: vec2<f32>) -> vec2<f32> {
+#ifdef NO_MIP_BIAS
+    return gradient;
+#else
+    let scale = material_parameters.engine.y;
+    return select(gradient * scale, gradient, scale == 1.0);
+#endif
 }

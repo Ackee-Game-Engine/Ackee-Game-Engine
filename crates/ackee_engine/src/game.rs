@@ -1616,6 +1616,20 @@ pub(crate) fn shadow_settings_from(
     }
 }
 
+/// The renderer's quality mode for the scene's.
+pub(crate) fn upscaler_quality_from(
+    quality: ackee_scene::format::UpscalerQualityDesc,
+) -> ackee_render::UpscalerQuality {
+    use ackee_scene::format::UpscalerQualityDesc as Desc;
+    match quality {
+        Desc::Native => ackee_render::UpscalerQuality::Native,
+        Desc::Quality => ackee_render::UpscalerQuality::Quality,
+        Desc::Balanced => ackee_render::UpscalerQuality::Balanced,
+        Desc::Performance => ackee_render::UpscalerQuality::Performance,
+        Desc::UltraPerformance => ackee_render::UpscalerQuality::UltraPerformance,
+    }
+}
+
 pub(crate) fn post_settings_from(
     settings: &ackee_scene::volume::RenderSettings,
 ) -> ackee_render::PostSettings {
@@ -1640,7 +1654,12 @@ pub(crate) fn post_settings_from(
             AntiAliasingDesc::None => ackee_render::AntiAliasing::None,
             AntiAliasingDesc::Fxaa => ackee_render::AntiAliasing::Fxaa,
             AntiAliasingDesc::Taa => ackee_render::AntiAliasing::Taa,
+            AntiAliasingDesc::Fsr => ackee_render::AntiAliasing::Fsr,
+            AntiAliasingDesc::Dlss => ackee_render::AntiAliasing::Dlss,
         },
+        upscaler_quality: upscaler_quality_from(settings.upscaler_quality),
+        sharpness: settings.sharpness,
+        ray_reconstruction: settings.ray_reconstruction,
         ambient_occlusion: settings
             .ambient_occlusion
             .map(|ao| ackee_render::AmbientOcclusion {

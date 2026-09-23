@@ -48,6 +48,10 @@ impl Behaviour for Spinner {
   light probes and dynamic global illumination, screen-space and hardware ray-traced
   reflections, a computed sky and atmosphere, volumetric fog, decals, mesh LODs, ambient
   occlusion and anti-aliasing, and skinned glTF models with animation blending.
+- **[Upscaling and frame generation](upscaling.md):** drawing below the window's size and
+  reconstructing it with AMD's FSR 3.1 (ported to Ackee's own shaders, so it is deterministic)
+  on any GPU, FSR 1 on WebGL2-class ones, and NVIDIA DLSS, DLAA and Ray Reconstruction where
+  NVIDIA's libraries are installed; and frame generation in the windowed player.
 - **Cameras and post-processing:** a physical camera, exposure that can meter itself, depth of
   field, motion blur, bloom, a choice of tonemappers, colour grading and film effects, and
   render volumes that blend all of it by where the camera stands.

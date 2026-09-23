@@ -11,6 +11,11 @@
 //!   game.toml              how the player starts the game
 //!   dxcompiler.dll         Windows only, when this installation has them: the shader
 //!   dxil.dll               compiler D3D12 needs to trace rays (see [`dxc`])
+//!   ackee_ngx.dll          Windows only, when this installation has them: the DLSS shim
+//!   nvngx_dlss.dll         and NVIDIA's Super Resolution and DLAA library, with
+//!   nvngx_dlssd.dll        Ray Reconstruction's and
+//!   nvngx_dlssg.dll        Frame Generation's when they are there too, and
+//!   DLSS-LICENSE.txt       the DLSS SDK's licence (see [`dlss`])
 //! ```
 //!
 //! With `--static` the module is linked into the executable instead (see
@@ -97,6 +102,8 @@ pub struct Packaged {
     pub report: CookReport,
     /// The DXC libraries copied in beside the player, if any (see [`dxc`]).
     pub dxc: Vec<PathBuf>,
+    /// The DLSS libraries copied in beside the player, if any (see [`dlss`]).
+    pub dlss: Vec<PathBuf>,
 }
 
 /// Builds, cooks and assembles the game in `out`, which must be empty or a previous package.
@@ -174,6 +181,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
     };
 
     let dxc = dxc(out)?;
+    let dlss = dlss(out)?;
     let graphs = copy_graph_modules(project, out)?;
 
     let window = &project.manifest.window;
@@ -194,6 +202,8 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             vsync: window.vsync,
             hdr: window.hdr.wanted(),
             close_on_escape: window.close_on_escape,
+            frame_generation: window.frame_generation,
+            dynamic_resolution: window.dynamic_resolution,
         },
         physics: LauncherPhysics {
             layers: project.manifest.physics.layers.clone(),
@@ -211,6 +221,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         pack,
         report,
         dxc,
+        dlss,
     })
 }
 
@@ -258,6 +269,60 @@ fn dxc(out: &Path) -> Result<Vec<PathBuf>, String> {
         copied.push(to);
     }
     Ok(copied)
+}
+
+/// The notice `scripts/fetch-dlss.ps1` copies beside the DLSS libraries: the licence of the
+/// NVIDIA DLSS SDK they come from.
+const DLSS_NOTICE: &str = "DLSS-LICENSE.txt";
+
+/// Copies the DLSS shim and NVIDIA's DLSS libraries into a package, so the game can upscale
+/// with DLSS on an NVIDIA RTX GPU rather than with FSR.
+///
+/// NVIDIA's libraries come from the DLSS SDK (`scripts/fetch-dlss.ps1` puts the production
+/// ones beside `ackee_player`), whose licence lets them be distributed in object code as part
+/// of an application; the shim is built from `crates/ackee_ngx`. An installation without them
+/// packages a game without them: the game upscales with FSR, and everything else is the same.
+fn dlss(out: &Path) -> Result<Vec<PathBuf>, String> {
+    let Some(libraries) = crate::paths::dlss_libraries() else {
+        return Ok(Vec::new());
+    };
+    let mut copied = Vec::new();
+    for library in &libraries {
+        let name = library
+            .file_name()
+            .ok_or("the DLSS library path has no file name")?;
+        let to = out.join(name);
+        copy(library, &to)?;
+        copied.push(to);
+    }
+    // The licence travels with them: the SDK's terms go to whoever the game reaches, and the
+    // game is what reaches a player, not this checkout.
+    let notice = libraries[0].with_file_name(DLSS_NOTICE);
+    if notice.is_file() {
+        let to = out.join(DLSS_NOTICE);
+        copy(&notice, &to)?;
+        copied.push(to);
+    }
+    Ok(copied)
+}
+
+/// What [`dlss`] carried, for `ackee package` to say: the file names, NVIDIA's optional
+/// libraries marked with what they add ("ackee_ngx.dll, nvngx_dlss.dll, nvngx_dlssd.dll (Ray
+/// Reconstruction), DLSS-LICENSE.txt").
+pub fn dlss_summary(copied: &[PathBuf]) -> String {
+    let names: Vec<String> = copied
+        .iter()
+        .filter_map(|path| path.file_name())
+        .map(|name| {
+            let name = name.to_string_lossy();
+            match name.as_ref() {
+                "nvngx_dlssd.dll" => format!("{name} (Ray Reconstruction)"),
+                "nvngx_dlssg.dll" => format!("{name} (Frame Generation)"),
+                _ => name.into_owned(),
+            }
+        })
+        .collect();
+    names.join(", ")
 }
 
 /// Adds the dedicated server to a package: `server` renamed after the game, and `server.toml`

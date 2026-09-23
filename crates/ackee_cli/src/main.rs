@@ -336,6 +336,21 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if !window.vsync {
         command.arg("--no-vsync");
     }
+    // The picture settings the player would otherwise only take from a packaged game's
+    // `game.toml`: HDR output, frame generation and dynamic resolution.
+    if window.hdr.wanted() {
+        command.arg("--hdr");
+    }
+    if window.frame_generation {
+        command.arg("--frame-generation");
+    }
+    let dynamic = window.dynamic_resolution;
+    if dynamic.enabled {
+        command.args([
+            "--dynamic-resolution",
+            &format!("{},{},{}", dynamic.budget_ms, dynamic.min, dynamic.max),
+        ]);
+    }
     if !window.close_on_escape {
         command.arg("--keep-open-on-escape");
     }
@@ -879,8 +894,16 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         println!("  with the D3D12 shader compiler (dxcompiler.dll, dxil.dll)");
     } else if cfg!(windows) && package::wants_reflections(&project) {
         println!(
-            "note: no dxcompiler.dll/dxil.dll beside this `ackee`, so the game will not trace              rays on D3D12 and its reflections will use the screen-space path.              `scripts/fetch-dxc.ps1` copies them from the Windows SDK."
+            "note: no dxcompiler.dll/dxil.dll beside this `ackee`, so the game will not trace \
+             rays on D3D12 and its reflections will use the screen-space path. \
+             `scripts/fetch-dxc.ps1` copies them from the Windows SDK."
         );
+    }
+    // DLSS is a choice the game makes at run time, and FSR stands in wherever it is missing, so
+    // its absence is not worth a note; its presence is worth a line, since it ships NVIDIA's
+    // files and their licence with the game.
+    if !packaged.dlss.is_empty() {
+        println!("  with DLSS ({})", package::dlss_summary(&packaged.dlss));
     }
     if parsed.has("--server") {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;

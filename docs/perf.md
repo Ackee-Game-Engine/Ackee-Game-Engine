@@ -1242,3 +1242,314 @@ pass rather than a pass.
   drawn.
 - And, as everywhere else in this file, the frame times are taken **with the profiler recording**,
   which is what the per-pass tables need; a run without `--profile` is a little faster.
+
+## Upscaling at 4K (Phase 22)
+
+Target, as the roadmap writes it: "The seasons storm and the villa at 4K output on the RTX 4070
+are timed at every quality mode of both upscalers, with frame generation on and off and the
+latency with Reflex, recorded in `docs/perf.md`; Quality mode is at least 1.6× faster than native
+TAA at the same output."
+
+Reflex is not integrated ([ADR 0048](adr/0048-frame-generation-and-presentation.md)), so the
+latency below is taken without it.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player -p villa_rust -p seasons_rust
+target/release/ackee cook samples/villa_rust
+# The DLSS shim and NVIDIA's libraries beside the player (see the book's "Setting up DLSS"):
+DLSS_SDK=<sdk> cargo build --release -p ackee_ngx
+pwsh scripts/fetch-dlss.ps1 -Sdk <sdk> -Destination target/release
+# Each row is the same run with the settings by name in ACKEE_GRAPHICS; a headless run only
+# drives DLSS when asked to with ACKEE_DLSS=on. The villa, native TAA:
+ACKEE_GRAPHICS=anti_aliasing=2 target/release/ackee_player --module target/release/villa_rust.dll \
+    --pack samples/villa_rust/dist/villa_rust.ackpak --scene level.ron --input input.ron \
+    --headless-size 3840x2160 --frames 400 --frame-times 200 \
+    --profile villa_4k_taa.json --screenshot villa_4k_taa.png
+# FSR from Native to Ultra Performance is upscaler_quality 0 to 4:
+ACKEE_GRAPHICS=anti_aliasing=3,upscaler_quality=1 target/release/ackee_player ...
+# DLSS likewise, DLAA being upscaler_quality 0:
+ACKEE_DLSS=on ACKEE_GRAPHICS=anti_aliasing=4,upscaler_quality=1 target/release/ackee_player ...
+# Neither scene traces reflections, so the Ray Reconstruction rows turn them on: native TAA,
+# DLSS Quality with the engine's denoiser, and DLSS Quality with Ray Reconstruction.
+ACKEE_GRAPHICS=anti_aliasing=2,reflections=1,ray_traced_reflections=1 target/release/ackee_player ...
+ACKEE_DLSS=on ACKEE_GRAPHICS=anti_aliasing=4,upscaler_quality=1,reflections=1,\
+ray_traced_reflections=1,ray_reconstruction=0 target/release/ackee_player ...
+ACKEE_DLSS=on ACKEE_GRAPHICS=anti_aliasing=4,upscaler_quality=1,reflections=1,\
+ray_traced_reflections=1,ray_reconstruction=1 target/release/ackee_player ...
+# The settled storm, frame 660 timed over the 150 frames before it, as in the Phase 21
+# section, with the same settings by name:
+ACKEE_GRAPHICS=anti_aliasing=2 target/release/ackee_player --module target/release/seasons_rust.dll \
+    --scene samples/seasons_assets/level.ron --input samples/seasons_assets/input.ron \
+    --replay samples/seasons_assets/replays/day.ron --mute --no-hot-reload \
+    --headless-size 3840x2160 --frames 660 --frame-times 510 \
+    --profile storm_4k_taa.json --screenshot storm_4k_taa.png
+# Frame generation needs a window, which prints the presented and rendered rates when --frames
+# ends the run. --window-size is in logical pixels and this display is at 150 %, so 2560x1440
+# is a 3840x2160 window, 1707x960 a 2561x1440 one and 1280x720 a 1920x1080 one.
+ACKEE_GRAPHICS=anti_aliasing=4,upscaler_quality=0 target/release/ackee_player \
+    --module target/release/villa_rust.dll --pack samples/villa_rust/dist/villa_rust.ackpak \
+    --scene level.ron --input input.ron --mute --no-hot-reload \
+    --window-size 2560x1440 --frames 600 --no-vsync --frame-generation --profile fg.json
+# ... with --no-frame-generation, and without --no-vsync; the storm with its replay and
+# --frames 660, timed over all but the first tenth of its presents.
+# Dynamic resolution holding 16.6 ms against a load that misses it (FSR Native with traced
+# reflections, 18.8 ms a frame at 4K):
+ACKEE_GRAPHICS=anti_aliasing=3,upscaler_quality=0,reflections=1,ray_traced_reflections=1 \
+    target/release/ackee_player ... --window-size 2560x1440 --frames 900 --no-vsync \
+    --dynamic-resolution 16.6,0.5,1 --profile dynres.json
+```
+
+Measured 2026-09-23 on Windows 11 with an **NVIDIA GeForce RTX 4070 on Vulkan** at the **Full**
+tier -- the player's line is `adapter=NVIDIA GeForce RTX 4070 backend=Vulkan tier="full"
+ray_query=true dlss=true` -- driver 616.64, NVIDIA's DLSS libraries 310.9.1, and a release build.
+The machine had nothing else running on the GPU: `nvidia-smi` read 0 to 1 % before every run of
+the second and third passes, taken three seconds after the run before; the first pass sampled
+it the moment the previous run exited and read up to 36 % three times, which is that run's own
+tail. Each headless row is the **median of three passes over the whole table**, which agreed
+within 0.2 ms on the villa and within 1.3 ms on the storm. As in the Phase 21 section,
+`--frame-times` waits for the GPU after every headless frame, so the frame column is the CPU and
+the GPU end to end, and the GPU columns are the trace's GPU scopes summed over the timed frames
+and divided by them. The display is a 3840×2160 panel at 150 %; with vsync on it presented at
+121 frames a second.
+
+### What is already measured
+
+These come from the tests and benchmarks each milestone was committed with, on the RTX 4070,
+except the two frame generation rows in the renderer, which are taken from the windowed runs
+below. They are the costs of the passes alone, not of frames.
+
+| Pass | Sizes | Cost | Measured in |
+|---|---|---|---|
+| FSR 3.1 upscaler | 720p → 1080p | 0.61 ms | `ackee_upscale`, 22c |
+| FSR 3.1 upscaler | 1440p → 4K | 2.42 ms | `ackee_upscale`, 22c |
+| FSR 3.1 upscale pass, in the renderer | 1080p output, Quality | 0.62 ms | the renderer, 22e |
+| DLSS Super Resolution upscale pass, in the renderer, its extra submission included | 1080p output, Quality | 0.78 ms | the renderer, 22e |
+| DLSS Ray Reconstruction, in the renderer | 1080p output, Quality | 2.7 ms, against 0.96 ms for Super Resolution and the engine's denoiser | the renderer, 22f |
+| FSR 1, EASU and RCAS | 720p → 1080p | about 0.1 ms | `ackee_upscale`, 22d |
+| FSR 3 frame generation | 1080p | 1.44 ms | `ackee_upscale`, 22g |
+| FSR 3 frame generation | 4K | 4.6 ms | `ackee_upscale`, 22g |
+| DLSS Frame Generation | 1080p | about 1.7 ms | `ackee_upscale`, 22g |
+| DLSS Frame Generation | 4K | about 3.3 ms | `ackee_upscale`, 22g |
+| FSR 3 frame generation, in the renderer | 1920×1080, 2561×1440, 3840×2160 | 1.41, 2.36 and 5.04 ms | the villa in a window at FSR Quality, the `frame generation` GPU scope |
+| DLSS Frame Generation, in the renderer | 1920×1080, 2561×1440, 3840×2160 | 1.45, 2.43 and 3.21 ms | the same at DLSS Quality |
+
+**In the renderer the generators cost what they cost on their own.** The 22g notes quoted 2.9 ms
+for FSR 3's generator in the renderer and 2.3 ms for DLSS's, against the library's 1.44 ms and
+1.7 ms, and read the difference as the renderer's overhead. The two in-renderer figures were not
+written down with a size, and set against the library's 1080p numbers they were not comparing
+like with like. Measured at each size, the `frame generation` pass -- the generator, and the UI
+layer composited over its output straight into the acquired surface texture -- is 1.41 ms at
+1080p against the library's 1.44 ms for FSR 3, and 3.21 ms at 4K against 3.3 ms for DLSS; the
+largest gap is FSR 3 at 4K, 5.04 ms against 4.6 ms. None of the runs reproduces 2.9 ms for FSR 3
+at any size, and 2.3 ms for DLSS is its 2561×1440 figure. The HUD-less frame, the UI layer's own
+pass and the second acquire and present are in other scopes, and the last of them is on the
+CPU (below).
+
+And what they draw, against references:
+
+| Check | Score | Against |
+|---|---|---|
+| FSR 3.1 at Quality, from an 8×8 supersampled truth | SSIM 0.947 | bilinear 0.832 |
+| FSR 3.1 at Performance, the same | SSIM 0.914 | bilinear 0.626 |
+| FSR 3.1 at Quality in the renderer, against native TAA | SSIM 0.9932 | bilinear 0.9848 |
+| DLSS at Quality from 720p to 1080p, from a 4×4 supersampled truth | SSIM 0.9928 | bilinear 0.9251 |
+| DLSS at Quality in the renderer, against native TAA, Vulkan and D3D12 | SSIM 0.9993 | |
+| DLAA in the renderer, against native TAA | SSIM 0.9997 | |
+| FSR 1 on Downlevel, against native | SSIM 0.942 | the stretch 0.914 |
+| FSR 1's edge contrast at 0.67 scale | 86 % kept | the stretch 60 % |
+| Ray Reconstruction, frame-to-frame variance on a rough metal floor | 0.042 | Super Resolution and the denoiser 0.115 |
+| Ray Reconstruction after a 40-frame camera move, against the converged view | SSIM 0.9971 | 0.9881 |
+| FSR 3's generated frame against the true midpoint, moving disk and panning | SSIM 0.9962 and 0.9757 | a 50/50 blend, 0.9408 and 0.5010 |
+| DLSS's generated frame, the same | SSIM 0.9980 and 0.9727 | the same blends |
+| The generated frame in the renderer, panning, against the true midpoint | SSIM 0.9810 | the nearer real frame 0.909 |
+
+### The villa at 3840×2160
+
+Timed over frames 201-400. FSR's render sizes are the quality mode's ratios; DLSS's are NGX's
+recommendations at this output, asked of NGX itself, which differ from FSR's only at Balanced.
+"Against native TAA" is the ratio of the mean frames, with the ratio of the GPU totals beside it.
+
+| Mode | Render size | Frame (mean) | 99th percentile | GPU total | Upscale pass | Against native TAA |
+|---|---|---|---|---|---|---|
+| Native TAA | 3840×2160 | 14.99 ms | 15.61 ms | 12.99 ms | -- | 1× |
+| FSR Native | 3840×2160 | 19.05 ms | 20.55 ms | 16.50 ms | 3.98 ms | 0.79× (GPU 0.79×) |
+| FSR Quality | 2560×1440 | 11.15 ms | 11.95 ms | 8.87 ms | 2.51 ms | **1.34×** (GPU 1.47×) |
+| FSR Balanced | 2259×1271 | 9.81 ms | 10.71 ms | 7.56 ms | 2.27 ms | 1.53× (GPU 1.72×) |
+| FSR Performance | 1920×1080 | 8.39 ms | 9.57 ms | 6.22 ms | 2.05 ms | 1.79× (GPU 2.09×) |
+| FSR Ultra Performance | 1280×720 | 6.16 ms | 6.92 ms | 4.32 ms | 1.65 ms | 2.43× (GPU 3.01×) |
+| DLAA | 3840×2160 | 17.49 ms | 18.74 ms | 15.06 ms | 2.49 ms | 0.86× (GPU 0.86×) |
+| DLSS Quality | 2560×1440 | 11.24 ms | 12.28 ms | 8.77 ms | 2.41 ms | **1.33×** (GPU 1.48×) |
+| DLSS Balanced | 2227×1253 | 10.02 ms | 10.97 ms | 7.56 ms | 2.39 ms | 1.50× (GPU 1.72×) |
+| DLSS Performance | 1920×1080 | 10.13 ms | 11.13 ms | 7.61 ms | 3.43 ms | 1.48× (GPU 1.71×) |
+| DLSS Ultra Performance | 1280×720 | 7.67 ms | 8.85 ms | 5.41 ms | 2.74 ms | 1.95× (GPU 2.40×) |
+| Native TAA, traced reflections on | 3840×2160 | 17.75 ms | 18.50 ms | 15.50 ms | -- | 1× (for the two rows below) |
+| DLSS Quality, traced reflections on, the engine's denoiser | 2560×1440 | 12.62 ms | 13.89 ms | 9.87 ms | 2.41 ms | 1.41× (GPU 1.57×) |
+| DLSS Quality with Ray Reconstruction, traced reflections on | 2560×1440 | 20.77 ms | 22.85 ms | 18.06 ms | 9.61 ms | 0.85× (GPU 0.86×) |
+
+Three things in it are worth saying out loud.
+
+**The upscale pass costs 2.4 to 2.5 ms at 4K Quality, where TAA's resolve cost 0.72 ms**, and
+that is what keeps Quality from 1.6×. Everything drawn at the render size shrinks with the
+pixels: the forward pass goes from 6.99 ms to 3.31 ms, camera effects from 1.63 to 0.72 ms,
+ambient occlusion from 1.22 to 0.52 ms. Post-processing (0.40 ms) and the UI stay at the output.
+Take the upscale pass's 1.8 ms over TAA's back out of the Quality frame and the GPU ratio would be
+1.83×; with it, it is 1.47× for FSR and 1.48× for DLSS. FSR's pass is the port's nine compute
+dispatches at the output's size (the library measured 2.42 ms for 1440p to 4K on its own, so the
+renderer adds nothing to it); DLSS's is NVIDIA's evaluation with the extra submission around it.
+
+**DLSS at Performance costs more than at Balanced**: NGX's pass is 3.43 ms at 1920×1080 against
+2.39 ms at 2227×1253, in each of the three passes and in the storm as well (3.46 against 2.43
+ms), so DLSS Performance is no faster than Balanced here. It is NVIDIA's own evaluation that
+costs more -- which model the library picks for each mode is its choice and was not looked into.
+FSR does not do this: its pass falls steadily with the render size.
+
+**Ray Reconstruction at 4K is 9.6 ms**, against 2.4 ms for Super Resolution with the engine's
+denoiser, so with it DLSS Quality is slower than native TAA with traced reflections (20.77 ms
+against 17.75 ms). It grows with the output: 2.7 ms at 1080p Quality, 9.6 ms at 4K.
+
+### The seasons storm at 3840×2160
+
+The settled storm, frame 660, as in the Phase 21 section above, timed over frames 511-660.
+
+| Mode | Render size | Frame (mean) | 99th percentile | GPU total | Upscale pass | Against native TAA |
+|---|---|---|---|---|---|---|
+| Native TAA | 3840×2160 | 16.95 ms | 21.93 ms | 10.96 ms | -- | 1× |
+| FSR Native | 3840×2160 | 21.09 ms | 26.54 ms | 14.39 ms | 3.88 ms | 0.80× (GPU 0.76×) |
+| FSR Quality | 2560×1440 | 14.96 ms | 19.98 ms | 8.36 ms | 2.46 ms | **1.13×** (GPU 1.31×) |
+| FSR Balanced | 2259×1271 | 13.65 ms | 19.61 ms | 7.31 ms | 2.20 ms | 1.24× (GPU 1.50×) |
+| FSR Performance | 1920×1080 | 12.48 ms | 18.25 ms | 6.24 ms | 2.01 ms | 1.36× (GPU 1.76×) |
+| FSR Ultra Performance | 1280×720 | 10.83 ms | 16.01 ms | 4.69 ms | 1.74 ms | 1.57× (GPU 2.34×) |
+| DLAA | 3840×2160 | 19.22 ms | 25.36 ms | 13.05 ms | 2.52 ms | 0.88× (GPU 0.84×) |
+| DLSS Quality | 2560×1440 | 14.51 ms | 19.65 ms | 8.35 ms | 2.45 ms | **1.17×** (GPU 1.31×) |
+| DLSS Balanced | 2227×1253 | 13.71 ms | 19.21 ms | 7.46 ms | 2.43 ms | 1.24× (GPU 1.47×) |
+| DLSS Performance | 1920×1080 | 13.83 ms | 19.59 ms | 7.69 ms | 3.46 ms | 1.23× (GPU 1.43×) |
+| DLSS Ultra Performance | 1280×720 | 11.83 ms | 17.52 ms | 5.70 ms | 2.74 ms | 1.43× (GPU 1.92×) |
+
+The seasons island traces no reflections, so it has no Ray Reconstruction row.
+
+**The storm is the CPU's frame, at 4K as at 1080p.** The GPU's part at native TAA is 10.96 ms
+of 16.95 ms, and the other six are the same CPU work the Phase 21 section found -- the strand
+solver above all -- which no upscaler touches, so the frame ratios are the smallest in this
+section even where the GPU's are near the villa's. The cloud march is the pass that gains most
+after the forward pass: 2.33 ms at native, 1.11 ms at Quality. The 99th percentile is about 5 ms
+over the mean in every mode (4.3 ms at 1080p); the spread is the simulation's.
+
+### Frame generation
+
+Windowed runs, since only a window generates, of 600 frames on the villa and 660 on the storm,
+timed after the first tenth of the presents (at most 120). "Presented" counts every image the window showed,
+"rendered" only the real ones. The last column is the engine's own measure of latency, with
+nothing of Reflex's: the time from a frame's start, when its input is read, to the present of
+its real frame, which is the frame's span on the main thread and, with one thread doing both,
+the rendered frame interval. The driver's queue and the display's scan-out come after it and are
+not in it.
+
+| Scene and mode | Output | Vsync | Frame generation | Presented fps | Rendered fps | Input to present |
+|---|---|---|---|---|---|---|
+| The villa, native TAA | 3840×2160 | off | off | 77.1 | 77.1 | 13.0 ms |
+| The villa, DLAA | 3840×2160 | off | off | 65.5 | 65.5 | 15.3 ms |
+| The villa, DLAA | 3840×2160 | off | on (DLSS) | 100.2 | 50.2 | 20.0 ms |
+| The villa, DLAA | 3840×2160 | on | off | 63.7 | 63.7 | 15.7 ms |
+| The villa, DLAA | 3840×2160 | on | on (DLSS) | 102.6 | 51.4 | 19.4 ms |
+| The villa, FSR Quality | 3840×2160 | off | off | 111.7 | 111.7 | 8.9 ms |
+| The villa, FSR Quality | 3840×2160 | off | on (FSR 3) | 123.1 | 61.6 | 16.2 ms |
+| The villa, FSR Quality | 3840×2160 | on | off | 106.8 | 106.8 | 9.3 ms |
+| The villa, FSR Quality | 3840×2160 | on | on (FSR 3) | 121.1 | 60.6 | 16.4 ms |
+| The villa, DLSS Quality | 3840×2160 | off | off | 112.0 | 112.0 | 8.9 ms |
+| The villa, DLSS Quality | 3840×2160 | off | on (DLSS) | 147.3 | 73.7 | 13.5 ms |
+| The villa, DLSS Quality | 3840×2160 | on | off | 107.0 | 107.0 | 9.3 ms |
+| The villa, DLSS Quality | 3840×2160 | on | on (DLSS) | 121.1 | 60.6 | 16.4 ms |
+| The villa, DLAA | 2561×1440 | off | off | 134.8 | 134.8 | 7.4 ms |
+| The villa, DLAA | 2561×1440 | off | on (DLSS) | 175.4 | 87.8 | 11.4 ms |
+| The villa, DLAA | 2561×1440 | on | off | 121.1 | 121.1 | 8.2 ms |
+| The villa, DLAA | 2561×1440 | on | on (DLSS) | 121.1 | 60.6 | 16.4 ms |
+| The villa, FSR Quality | 2561×1440 | off | off | 219.8 | 219.8 | 4.5 ms |
+| The villa, FSR Quality | 2561×1440 | off | on (FSR 3) | 218.9 | 109.5 | 9.1 ms |
+| The villa, DLSS Quality | 2561×1440 | off | off | 214.4 | 214.4 | 4.6 ms |
+| The villa, DLSS Quality | 2561×1440 | off | on (DLSS) | 235.3 | 117.8 | 8.5 ms |
+| The villa, FSR Quality and DLSS Quality | 2561×1440 | on | off / on | 121.1 / 121.1 | 121.1 / 60.6 | 8.2 / 16.4 ms |
+| The villa, FSR Quality | 1920×1080 | off | off | 321.0 | 321.0 | 3.1 ms |
+| The villa, FSR Quality | 1920×1080 | off | on (FSR 3) | 297.6 | 148.9 | 6.7 ms |
+| The villa, DLSS Quality | 1920×1080 | off | off | 311.5 | 311.5 | 3.2 ms |
+| The villa, DLSS Quality | 1920×1080 | off | on (DLSS) | 335.3 | 167.8 | 5.9 ms |
+| The villa, DLAA | 1920×1080 | off | off | 213.0 | 213.0 | 4.7 ms |
+| The villa, DLAA | 1920×1080 | off | on (DLSS) | 262.9 | 131.6 | 7.6 ms |
+| The seasons storm, native TAA | 1920×1080 | off | off | 171.2 | 171.2 | 5.8 ms |
+| The seasons storm, native TAA | 1920×1080 | off | on (FSR 3) | 202.1 | 101.0 | 9.8 ms |
+| The seasons storm, FSR Quality | 1920×1080 | off | off | 163.0 | 163.0 | 6.1 ms |
+| The seasons storm, FSR Quality | 1920×1080 | off | on (FSR 3) | 195.4 | 97.7 | 10.2 ms |
+| The seasons storm, DLSS Quality | 1920×1080 | off | off | 164.5 | 164.5 | 6.1 ms |
+| The seasons storm, DLSS Quality | 1920×1080 | off | on (DLSS) | 200.7 | 100.4 | 9.9 ms |
+| The seasons storm, FSR Quality | 3840×2160 | off | off | 120.4 | 120.4 | 8.5 ms |
+| The seasons storm, FSR Quality | 3840×2160 | off | on (FSR 3) | 126.9 | 63.5 | 16.0 ms |
+| The seasons storm, DLSS Quality | 3840×2160 | off | off | 120.0 | 120.0 | 8.5 ms |
+| The seasons storm, DLSS Quality | 3840×2160 | off | on (DLSS) | 150.1 | 75.1 | 13.5 ms |
+
+The storm rows run the whole windowed replay, from the clear morning to the storm, rather than
+the storm alone, which a window cannot be told to skip to.
+
+**The 65 and 100 frames a second the 22g notes gave "at 1440p" were a 3840×2160 window.** They
+were taken with `--window-size 2560x1440` on this display, which at 150 % is 3840×2160 physical
+pixels; the runs above give 65.5 and 100.2 at that size, and 134.8 and 175.4 at a true
+2561×1440. The book, ADR 0048 and the roadmap now say 3840×2160.
+
+What the two scopes cost, per output, without vsync:
+
+| Output | `frame generation` GPU pass, FSR 3 | The same, DLSS | `frame generation present` on the main thread, FSR 3 / DLSS |
+|---|---|---|---|
+| 1920×1080 | 1.41 ms | 1.45 ms | 2.35 / 2.15 ms |
+| 2561×1440 | 2.36 ms | 2.43 ms | 3.16 / 3.01 ms |
+| 3840×2160 | 5.04 ms | 3.21 ms | 5.53 / 4.64 ms |
+
+`frame generation present` is the runner's scope around the real frame: the hold of half the
+smoothed production time, and the present. With vsync it is also the wait for the display's
+next refresh, 6.2 to 7.0 ms a frame at 121 frames a second and 14.6 ms for DLAA at 4K.
+
+**It helps a GPU-bound frame, and costs every frame real ones.** Where the GPU is the limit it
+adds a good share of presented frames: DLAA at 4K goes from 65.5 to 100.2 (+53 %), DLSS Quality at
+4K from 112.0 to 147.3 (+32 %), DLAA at 2561×1440 from 134.8 to 175.4 (+30 %). FSR 3's generator
+at 4K costs 5.04 ms, so FSR Quality there gains only 10 % (111.7 to 123.1). Where the CPU leads it
+helps little or not at all: the villa at 1080p with FSR Quality goes from 321.0 down to 297.6
+presented, and the storm at 1080p, whose frame is the strand solver's, from 171.2 to 202.1
+(+18 %) presented while it renders 101.0 -- two frames in five fewer. In every row the rendered
+rate falls, to half the presented one, and the input-to-present time grows with it: 15.3 to
+20.0 ms for DLAA at 4K, 5.8 to 9.8 ms for the storm at 1080p. Without vsync the runner holds
+each real frame on the main thread, so a frame that takes `p` to produce shows `2 / 1.5p` frames
+a second rather than `2 / p`, and the generator's own GPU time only comes free when the GPU was
+the limit. **With vsync** the display caps the presented rate at 121: a frame that already makes
+the refresh presents no more with frame generation and renders half as many (2561×1440, and FSR
+and DLSS Quality at 4K), and a frame that does not (DLAA at 4K, 63.7) comes up to 102.6.
+
+### Against the target
+
+**Quality mode is not 1.6× faster than native TAA at 4K on either scene.** On the villa FSR
+Quality is 1.34× on the frame and 1.47× on the GPU, and DLSS Quality 1.33× and 1.48×; in a
+window, where the CPU and the GPU overlap, both reach 112 frames a second against TAA's 77.1,
+1.45×. On the storm, whose frame is mostly the CPU's, FSR Quality is 1.13× and DLSS Quality
+1.17× (1.31× on the GPU). Balanced makes 1.5× on the villa and Performance 1.8×; the storm only
+passes 1.5× at Ultra Performance.
+
+What sets the ratio is what does not shrink with the render size: the upscale pass itself, 2.4
+to 2.5 ms at 4K against TAA's 0.72 ms, post-processing and the UI at the output (0.4 ms), and on
+the storm the CPU. The rest of the frame shrinks almost in proportion to the pixels (to 0.50 of
+native at Quality, for 0.44 of the pixels). A cheaper 4K upscale is where the missing 0.13× is:
+FSR's pass is the port's -- the SDK's passes without the wave operations
+the SDK uses on D3D12 and Vulkan, which WGSL does not have -- and the renderer's figure matches
+the library's, so the cost is the port's rather than the renderer's; DLSS's is NVIDIA's
+evaluation and the extra submission wgpu makes the engine pay for it. That, and Phase 23's render thread for the storm's CPU half, are what the
+criterion is left open on.
+
+### What this does not measure
+
+- **Latency with Reflex.** Reflex is not integrated; the latency column is the engine's own.
+- **Dynamic resolution, beyond one run.** In a 3840×2160 window, the villa at FSR Native with
+  traced reflections costs 18.8 ms of GPU time a frame (52.6 frames a second). With
+  `--dynamic-resolution 16.6,0.5,1` the GPU frame falls to 14.8 ms within fifteen frames, a
+  quarter of a second, and averages 14.7 ms over the run at 67.4 frames a second; the scale ends
+  at 0.85 (3264×1836) after six changes. Of 897 frames, 18 went over the budget: five of the first six,
+  at the starting scale, and thirteen in one step up that the controller took back. That the
+  scale returns to `max` when the load goes is the renderer's test (`tests/dynamic_resolution.rs`:
+  a real 4 ms load against 2.66 ms settles at 0.75 within 120 frames and is back at 1 five frames
+  after it goes); the villa's load does not go.
+- **The Downlevel tier**, whose FSR 1 path is timed only on its own, in `ackee_upscale`, above.
+- **D3D12.** Every row here is Vulkan.

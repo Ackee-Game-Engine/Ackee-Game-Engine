@@ -77,6 +77,16 @@ pub struct EnvironmentDesc {
     #[reflect(label = "Anti-aliasing")]
     #[serde(skip_serializing_if = "is_default")]
     pub anti_aliasing: AntiAliasingDesc,
+    /// How far below the window an upscaler (`Fsr` or `Dlss`) draws; choosing one sets the
+    /// render scale. The other modes ignore it.
+    #[reflect(label = "Upscaler quality")]
+    #[serde(skip_serializing_if = "is_default")]
+    pub upscaler_quality: UpscalerQualityDesc,
+    /// How much an upscaler sharpens what it reconstructs, 0 (none) to 1 (most). The other
+    /// modes ignore it.
+    #[reflect(range(0.0, 1.0))]
+    #[serde(skip_serializing_if = "is_default_sharpness")]
+    pub sharpness: f32,
     /// Indirect light that follows the scene as it changes, from probes tracing a voxel
     /// clipmap around the camera. Off by default, and ignored on WebGL2-class GPUs, which
     /// keep their baked light probe volumes.
@@ -346,6 +356,35 @@ pub enum AntiAliasingDesc {
     Fxaa,
     /// Temporal anti-aliasing: smooths edges and shimmer best; fast motion can soften briefly.
     Taa,
+    /// AMD's FSR upscaler in place of TAA: the scene is drawn below the window's size and
+    /// reconstructed at it, on every Full-tier GPU. TAA on WebGL2-class GPUs.
+    Fsr,
+    /// NVIDIA DLSS where the GPU and its library are there, and FSR where they are not.
+    Dlss,
+}
+
+/// How far below the window an upscaler draws, per axis.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum UpscalerQualityDesc {
+    /// At the window's size: the upscaler as anti-aliasing alone (DLAA, or FSR's native
+    /// anti-aliasing).
+    Native,
+    /// 1.5 times below.
+    #[default]
+    Quality,
+    /// 1.7 times below.
+    Balanced,
+    /// Twice below.
+    Performance,
+    /// Three times below.
+    UltraPerformance,
+}
+
+/// The sharpness a scene has unless it says otherwise: FidelityFX FSR's samples' default.
+pub const DEFAULT_SHARPNESS: f32 = 0.8;
+
+fn is_default_sharpness(value: &f32) -> bool {
+    *value == DEFAULT_SHARPNESS
 }
 
 /// Which simulation moves a scene's strand hair, and which moves its cloth.
@@ -656,6 +695,8 @@ impl Default for EnvironmentDesc {
             tonemapping: true,
             ambient_occlusion: None,
             anti_aliasing: AntiAliasingDesc::None,
+            upscaler_quality: UpscalerQualityDesc::Quality,
+            sharpness: DEFAULT_SHARPNESS,
             dynamic_gi: false,
             reflections: None,
             virtual_geometry: VirtualGeometryDesc::default(),
@@ -4504,6 +4545,8 @@ mod tests {
                 "tonemapping",
                 "ambient_occlusion",
                 "anti_aliasing",
+                "upscaler_quality",
+                "sharpness",
                 "dynamic_gi",
                 "reflections",
                 "virtual_geometry",
@@ -5066,6 +5109,37 @@ mod tests {
         );
         let plain = SceneFile::default().to_ron();
         assert!(!plain.contains("anti_aliasing") && !plain.contains("ambient_occlusion"));
+    }
+
+    /// The upscalers and their two dials: a scene that names them reads them back, and one that
+    /// does not writes exactly what it wrote before they existed.
+    #[test]
+    fn environments_describe_upscalers() {
+        let scene = SceneFile::parse(
+            "(environment: (anti_aliasing: Fsr, upscaler_quality: Performance, sharpness: 0.25))",
+            Path::new("level.ron"),
+        )
+        .unwrap();
+        assert_eq!(scene.environment.anti_aliasing, AntiAliasingDesc::Fsr);
+        assert_eq!(
+            scene.environment.upscaler_quality,
+            UpscalerQualityDesc::Performance
+        );
+        assert_eq!(scene.environment.sharpness, 0.25);
+        let text = scene.to_ron();
+        assert_eq!(
+            SceneFile::parse(&text, Path::new("level.ron")).unwrap(),
+            scene
+        );
+        let dlss =
+            SceneFile::parse("(environment: (anti_aliasing: Dlss))", Path::new("a.ron")).unwrap();
+        assert_eq!(
+            dlss.environment.upscaler_quality,
+            UpscalerQualityDesc::Quality
+        );
+        assert_eq!(dlss.environment.sharpness, DEFAULT_SHARPNESS);
+        let plain = SceneFile::default().to_ron();
+        assert!(!plain.contains("upscaler_quality") && !plain.contains("sharpness"));
     }
 
     /// Hair on an entity of its own: everything but the file is optional, everything that is

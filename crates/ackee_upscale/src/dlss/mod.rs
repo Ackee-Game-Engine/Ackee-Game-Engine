@@ -1,0 +1,377 @@
+//! NVIDIA DLSS Super Resolution and DLAA through `ackee_ngx`, a C shim over NGX that is loaded
+//! at run time (Phase 22, milestone 22e), with Ray Reconstruction (22f) and Frame Generation
+//! (22g) on the same shim.
+//!
+//! The engine builds and runs without DLSS: [`Dlss::new`] returns
+//! [`UpscaleError::Unavailable`] with the reason whenever it cannot run -- another vendor's GPU,
+//! a backend other than D3D12 or Vulkan, a platform other than Windows, no `ackee_ngx.dll`
+//! (or one built without the DLSS SDK), no `nvngx_dlss.dll` beside it, an old driver, or a
+//! Vulkan device created without the extensions NGX needs. [`probe`] answers the cheap part of
+//! that question from an adapter's info before any device exists.
+//!
+//! # Where the shim comes from
+//!
+//! `ackee_ngx.dll` is built by `cargo build -p ackee_ngx` with `DLSS_SDK` naming NVIDIA's DLSS
+//! SDK, and NVIDIA's `nvngx_dlss.dll` is copied beside it by `scripts/fetch-dlss.ps1`. The shim
+//! is looked for in `ACKEE_DLSS_DIR`, then the executable's directory, then (for test binaries
+//! in `target/<profile>/deps`) the profile directory. NGX looks for `nvngx_dlss.dll` beside the
+//! executable and beside the shim.
+//!
+//! # Conventions
+//!
+//! The crate's inputs convert to NGX's like this:
+//!
+//! - **Motion**: ours is an NDC delta, current minus previous, +y up. NGX wants render pixels
+//!   pointing from the current pixel to where it was last frame, +y down. Since
+//!   `previous_uv = uv - motion * (0.5, -0.5)`, the pixel vector is
+//!   `motion * (-render_width / 2, +render_height / 2)`, which is NGX's motion vector scale.
+//!   This is the conversion in the programming guide's own dense-motion resolve shader
+//!   (`Velocity * float2(0.5, -0.5) * ViewSize`, negated), and the moving-disk test checks it.
+//! - **Jitter**: ours is the projection offset in render pixels, +y up. NGX's is in render
+//!   pixels with the motion vectors' axes (+y down) and the same sense as the projection
+//!   offset (NVIDIA's samples pass the offset they translate clip space by, with y flipped),
+//!   so it is `(jitter.x, -jitter.y)`. A static scene converging sharply depends on this sign,
+//!   and the tests compare it against the flipped one.
+//! - **Depth** is 0 near and 1 far, not inverted; **colour** is linear HDR (the HDR flag);
+//!   motion is at the render size (the low-resolution flag) with the jitter removed.
+//! - **Exposure** goes in as a 1×1 `R32Float` texture holding [`UpscaleInputs::exposure`], which
+//!   the programming guide prefers to DLSS's own auto-exposure.
+//! - **Quality**: [`Quality::Native`] (render size equal to the output size) is DLAA; the other
+//!   modes map to NGX's MaxQuality, Balanced, MaxPerf and UltraPerformance. The feature is
+//!   created at the render size NGX recommends for the mode ([`Dlss::optimal_render_size`])
+//!   and evaluated at whatever render size inside the mode's range the renderer drew at.
+//!   `sharpness` is ignored: NGX's sharpening is deprecated.
+//!
+//! # How an evaluation reaches the GPU
+//!
+//! wgpu 30 forbids mixing its own commands with raw backend commands in one encoder, and its
+//! D3D12 encoder has no accessor for the raw command list, so [`Dlss`] cannot record into the
+//! caller's encoder. [`Upscaler::record`] instead:
+//!
+//! 1. Records a one-workgroup compute pass into the caller's encoder that binds the inputs as
+//!    sampled textures and the output as a storage texture. That is how wgpu is made to put
+//!    them in the states NGX requires -- `NON_PIXEL_SHADER_RESOURCE` and `UNORDERED_ACCESS` on
+//!    D3D12, `SHADER_READ_ONLY_OPTIMAL` and `GENERAL` on Vulkan -- because wgpu leaves a
+//!    resource in its last use's state at the end of a command buffer.
+//! 2. Swaps the caller's encoder for a fresh one and submits the old one.
+//! 3. Evaluates: on D3D12 the shim records into a command list of its own and executes it on
+//!    wgpu's queue; on Vulkan it records into the raw command buffer of a separate wgpu encoder
+//!    ([`wgpu::CommandEncoder::as_hal_mut`]), which is then submitted. NGX puts every resource
+//!    back in the state it found it in, so wgpu's tracking stays true.
+//! 4. Records the same compute pass into the fresh encoder. That makes wgpu's next submission
+//!    the last use of the textures, so none is freed while NGX's work may still read it, and
+//!    orders the caller's later work after NGX's writes to the output.
+//!
+//! The caller's work recorded before `record` is therefore submitted early, which costs one
+//! extra queue submission a frame and changes nothing else: queue writes staged before the
+//! call land before it, as they would have.
+//!
+//! # Ray Reconstruction
+//!
+//! [`DlssRayReconstruction`] (milestone 22f) denoises and upscales noisy ray-traced lighting in
+//! one pass, guided by the albedos, normal and roughness in [`RayReconstructionGuides`]. It
+//! needs shim interface 2 (an interface-1 `ackee_ngx.dll` still serves [`Dlss`]) and
+//! `nvngx_dlssd.dll` beside the shim, and it records the way [`Dlss`] does. Its module
+//! documentation lists what the renderer must write.
+//!
+//! # Frame Generation
+//!
+//! [`DlssFrameGeneration`] (milestone 22g) generates a frame halfway between two rendered ones
+//! and implements [`crate::frame_generation::FrameGenerator`], taking the same inputs as the
+//! FSR 3 generator. It needs shim interface 3, `nvngx_dlssg.dll` beside the shim, an RTX 40
+//! series GPU or later and hardware-accelerated GPU scheduling, and it records the way [`Dlss`]
+//! does. Besides the trait's inputs it wants the camera's matrices
+//! ([`FrameGenerationCamera`], through [`DlssFrameGeneration::set_camera`]); its module
+//! documentation says how the inputs map onto NGX's and what presenting is left to the engine.
+
+mod dlssg;
+#[cfg(windows)]
+mod dlssg_native;
+mod ray_reconstruction;
+#[cfg(windows)]
+mod rr_native;
+#[cfg(windows)]
+mod shim;
+#[cfg(windows)]
+mod vulkan;
+
+use crate::{Quality, UpscaleError, UpscaleInputs, Upscaler};
+
+pub use dlssg::{DlssFrameGeneration, FrameGenerationCamera};
+pub use ray_reconstruction::{
+    DlssRayReconstruction, NormalRoughness, RayReconstructionGuides, RayReconstructionMatrices,
+    SKY_DIFFUSE_ALBEDO, SKY_HIT_DISTANCE, SPECULAR_ALBEDO_WGSL,
+};
+pub use vulkan_api::*;
+
+/// NVIDIA's PCI vendor id.
+pub const NVIDIA_VENDOR: u32 = 0x10DE;
+
+/// Whether DLSS could run on an adapter, answered without a device: an NVIDIA GPU, the D3D12 or
+/// Vulkan backend, Windows, and a loadable `ackee_ngx.dll` built with the SDK. The rest (the
+/// driver, `nvngx_dlss.dll`, Vulkan extensions) is only known once [`Dlss::new`] initialises
+/// NGX on a device.
+pub fn probe(adapter_info: &wgpu::AdapterInfo) -> Result<(), UpscaleError> {
+    if adapter_info.vendor != NVIDIA_VENDOR {
+        return Err(UpscaleError::Unavailable(format!(
+            "DLSS needs an NVIDIA GPU; {} is vendor {:#06x}",
+            adapter_info.name, adapter_info.vendor
+        )));
+    }
+    if !matches!(
+        adapter_info.backend,
+        wgpu::Backend::Dx12 | wgpu::Backend::Vulkan
+    ) {
+        return Err(UpscaleError::Unavailable(format!(
+            "DLSS runs on D3D12 and Vulkan; {} is on {:?}",
+            adapter_info.name, adapter_info.backend
+        )));
+    }
+    library().map(|_| ())
+}
+
+/// Loads `ackee_ngx.dll` from the usual places (see the module documentation) and returns
+/// where it was found, or why it could not be used.
+pub fn library() -> Result<std::path::PathBuf, UpscaleError> {
+    #[cfg(windows)]
+    {
+        shim::load(&shim::search_directories()).map(|shim| shim.path.clone())
+    }
+    #[cfg(not(windows))]
+    {
+        Err(not_windows())
+    }
+}
+
+#[cfg(not(windows))]
+fn not_windows() -> UpscaleError {
+    UpscaleError::Unavailable("DLSS is built for Windows only".to_owned())
+}
+
+/// DLSS Super Resolution (and DLAA at 1:1) as an [`Upscaler`]. See the module documentation.
+pub struct Dlss {
+    #[cfg(windows)]
+    inner: native::Inner,
+    #[cfg(not(windows))]
+    inner: std::convert::Infallible,
+}
+
+impl std::fmt::Debug for Dlss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Dlss").finish_non_exhaustive()
+    }
+}
+
+impl Dlss {
+    /// Initialises NGX on `device` and checks DLSS can run there, loading the shim from the
+    /// usual places.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, UpscaleError> {
+        #[cfg(windows)]
+        {
+            Self::new_with_shim_from(device, queue, &shim::search_directories())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (device, queue);
+            Err(not_windows())
+        }
+    }
+
+    /// [`Dlss::new`], loading the shim from `directory` only.
+    pub fn new_with_shim_dir(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        directory: &std::path::Path,
+    ) -> Result<Self, UpscaleError> {
+        #[cfg(windows)]
+        {
+            Self::new_with_shim_from(device, queue, &[directory.to_path_buf()])
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (device, queue, directory);
+            Err(not_windows())
+        }
+    }
+
+    #[cfg(windows)]
+    fn new_with_shim_from(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        directories: &[std::path::PathBuf],
+    ) -> Result<Self, UpscaleError> {
+        let shim = shim::load(directories)?;
+        Ok(Self {
+            inner: native::Inner::new(shim, device, queue)?,
+        })
+    }
+
+    /// The backend NGX runs on: [`wgpu::Backend::Dx12`] or [`wgpu::Backend::Vulkan`].
+    pub fn backend(&self) -> wgpu::Backend {
+        #[cfg(windows)]
+        {
+            self.inner.backend()
+        }
+        #[cfg(not(windows))]
+        {
+            match self.inner {}
+        }
+    }
+
+    /// The quality mode the feature is created for when the render size is below the output
+    /// size (at 1:1 it is always DLAA). [`Quality::Quality`] by default.
+    pub fn quality(&self) -> Quality {
+        #[cfg(windows)]
+        {
+            self.inner.quality
+        }
+        #[cfg(not(windows))]
+        {
+            match self.inner {}
+        }
+    }
+
+    /// Chooses the quality mode; the feature is recreated on the next frame if it changes.
+    pub fn set_quality(&mut self, quality: Quality) {
+        #[cfg(windows)]
+        {
+            self.inner.quality = quality;
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = quality;
+            match self.inner {}
+        }
+    }
+
+    /// The render size NGX recommends for `quality` at `output` (the output itself for
+    /// [`Quality::Native`]), or `None` when NGX does not offer the mode there.
+    pub fn optimal_render_size(&self, output: [u32; 2], quality: Quality) -> Option<[u32; 2]> {
+        #[cfg(windows)]
+        {
+            self.inner.optimal_render_size(output, quality)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (output, quality);
+            match self.inner {}
+        }
+    }
+
+    /// The inclusive range of render sizes NGX evaluates `quality` at, at `output`, without
+    /// recreating the feature (its dynamic resolution): `(min, max)`, or `None` where NGX does
+    /// not offer the mode. [`Quality::Native`] asks for the range of the mode a frame below
+    /// the output is drawn with, [`Quality::default`]; a frame at the output's own size is
+    /// DLAA, which is another feature.
+    pub fn render_size_range(
+        &self,
+        output: [u32; 2],
+        quality: Quality,
+    ) -> Option<([u32; 2], [u32; 2])> {
+        #[cfg(windows)]
+        {
+            let quality = match quality {
+                Quality::Native => Quality::default(),
+                other => other,
+            };
+            self.inner.render_size_range(output, quality)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (output, quality);
+            match self.inner {}
+        }
+    }
+}
+
+impl Upscaler for Dlss {
+    fn name(&self) -> &'static str {
+        "dlss"
+    }
+
+    fn record(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        inputs: &UpscaleInputs<'_>,
+    ) -> Result<(), UpscaleError> {
+        #[cfg(windows)]
+        {
+            self.inner.record(device, queue, encoder, inputs)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (device, queue, encoder, inputs);
+            match self.inner {}
+        }
+    }
+}
+
+/// The Vulkan side: NGX needs instance and device extensions that wgpu does not enable on its
+/// own, so a renderer that wants DLSS on Vulkan creates its instance and device through these.
+mod vulkan_api {
+    use crate::UpscaleError;
+    use std::ffi::CString;
+
+    /// The Vulkan instance extensions NGX needs for DLSS.
+    pub fn vulkan_instance_extensions() -> Result<Vec<CString>, UpscaleError> {
+        #[cfg(windows)]
+        {
+            super::vulkan::instance_extensions()
+        }
+        #[cfg(not(windows))]
+        {
+            Err(super::not_windows())
+        }
+    }
+
+    /// The Vulkan device extensions NGX needs for DLSS on `adapter` (a Vulkan adapter).
+    pub fn vulkan_device_extensions(adapter: &wgpu::Adapter) -> Result<Vec<CString>, UpscaleError> {
+        #[cfg(windows)]
+        {
+            super::vulkan::device_extensions(adapter)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = adapter;
+            Err(super::not_windows())
+        }
+    }
+
+    /// A Vulkan-only wgpu instance with the instance extensions NGX needs enabled (those the
+    /// loader offers). The display handle in `desc` is not used, as Vulkan does not use it.
+    pub fn create_vulkan_instance(
+        desc: &wgpu::InstanceDescriptor,
+    ) -> Result<wgpu::Instance, UpscaleError> {
+        #[cfg(windows)]
+        {
+            super::vulkan::create_instance(desc)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = desc;
+            Err(super::not_windows())
+        }
+    }
+
+    /// A device on a Vulkan `adapter` with the device extensions NGX needs enabled (those the
+    /// adapter offers), as [`wgpu::Adapter::request_device`] would create it otherwise.
+    pub fn request_vulkan_device(
+        adapter: &wgpu::Adapter,
+        desc: &wgpu::DeviceDescriptor<'_>,
+    ) -> Result<(wgpu::Device, wgpu::Queue), UpscaleError> {
+        #[cfg(windows)]
+        {
+            super::vulkan::request_device(adapter, desc)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (adapter, desc);
+            Err(super::not_windows())
+        }
+    }
+}
+
+#[cfg(windows)]
+mod native;

@@ -1,5 +1,7 @@
 // Foliage into a shadow map, swaying like it draws; masked materials cut out their texels.
 
+// A shadow map is not drawn at the render size, so an upscaler's mip bias is not for it.
+#define NO_MIP_BIAS
 #include "common/material.wgsl"
 #include "common/foliage.wgsl"
 

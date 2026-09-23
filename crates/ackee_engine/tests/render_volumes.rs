@@ -248,3 +248,48 @@ fn reflections_switched_back_on_are_the_scenes_own() {
     assert_eq!(reflections.mode, ReflectionModeDesc::ScreenSpace);
     assert_eq!(reflections.resolution, ReflectionResolutionDesc::Full);
 }
+
+/// The upscaler by name: `anti_aliasing` 3 and 4 are FSR and DLSS, and the quality and the
+/// sharpness are laid over the blend like it, over what the scene said.
+#[test]
+fn the_upscaler_is_a_graphics_override() {
+    use ackee_engine::scene::GraphicsOverrides;
+    use ackee_engine::scene::format::{AntiAliasingDesc, UpscalerQualityDesc};
+
+    let mut world = world_with(
+        r#"(
+    environment: (anti_aliasing: Taa, upscaler_quality: Native, sharpness: 0.1),
+    entities: [(camera: Some(()))],
+)"#,
+    );
+    let active = settings(&mut world);
+    assert_eq!(active.settings.anti_aliasing, AntiAliasingDesc::Taa);
+    assert_eq!(
+        active.settings.upscaler_quality,
+        UpscalerQualityDesc::Native
+    );
+    assert_eq!(active.settings.sharpness, 0.1);
+
+    let mut overrides = GraphicsOverrides::default();
+    overrides.0.insert("anti_aliasing".into(), 4.0);
+    overrides.0.insert("upscaler_quality".into(), 4.0);
+    overrides.0.insert("sharpness".into(), 0.6);
+    world.insert_resource(overrides);
+    let active = settings(&mut world);
+    assert_eq!(active.settings.anti_aliasing, AntiAliasingDesc::Dlss);
+    assert_eq!(
+        active.settings.upscaler_quality,
+        UpscalerQualityDesc::UltraPerformance
+    );
+    assert_eq!(active.settings.sharpness, 0.6);
+
+    let overrides = world.resource_mut::<GraphicsOverrides>().unwrap();
+    overrides.0.insert("anti_aliasing".into(), 3.0);
+    overrides.0.insert("upscaler_quality".into(), 2.0);
+    let active = settings(&mut world);
+    assert_eq!(active.settings.anti_aliasing, AntiAliasingDesc::Fsr);
+    assert_eq!(
+        active.settings.upscaler_quality,
+        UpscalerQualityDesc::Balanced
+    );
+}

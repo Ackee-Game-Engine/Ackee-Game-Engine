@@ -73,6 +73,40 @@ pub fn dxc_libraries() -> Option<[PathBuf; 2]> {
     (compiler.is_file() && signer.is_file()).then_some([compiler, signer])
 }
 
+/// The libraries a packaged game needs for DLSS, if this installation has them, from
+/// `ACKEE_DLSS_DIR` or beside this executable: `ackee_ngx.dll` and `nvngx_dlss.dll` first, then
+/// whichever of `nvngx_dlssd.dll` (Ray Reconstruction) and `nvngx_dlssg.dll` (Frame
+/// Generation) are there too.
+///
+/// DLSS is optional at run time: `ackee_upscale` loads the shim when it finds one, and a game
+/// without it upscales with FSR instead. The shim is built from `crates/ackee_ngx` when the
+/// DLSS SDK is present, and `scripts/fetch-dlss.ps1` copies NVIDIA's libraries out of the SDK.
+///
+/// Both or neither: the shim alone has no model to run, and NVIDIA's library alone has nothing
+/// in the engine that calls it. The two extras are only worth carrying beside that pair.
+pub fn dlss_libraries() -> Option<Vec<PathBuf>> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let dir = match std::env::var_os("ACKEE_DLSS_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::current_exe().ok()?.parent()?.to_path_buf(),
+    };
+    let shim = dir.join("ackee_ngx.dll");
+    let super_resolution = dir.join("nvngx_dlss.dll");
+    if !(shim.is_file() && super_resolution.is_file()) {
+        return None;
+    }
+    let mut libraries = vec![shim, super_resolution];
+    libraries.extend(
+        ["nvngx_dlssd.dll", "nvngx_dlssg.dll"]
+            .into_iter()
+            .map(|name| dir.join(name))
+            .filter(|path| path.is_file()),
+    );
+    Some(libraries)
+}
+
 pub use ackee_project::normalize;
 
 /// Path with forward slashes, for embedding in TOML and CMake files.

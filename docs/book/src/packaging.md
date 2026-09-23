@@ -16,6 +16,10 @@ samples/blaster_rust/dist/blaster_rust/
   dxcompiler.dll          Windows: the shader compiler D3D12 traces rays with
   dxil.dll                Windows: what signs its shaders
   DXC-LICENSE.txt         Windows: the terms those two are redistributed under
+  ackee_ngx.dll           Windows, with DLSS set up: the DLSS shim
+  nvngx_dlss.dll          Windows, with DLSS set up: NVIDIA DLSS (and nvngx_dlssd.dll,
+                          nvngx_dlssg.dll when the SDK had them)
+  DLSS-LICENSE.txt        Windows, with DLSS set up: the terms NVIDIA's libraries ship under
 ```
 
 A project with graph modules (`[[graphs]]` in `ackee.toml`) also gets a `graphs/<name>/`
@@ -26,6 +30,13 @@ On Windows the folder also gets `dxcompiler.dll`, `dxil.dll` and `DXC-LICENSE.tx
 Ackee you packaged with has them: the shader compiler D3D12 needs to trace rays, without which
 the game's reflections fall back to the screen-space path. `scripts/fetch-dxc.ps1` puts them
 beside `ackee_player`, and [Reflections](rendering.md#reflections) explains the rest.
+
+The same goes for NVIDIA DLSS: when the DLSS shim and `nvngx_dlss.dll` are beside the Ackee you
+package with, the game gets them, NVIDIA's Ray Reconstruction and Frame Generation libraries if
+they are there too, and `DLSS-LICENSE.txt`, and `ackee package` names what it carried. Without
+them the game upscales with FSR. A game that carries them needs the Visual C++ Redistributable on
+players' machines for DLSS to load, and NVIDIA's licence has conditions of its own; [Setting up
+DLSS](upscaling.md#setting-up-dlss) explains both.
 
 Double-click the executable (or run it from a terminal) and the game starts: with no arguments,
 the player reads `game.toml` next to itself. Zip the folder and share it.

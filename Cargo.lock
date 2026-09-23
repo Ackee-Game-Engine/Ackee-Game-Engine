@@ -143,6 +143,7 @@ dependencies = [
  "ackee_import",
  "ackee_mcp",
  "ackee_project",
+ "ackee_upscale",
  "egui",
  "egui-wgpu",
  "egui-winit",
@@ -290,6 +291,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_ngx"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "ackee_physics"
 version = "0.1.0"
 dependencies = [
@@ -372,6 +380,7 @@ dependencies = [
  "ackee_geometry",
  "ackee_scene",
  "ackee_terrain",
+ "ackee_upscale",
  "ackee_vfs",
  "bytemuck",
  "fontdue",
@@ -421,6 +430,7 @@ dependencies = [
  "ackee_script_api",
  "ackee_terrain",
  "libloading",
+ "pollster",
  "probe_rust",
 ]
 
@@ -441,6 +451,20 @@ dependencies = [
  "ackee_vfs",
  "ron",
  "serde",
+]
+
+[[package]]
+name = "ackee_upscale"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "bytemuck",
+ "libloading",
+ "naga",
+ "pollster",
+ "tracing",
+ "wgpu",
+ "windows-core",
 ]
 
 [[package]]

@@ -15,6 +15,10 @@
 //! height = 720
 //! vsync = true
 //! hdr = "off"       # or "auto", to present to an HDR display
+//! frame_generation = false   # true presents a generated frame between rendered ones
+//! # Hold a GPU frame budget by moving the render scale (the windowed player only); `true`
+//! # takes the defaults shown, and `false` or leaving it out keeps the scale fixed.
+//! dynamic_resolution = { budget_ms = 16.6, min = 0.5, max = 1.0 }
 //!
 //! # Graph modules, loaded after the project's module in this order.
 //! [[graphs]]
@@ -323,6 +327,15 @@ pub struct WindowSection {
     /// Whether Escape closes the player. A game with a pause menu of its own wants Escape,
     /// so it turns this off and handles the key itself.
     pub close_on_escape: bool,
+    /// Present a generated frame between every two rendered ones (Phase 22): FSR 3's frame
+    /// generation, or DLSS's where DLSS draws. Only the windowed player generates; headless
+    /// runs, replays, screenshots and the editor never see a generated frame. Off by default:
+    /// it adds a frame of latency.
+    pub frame_generation: bool,
+    /// Move the render scale between two bounds to hold a GPU frame budget (Phase 22). Only
+    /// the windowed player does, outside a replay; headless runs, replays, screenshots, parity
+    /// and the editor keep the fixed scale. Off by default.
+    pub dynamic_resolution: DynamicResolutionSetting,
 }
 
 impl Default for WindowSection {
@@ -334,7 +347,154 @@ impl Default for WindowSection {
             vsync: true,
             hdr: HdrOutput::Off,
             close_on_escape: true,
+            frame_generation: false,
+            dynamic_resolution: DynamicResolutionSetting::default(),
         }
+    }
+}
+
+/// `[window] dynamic_resolution`: `false` (the default), `true` for the default budget and
+/// bounds, or a table of them, `{ budget_ms = 16.6, min = 0.5, max = 1.0 }`, which turns it on
+/// unless the table says `enabled = false`. The numbers are kept while it is off, so a project
+/// that turns it off and on again keeps its budget.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DynamicResolutionSetting {
+    pub enabled: bool,
+    /// The GPU time a frame may take, in milliseconds.
+    pub budget_ms: f32,
+    /// The lowest render scale (render size over output size), from 0.25.
+    pub min: f32,
+    /// The highest render scale, up to 2; where the window starts.
+    pub max: f32,
+}
+
+impl Default for DynamicResolutionSetting {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            budget_ms: 16.6,
+            min: 0.5,
+            max: 1.0,
+        }
+    }
+}
+
+impl DynamicResolutionSetting {
+    /// Whether the numbers are the defaults, whether or not it is on.
+    pub fn default_numbers(&self) -> bool {
+        let defaults = Self::default();
+        (self.budget_ms, self.min, self.max) == (defaults.budget_ms, defaults.min, defaults.max)
+    }
+
+    /// Whether it is off with the default numbers: what a file that never mentions it holds.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Checks the numbers: a positive budget, and bounds from 0.25 to 2 with `min` at most
+    /// `max`.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.budget_ms.is_finite() && self.budget_ms > 0.0) {
+            return Err(format!(
+                "dynamic_resolution: budget_ms must be a positive number of milliseconds, not {}",
+                self.budget_ms
+            ));
+        }
+        for (name, scale) in [("min", self.min), ("max", self.max)] {
+            if !(0.25..=2.0).contains(&scale) {
+                return Err(format!(
+                    "dynamic_resolution: {name} must be a render scale from 0.25 to 2, not {scale}"
+                ));
+            }
+        }
+        if self.min > self.max {
+            return Err(format!(
+                "dynamic_resolution: min ({}) is above max ({})",
+                self.min, self.max
+            ));
+        }
+        Ok(())
+    }
+
+    /// A number as TOML writes it: the shortest decimal that reads back as the same `f32`,
+    /// so `16.6` is written as `16.6` rather than as the `f64` nearest the `f32`.
+    fn decimal(value: f32) -> f64 {
+        format!("{value}").parse().unwrap_or(f64::from(value))
+    }
+
+    /// The value `update_settings` writes: `false` while off with the default numbers, the
+    /// numbers while on, and the numbers with `enabled = false` while off with others.
+    fn to_item(self) -> toml_edit::Item {
+        if self.is_default() {
+            return toml_edit::value(false);
+        }
+        let mut table = toml_edit::InlineTable::new();
+        if !self.enabled {
+            table.insert("enabled", false.into());
+        }
+        table.insert("budget_ms", Self::decimal(self.budget_ms).into());
+        table.insert("min", Self::decimal(self.min).into());
+        table.insert("max", Self::decimal(self.max).into());
+        toml_edit::value(table)
+    }
+}
+
+/// `dynamic_resolution` as a file may write it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DynamicResolutionFile {
+    Switch(bool),
+    Table(DynamicResolutionTable),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DynamicResolutionTable {
+    enabled: Option<bool>,
+    budget_ms: Option<f32>,
+    min: Option<f32>,
+    max: Option<f32>,
+}
+
+impl<'de> Deserialize<'de> for DynamicResolutionSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let defaults = Self::default();
+        let setting = match DynamicResolutionFile::deserialize(deserializer).map_err(|_| {
+            serde::de::Error::custom(
+                "dynamic_resolution is true, false, or a table of budget_ms, min, max and \
+                 enabled",
+            )
+        })? {
+            DynamicResolutionFile::Switch(enabled) => Self {
+                enabled,
+                ..defaults
+            },
+            DynamicResolutionFile::Table(table) => Self {
+                enabled: table.enabled.unwrap_or(true),
+                budget_ms: table.budget_ms.unwrap_or(defaults.budget_ms),
+                min: table.min.unwrap_or(defaults.min),
+                max: table.max.unwrap_or(defaults.max),
+            },
+        };
+        setting.validate().map_err(serde::de::Error::custom)?;
+        Ok(setting)
+    }
+}
+
+impl serde::Serialize for DynamicResolutionSetting {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        if self.is_default() {
+            return serializer.serialize_bool(false);
+        }
+        let mut map = serializer.serialize_map(None)?;
+        if !self.enabled {
+            map.serialize_entry("enabled", &false)?;
+        }
+        map.serialize_entry("budget_ms", &Self::decimal(self.budget_ms))?;
+        map.serialize_entry("min", &Self::decimal(self.min))?;
+        map.serialize_entry("max", &Self::decimal(self.max))?;
+        map.end()
     }
 }
 
@@ -502,6 +662,9 @@ pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String
         table["ignore"] = value(ignore);
     }
 
+    // What the file said before, to leave a value alone that is not changing: a setting
+    // written in a way of its own (`true`, a table spread over lines) keeps its spelling.
+    let before = Manifest::parse(text).ok().map(|before| before.window);
     let window = &manifest.window;
     let defaults = WindowSection::default();
     if *window == defaults && !document.contains_key("window") {
@@ -521,6 +684,18 @@ pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String
         HdrOutput::Auto => "auto",
         HdrOutput::Off => "off",
     });
+    // Written where it is on or was already written, so a project that never asked for it
+    // keeps the file it had.
+    if window.frame_generation || table.contains_key("frame_generation") {
+        table["frame_generation"] = value(window.frame_generation);
+    }
+    // Likewise dynamic resolution, which is also left as written while it says the same.
+    let dynamic = window.dynamic_resolution;
+    let unchanged = table.contains_key("dynamic_resolution")
+        && before.is_some_and(|before| before.dynamic_resolution == dynamic);
+    if !unchanged && (!dynamic.is_default() || table.contains_key("dynamic_resolution")) {
+        table["dynamic_resolution"] = dynamic.to_item();
+    }
 
     fn section<'a>(document: &'a mut DocumentMut, name: &str) -> &'a mut Table {
         if !document.get(name).is_some_and(Item::is_table) {
@@ -679,6 +854,115 @@ mod tests {
         // Default window settings don't add a section that wasn't there.
         let plain = Manifest::parse(text).unwrap();
         assert!(!update_settings(text, &plain).unwrap().contains("[window]"));
+    }
+
+    /// `[window] frame_generation` (Phase 22): off in files that never mention it, read where
+    /// they do, and kept by the settings writer without being added to files that never
+    /// asked for it.
+    #[test]
+    fn frame_generation_parses_and_round_trips() {
+        let base = "[project]\nname = \"g\"\nlanguage = \"rust\"\n[window]\nwidth = 800\n";
+        let manifest = Manifest::parse(base).unwrap();
+        assert!(!manifest.window.frame_generation, "off by default");
+        let saved = update_settings(base, &manifest).unwrap();
+        assert!(!saved.contains("frame_generation"), "{saved}");
+
+        let mut on = manifest.clone();
+        on.window.frame_generation = true;
+        let saved = update_settings(base, &on).unwrap();
+        assert!(saved.contains("frame_generation = true"), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), on);
+
+        // Turned off again, the line stays and says so.
+        let saved = update_settings(&saved, &manifest).unwrap();
+        assert!(saved.contains("frame_generation = false"), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
+    }
+
+    /// `[window] dynamic_resolution` (Phase 22h): off in files that never mention it, `true`
+    /// or a table where they do, bad numbers refused, and the settings writer adds it only
+    /// where it is on and leaves a spelling alone that still says the same.
+    #[test]
+    fn dynamic_resolution_parses_and_round_trips() {
+        let base = "[project]\nname = \"g\"\nlanguage = \"rust\"\n[window]\nwidth = 800\n";
+        let manifest = Manifest::parse(base).unwrap();
+        assert!(
+            manifest.window.dynamic_resolution.is_default(),
+            "off by default"
+        );
+        let saved = update_settings(base, &manifest).unwrap();
+        assert!(!saved.contains("dynamic_resolution"), "{saved}");
+
+        let with = |value: &str| format!("{base}dynamic_resolution = {value}\n");
+        let on = Manifest::parse(&with("true"))
+            .unwrap()
+            .window
+            .dynamic_resolution;
+        assert_eq!(
+            on,
+            DynamicResolutionSetting {
+                enabled: true,
+                ..Default::default()
+            }
+        );
+        assert!(
+            !Manifest::parse(&with("false"))
+                .unwrap()
+                .window
+                .dynamic_resolution
+                .enabled
+        );
+        let table = Manifest::parse(&with("{ budget_ms = 8.3, min = 0.7 }"))
+            .unwrap()
+            .window
+            .dynamic_resolution;
+        assert_eq!(
+            (table.enabled, table.budget_ms, table.min, table.max),
+            (true, 8.3, 0.7, 1.0)
+        );
+        let off = Manifest::parse(&with("{ enabled = false, budget_ms = 8.3 }"))
+            .unwrap()
+            .window
+            .dynamic_resolution;
+        assert!(!off.enabled && off.budget_ms == 8.3);
+        for bad in [
+            "{ budget_ms = 0.0 }",
+            "{ min = 0.1 }",
+            "{ min = 0.9, max = 0.8 }",
+            "{ budget = 16.6 }",
+            "\"yes\"",
+        ] {
+            assert!(Manifest::parse(&with(bad)).is_err(), "{bad} was taken");
+        }
+
+        // Untouched where it says the same, spelling and all.
+        let spelled = with("true");
+        let manifest = Manifest::parse(&spelled).unwrap();
+        let saved = update_settings(&spelled, &manifest).unwrap();
+        assert!(
+            saved.contains(
+                "dynamic_resolution = true
+"
+            ),
+            "{saved}"
+        );
+
+        // Changed: the numbers, shortest spelling; off again with other numbers keeps them.
+        let mut changed = manifest.clone();
+        changed.window.dynamic_resolution.budget_ms = 8.3;
+        let saved = update_settings(&spelled, &changed).unwrap();
+        assert!(
+            saved.contains("dynamic_resolution = { budget_ms = 8.3, min = 0.5, max = 1.0 }"),
+            "{saved}"
+        );
+        assert_eq!(Manifest::parse(&saved).unwrap(), changed);
+        changed.window.dynamic_resolution.enabled = false;
+        let saved = update_settings(&saved, &changed).unwrap();
+        assert!(saved.contains("enabled = false"), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), changed);
+        // Off with the default numbers is written as false.
+        let saved = update_settings(&saved, &Manifest::parse(base).unwrap()).unwrap();
+        assert!(saved.contains("dynamic_resolution = false"), "{saved}");
     }
 
     #[test]

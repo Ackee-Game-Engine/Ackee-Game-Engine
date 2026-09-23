@@ -35,6 +35,10 @@ fn the_selection_and_the_camera_are_driven() {
     assert_eq!(state["state"], "editing");
     assert!(state["selected"].as_array().expect("selected").is_empty());
     assert_eq!(state["renderer"], false, "a headless session has none");
+    assert!(
+        state.get("upscaling").is_none(),
+        "and nothing to say about upscaling: {state}"
+    );
 
     let platform = id_of(&mut harness, "Platform");
     let result = harness.call("editor.select", json!({ "entities": [platform] }));

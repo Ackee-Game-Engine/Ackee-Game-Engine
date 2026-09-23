@@ -94,6 +94,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/octahedral.wgsl"),
     ),
     (
+        "common/rr_specular_albedo.wgsl",
+        include_str!("shaders/common/rr_specular_albedo.wgsl"),
+    ),
+    (
         "clustered/common.wgsl",
         include_str!("shaders/clustered/common.wgsl"),
     ),
@@ -111,11 +115,19 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("exposure.wgsl", include_str!("shaders/exposure.wgsl")),
     ("subsurface.wgsl", include_str!("shaders/subsurface.wgsl")),
     (
+        "upscale_inputs.wgsl",
+        include_str!("shaders/upscale_inputs.wgsl"),
+    ),
+    (
         "camera_effects.wgsl",
         include_str!("shaders/camera_effects.wgsl"),
     ),
     ("overlay.wgsl", include_str!("shaders/overlay.wgsl")),
     ("ui.wgsl", include_str!("shaders/ui.wgsl")),
+    (
+        "frame_generation_present.wgsl",
+        include_str!("shaders/frame_generation_present.wgsl"),
+    ),
     ("debug_lines.wgsl", include_str!("shaders/debug_lines.wgsl")),
     ("sky.wgsl", include_str!("shaders/sky.wgsl")),
     ("particles.wgsl", include_str!("shaders/particles.wgsl")),
@@ -211,6 +223,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/ray_reflections.wgsl"),
     ),
     ("ray_denoise.wgsl", include_str!("shaders/ray_denoise.wgsl")),
+    (
+        "ray_reconstruction.wgsl",
+        include_str!("shaders/ray_reconstruction.wgsl"),
+    ),
     ("skin.wgsl", include_str!("shaders/skin.wgsl")),
     ("common/hair.wgsl", include_str!("shaders/common/hair.wgsl")),
     ("hair.wgsl", include_str!("shaders/hair.wgsl")),

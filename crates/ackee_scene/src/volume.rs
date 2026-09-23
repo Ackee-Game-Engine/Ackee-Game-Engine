@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::format::{
     AmbientOcclusionDesc, AntiAliasingDesc, DepthOfFieldDesc, EnvironmentDesc, ExposureModeDesc,
     FogDesc, GradingDesc, MotionBlurDesc, ReflectionsDesc, SceneError, ShadowsDesc,
+    UpscalerQualityDesc,
 };
 
 /// The suffix of a render profile file.
@@ -81,6 +82,10 @@ pub struct RenderProfile {
     pub tonemapping: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anti_aliasing: Option<AntiAliasingDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upscaler_quality: Option<UpscalerQualityDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sharpness: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ambient_occlusion: Option<EffectOverride<AmbientOcclusionDesc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -151,6 +156,8 @@ impl RenderProfile {
             bloom_intensity: other.bloom_intensity.or(self.bloom_intensity),
             tonemapping: other.tonemapping.or(self.tonemapping),
             anti_aliasing: other.anti_aliasing.or(self.anti_aliasing),
+            upscaler_quality: other.upscaler_quality.or(self.upscaler_quality),
+            sharpness: other.sharpness.or(self.sharpness),
             ambient_occlusion: other.ambient_occlusion.or(self.ambient_occlusion),
             reflections: other.reflections.or(self.reflections),
             dynamic_gi: other.dynamic_gi.or(self.dynamic_gi),
@@ -178,6 +185,8 @@ impl RenderProfile {
             bloom_intensity: Some(environment.bloom_intensity),
             tonemapping: Some(environment.tonemapping),
             anti_aliasing: Some(environment.anti_aliasing),
+            upscaler_quality: Some(environment.upscaler_quality),
+            sharpness: Some(environment.sharpness),
             ambient_occlusion: Some(environment.ambient_occlusion.into()),
             reflections: Some(environment.reflections.into()),
             dynamic_gi: Some(environment.dynamic_gi),
@@ -201,6 +210,14 @@ pub struct RenderSettings {
     pub bloom_intensity: f32,
     pub tonemapping: bool,
     pub anti_aliasing: AntiAliasingDesc,
+    /// How far below the output an upscaler draws, where `anti_aliasing` is one.
+    pub upscaler_quality: UpscalerQualityDesc,
+    /// How much an upscaler sharpens, 0 to 1.
+    pub sharpness: f32,
+    /// Whether DLSS denoises traced reflections with Ray Reconstruction where it can. Not a
+    /// scene or volume setting -- scenes do not say which denoiser the player's GPU runs --
+    /// so it is on unless gameplay turns it off by name.
+    pub ray_reconstruction: bool,
     pub ambient_occlusion: Option<AmbientOcclusionDesc>,
     pub reflections: Option<ReflectionsDesc>,
     pub dynamic_gi: bool,
@@ -232,6 +249,9 @@ impl RenderSettings {
             bloom_intensity: environment.bloom_intensity,
             tonemapping: environment.tonemapping,
             anti_aliasing: environment.anti_aliasing,
+            upscaler_quality: environment.upscaler_quality,
+            sharpness: environment.sharpness,
+            ray_reconstruction: true,
             ambient_occlusion: environment.ambient_occlusion,
             reflections: environment.reflections,
             dynamic_gi: environment.dynamic_gi,
@@ -389,6 +409,16 @@ pub fn blend(base: &RenderSettings, volumes: &[BlendedVolume]) -> (RenderSetting
         {
             settings.anti_aliasing = value;
             from("anti_aliasing");
+        }
+        if let Some(value) = p.upscaler_quality
+            && t >= 0.5
+        {
+            settings.upscaler_quality = value;
+            from("upscaler_quality");
+        }
+        if let Some(value) = p.sharpness {
+            settings.sharpness = lerp(settings.sharpness, value, t);
+            from("sharpness");
         }
         if let Some(value) = p.ambient_occlusion {
             let target = value.into_option();

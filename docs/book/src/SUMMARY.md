@@ -17,6 +17,7 @@
 - [Physics](physics.md)
 - [Audio](audio.md)
 - [3D rendering](rendering.md)
+- [Upscaling and frame generation](upscaling.md)
 - [GPU-driven rendering](gpu-driven.md)
 - [Virtual geometry](virtual-geometry.md)
 - [2D games and sprites](sprites.md)

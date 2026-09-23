@@ -1,0 +1,18 @@
+[package]
+name = "ackee_ngx"
+description = "A C shim over NVIDIA NGX (DLSS), built as ackee_ngx.dll when the DLSS SDK is present and loaded by ackee_upscale at run time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[build-dependencies]
+cc.workspace = true
+
+[lints]
+workspace = true

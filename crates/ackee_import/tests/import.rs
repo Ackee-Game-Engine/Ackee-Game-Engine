@@ -96,7 +96,13 @@ fn a_gltf_is_copied_with_the_files_it_names() {
 #[test]
 fn settings_that_change_the_model_rewrite_it() {
     let dir = scratch("scale");
-    let source = write_glb(&dir, "crate.glb");
+    // A cube lifted one unit along the source's Z, so which way is up shows.
+    let mut lifted = cube_model();
+    for p in &mut lifted.primitives[0].mesh.positions {
+        p[2] += 1.0;
+    }
+    let source = dir.join("crate.glb");
+    std::fs::write(&source, ackee_asset::export_glb(&lifted)).unwrap();
     let mut request = ImportRequest::new(&source, dir.join("assets"));
     request.settings = ImportSettings {
         scale: 0.01,
@@ -106,10 +112,19 @@ fn settings_that_change_the_model_rewrite_it() {
     let imported = ackee_import::import(&request).unwrap();
     assert!(!imported.copied);
     let model = ackee_asset::load_gltf(&imported.model_path).unwrap();
-    let transform = Mat4::from_cols_array_2d(&model.primitives[0].transform);
+    // The engine draws a model's primitives in the model's frame, so the conversion is in the
+    // vertices, not on a node.
+    assert_eq!(
+        model.primitives[0].transform,
+        Mat4::IDENTITY.to_cols_array_2d()
+    );
     // Z up in the source is Y up in the engine, a hundredth of the size.
-    let up = transform.transform_point3(Vec3::Z);
-    assert!((up - Vec3::new(0.0, 0.01, 0.0)).length() < 1e-6, "{up}");
+    let positions = &model.primitives[0].mesh.positions;
+    let centre = positions.iter().map(|p| Vec3::from(*p)).sum::<Vec3>() / positions.len() as f32;
+    assert!(
+        (centre - Vec3::new(0.0, 0.01, 0.0)).length() < 1e-6,
+        "{centre}"
+    );
     let recorded = settings_of(&imported.model_path).import.unwrap();
     assert_eq!(recorded.scale, 0.01);
     assert_eq!(recorded.up_axis, UpAxis::Z);
@@ -159,7 +174,8 @@ fn reimport_follows_the_source() {
         .iter()
         .map(|p| p[0])
         .fold(f32::MIN, f32::max);
-    assert_eq!(extent, 2.0);
+    // The new cube's half size, at the recorded scale.
+    assert_eq!(extent, 6.0);
 }
 
 #[test]

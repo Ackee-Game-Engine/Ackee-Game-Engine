@@ -40,7 +40,7 @@ pub mod texture_set;
 mod transform;
 
 pub use gltf_source::external_files;
-pub use hash::{hash_bytes, hash_file};
+pub use hash::{hash_bytes, hash_file, hash_source};
 pub use transform::apply_settings;
 
 /// The kinds of file an import reads.
@@ -380,7 +380,7 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
     }
 
     settings.source = source_reference(&model_path, source_path);
-    settings.source_hash = hash_bytes(&bytes);
+    settings.source_hash = hash_source(source_path, &bytes);
 
     let mut written = Vec::new();
     let mut replaced = Vec::new();
@@ -705,14 +705,17 @@ fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
-/// How a model's settings name its source: relative to the model's directory where the
-/// relative path stays inside the nearest project (a directory with an `ackee.toml`), so the
-/// project can move; absolute otherwise.
+/// How a model's settings name its source: relative to the model's directory where both are
+/// inside the nearest project (a directory with an `ackee.toml`), or failing that the nearest
+/// repository, so moving or cloning it keeps the path good; absolute otherwise. A sample's
+/// asset folder is shared by two projects and inside neither, and inside the engine's
+/// repository.
 pub fn source_reference(model: &Path, source: &Path) -> String {
     let source = canonical(source);
     let dir = canonical(model.parent().unwrap_or(Path::new(".")));
-    if let Some(project) = project_root(&dir)
-        && source.starts_with(&project)
+    let anchor = project_root(&dir).or_else(|| repository_root(&dir));
+    if let Some(anchor) = anchor
+        && source.starts_with(&anchor)
         && let Some(relative) = relative_path(&dir, &source)
     {
         return relative.replace('\\', "/");
@@ -729,6 +732,14 @@ pub fn resolve_source(model: &Path, reference: &str) -> PathBuf {
         model.parent().unwrap_or(Path::new(".")).join(path)
     };
     canonical(&joined)
+}
+
+/// The nearest directory at or above `dir` with a `.git` (a directory, or the file a worktree
+/// has).
+fn repository_root(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|d| d.join(".git").exists())
+        .map(Path::to_path_buf)
 }
 
 fn project_root(dir: &Path) -> Option<PathBuf> {

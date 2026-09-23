@@ -25,6 +25,7 @@ pub fn apply_settings(source: &mut SourceModel, settings: &ImportSettings) {
         if settings.merge_meshes {
             merge_static(model);
         }
+        bake_rigid(model);
         tangents(model, settings.tangents);
     }
 }
@@ -93,6 +94,26 @@ pub fn merge_static(model: &mut ModelData) {
         }
     }
     model.primitives = merged;
+}
+
+/// Bakes every rigid primitive's transform into its vertices, leaving the identity.
+///
+/// A glTF node's transform is where a file says a mesh sits, but the engine draws a model's
+/// primitives in the model's own frame and does not read their nodes — so a Z-up FBX whose axis
+/// change landed on a node, or any mesh offset from its parent, would be drawn in the wrong
+/// place. Baking puts the placement where the engine reads it. Skinned primitives are placed by
+/// their joints and are left alone.
+pub fn bake_rigid(model: &mut ModelData) {
+    for primitive in &mut model.primitives {
+        if primitive.mesh.is_skinned() {
+            continue;
+        }
+        let transform = Mat4::from_cols_array_2d(&primitive.transform);
+        if transform != Mat4::IDENTITY {
+            primitive.mesh = bake(&primitive.mesh, transform);
+            primitive.transform = Mat4::IDENTITY.to_cols_array_2d();
+        }
+    }
 }
 
 /// The mesh with `transform` baked into its positions, normals and tangents.

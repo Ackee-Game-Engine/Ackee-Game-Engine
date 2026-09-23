@@ -77,11 +77,17 @@ USAGE:
     ackee import <model.fbx|.obj|.gltf|.glb> --into <dir> [--name N] [--scale S]
                  [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--json]
     ackee import --reimport <model>
+    ackee import --batch <dir> --into <dir> [--preset P] [--overwrite] [--json]
         With --into, bring a model in from another tool: read the source, write the plain
         glTF the engine loads into <dir> (a glTF with nothing to decode and settings that
         change nothing is copied with its buffers and images), and record the source and
         the settings in <model>.model.ron. --reimport does it again from what that file
-        records. Both print the model's report.
+        records. Both print the model's report. --preset starts from a named import preset
+        (maya_fbx, max_fbx, blender_fbx, blender_gltf, houdini, zbrush, substance_gltf,
+        substance_unreal, marmoset, or the project's own in import_presets/), and the
+        other flags apply on top. --batch imports every model under <dir> into --into,
+        keeping its folders, for a build machine: a file that fails does not stop the
+        rest, and the command exits non-zero if any did.
         Without --into:
         Import a model and report on it without putting it in a scene: joints, primitives
         with their vertex and triangle counts, materials, variants, morph targets (and how
@@ -559,8 +565,9 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
             "--regenerate-tangents",
             "--overwrite",
             "--reimport",
+            "--batch",
         ],
-        &["--into", "--name", "--scale", "--up"],
+        &["--into", "--name", "--scale", "--up", "--preset"],
     )?;
     let [file] = parsed.positional.as_slice() else {
         return Err(format!(
@@ -568,6 +575,9 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
         ));
     };
     let file = PathBuf::from(file);
+    if parsed.has("--batch") {
+        return cmd_import_batch(&parsed, &file);
+    }
     if parsed.has("--reimport") || parsed.value("--into").is_some() {
         return cmd_import_into(&parsed, &file);
     }
@@ -588,34 +598,127 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The settings `ackee import` imports with: the `--preset` named, or the defaults, with the
+/// flags given on top. Presets are looked up in the project that `into` belongs to, then among
+/// the engine's own.
+fn import_settings(parsed: &Parsed, into: &Path) -> Result<ackee_import::ImportSettings, String> {
+    use ackee_import::{ImportSettings, TangentImport, UpAxis};
+    let mut settings = match parsed.value("--preset") {
+        None => ImportSettings::default(),
+        Some(key) => {
+            let project = project_root(&into.join("x"));
+            let found = ackee_import::presets::find(key, project.as_deref(), Some(into))
+                .ok_or_else(|| {
+                    let (all, _) = ackee_import::presets::list(project.as_deref(), Some(into));
+                    let keys: Vec<String> = all.into_iter().map(|p| p.key).collect();
+                    format!("no import preset `{key}`; there are: {}", keys.join(", "))
+                })?;
+            found.preset.import_settings(&found.key)
+        }
+    };
+    if let Some(scale) = parsed.value("--scale") {
+        settings.scale = scale
+            .parse()
+            .ok()
+            .filter(|s: &f32| s.is_finite() && *s > 0.0)
+            .ok_or_else(|| format!("--scale needs a positive number, not `{scale}`"))?;
+    }
+    match parsed.value("--up") {
+        None => {}
+        Some("y" | "Y") => settings.up_axis = UpAxis::Y,
+        Some("z" | "Z") => settings.up_axis = UpAxis::Z,
+        Some(other) => return Err(format!("--up is y or z, not `{other}`")),
+    }
+    if parsed.has("--merge") {
+        settings.merge_meshes = true;
+    }
+    if parsed.has("--regenerate-tangents") {
+        settings.tangents = TangentImport::Regenerate;
+    }
+    Ok(settings)
+}
+
+/// `ackee import --batch <dir> --into <dir>`: every model under a folder, for a build
+/// machine. The folders below the source keep their shape under `--into`, a file that fails
+/// does not stop the rest, and the command exits non-zero when any did.
+fn cmd_import_batch(parsed: &Parsed, dir: &Path) -> Result<(), String> {
+    let into = PathBuf::from(
+        parsed
+            .value("--into")
+            .ok_or("`ackee import --batch` needs --into <dir>")?,
+    );
+    let settings = import_settings(parsed, &into)?;
+    let mut sources = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(folder) = stack.pop() {
+        let entries = std::fs::read_dir(&folder)
+            .map_err(|e| format!("cannot read `{}`: {e}", folder.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if ackee_import::is_importable(&path) {
+                sources.push(path);
+            }
+        }
+    }
+    // Sorted, so two runs import in the same order and print the same report.
+    sources.sort();
+    let slashes = |path: &Path| path.display().to_string().replace('\\', "/");
+    let mut results = Vec::new();
+    let mut failed = 0;
+    for source in &sources {
+        let relative = source.strip_prefix(dir).unwrap_or(source);
+        let target = into.join(relative.parent().unwrap_or(Path::new("")));
+        let mut request = ackee_import::ImportRequest::new(source, target);
+        request.settings = settings.clone();
+        request.overwrite = parsed.has("--overwrite");
+        let result = match ackee_import::import(&request) {
+            Ok(imported) => serde_json::json!({
+                "source": slashes(source),
+                "model": slashes(&imported.model_path),
+                "copied": imported.copied,
+                "warnings": imported.warnings,
+            }),
+            Err(error) => {
+                failed += 1;
+                serde_json::json!({ "source": slashes(source), "error": error.to_string() })
+            }
+        };
+        results.push(result);
+    }
+    if parsed.has("--json") {
+        let json = serde_json::to_string_pretty(&results).map_err(|e| e.to_string())?;
+        println!("{json}");
+    } else {
+        for result in &results {
+            match result.get("error") {
+                Some(error) => println!("FAILED {}: {}", result["source"], error),
+                None => println!("{} -> {}", result["source"], result["model"]),
+            }
+        }
+        println!(
+            "imported {} of {} model(s)",
+            sources.len() - failed,
+            sources.len()
+        );
+    }
+    if failed > 0 {
+        return Err(format!("{failed} model(s) failed to import"));
+    }
+    Ok(())
+}
+
 /// `ackee import --into` and `--reimport`: bring a model in from another tool.
 fn cmd_import_into(parsed: &Parsed, file: &Path) -> Result<(), String> {
-    use ackee_import::{ImportRequest, ImportSettings, TangentImport, UpAxis};
+    use ackee_import::ImportRequest;
     let imported = if parsed.has("--reimport") {
         ackee_import::reimport(file).map_err(|e| e.to_string())?
     } else {
         let into = PathBuf::from(parsed.value("--into").expect("checked by the caller"));
-        let mut settings = ImportSettings::default();
-        if let Some(scale) = parsed.value("--scale") {
-            settings.scale = scale
-                .parse()
-                .ok()
-                .filter(|s: &f32| s.is_finite() && *s > 0.0)
-                .ok_or_else(|| format!("--scale needs a positive number, not `{scale}`"))?;
-        }
-        settings.up_axis = match parsed.value("--up") {
-            None => UpAxis::Auto,
-            Some("y" | "Y") => UpAxis::Y,
-            Some("z" | "Z") => UpAxis::Z,
-            Some(other) => return Err(format!("--up is y or z, not `{other}`")),
-        };
-        settings.merge_meshes = parsed.has("--merge");
-        if parsed.has("--regenerate-tangents") {
-            settings.tangents = TangentImport::Regenerate;
-        }
-        let mut request = ImportRequest::new(file, into);
+        let mut request = ImportRequest::new(file, &into);
+        request.settings = import_settings(parsed, &into)?;
         request.name = parsed.value("--name").map(str::to_owned);
-        request.settings = settings;
         request.overwrite = parsed.has("--overwrite");
         ackee_import::import(&request).map_err(|e| e.to_string())?
     };

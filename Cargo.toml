@@ -27,6 +27,7 @@ members = [
     "crates/ackee_editor_core",
     "crates/ackee_editor",
     "crates/ackee_mcp",
+    "crates/ackee_import",
     "crates/ackee_cli",
     "sdk/rust/ackee",
     "sdk/rust/ackee_macros",
@@ -86,6 +87,7 @@ ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }
 ackee_project = { path = "crates/ackee_project" }
 ackee_editor_core = { path = "crates/ackee_editor_core" }
+ackee_import = { path = "crates/ackee_import" }
 ackee_mcp = { path = "crates/ackee_mcp" }
 ackee = { path = "sdk/rust/ackee" }
 ackee_macros = { path = "sdk/rust/ackee_macros" }

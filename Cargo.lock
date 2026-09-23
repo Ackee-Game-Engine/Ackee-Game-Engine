@@ -107,6 +107,7 @@ dependencies = [
  "ackee_anim",
  "ackee_bake",
  "ackee_engine",
+ "ackee_import",
  "ackee_mcp",
  "ackee_project",
  "serde",
@@ -219,6 +220,20 @@ dependencies = [
  "glam 0.33.7",
  "ron",
  "serde",
+]
+
+[[package]]
+name = "ackee_import"
+version = "0.1.0"
+dependencies = [
+ "ackee_asset",
+ "ackee_geometry",
+ "ackee_scene",
+ "glam 0.33.7",
+ "gltf",
+ "ron",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

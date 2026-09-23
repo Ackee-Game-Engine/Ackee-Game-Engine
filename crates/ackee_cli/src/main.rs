@@ -74,6 +74,15 @@ USAGE:
         would have shown. Default: 1920x1080, 60 frames, 1 sample, into --out.
         Nothing here reads a clock, so two runs write the same files.
     ackee import <model.glb | character.character.ron> [--json]
+    ackee import <model.fbx|.obj|.gltf|.glb> --into <dir> [--name N] [--scale S]
+                 [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--json]
+    ackee import --reimport <model>
+        With --into, bring a model in from another tool: read the source, write the plain
+        glTF the engine loads into <dir> (a glTF with nothing to decode and settings that
+        change nothing is copied with its buffers and images), and record the source and
+        the settings in <model>.model.ron. --reimport does it again from what that file
+        records. Both print the model's report.
+        Without --into:
         Import a model and report on it without putting it in a scene: joints, primitives
         with their vertex and triangle counts, materials, variants, morph targets (and how
         many of the 52 ARKit shapes are among them), animations, textures, what it cooks
@@ -542,13 +551,26 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
 /// command's error, with the importer's own message; everything else is a warning, and the
 /// command succeeds, because a model with too many joints for one GPU tier is still a model.
 fn cmd_import(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--json"], &[])?;
+    let parsed = parse(
+        args,
+        &[
+            "--json",
+            "--merge",
+            "--regenerate-tangents",
+            "--overwrite",
+            "--reimport",
+        ],
+        &["--into", "--name", "--scale", "--up"],
+    )?;
     let [file] = parsed.positional.as_slice() else {
         return Err(format!(
             "`ackee import` needs one model or character file\n\n{USAGE}"
         ));
     };
     let file = PathBuf::from(file);
+    if parsed.has("--reimport") || parsed.value("--into").is_some() {
+        return cmd_import_into(&parsed, &file);
+    }
     let reports = import_reports(&file)?;
     if parsed.has("--json") {
         let json = serde_json::to_string_pretty(&reports).map_err(|e| e.to_string())?;
@@ -563,6 +585,57 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
         0 => println!("imported {} model(s): nothing to report", reports.len()),
         n => println!("imported {} model(s) with {n} warning(s)", reports.len()),
     }
+    Ok(())
+}
+
+/// `ackee import --into` and `--reimport`: bring a model in from another tool.
+fn cmd_import_into(parsed: &Parsed, file: &Path) -> Result<(), String> {
+    use ackee_import::{ImportRequest, ImportSettings, TangentImport, UpAxis};
+    let imported = if parsed.has("--reimport") {
+        ackee_import::reimport(file).map_err(|e| e.to_string())?
+    } else {
+        let into = PathBuf::from(parsed.value("--into").expect("checked by the caller"));
+        let mut settings = ImportSettings::default();
+        if let Some(scale) = parsed.value("--scale") {
+            settings.scale = scale
+                .parse()
+                .ok()
+                .filter(|s: &f32| s.is_finite() && *s > 0.0)
+                .ok_or_else(|| format!("--scale needs a positive number, not `{scale}`"))?;
+        }
+        settings.up_axis = match parsed.value("--up") {
+            None => UpAxis::Auto,
+            Some("y" | "Y") => UpAxis::Y,
+            Some("z" | "Z") => UpAxis::Z,
+            Some(other) => return Err(format!("--up is y or z, not `{other}`")),
+        };
+        settings.merge_meshes = parsed.has("--merge");
+        if parsed.has("--regenerate-tangents") {
+            settings.tangents = TangentImport::Regenerate;
+        }
+        let mut request = ImportRequest::new(file, into);
+        request.name = parsed.value("--name").map(str::to_owned);
+        request.settings = settings;
+        request.overwrite = parsed.has("--overwrite");
+        ackee_import::import(&request).map_err(|e| e.to_string())?
+    };
+    let root = project_root(&imported.model_path);
+    let mut report = ImportReport::of(&imported.model_path, root.as_deref())?;
+    report
+        .warnings
+        .splice(0..0, imported.warnings.iter().cloned());
+    if parsed.has("--json") {
+        let json = serde_json::to_string_pretty(&[&report]).map_err(|e| e.to_string())?;
+        println!("{json}");
+        return Ok(());
+    }
+    println!("{}", report.to_text());
+    let how = if imported.copied { "copied" } else { "written" };
+    println!(
+        "{how} {} and {}",
+        imported.model_path.display(),
+        imported.settings_path.display()
+    );
     Ok(())
 }
 

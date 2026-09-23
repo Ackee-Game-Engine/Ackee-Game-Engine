@@ -1,0 +1,27 @@
+[package]
+name = "ackee_import"
+description = "Importing assets from other tools: FBX, OBJ, compressed glTF and texture sets, written out as the plain glTF the engine loads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+# A tools crate: `ackee`, the editor and the MCP server use it, and the player and the server
+# never do. That is what lets it link C and C++ decoders while the runtime stays pure Rust and
+# keeps passing the wasm check.
+
+[dependencies]
+ackee_asset.workspace = true
+ackee_geometry.workspace = true
+ackee_scene.workspace = true
+glam.workspace = true
+# The same features the asset crate enables, so the list of extensions it accepts is the same.
+gltf.workspace = true
+ron.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

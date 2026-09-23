@@ -38,6 +38,7 @@
 # Tools
 
 - [The editor](editor.md)
+- [Importing assets](importing.md)
 - [Hot reload](hot-reload.md)
 - [Profiling](profiling.md)
 - [Threads](threads.md)

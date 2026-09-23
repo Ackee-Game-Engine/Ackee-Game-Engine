@@ -4,7 +4,7 @@
 > merged, so "nothing here is compiled" below describes the day they were drafted and not the
 > tree: the schedule, `SystemAccess`, the worker pool, parallel components (ABI 1.9) and render
 > extraction are all in. What is still a plan is the render thread at the end, which became
-> **Phase 22** in `docs/ROADMAP.md`; the measurements for it here are the ones the roadmap
+> **Phase 23** in `docs/ROADMAP.md`; the measurements for it here are the ones the roadmap
 > cites. For how the threads work today, read `docs/book/src/threads.md` and
 > `docs/adr/0034-parallel-schedule.md`.
 

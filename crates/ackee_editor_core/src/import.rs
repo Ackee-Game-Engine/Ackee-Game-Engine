@@ -137,7 +137,7 @@ impl Licence {
             ));
         }
         let url = self.source_url.trim();
-        if !url.is_empty() && !(url.starts_with("https://") || url.starts_with("http://")) {
+        if !(url.is_empty() || url.starts_with("https://") || url.starts_with("http://")) {
             return Err(format!("`{url}` is not a web address"));
         }
         Ok(())

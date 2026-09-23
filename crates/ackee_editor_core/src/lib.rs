@@ -19,6 +19,7 @@ pub mod graph_debug;
 pub mod graph_editor;
 pub mod history;
 pub mod level_tools;
+pub mod material_editor;
 pub mod model_inspector;
 pub mod picking;
 pub mod pie;

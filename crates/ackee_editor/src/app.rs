@@ -32,6 +32,8 @@ pub enum Tab {
     Terrain,
     /// Presets by category, to click or drag into the scene.
     Place,
+    /// A material file with a preview.
+    Material,
     /// The character creator: the pack's sliders, skin, eyes, hair and outfits.
     Character,
     /// The scene's undo steps, the assistant's among them.
@@ -48,10 +50,11 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
+        Self::Material,
         Self::Inspector,
         Self::Content,
         Self::Console,
@@ -77,6 +80,7 @@ impl Tab {
             Self::Network => "Network",
             Self::Terrain => "Terrain",
             Self::Place => "Place Actors",
+            Self::Material => "Material",
             Self::Character => "Character",
             Self::History => "History",
             Self::Debugger => "Debugger",
@@ -161,6 +165,8 @@ pub enum PendingAction {
     OpenCreator(Option<PathBuf>),
     /// Show a model or a `*.character.ron` in the inspector's Model view, with a preview.
     OpenModel(PathBuf),
+    /// Open a material file in the Material tab.
+    OpenMaterial(PathBuf),
     /// Bring a panel forward, opening it if it was closed.
     ShowTab(Tab),
     /// Show a node (or just a section) of a graph that is open in a tab.
@@ -268,6 +274,8 @@ pub struct UiState {
     pub pivot: crate::level::PivotMode,
     /// A pivot set with "Set Pivot Here", for the selection it was set for.
     pub pivot_here: Option<(Vec<Entity>, ackee_engine::core::math::Vec3)>,
+    /// The Material tab's file, its edits and its preview.
+    pub material: crate::material::MaterialPanel,
     /// The Place Actors panel's search, and the presets placed lately.
     pub place_search: String,
     pub recent_presets: Vec<ackee_editor_core::Preset>,
@@ -520,6 +528,7 @@ impl EditorApp {
                 surface_snap: false,
                 align_to_surface: false,
                 measure: Default::default(),
+                material: Default::default(),
                 place_search: String::new(),
                 recent_presets: Vec::new(),
                 show: Default::default(),
@@ -1066,6 +1075,14 @@ impl EditorApp {
     /// Renders the scene into the renderer's target at the viewport's size.
     pub fn render_scene(&mut self) {
         let _scope = ackee_engine::core::profile::scope("render scene");
+        // The material editor's preview, while its tab is open.
+        if self.dock.find_tab(&Tab::Material).is_some() {
+            let result = self.ui.material.render();
+            if let Err(error) = result {
+                self.ui
+                    .error(format!("the material preview failed: {error}"));
+            }
+        }
         let game_view = self.ui.view == ViewCamera::Game && self.editor.has_game_camera();
         let scene_camera = (self.editor.camera.transform(), self.editor.camera.camera());
         let orthographic = self.editor.camera.render_orthographic();
@@ -1171,6 +1188,13 @@ impl EditorApp {
                 view.texture = texture;
             }
         }
+        self.ui.material.texture = self
+            .ui
+            .material
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.renderer())
+            .and_then(|renderer| painter.material_texture(renderer));
         let renderer = self.editor.world().resource::<Renderer>()?;
         painter.viewport_texture(renderer)
     }
@@ -1295,6 +1319,17 @@ impl EditorApp {
             PendingAction::OpenCreator(path) => {
                 self.ui.character.open(&self.editor, path.as_deref());
                 self.focus(Tab::Character);
+            }
+            PendingAction::OpenMaterial(path) => {
+                if self.ui.material.is_dirty() {
+                    self.ui
+                        .notify("The open material has unsaved changes: save or revert it first");
+                } else {
+                    let result = self.ui.material.open(&self.editor, &path);
+                    if self.ui.report(result).is_some() {
+                        self.show_tab(Tab::Material);
+                    }
+                }
             }
             PendingAction::OpenModel(path) => {
                 let relative = path
@@ -1874,6 +1909,13 @@ impl EditorApp {
     /// Brings a panel to the front, opening it if it was closed.
     pub fn show_tab(&mut self, tab: Tab) {
         if self.dock.find_tab(&tab).is_none() {
+            // An editor of one thing opens beside the inspector, where there is height for it.
+            if tab == Tab::Material
+                && let Some(inspector) = self.dock.find_tab(&Tab::Inspector)
+            {
+                self.dock
+                    .set_focused_node_and_surface(inspector.node_path());
+            }
             self.dock.push_to_focused_leaf(tab);
         }
         if let Some(found) = self.dock.find_tab(&tab) {
@@ -2729,6 +2771,7 @@ impl TabViewer for Panels<'_> {
             Tab::Viewport => crate::viewport::show(ui, self.editor, self.ui),
             Tab::Hierarchy => crate::hierarchy::show(ui, self.editor, self.ui),
             Tab::Place => crate::place::show(ui, self.editor, self.ui),
+            Tab::Material => crate::material::show(ui, self.editor, self.ui),
             Tab::Inspector => crate::inspector::show(ui, self.editor, self.ui),
             Tab::Content => crate::content::show(ui, self.editor, self.ui),
             Tab::Console => crate::console::show(ui, self.ui),

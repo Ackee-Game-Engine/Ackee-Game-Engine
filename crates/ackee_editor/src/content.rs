@@ -182,6 +182,10 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     command = Some(AssetCommand::NewFolder);
                     ui.close();
                 }
+                if ui.button("New Material").clicked() {
+                    command = Some(AssetCommand::NewMaterial);
+                    ui.close();
+                }
                 if ui.button("Show in File Manager").clicked() {
                     command = Some(AssetCommand::Reveal(dir.clone()));
                     ui.close();
@@ -207,6 +211,8 @@ enum AssetCommand {
     Open(AssetEntry),
     Reveal(PathBuf),
     CopyPath(PathBuf),
+    Assign(PathBuf),
+    NewMaterial,
     Rename(PathBuf),
     Duplicate(PathBuf),
     Delete(PathBuf),
@@ -232,6 +238,13 @@ fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
         AssetCommand::Reveal(path.clone()),
     );
     item(ui, "Copy Path", AssetCommand::CopyPath(path.clone()));
+    if matches!(entry.kind, AssetKind::Material | AssetKind::Texture) {
+        item(
+            ui,
+            "Assign to Selection",
+            AssetCommand::Assign(path.clone()),
+        );
+    }
     if entry.kind != AssetKind::Folder {
         item(
             ui,
@@ -245,6 +258,7 @@ fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
     item(ui, "Delete...", AssetCommand::Delete(path));
     ui.separator();
     item(ui, "New Folder", AssetCommand::NewFolder);
+    item(ui, "New Material", AssetCommand::NewMaterial);
     chosen
 }
 
@@ -321,6 +335,25 @@ fn run(
             refresh(state);
         }
         AssetCommand::Refresh => refresh(state),
+        AssetCommand::Assign(path) => {
+            if editor.selection().is_none() {
+                state.error("select the entities to assign it to");
+            }
+            for entity in editor.selected() {
+                let result = if ackee_editor_core::assets::classify(&path) == AssetKind::Texture {
+                    editor.assign_texture(entity, &path)
+                } else {
+                    editor.assign_material(entity, &path)
+                };
+                state.report(result);
+            }
+        }
+        AssetCommand::NewMaterial => {
+            if let Some(path) = state.report(editor.new_material_file(dir)) {
+                state.pending = Some(PendingAction::OpenMaterial(path));
+            }
+            refresh(state);
+        }
     }
 }
 
@@ -794,13 +827,7 @@ pub(crate) fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) 
             }
             None => state.error("select an entity to assign the texture to"),
         },
-        AssetKind::Material => match editor.selection() {
-            Some(entity) => {
-                let result = editor.assign_material(entity, &entry.path);
-                state.report(result);
-            }
-            None => state.error("select an entity to assign the material to"),
-        },
+        AssetKind::Material => state.pending = Some(PendingAction::OpenMaterial(entry.path)),
         _ => {}
     }
 }
@@ -846,7 +873,8 @@ fn hint(kind: AssetKind) -> &'static str {
         }
         AssetKind::Texture => "\nDrag onto a material, or double-click to assign to the selection",
         AssetKind::Material => {
-            "\nDrag onto a material's file field, or double-click to assign to the selection"
+            "\nDouble-click to edit it; drag onto a material's file field, or right-click to \
+             assign it to the selection"
         }
         AssetKind::PhysicsMaterial => "\nDrag onto a collider's material field",
         AssetKind::Ragdoll => "\nName it in an entity's ragdoll field",

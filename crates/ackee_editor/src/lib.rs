@@ -20,6 +20,7 @@ pub mod icons;
 mod inspector;
 mod keymap;
 mod level;
+mod material;
 mod model;
 mod network;
 mod palette;

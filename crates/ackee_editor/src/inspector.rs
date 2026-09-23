@@ -717,6 +717,13 @@ fn optional<T>(
     }
 }
 
+/// Every field of a material, as the Material tab edits a material file (which can't name
+/// another file, so the file field is left out).
+pub(crate) fn material_fields(ui: &mut Ui, material: &mut MaterialDesc, asset_root: &Path) {
+    reflected_ui_except(ui, "material editor", material, asset_root, &["asset"]);
+    face_material_ui(ui, material);
+}
+
 /// A volume's shape (global, a box or a sphere) and its size, as grid rows.
 fn volume_shape_ui(ui: &mut Ui, id: &str, shape: &mut VolumeShapeDesc) {
     ui.label("Shape");

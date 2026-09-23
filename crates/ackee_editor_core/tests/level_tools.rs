@@ -806,3 +806,37 @@ fn surfaces_and_vertices_under_the_cursor() {
     let edges = editor.wire_edges(crate1);
     assert!(edges.len() >= 12, "{} edges", edges.len());
 }
+
+#[test]
+fn material_files_are_edited_as_undo_steps() {
+    let dir = scratch("materials");
+    let mut editor = open(&dir);
+    let gold = dir.join("demo_assets/materials/gold.material.ron");
+    let mut material = editor.load_material_file(&gold).unwrap();
+    assert_eq!(material.metallic, 1.0);
+    material.roughness = 0.7;
+    editor.save_material_file(&gold, &material).unwrap();
+    assert_eq!(editor.load_material_file(&gold).unwrap().roughness, 0.7);
+    assert_eq!(
+        editor.history().undo_label(),
+        Some("Save gold.material.ron")
+    );
+    editor.undo().unwrap();
+    assert_eq!(editor.load_material_file(&gold).unwrap().roughness, 0.25);
+
+    let made = editor
+        .new_material_file(&dir.join("demo_assets/materials"))
+        .unwrap();
+    assert!(made.ends_with("New Material.material.ron") && made.exists());
+    assert_eq!(editor.history().undo_label(), Some("New Material"));
+    editor.undo().unwrap();
+    assert!(!made.exists(), "undo takes the new file away");
+
+    // A preview without a GPU still takes a material; it just draws nothing.
+    let mut preview = editor.material_preview();
+    preview.show(
+        &material,
+        ackee_editor_core::material_editor::PreviewShape::Cube,
+    );
+    preview.render(64).unwrap();
+}

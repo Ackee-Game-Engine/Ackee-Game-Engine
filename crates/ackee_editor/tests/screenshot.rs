@@ -594,3 +594,26 @@ fn the_keyboard_preferences_list_every_command() {
     };
     save(&image, "editor_keyboard.png");
 }
+
+/// The Material tab: the demo's gold on a sphere, and its properties.
+#[test]
+fn the_material_editor_previews_a_material() {
+    let Some(image) = render(
+        |app| {
+            let gold = demo_scene()
+                .parent()
+                .unwrap()
+                .join("materials/gold.material.ron");
+            app.ui.material.open(&app.editor, &gold).unwrap();
+            app.show_tab(ackee_editor::Tab::Material);
+        },
+        12,
+    ) else {
+        return;
+    };
+    save(&image, "editor_material.png");
+    assert!(
+        distinct_colors(&image, 1015..1270, 150..420) > 20,
+        "the preview shows the material"
+    );
+}

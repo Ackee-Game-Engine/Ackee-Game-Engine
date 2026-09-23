@@ -72,8 +72,9 @@ fn depth_copy_format(packed: bool) -> wgpu::TextureFormat {
 }
 /// How much of the history each TAA frame keeps.
 const TAA_FEEDBACK: f32 = 0.9;
-/// Jitter positions per cycle.
-const JITTER_PHASES: u32 = 8;
+/// Jitter positions per cycle for TAA. An upscaler cycles through more
+/// ([`ackee_upscale::jitter_phases`]).
+pub(crate) const JITTER_PHASES: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -612,9 +613,31 @@ impl ScreenSpace {
     }
 
     pub fn jitter(&self, width: u32, height: u32) -> Vec2 {
-        let index = self.frame % JITTER_PHASES + 1;
+        self.jitter_in(width, height, JITTER_PHASES)
+    }
+
+    /// The same, from a Halton sequence `phases` long: an upscaler drawing below the output
+    /// needs more positions than TAA's eight to cover each output pixel.
+    pub fn jitter_in(&self, width: u32, height: u32, phases: u32) -> Vec2 {
+        let index = self.frame % phases.max(1) + 1;
         let offset = Vec2::new(halton(index, 2), halton(index, 3)) - Vec2::splat(0.5);
         offset * Vec2::new(2.0 / width as f32, 2.0 / height as f32)
+    }
+
+    /// After an upscaled frame: the jitter advances, and TAA's own history is left as it was,
+    /// since TAA did not run.
+    pub fn advance_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+    }
+
+    /// The motion vectors as a texture, for the upscaler.
+    pub fn velocity_texture(&self) -> &wgpu::Texture {
+        self.velocity_view().texture()
+    }
+
+    /// The pre-pass depth as a texture, for the upscaler.
+    pub fn depth_texture(&self) -> &wgpu::Texture {
+        self.depth_view().texture()
     }
 
     /// Forgets the history (after a cut, a tier change or turning TAA on).

@@ -22,7 +22,7 @@ use crate::api_gameplay::text;
 
 /// The settings that are laid over the render-volume blend rather than written to the renderer
 /// (see [`GraphicsOverrides`]).
-const BLENDED: [&str; 9] = [
+const BLENDED: [&str; 11] = [
     "dynamic_gi",
     "reflections",
     "ray_traced_reflections",
@@ -31,6 +31,8 @@ const BLENDED: [&str; 9] = [
     "bloom",
     "tonemapping",
     "anti_aliasing",
+    "upscaler_quality",
+    "sharpness",
     "exposure",
 ];
 
@@ -66,7 +68,18 @@ fn get(world: &World, name: &str) -> f32 {
             ackee_render::AntiAliasing::None => 0.0,
             ackee_render::AntiAliasing::Fxaa => 1.0,
             ackee_render::AntiAliasing::Taa => 2.0,
+            ackee_render::AntiAliasing::Fsr => 3.0,
+            ackee_render::AntiAliasing::Dlss => 4.0,
         },
+        "upscaler_quality" => post.upscaler_quality.index() as f32,
+        "sharpness" => post.sharpness,
+        // Whether each upscaler runs as itself on this machine, rather than falling back.
+        "upscaler_available_fsr" => {
+            f32::from(renderer.upscaler_available(ackee_render::AntiAliasing::Fsr))
+        }
+        "upscaler_available_dlss" => {
+            f32::from(renderer.upscaler_available(ackee_render::AntiAliasing::Dlss))
+        }
         // The multiplier of a manual exposure. A physical or a metered one has no single
         // number to give, and reads 0.
         "exposure" => match post.exposure {
@@ -108,7 +121,15 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         }
         "reflections" | "reflection_resolution" if !full_tier => return false,
         "ray_traced_reflections" if !full_tier || (on && !traces) => return false,
-        "anti_aliasing" if !(0.0..3.0).contains(&value) => return false,
+        // 0 none, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. An upscaler this GPU cannot run is still
+        // accepted: it falls back (DLSS to FSR, either to TAA on the Downlevel tier), which is
+        // what `upscaler_available_*` is there to tell a menu beforehand.
+        "anti_aliasing" if !(0.0..5.0).contains(&value) => return false,
+        // 0 Native, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance.
+        "upscaler_quality" if !(0.0..5.0).contains(&value) => return false,
+        "sharpness" if !(0.0..=1.0).contains(&value) => return false,
+        // Read-only: what the machine can do is not a setting.
+        "upscaler_available_fsr" | "upscaler_available_dlss" => return false,
         "virtual_geometry_error" => {
             let mut settings = renderer.virtual_geometry_settings();
             settings.error = value.max(0.0);
@@ -319,4 +340,109 @@ pub(crate) unsafe extern "C" fn scene_reload(host: *mut c_void) {
             requests.reload = true;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ackee_render::{AntiAliasing, Tier, UpscalerQuality};
+
+    /// A world with a headless renderer, a scene environment and a camera to be inside of,
+    /// which is what the render-volume blend needs to lay gameplay's settings over. `None`
+    /// (with a message) where there is no GPU, unless `ACKEE_REQUIRE_GPU=1`.
+    fn world_with_renderer() -> Option<World> {
+        let renderer = match pollster::block_on(Renderer::headless(192, 128)) {
+            Ok(renderer) => renderer,
+            Err(ackee_render::RenderError::NoAdapter(e))
+                if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() =>
+            {
+                eprintln!("skipping GPU test: no adapter available ({e})");
+                return None;
+            }
+            Err(e) => panic!("failed to create headless renderer: {e}"),
+        };
+        let mut world = World::new();
+        world.insert_resource(renderer);
+        world.insert_resource(ackee_engine::game::SceneEnvironment(Default::default()));
+        world.spawn_bundle((
+            ackee_scene::Transform::default(),
+            ackee_render::Camera::default(),
+        ));
+        Some(world)
+    }
+
+    fn apply(world: &mut World) {
+        ackee_engine::render_volumes::update_render_volumes(world);
+    }
+
+    /// Phase 22's names: the two upscalers are more values of `anti_aliasing`, their quality and
+    /// sharpness are blended settings like it, and what the machine can run is read-only.
+    #[test]
+    fn the_upscalers_are_settings_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        let full = world.resource::<Renderer>().unwrap().caps().tier == Tier::Full;
+        assert_eq!(
+            get(&world, "upscaler_available_fsr"),
+            f32::from(u8::from(full))
+        );
+        assert_eq!(get(&world, "upscaler_available_dlss"), 0.0);
+        assert!(!set(&mut world, "upscaler_available_fsr", 1.0));
+        assert!(!set(&mut world, "upscaler_available_dlss", 0.0));
+
+        assert!(set(&mut world, "anti_aliasing", 4.0));
+        assert_eq!(get(&world, "anti_aliasing"), 4.0);
+        assert!(set(&mut world, "anti_aliasing", 3.0));
+        assert!(!set(&mut world, "anti_aliasing", 5.0));
+        assert!(!set(&mut world, "anti_aliasing", -1.0));
+        assert_eq!(
+            get(&world, "anti_aliasing"),
+            3.0,
+            "a refused value changes nothing"
+        );
+        assert!(set(&mut world, "upscaler_quality", 3.0));
+        assert!(!set(&mut world, "upscaler_quality", 5.0));
+        assert!(set(&mut world, "sharpness", 0.25));
+        assert!(!set(&mut world, "sharpness", 1.5));
+        assert_eq!(get(&world, "upscaler_quality"), 3.0);
+        assert_eq!(get(&world, "sharpness"), 0.25);
+
+        // The blend picks them up in the next update, and the quality sets the render size.
+        apply(&mut world);
+        let renderer = world.resource::<Renderer>().unwrap();
+        let post = renderer.post_settings();
+        assert_eq!(post.anti_aliasing, AntiAliasing::Fsr);
+        assert_eq!(post.upscaler_quality, UpscalerQuality::Performance);
+        assert_eq!(post.sharpness, 0.25);
+        if !full {
+            // FSR draws with TAA below the Full tier, at the window's size.
+            assert_eq!(renderer.render_size(), (192, 128));
+            return;
+        }
+        assert_eq!(renderer.render_size(), (96, 64));
+
+        // A render scale by name after the quality has the last word, held to 1...
+        assert!(set(&mut world, "render_scale", 0.75));
+        assert_eq!(get(&world, "render_scale"), 0.75);
+        assert_eq!(
+            world.resource::<Renderer>().unwrap().render_size(),
+            (144, 96)
+        );
+        assert!(set(&mut world, "render_scale", 2.0));
+        assert_eq!(get(&world, "render_scale"), 1.0);
+        // ...until the quality is chosen again.
+        assert!(set(&mut world, "upscaler_quality", 1.0));
+        apply(&mut world);
+        assert_eq!(
+            world.resource::<Renderer>().unwrap().render_size(),
+            (128, 85)
+        );
+        // Back to TAA, at the scale the game had before the upscaler.
+        assert!(set(&mut world, "anti_aliasing", 2.0));
+        apply(&mut world);
+        let renderer = world.resource::<Renderer>().unwrap();
+        assert_eq!(renderer.render_size(), (192, 128));
+        assert_eq!(get(&world, "render_scale"), 1.0);
+    }
 }

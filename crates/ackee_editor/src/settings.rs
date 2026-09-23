@@ -103,6 +103,16 @@ fn settings_in_force(ui: &mut egui::Ui, editor: &Editor) {
                         format!("{:?}", settings.anti_aliasing),
                     );
                     row(
+                        "upscaler_quality",
+                        "Upscaler quality",
+                        format!("{:?}", settings.upscaler_quality),
+                    );
+                    row(
+                        "sharpness",
+                        "Sharpness",
+                        format!("{:.2}", settings.sharpness),
+                    );
+                    row(
                         "ambient_occlusion",
                         "Ambient occlusion",
                         settings.ambient_occlusion.is_some().to_string(),

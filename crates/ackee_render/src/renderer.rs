@@ -804,10 +804,19 @@ pub enum DebugView {
     /// cascade. Deep blue in a scene with no clouds, which is not the same picture as a sky
     /// that lets everything through.
     CloudShadow,
+    /// The motion vectors an upscaler or TAA reprojects by: the direction in red (right) and
+    /// green (down), brighter the longer, full at eight render pixels a frame, and black where
+    /// nothing moved. The sky shows the camera's own motion. Drawn in any anti-aliasing mode,
+    /// since it turns the pre-pass on.
+    MotionVectors,
+    /// The reactive mask an upscaler is handed, in grey, with the transparency mask in blue
+    /// where it reaches past it: where particles, rain, hair strands and transparent surfaces
+    /// tell the upscaler to trust this frame over its history. Black when no upscaler draws.
+    ReactiveMask,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -832,6 +841,8 @@ impl DebugView {
         Self::SkyExposure,
         Self::Wetness,
         Self::CloudShadow,
+        Self::MotionVectors,
+        Self::ReactiveMask,
     ];
 
     pub fn label(self) -> &'static str {
@@ -860,6 +871,8 @@ impl DebugView {
             Self::SkyExposure => "Sky exposure",
             Self::Wetness => "Wetness",
             Self::CloudShadow => "Cloud shadow",
+            Self::MotionVectors => "Motion vectors",
+            Self::ReactiveMask => "Reactive mask",
         }
     }
 
@@ -875,7 +888,9 @@ impl DebugView {
             | Self::CircleOfConfusion
             | Self::Velocity
             | Self::RainOcclusion
-            | Self::CloudShadow => 0,
+            | Self::CloudShadow
+            | Self::MotionVectors
+            | Self::ReactiveMask => 0,
             other => other as u32,
         }
     }
@@ -1469,6 +1484,33 @@ struct FrameTextures {
     ray_generation: u64,
 }
 
+/// What an upscaled frame was drawn with. A frame that differs from the last in any of it
+/// starts the upscaler's history over.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct UpscaleKey {
+    mode: AntiAliasing,
+    quality: ackee_upscale::Quality,
+    render_size: (u32, u32),
+    output_size: (u32, u32),
+}
+
+/// This frame's numbers for the upscaler ([`ackee_upscale::UpscaleInputs`]), worked out before
+/// the frame graph borrows the renderer.
+#[derive(Debug, Clone, Copy)]
+struct UpscaleFrame {
+    render_size: [u32; 2],
+    output_size: [u32; 2],
+    /// In render pixels, +y up.
+    jitter: [f32; 2],
+    jitter_phases: u32,
+    reset: bool,
+    sharpness: f32,
+    near: f32,
+    far: f32,
+    vertical_fov: f32,
+    exposure: f32,
+}
+
 /// Owns the GPU device and all GPU resources, and draws the scene.
 pub struct Renderer {
     adapter: wgpu::Adapter,
@@ -1488,7 +1530,12 @@ pub struct Renderer {
     output_width: u32,
     output_height: u32,
     /// Render size over output size, along each axis. 1 renders at the output's own size.
+    /// The scale in force without an upscaler; [`Renderer::upscale_scale`] is the one with.
     render_scale: f32,
+    /// The render scale while an upscaler draws: what the quality mode asked for, or what was
+    /// set by name after it, never above 1. Kept apart from `render_scale` so turning the
+    /// upscaler off gives back the scale the game had before it.
+    upscale_scale: f32,
     caps: RenderCaps,
     /// What the adapter supports, before any [`Renderer::set_tier`].
     detected_caps: RenderCaps,
@@ -1575,6 +1622,18 @@ pub struct Renderer {
     flat_normal_texture: Handle<GpuTexture>,
 
     post: crate::post::PostProcess,
+    /// What an upscaler takes besides the frame -- the sky's motion, the reactive and
+    /// transparency masks -- and the texture it writes (Phase 22).
+    upscale: crate::upscaling::UpscaleGpu,
+    /// The upscaler drawing the frame and the mode it was made for, from the first frame one
+    /// is asked for. Behind a lock because the frame graph holds the renderer by shared
+    /// reference and the renderer must stay `Sync`; it is taken once a frame.
+    upscaler: std::sync::Mutex<Option<(AntiAliasing, Box<dyn ackee_upscale::Upscaler>)>>,
+    /// What the last upscaled frame was drawn with; a change throws the history away.
+    upscale_key: Option<UpscaleKey>,
+    /// Which fallbacks have been said in the log (DLSS to FSR, an upscaler to TAA), so each
+    /// is said once rather than once a frame.
+    upscale_fallbacks_logged: [bool; 2],
     /// Cascade and spot/point shadow maps for the current tier.
     shadow_maps: ShadowMaps,
     /// How far the shadows reach, how finely they are sampled and how soft they are.
@@ -2031,6 +2090,7 @@ impl Renderer {
             cache,
         );
         let subsurface = crate::subsurface::SubsurfaceGpu::new(&device, &shaders.subsurface, cache);
+        let upscale = crate::upscaling::UpscaleGpu::new(&device, &shaders.upscale_inputs, cache);
         let photometric_profiles = PhotometricAtlas::new(&device, &queue);
         let decals =
             (caps.tier == Tier::Full).then(|| crate::decals::DecalGpu::new(&device, &queue));
@@ -2426,6 +2486,10 @@ impl Renderer {
 
         let mut renderer = Self {
             post,
+            upscale,
+            upscaler: std::sync::Mutex::new(None),
+            upscale_key: None,
+            upscale_fallbacks_logged: [false; 2],
             caps,
             detected_caps: caps,
             graph_pool: TexturePool::new(),
@@ -2467,6 +2531,7 @@ impl Renderer {
             output_width: width,
             output_height: height,
             render_scale: 1.0,
+            upscale_scale: 1.0,
             scene,
             material_layout,
             material_surface_maps,
@@ -2624,6 +2689,12 @@ impl Renderer {
         self.info.tier = tier;
         self.info.ray_query = self.ray_tracing();
         self.gpu_driven = self.caps.gpu_driven;
+        // An upscaler draws on one tier and not the other, and the scale it draws at goes
+        // with it.
+        if self.post.settings.anti_aliasing.upscales() {
+            self.log_upscale_fallback(self.post.settings.anti_aliasing);
+            self.apply_render_size();
+        }
         Ok(())
     }
 
@@ -3501,6 +3572,11 @@ impl Renderer {
             !self.caps.float_render_targets,
             cache,
         );
+        // The upscaler's inputs are passes and per-size textures, all made again; the upscaler
+        // itself keeps its history, and the post-processing made above is pointed back at the
+        // upscaled texture by the next frame that draws one.
+        self.upscale =
+            crate::upscaling::UpscaleGpu::new(&self.device, &shaders.upscale_inputs, cache);
         // The profiles the scene has are kept; only the passes that blur by them are rebuilt.
         let profiles = self.subsurface.profiles().to_vec();
         self.subsurface =
@@ -3724,39 +3800,135 @@ impl Renderer {
         (self.width, self.height)
     }
 
-    /// Render size over output size, along each axis.
+    /// Render size over output size, along each axis: the upscaler's while one draws, and the
+    /// one [`Renderer::set_render_scale`] last set otherwise.
     pub fn render_scale(&self) -> f32 {
-        self.render_scale
+        if self.upscaling() {
+            self.upscale_scale
+        } else {
+            self.render_scale
+        }
     }
 
     /// Renders the scene at a fraction (or a multiple) of the output's size. The composite
     /// scales it to the output with a linear filter and the UI is drawn after, at the output's
     /// size. Clamped to 0.25..=2. Debug lines are not drawn at any scale but 1: they test
     /// against the scene's depth buffer, which is no longer the output's size.
+    ///
+    /// While an upscaler draws ([`AntiAliasing::upscales`]) this sets the scale it draws at
+    /// instead, over what its quality mode chose, and no higher than 1: an upscaler
+    /// reconstructs the output from below it. The scale without one is kept for when it is
+    /// turned off.
     pub fn set_render_scale(&mut self, scale: f32) {
         let scale = if scale.is_finite() {
             scale.clamp(0.25, 2.0)
         } else {
             1.0
         };
-        if scale == self.render_scale {
-            return;
+        if self.upscaling() {
+            let scale = scale.min(1.0);
+            if scale == self.upscale_scale {
+                return;
+            }
+            self.upscale_scale = scale;
+        } else {
+            if scale == self.render_scale {
+                return;
+            }
+            self.render_scale = scale;
         }
-        self.render_scale = scale;
         self.apply_render_size();
     }
 
-    /// Works the render size out from the output's and the scale, and resizes what is sized
-    /// by it. Everything but the post chain sizes itself on the frame it is next used.
-    fn apply_render_size(&mut self) {
-        let scaled = |v: u32| ((v as f32 * self.render_scale).round() as u32).clamp(1, 16384);
+    /// Works the render size out from the output's and the scale in force, and resizes what is
+    /// sized by it. Everything but the post chain sizes itself on the frame it is next used.
+    /// Returns whether the size changed.
+    fn apply_render_size(&mut self) -> bool {
+        let scale = self.render_scale();
+        let scaled = |v: u32| ((v as f32 * scale).round() as u32).clamp(1, 16384);
         let (width, height) = (scaled(self.output_width), scaled(self.output_height));
         if (width, height) == (self.width, self.height) {
-            return;
+            return false;
         }
         self.width = width;
         self.height = height;
         self.post.resize(&self.device, width, height);
+        true
+    }
+
+    /// Whether this device can run a temporal upscaler at all: the Full tier, with the compute
+    /// the portable FSR is written in and the 32-bit float depth every upscaler reads.
+    fn upscaling_supported(&self) -> bool {
+        self.caps.tier == Tier::Full && self.caps.compute_shaders && self.caps.float_render_targets
+    }
+
+    /// Whether an upscaler draws the frames: one is asked for and the device can run one. On
+    /// a device that cannot, [`AntiAliasing::Fsr`] and [`AntiAliasing::Dlss`] draw with TAA.
+    pub fn upscaling(&self) -> bool {
+        self.post.settings.anti_aliasing.upscales() && self.upscaling_supported()
+    }
+
+    /// Whether `mode` runs as itself here rather than falling back.
+    ///
+    /// The three that are not upscalers always do. The portable FSR runs on every Full-tier
+    /// device (and falls back to TAA below it). DLSS reports false until the renderer has a
+    /// path that can drive it, and asking for it draws with the portable FSR instead.
+    pub fn upscaler_available(&self, mode: AntiAliasing) -> bool {
+        match mode {
+            AntiAliasing::None | AntiAliasing::Fxaa | AntiAliasing::Taa => true,
+            AntiAliasing::Fsr => self.upscaling_supported(),
+            AntiAliasing::Dlss => false,
+        }
+    }
+
+    /// The upscaler for `mode`: the one step where the choice between them is made.
+    ///
+    /// DLSS where [`Renderer::upscaler_available`] says it runs, and the portable FSR (the
+    /// FSR 3.1 port in `ackee_upscale::fsr3`) for FSR and wherever DLSS does not. The portable
+    /// FSR is our shader and our history, so a frame drawn twice is the same frame twice.
+    fn make_upscaler(&self, mode: AntiAliasing) -> Box<dyn ackee_upscale::Upscaler> {
+        debug_assert!(mode.upscales(), "only an upscaling mode makes an upscaler");
+        Box::new(ackee_upscale::fsr3::Fsr3::new(&self.device))
+    }
+
+    /// Says once in the log that an asked-for mode is drawn with another.
+    fn log_upscale_fallback(&mut self, requested: AntiAliasing) {
+        if !requested.upscales() {
+            return;
+        }
+        if !self.upscaling_supported() {
+            if !self.upscale_fallbacks_logged[1] {
+                self.upscale_fallbacks_logged[1] = true;
+                tracing::warn!(
+                    requested = ?requested,
+                    tier = self.caps.tier.name(),
+                    "temporal upscaling needs the Full tier; drawing with TAA instead"
+                );
+            }
+        } else if !self.upscaler_available(requested) && !self.upscale_fallbacks_logged[0] {
+            self.upscale_fallbacks_logged[0] = true;
+            tracing::warn!(
+                requested = ?requested,
+                "this upscaler is not available on this machine; drawing with the portable FSR"
+            );
+        }
+    }
+
+    /// The texture mip bias every material samples with: `log2(render / output)` while an
+    /// upscaler draws below the output's size, so textures are as sharp as they would be at
+    /// the output's; exactly zero otherwise.
+    pub fn texture_mip_bias(&self) -> f32 {
+        self.parameters.mip_bias()
+    }
+
+    /// How many phases the camera's jitter cycles through: eight for TAA, and more for an
+    /// upscaler the further below the output it draws ([`ackee_upscale::jitter_phases`]).
+    pub fn jitter_phases(&self) -> u32 {
+        if self.upscaling() {
+            ackee_upscale::jitter_phases(self.width, self.output_width)
+        } else {
+            crate::screen_space::JITTER_PHASES
+        }
     }
 
     pub fn adapter(&self) -> &wgpu::Adapter {
@@ -4190,15 +4362,33 @@ impl Renderer {
     }
 
     pub fn set_post_settings(&mut self, settings: crate::post::PostSettings) {
-        if settings.anti_aliasing != self.post.settings.anti_aliasing {
+        let previous = self.post.settings;
+        if settings.anti_aliasing != previous.anti_aliasing {
             self.screen_space.reset_history();
         }
-        if settings.reflections != self.post.settings.reflections
+        if settings.reflections != previous.reflections
             && let Some(traced) = self.ray_reflections.as_mut()
         {
             traced.reset_history();
         }
+        // Choosing an upscaler, or another quality for one, sets the scale it draws at; a
+        // scale set by name afterwards still has the last word.
+        let upscales = settings.anti_aliasing.upscales();
+        if upscales
+            && (!previous.anti_aliasing.upscales()
+                || previous.upscaler_quality != settings.upscaler_quality)
+        {
+            self.upscale_scale = settings.upscaler_quality.render_scale().min(1.0);
+        }
         self.post.settings = settings;
+        if upscales || previous.anti_aliasing.upscales() {
+            self.log_upscale_fallback(settings.anti_aliasing);
+            // Into or out of an upscaler, the render size may move with it, and that resizes
+            // the post-processing on its own.
+            if self.apply_render_size() {
+                return;
+            }
+        }
         self.post.resize(&self.device, self.width, self.height);
     }
 
@@ -6521,6 +6711,68 @@ impl Renderer {
             .map(|mesh| mesh.placed().cluster_offset)
     }
 
+    /// Readies an upscaled frame: the inputs' textures at this frame's sizes, the upscaler for
+    /// the mode asked for, the post-processing pointed at what it writes, and the numbers the
+    /// upscale pass hands over. `clip_jitter` is the offset the frame is drawn with, in clip
+    /// space.
+    fn prepare_upscale(
+        &mut self,
+        camera: &FrameCamera,
+        clip_jitter: Vec2,
+        jitter_phases: u32,
+    ) -> UpscaleFrame {
+        let settings = self.post.settings;
+        let mode = settings.anti_aliasing;
+        let render_size = (self.width, self.height);
+        let output_size = (self.output_width, self.output_height);
+        let mut reset = self
+            .upscale
+            .ensure_targets(&self.device, render_size, output_size);
+        if let Some(targets) = self.upscale.targets() {
+            self.post
+                .set_upscaled(&self.device, Some((targets.id, &targets.output_view)));
+        }
+        {
+            let mut slot = self.upscaler.lock().expect("not poisoned");
+            if slot.as_ref().is_none_or(|(made_for, _)| *made_for != mode) {
+                *slot = Some((mode, self.make_upscaler(mode)));
+                reset = true;
+            }
+        }
+        // A new mode, quality or size is a new image to accumulate, and a pre-pass history
+        // that was thrown away (a cut, a tier change, a frame without motion vectors) is a
+        // camera the upscaler's history cannot be reprojected from.
+        let key = UpscaleKey {
+            mode,
+            quality: settings.upscaler_quality,
+            render_size,
+            output_size,
+        };
+        reset |= self.upscale_key != Some(key) || self.screen_space.history.view_proj.is_none();
+        self.upscale_key = Some(key);
+        UpscaleFrame {
+            render_size: [render_size.0, render_size.1],
+            output_size: [output_size.0, output_size.1],
+            // Clip space is two across the frame, so a pixel is two over the size; both are
+            // x right and y up.
+            jitter: [
+                clip_jitter.x * render_size.0 as f32 * 0.5,
+                clip_jitter.y * render_size.1 as f32 * 0.5,
+            ],
+            jitter_phases,
+            reset,
+            sharpness: settings.sharpness.clamp(0.0, 1.0),
+            near: camera.near,
+            far: camera.far,
+            vertical_fov: 2.0 * (1.0 / camera.projection.y_axis.y).atan(),
+            // The multiplier the composite will apply: the manual one, or the physical
+            // camera's. A metered exposure is only known on the GPU, and hands over 1.
+            exposure: settings
+                .exposure
+                .multiplier(self.frame_camera_physical.as_ref()),
+        }
+    }
+
     fn draw(
         &mut self,
         camera: &FrameCamera,
@@ -6532,6 +6784,14 @@ impl Renderer {
         if let Some(timer) = self.gpu_timer.as_mut() {
             timer.collect(&self.device);
         }
+        // An upscaler draws below the output's size, so textures are sampled as sharply as they
+        // would be at the output's: the mip bias rides in the parameter uniform, written before
+        // it is uploaded. Zero whenever no upscaler draws, which uploads nothing new.
+        let upscaling = self.upscaling();
+        self.parameters.set_mip_bias(match upscaling {
+            true => ackee_upscale::mip_bias(self.width, self.output_width),
+            false => 0.0,
+        });
         // The global material parameters, where any changed. Every material bind group already
         // points at this buffer, so a change is four floats and nothing else.
         self.parameters.upload(&self.queue);
@@ -6755,7 +7015,18 @@ impl Renderer {
         // Screen-space effects: the depth and motion pre-pass feeds ambient occlusion and TAA,
         // and TAA jitters what the forward pass draws.
         let settings = self.post.settings;
-        let taa = settings.anti_aliasing == AntiAliasing::Taa;
+        // An upscaler asked for where none can run draws with TAA instead.
+        let taa = settings.anti_aliasing == AntiAliasing::Taa
+            || (settings.anti_aliasing.upscales() && !upscaling);
+        // The two debug views of an upscaler's inputs, which read the pre-pass in any mode.
+        let upscale_debug = match self.debug_view {
+            DebugView::MotionVectors => Some(crate::upscaling::UpscaleDebug::MotionVectors),
+            DebugView::ReactiveMask if upscaling => {
+                Some(crate::upscaling::UpscaleDebug::ReactiveMask)
+            }
+            DebugView::ReactiveMask => Some(crate::upscaling::UpscaleDebug::Black),
+            _ => None,
+        };
         let ambient_occlusion = settings.ambient_occlusion;
         // Reflections read the depth pre-pass, so asking for them asks for it.
         let reflections = settings
@@ -6803,6 +7074,8 @@ impl Renderer {
         let coloured_shadows = self.caps.tier == Tier::Full;
         let contact_shadows = self.caps.tier == Tier::Full && self.shadow_settings.contact;
         let pre_pass = taa
+            || upscaling
+            || upscale_debug.is_some()
             || ambient_occlusion.is_some()
             || reflections.is_some()
             || effects.wanted()
@@ -6854,16 +7127,28 @@ impl Renderer {
             self.frame_textures = frame_textures;
             self.rebuild_frame_bind_group();
         }
-        let draw_view_proj = match (taa, self.capture_jitter) {
+        // An upscaler's sequence is longer than TAA's the further below the output it draws,
+        // so every output pixel is covered by a render sample (the FSR and DLSS guides' rule).
+        let jitter_phases = match upscaling {
+            true => ackee_upscale::jitter_phases(self.width, self.output_width),
+            false => crate::screen_space::JITTER_PHASES,
+        };
+        let clip_jitter = match (taa || upscaling, self.capture_jitter) {
             // An offline capture places the sub-frame itself: the temporal filter's own
             // sequence is eight phases long and a capture may want sixteen samples or
             // sixty-four, and they have to be the same every run.
-            (_, Some(jitter)) => Mat4::from_translation(jitter.extend(0.0)) * view_proj,
-            (true, None) => {
-                let jitter = self.screen_space.jitter(self.width, self.height);
-                Mat4::from_translation(jitter.extend(0.0)) * view_proj
-            }
-            (false, None) => view_proj,
+            (_, Some(jitter)) => Some(jitter),
+            (true, None) if upscaling => Some(self.screen_space.jitter_in(
+                self.width,
+                self.height,
+                jitter_phases,
+            )),
+            (true, None) => Some(self.screen_space.jitter(self.width, self.height)),
+            (false, None) => None,
+        };
+        let draw_view_proj = match clip_jitter {
+            Some(jitter) => Mat4::from_translation(jitter.extend(0.0)) * view_proj,
+            None => view_proj,
         };
         // The cloud deck, before the frame uniform is written: the march decides this frame's
         // shadow-map window and which of its two targets the sky will composite, and both of
@@ -8427,6 +8712,30 @@ impl Renderer {
             });
         }
 
+        // An upscaler's frame: its inputs' textures at this frame's sizes, the post-processing
+        // pointed at what it writes, and whether its history is still worth anything. Without
+        // one the textures go and the post-processing reads the scene target, as it always did.
+        let upscale_frame = match upscaling {
+            true => {
+                Some(self.prepare_upscale(camera, clip_jitter.unwrap_or(Vec2::ZERO), jitter_phases))
+            }
+            false => {
+                self.upscale.release_targets();
+                self.post.set_upscaled(&self.device, None);
+                self.upscale_key = None;
+                None
+            }
+        };
+        // The sky's motion and the debug views reproject by the camera alone: last frame's
+        // unjittered view-projection times the inverse of this frame's, as TAA does.
+        if upscaling || upscale_debug.is_some() {
+            let previous = self.screen_space.history.view_proj.unwrap_or(view_proj);
+            self.upscale.prepare(
+                &self.queue,
+                previous * view_proj.inverse(),
+                upscale_debug.unwrap_or(crate::upscaling::UpscaleDebug::MotionVectors),
+            );
+        }
         let surface_view = surface_texture
             .as_ref()
             .map(|t| t.texture.create_view(&Default::default()));
@@ -8658,6 +8967,8 @@ impl Renderer {
             ref mut graph_pool,
             ref mut ui,
             ref post,
+            ref upscale,
+            ref upscaler,
             ref camera_effects,
             subsurface: ref mut subsurface_gpu,
             ref meshes,
@@ -8795,6 +9106,20 @@ impl Renderer {
         let hdr = graph.import("hdr scene", &post.hdr_view);
         let output = graph.import("output", color_view);
         let depth = graph.create(depth_desc);
+        // An upscaler's textures: the opaque scene the forward pass keeps, the two masks made
+        // from it, and the output the upscaler writes.
+        let upscale_targets = upscale_frame.and_then(|_| upscale.targets());
+        let upscale_ids = upscale_targets.map(|targets| {
+            (
+                graph.import("opaque colour", &targets.opaque_view),
+                graph.import("reactive mask", &targets.reactive_view),
+                graph.import("transparency mask", &targets.transparency_view),
+                graph.import("upscaled", &targets.output_view),
+            )
+        });
+        // The scene target, and where the forward pass keeps the opaque scene before it draws
+        // anything over it.
+        let opaque_copy = upscale_targets.zip(post.hdr_texture.as_ref());
         // Virtual geometry, before the forward pass: the raster clears the depth buffer and
         // writes ids, the resolve clears the colour target and shades them, and the forward
         // pass then loads both. Everything on the vertex path draws over the top with its
@@ -9606,44 +9931,26 @@ impl Renderer {
             });
             field
         });
-        graph.add_pass("forward pass", &forward_reads, &[hdr, depth], |ctx| {
+        let forward_writes: Vec<_> = [hdr, depth]
+            .into_iter()
+            .chain(upscale_ids.map(|(opaque, ..)| opaque))
+            .collect();
+        graph.add_pass("forward pass", &forward_reads, &forward_writes, |ctx| {
             let (color, depth) = (ctx.view(hdr), ctx.view(depth));
-            let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ackee forward pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        // Virtual geometry cleared both and drew into them; without it this is
-                        // the first pass to touch them, and the frame is what it always was.
-                        load: match virtual_drew {
-                            true => wgpu::LoadOp::Load,
-                            false => wgpu::LoadOp::Clear(wgpu::Color {
-                                r: clear_color[0],
-                                g: clear_color[1],
-                                b: clear_color[2],
-                                a: clear_color[3],
-                            }),
-                        },
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: match virtual_drew {
-                            true => wgpu::LoadOp::Load,
-                            false => wgpu::LoadOp::Clear(1.0),
-                        },
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+            // Virtual geometry cleared both and drew into them; without it this is the first
+            // pass to touch them, and the frame is what it always was.
+            let clear = (!virtual_drew).then_some(wgpu::Color {
+                r: clear_color[0],
+                g: clear_color[1],
+                b: clear_color[2],
+                a: clear_color[3],
             });
+            let mut pass =
+                begin_forward_pass(ctx.encoder, "ackee forward pass", color, depth, clear);
+            // With an upscaler, the pass is cut in two after the opaque scene and its sky, and
+            // what it has drawn so far is kept for the reactive mask: everything drawn after it
+            // is what has no motion vectors of its own. Without one it is one pass, as always.
+            let mut opaque_kept = opaque_copy.is_none();
             if !overdraw {
                 terrain.draw_forward(&mut pass, frame_bind_group, terrains, &terrain_draws);
                 foliage.draw_forward(
@@ -9711,6 +10018,15 @@ impl Renderer {
                     sky_drawn = true;
                     current = None;
                 }
+                if let (false, Some((targets, scene))) = (
+                    opaque_kept || key.template != MaterialTemplate::Transparent,
+                    opaque_copy,
+                ) {
+                    drop(pass);
+                    pass = keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth);
+                    opaque_kept = true;
+                    current = None;
+                }
                 if current != Some(key) {
                     pass.set_pipeline(if overdraw {
                         scene.overdraw(key.skinned, key.morphing)
@@ -9751,6 +10067,10 @@ impl Renderer {
             }
             if !sky_drawn {
                 draw_sky(&mut pass);
+            }
+            if let (false, Some((targets, scene))) = (opaque_kept, opaque_copy) {
+                drop(pass);
+                pass = keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth);
             }
             if !sprite_batches.is_empty() {
                 pass.set_pipeline(&overlay.sprite_pipeline);
@@ -9875,6 +10195,27 @@ impl Renderer {
                 },
             );
         }
+        // The reactive and transparency masks, from what the transparent passes, the rain and
+        // the hair strands did to the opaque scene. Here, before the subsurface blur and the
+        // lens: those change opaque pixels too, and a mask made after them would call every
+        // blurred pixel reactive.
+        if let (Some((opaque, reactive, transparency, _)), Some((scene_depth, ..))) =
+            (upscale_ids, motion_targets)
+        {
+            graph.add_pass(
+                "reactive mask",
+                &[hdr, opaque, scene_depth],
+                &[reactive, transparency],
+                move |ctx| {
+                    upscale.record_masks(
+                        device,
+                        ctx.encoder,
+                        screen_space.depth_view(),
+                        &post.hdr_view,
+                    );
+                },
+            );
+        }
         if let (true, Some((scene_depth, velocity, _, _))) = (taa, motion_targets) {
             graph.add_pass(
                 "temporal anti-aliasing",
@@ -9890,8 +10231,10 @@ impl Renderer {
             );
         }
         // Light that went into a surface and came out a little way away: the lit frame blurred
-        // across the pixels that share a diffusion profile. Before TAA, because it is part of
-        // what the surface looks like rather than something done to the picture of it.
+        // across the pixels that share a diffusion profile. It is part of what the surface looks
+        // like rather than something done to the picture of it, which is why an upscaler, which
+        // runs further down, reconstructs it rather than following it. (With TAA it still runs
+        // after the resolve, as it always has.)
         if let (true, Some((scene_depth, _, normals, scatter))) = (subsurface, motion_targets) {
             let (width, height) = (self.width, self.height);
             let (near, far) = (camera.near, camera.far);
@@ -9927,6 +10270,11 @@ impl Renderer {
         }
         // The lens and the shutter, after TAA so the history stays sharp, and before the
         // composite so the grade and the bloom see a blurred frame rather than making one.
+        //
+        // With an upscaler they run before it, at the render size, and it accumulates their
+        // result. Unreal runs its depth of field before TSR as well; its motion blur it runs
+        // after, at the output's size, which here would mean the effects reading render-sized
+        // depth and motion from an output-sized frame, and is left for later.
         if let (true, Some((scene_depth, velocity, _, _))) = (effects.wanted(), motion_targets) {
             graph.add_pass(
                 "camera effects",
@@ -9946,6 +10294,21 @@ impl Renderer {
                     );
                 },
             );
+        }
+        // The sky's motion, filled in where the pre-pass drew nothing, so the upscaler has a
+        // vector at every pixel. After the lens, which reads the motion as the pre-pass left
+        // it in every mode.
+        if let (true, Some((scene_depth, velocity, _, _))) =
+            (upscale_frame.is_some(), motion_targets)
+        {
+            graph.add_pass("sky motion", &[scene_depth], &[velocity], move |ctx| {
+                upscale.record_sky_motion(
+                    device,
+                    ctx.encoder,
+                    screen_space.depth_view(),
+                    screen_space.velocity_view(),
+                );
+            });
         }
         if let (Some(volumes), Some(atlas)) = (
             probes
@@ -9987,6 +10350,27 @@ impl Renderer {
                 clouds.draw_debug(queue, ctx.encoder, &post.hdr_view, size);
             });
         }
+        // The motion vectors or the reactive mask over the finished scene, the way the views
+        // above replace it.
+        if let (Some(view), Some((scene_depth, velocity, _, _))) = (upscale_debug, motion_targets) {
+            let mut reads = vec![scene_depth, velocity, hdr];
+            reads.extend(
+                upscale_ids
+                    .map(|(_, reactive, transparency, _)| [reactive, transparency])
+                    .into_iter()
+                    .flatten(),
+            );
+            graph.add_pass("upscale debug", &reads, &[hdr], move |ctx| {
+                upscale.record_debug(
+                    device,
+                    ctx.encoder,
+                    screen_space.depth_view(),
+                    screen_space.velocity_view(),
+                    &post.hdr_view,
+                    view,
+                );
+            });
+        }
         // The lit frame, kept for the next frame's reflections to march. It is taken before
         // post-processing: reflections want the scene's own light, not a tonemapped image.
         if reflections.is_some()
@@ -9997,7 +10381,71 @@ impl Renderer {
                 screen_space.keep_colour(ctx.encoder, texture);
             });
         }
-        graph.add_pass("post-processing", &[hdr], &[output], |ctx| {
+        // The upscale: the one pass where the frame changes size, in place of TAA's resolve.
+        // Everything above it is at the render size and everything below it at the output's.
+        // The upscaler records into the frame's encoder, so this is the one place DLSS, ray
+        // reconstruction and frame generation hook in. It is handed the graph's live encoder
+        // and nothing recorded from it is held across the call, so an upscaler that has to
+        // submit what came before it and carry on in a fresh encoder (DLSS, whose commands are
+        // raw) may replace it: everything after it records into the new one.
+        let mut post_source = hdr;
+        if let (
+            Some(frame),
+            Some(targets),
+            Some((_, reactive, transparency, upscaled)),
+            Some((scene_depth, velocity, _, _)),
+            Some(colour),
+        ) = (
+            upscale_frame,
+            upscale_targets,
+            upscale_ids,
+            motion_targets,
+            post.hdr_texture.as_ref(),
+        ) {
+            post_source = upscaled;
+            graph.add_pass(
+                "upscale",
+                &[hdr, scene_depth, velocity, reactive, transparency],
+                &[upscaled],
+                move |ctx| {
+                    let inputs = ackee_upscale::UpscaleInputs {
+                        colour,
+                        depth: screen_space.depth_texture(),
+                        motion: screen_space.velocity_texture(),
+                        reactive: Some(&targets.reactive),
+                        transparency: Some(&targets.transparency),
+                        output: &targets.output,
+                        render_size: frame.render_size,
+                        output_size: frame.output_size,
+                        jitter: frame.jitter,
+                        jitter_phases: frame.jitter_phases,
+                        reset: frame.reset,
+                        sharpness: frame.sharpness,
+                        delta_seconds: delta,
+                        near: frame.near,
+                        far: frame.far,
+                        vertical_fov: frame.vertical_fov,
+                        exposure: frame.exposure,
+                    };
+                    let mut slot = upscaler.lock().expect("not poisoned");
+                    let Some((_, upscaler)) = slot.as_mut() else {
+                        return;
+                    };
+                    if let Err(error) = upscaler.record(device, queue, ctx.encoder, &inputs) {
+                        // A frame must still come out: the bilinear stretch cannot fail, and it
+                        // stands in from here on rather than failing again every frame.
+                        tracing::error!(
+                            upscaler = upscaler.name(),
+                            %error,
+                            "the upscaler failed; the frame is stretched instead from now on"
+                        );
+                        *upscaler = Box::new(ackee_upscale::bilinear::Bilinear::new(device));
+                        let _ = upscaler.record(device, queue, ctx.encoder, &inputs);
+                    }
+                },
+            );
+        }
+        graph.add_pass("post-processing", &[post_source], &[output], |ctx| {
             let target = ctx.view(output);
             post.run(queue, ctx.encoder, target, delta);
         });
@@ -10117,6 +10565,8 @@ impl Renderer {
         }
         if taa {
             self.screen_space.finish_taa_frame();
+        } else if upscaling {
+            self.screen_space.advance_frame();
         }
         if reflections.is_some() {
             // The copy above is in this frame's commands, so from here on there is a previous
@@ -10870,6 +11320,62 @@ fn create_indirect_buffer(device: &wgpu::Device, batches: usize) -> wgpu::Buffer
     })
 }
 
+/// Begins the forward pass (or, with `clear` at `None`, its continuation over what is already
+/// in the targets).
+fn begin_forward_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    color: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+    clear: Option<wgpu::Color>,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: color,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: match clear {
+                    Some(_) => wgpu::LoadOp::Clear(1.0),
+                    None => wgpu::LoadOp::Load,
+                },
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// Copies the opaque scene out of the scene target and carries on the forward pass over it:
+/// the cut an upscaler's reactive mask is made at.
+fn keep_opaque<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    scene: &wgpu::Texture,
+    opaque: &wgpu::Texture,
+    color: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+) -> wgpu::RenderPass<'e> {
+    encoder.copy_texture_to_texture(scene.as_image_copy(), opaque.as_image_copy(), opaque.size());
+    begin_forward_pass(
+        encoder,
+        "ackee forward pass over the opaque scene",
+        color,
+        depth,
+        None,
+    )
+}
+
 /// Preprocessed WGSL for every pipeline, for one tier.
 struct BuiltShaders {
     forward: String,
@@ -10888,6 +11394,8 @@ struct BuiltShaders {
     exposure: String,
     camera_effects: String,
     subsurface: String,
+    /// The sky's motion, the reactive masks and their debug views, for an upscaler.
+    upscale_inputs: String,
     overlay: String,
     ui: String,
     debug_lines: String,
@@ -11021,6 +11529,7 @@ impl BuiltShaders {
             exposure: sources.build("exposure.wgsl", defines)?,
             camera_effects: sources.build("camera_effects.wgsl", defines)?,
             subsurface: sources.build("subsurface.wgsl", defines)?,
+            upscale_inputs: sources.build("upscale_inputs.wgsl", defines)?,
             overlay: sources.build("overlay.wgsl", defines)?,
             ui: sources.build("ui.wgsl", defines)?,
             debug_lines: sources.build("debug_lines.wgsl", defines)?,

@@ -1303,10 +1303,15 @@ pub struct AckeeApi {
     /// Settings are named rather than enumerated because the renderer keeps gaining them and a
     /// name costs no ABI. The names are `dynamic_gi`, `reflections`, `ray_traced_reflections`,
     /// `reflection_resolution` (0 half, 1 full), `ambient_occlusion`, `bloom`, `tonemapping`,
-    /// `anti_aliasing`, `exposure` and `render_scale`
-    /// (the scene's size over the window's, 0.25 to 2; the UI keeps the window's); a switch
-    /// reads back 0 or 1. An unknown name reads 0 and writes false, so a game built against a
-    /// later engine degrades rather than breaking.
+    /// `anti_aliasing` (0 off, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS), `upscaler_quality` (0 Native,
+    /// 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance), `sharpness` (0 to 1),
+    /// `exposure` and `render_scale`
+    /// (the scene's size over the window's, 0.25 to 2; the UI keeps the window's; no more than 1
+    /// while an upscaler draws, whose quality mode sets it); a switch reads back 0 or 1.
+    /// `upscaler_available_fsr` and `upscaler_available_dlss` are read-only: 1 where that
+    /// upscaler runs as itself on this machine, 0 where asking for it falls back (DLSS to FSR,
+    /// either to TAA below the Full tier). An unknown name reads 0 and writes false, so a game
+    /// built against a later engine degrades rather than breaking.
     pub graphics_get:
         unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> f32,
     /// Sets a named graphics setting. False if the name is unknown, or the GPU cannot do it

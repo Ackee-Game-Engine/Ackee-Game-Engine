@@ -124,7 +124,10 @@ fn projections(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, side: f
     return pr;
 }
 
-fn layer_texel(kind: u32, uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+fn layer_texel(kind: u32, uv: vec2<f32>, layer: u32, dx_in: vec2<f32>, dy_in: vec2<f32>) -> vec4<f32> {
+    // Moved by the engine's mip bias, as every material's maps are (common/parameters.wgsl).
+    let dx = material_bias_gradient(dx_in);
+    let dy = material_bias_gradient(dy_in);
     switch kind {
         case 0u: {
             return textureSampleGrad(terrain_albedo, terrain_layer_sampler, uv, i32(layer), dx, dy);

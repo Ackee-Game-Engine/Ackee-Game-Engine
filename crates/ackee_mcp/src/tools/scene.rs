@@ -1218,7 +1218,7 @@ fn environment_fields() -> Vec<String> {
     use ackee_engine::scene::format::{
         AmbientOcclusionDesc, AntiAliasingDesc, DepthOfFieldDesc, ExposureModeDesc, FogDesc,
         GradingDesc, MotionBlurDesc, ReflectionsDesc, ShadowsDesc, TonemapperDesc,
-        VirtualGeometryDesc,
+        UpscalerQualityDesc, VirtualGeometryDesc,
     };
     let probe = EnvironmentDesc {
         skybox: Some("probe".into()),
@@ -1231,6 +1231,8 @@ fn environment_fields() -> Vec<String> {
         tonemapping: false,
         ambient_occlusion: Some(AmbientOcclusionDesc::default()),
         anti_aliasing: AntiAliasingDesc::Fxaa,
+        upscaler_quality: UpscalerQualityDesc::Performance,
+        sharpness: 0.5,
         dynamic_gi: true,
         reflections: Some(ReflectionsDesc::default()),
         virtual_geometry: VirtualGeometryDesc {

@@ -841,8 +841,12 @@ protected:
     /// `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion` and
     /// `tonemapping` read back 0 or 1; `reflection_resolution` is 0 half, 1 full; `bloom`,
     /// `exposure` and `virtual_geometry_error` read their value; `anti_aliasing` is 0 off,
-    /// 1 FXAA, 2 TAA; `render_scale` is the scene's size over the window's (0.25 to 2), which
-    /// the composite scales up while the UI stays at the window's size. An unknown name reads 0.
+    /// 1 FXAA, 2 TAA, 3 FSR, 4 DLSS; `upscaler_quality` is 0 Native, 1 Quality, 2 Balanced,
+    /// 3 Performance, 4 Ultra Performance, and `sharpness` 0 to 1, for the two upscalers;
+    /// `render_scale` is the scene's size over the window's (0.25 to 2, and no more than 1 while
+    /// an upscaler draws), which the composite or the upscaler scales up while the UI stays at
+    /// the window's size. `upscaler_available_fsr` and `upscaler_available_dlss` read 1 where
+    /// that upscaler runs as itself here and cannot be written. An unknown name reads 0.
     [[nodiscard]] float graphics(std::string_view name) const {
         return api().graphics_get(context().host, name.data(), name.size());
     }

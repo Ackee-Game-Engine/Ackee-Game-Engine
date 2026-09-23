@@ -132,7 +132,9 @@ fn apply_overrides(
     base: &RenderSettings,
     overrides: &ackee_scene::GraphicsOverrides,
 ) {
-    use ackee_scene::format::{AntiAliasingDesc, ReflectionModeDesc, ReflectionResolutionDesc};
+    use ackee_scene::format::{
+        AntiAliasingDesc, ReflectionModeDesc, ReflectionResolutionDesc, UpscalerQualityDesc,
+    };
     for (name, value) in &overrides.0 {
         let (value, on) = (*value, *value != 0.0);
         match name.as_str() {
@@ -159,9 +161,21 @@ fn apply_overrides(
                 settings.anti_aliasing = match value as i32 {
                     0 => AntiAliasingDesc::None,
                     1 => AntiAliasingDesc::Fxaa,
+                    3 => AntiAliasingDesc::Fsr,
+                    4 => AntiAliasingDesc::Dlss,
                     _ => AntiAliasingDesc::Taa,
                 };
             }
+            "upscaler_quality" => {
+                settings.upscaler_quality = match value as i32 {
+                    0 => UpscalerQualityDesc::Native,
+                    2 => UpscalerQualityDesc::Balanced,
+                    3 => UpscalerQualityDesc::Performance,
+                    4 => UpscalerQualityDesc::UltraPerformance,
+                    _ => UpscalerQualityDesc::Quality,
+                };
+            }
+            "sharpness" => settings.sharpness = value.clamp(0.0, 1.0),
             "exposure" => {
                 settings.exposure = value.max(0.0);
                 settings.exposure_mode = None;

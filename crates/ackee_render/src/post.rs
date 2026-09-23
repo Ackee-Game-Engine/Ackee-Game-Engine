@@ -18,7 +18,28 @@ pub enum AntiAliasing {
     /// Temporal anti-aliasing: a jittered camera blended over frames with motion vectors.
     /// Smooths edges and shimmering best; fast motion can soften for a few frames.
     Taa,
+    /// A temporal upscaler in place of TAA: the scene is drawn at a fraction of the output
+    /// ([`PostSettings::upscaler_quality`]) and reconstructed at the output's size from the
+    /// jittered frame, its depth and its motion. The portable FSR, which every Full-tier GPU
+    /// runs. The Downlevel tier has no temporal upscaler and takes TAA instead.
+    Fsr,
+    /// NVIDIA DLSS where the GPU and the library are there, and the portable FSR where they
+    /// are not ([`crate::Renderer::upscaler_available`] says which).
+    Dlss,
 }
+
+impl AntiAliasing {
+    /// Whether this is one of the temporal upscalers, which draw below the output's size and
+    /// replace TAA's resolve with their own.
+    pub fn upscales(self) -> bool {
+        matches!(self, Self::Fsr | Self::Dlss)
+    }
+}
+
+/// The sharpening an upscaler applies unless a scene or a player says otherwise: 0.8, the
+/// default of AMD's FidelityFX FSR samples, on the 0 (none) to 1 (most) scale that FSR's
+/// RCAS pass and [`ackee_upscale::UpscaleInputs::sharpness`] share.
+pub const DEFAULT_SHARPNESS: f32 = 0.8;
 
 /// Screen-space ambient occlusion: darkens ambient light in creases and where objects meet.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -145,6 +166,13 @@ pub struct PostSettings {
     /// ACES filmic tonemapping; off clamps instead, keeping exact colors (2D games).
     pub tonemapping: bool,
     pub anti_aliasing: AntiAliasing,
+    /// How far below the output an upscaler draws ([`AntiAliasing::Fsr`] and
+    /// [`AntiAliasing::Dlss`]); choosing one sets the render scale. Ignored by the other
+    /// modes.
+    pub upscaler_quality: ackee_upscale::Quality,
+    /// How much an upscaler sharpens what it reconstructs, 0 (none) to 1 (most). Ignored by
+    /// the other modes.
+    pub sharpness: f32,
     /// Off by default. GTAO at half resolution on the Full tier, a reduced SSAO on Downlevel.
     pub ambient_occlusion: Option<AmbientOcclusion>,
     /// Off by default, and ignored on the Downlevel tier.
@@ -164,6 +192,8 @@ impl Default for PostSettings {
             exposure: crate::exposure::Exposure::Manual(1.0),
             tonemapping: true,
             anti_aliasing: AntiAliasing::None,
+            upscaler_quality: ackee_upscale::Quality::Quality,
+            sharpness: DEFAULT_SHARPNESS,
             ambient_occlusion: None,
             reflections: None,
             depth_of_field: None,
@@ -218,6 +248,10 @@ pub(crate) struct PostProcess {
     pub(crate) hdr_view: wgpu::TextureView,
     /// The same texture, for the copy the reflections read next frame.
     pub(crate) hdr_texture: Option<wgpu::Texture>,
+    /// What the bloom, the metering and the composite read instead of `hdr_view` while an
+    /// upscaler is on: its output, at the output's size, with the identifier it was given so
+    /// the chain is only rebuilt when the texture is a new one. `None` reads the scene target.
+    upscaled: Option<(u64, wgpu::TextureView)>,
     /// A debug view is showing: no bloom, exposure or tonemapping, so its colors are exact.
     pub(crate) debug: bool,
     /// The exposure debug view: the composite draws stops away from the exposure as a ramp.
@@ -469,6 +503,7 @@ impl PostProcess {
             fxaa_pass: None,
             hdr_view: placeholder,
             hdr_texture: None,
+            upscaled: None,
             debug: false,
             debug_exposure: false,
             exposure,
@@ -500,8 +535,40 @@ impl PostProcess {
         let hdr = create_texture(device, width, height, "ackee hdr scene");
         self.hdr_view = hdr.create_view(&Default::default());
         self.hdr_texture = Some(hdr);
+        self.build_chain(device);
+    }
+
+    /// Reads an upscaler's output instead of the scene target, or the scene target again with
+    /// `None`. `id` names the texture, so asking again for the one already read rebuilds
+    /// nothing.
+    ///
+    /// The bloom chain is sized from what it reads, so an upscaled frame blooms at the output's
+    /// size and the composite reads it one to one. The stretch the composite does otherwise, for
+    /// a render scale with no upscaler, is where a spatial upscaler for the Downlevel tier goes.
+    pub(crate) fn set_upscaled(
+        &mut self,
+        device: &wgpu::Device,
+        upscaled: Option<(u64, &wgpu::TextureView)>,
+    ) {
+        let current = self.upscaled.as_ref().map(|(id, _)| *id);
+        if current == upscaled.map(|(id, _)| id) {
+            return;
+        }
+        self.upscaled = upscaled.map(|(id, view)| (id, view.clone()));
+        self.build_chain(device);
+    }
+
+    /// The bloom mips, their passes, the composite's bind groups, the metering's source and
+    /// the FXAA target, all built over what the chain reads.
+    fn build_chain(&mut self, device: &wgpu::Device) {
+        let (width, height) = (self.width, self.height);
+        let source_view = match &self.upscaled {
+            Some((_, view)) => view.clone(),
+            None => self.hdr_view.clone(),
+        };
+        let source_size = source_view.texture().size();
         self.mips.clear();
-        let (mut w, mut h) = (width, height);
+        let (mut w, mut h) = (source_size.width, source_size.height);
         while self.mips.len() < MAX_BLOOM_MIPS && w > 8 && h > 8 {
             w = (w / 2).max(1);
             h = (h / 2).max(1);
@@ -517,7 +584,7 @@ impl PostProcess {
         self.down_passes.clear();
         for target in 0..self.mips.len() {
             let source = if target == 0 {
-                &self.hdr_view
+                &source_view
             } else {
                 &self.mips[target - 1]
             };
@@ -542,11 +609,11 @@ impl PostProcess {
                 .push(self.pass(device, source, target, params));
         }
 
-        let params = self.composite_params(size_of_view(&self.hdr_view), None);
+        let params = self.composite_params(size_of_view(&source_view), None);
         *self.composite_params.lock().expect("not poisoned") = params;
         let buffer = uniform(device, params);
-        let scene_group = self.source_group(device, &self.hdr_view, &buffer);
-        let bloom_view = self.mips.first().unwrap_or(&self.hdr_view);
+        let scene_group = self.source_group(device, &source_view, &buffer);
+        let bloom_view = self.mips.first().unwrap_or(&source_view);
         let bloom_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee composite bloom"),
             layout: &self.bloom_layout,
@@ -576,7 +643,7 @@ impl PostProcess {
         self.composite_pass = (scene_group, bloom_group, buffer);
         // Both metering paths read the HDR scene: the compute one counts every texel into a
         // histogram, the fragment one samples a grid of it.
-        self.exposure.set_source(device, &self.hdr_view);
+        self.exposure.set_source(device, &source_view);
         self.exposure.reset();
 
         self.fxaa_pass = (self.settings.anti_aliasing == AntiAliasing::Fxaa).then(|| {

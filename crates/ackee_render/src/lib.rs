@@ -58,6 +58,7 @@ pub mod surface_state;
 pub mod terrain;
 pub mod testing;
 pub mod ui;
+mod upscaling;
 mod virtual_cull;
 pub mod virtual_geometry;
 mod virtual_geometry_cpu;
@@ -65,6 +66,8 @@ mod virtual_raster;
 mod virtual_software;
 pub mod voxel;
 
+/// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).
+pub use ackee_upscale::Quality as UpscalerQuality;
 pub use camera_effects::{DepthOfField, MotionBlur, circle_of_confusion};
 pub use caps::{RenderCaps, Tier};
 pub use cloth::{
@@ -108,8 +111,8 @@ pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
 pub use particles::{Particle, ParticleEmitter};
 pub use pipeline_cache::set_pipeline_cache_directory;
 pub use post::{
-    AmbientOcclusion, AntiAliasing, PostSettings, RAY_TRACED_MAX_ROUGHNESS, ReflectionMode,
-    ReflectionResolution, Reflections,
+    AmbientOcclusion, AntiAliasing, DEFAULT_SHARPNESS, PostSettings, RAY_TRACED_MAX_ROUGHNESS,
+    ReflectionMode, ReflectionResolution, Reflections,
 };
 pub use precipitation::{
     DOWNLEVEL_DROPS, OCCLUSION_CELL, OCCLUSION_EXTENT, OCCLUSION_PERIOD, OCCLUSION_SIZE_DOWNLEVEL,

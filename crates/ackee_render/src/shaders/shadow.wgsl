@@ -3,6 +3,8 @@
 
 #define SKINNING
 #include "common/object.wgsl"
+// A shadow map is not drawn at the render size, so an upscaler's mip bias is not for it.
+#define NO_MIP_BIAS
 #include "common/material.wgsl"
 
 struct Light {

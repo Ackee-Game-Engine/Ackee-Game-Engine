@@ -111,6 +111,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("exposure.wgsl", include_str!("shaders/exposure.wgsl")),
     ("subsurface.wgsl", include_str!("shaders/subsurface.wgsl")),
     (
+        "upscale_inputs.wgsl",
+        include_str!("shaders/upscale_inputs.wgsl"),
+    ),
+    (
         "camera_effects.wgsl",
         include_str!("shaders/camera_effects.wgsl"),
     ),

@@ -65,13 +65,13 @@ impl Binding {
     pub fn modifiers(&self) -> Modifiers {
         let mut modifiers = Modifiers::NONE;
         if self.ctrl {
-            modifiers = modifiers | Modifiers::COMMAND;
+            modifiers |= Modifiers::COMMAND;
         }
         if self.shift {
-            modifiers = modifiers | Modifiers::SHIFT;
+            modifiers |= Modifiers::SHIFT;
         }
         if self.alt {
-            modifiers = modifiers | Modifiers::ALT;
+            modifiers |= Modifiers::ALT;
         }
         modifiers
     }

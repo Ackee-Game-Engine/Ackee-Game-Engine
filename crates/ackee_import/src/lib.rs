@@ -22,11 +22,14 @@ pub use ackee_scene::format::{
     AutoLods, ColliderImport, ImportSettings, ModelSettings, TangentImport, UpAxis,
 };
 
+pub mod conventions;
 mod fbx;
 mod gltf_ext;
 mod gltf_source;
 mod hash;
+pub mod lods;
 mod obj;
+pub mod texture_set;
 mod transform;
 
 pub use hash::{hash_bytes, hash_file};

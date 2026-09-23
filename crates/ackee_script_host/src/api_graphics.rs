@@ -95,6 +95,10 @@ fn get(world: &World, name: &str) -> f32 {
         },
         "virtual_geometry_error" => renderer.virtual_geometry_settings().error,
         "render_scale" => renderer.render_scale(),
+        // Whether a generated frame is presented between every two rendered ones, as set;
+        // only a window acts on it. And whether this renderer can: a window, on the Full tier.
+        "frame_generation" => f32::from(renderer.frame_generation()),
+        "frame_generation_available" => f32::from(renderer.frame_generation_available()),
         _ => 0.0,
     }
 }
@@ -138,7 +142,15 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // Read-only: what the machine can do is not a setting.
         "upscaler_available_fsr"
         | "upscaler_available_dlss"
-        | "upscaler_available_ray_reconstruction" => return false,
+        | "upscaler_available_ray_reconstruction"
+        | "frame_generation_available" => return false,
+        // Written straight to the renderer, like the render scale: no scene or volume sets it.
+        // Stored everywhere and acted on only by a window, so a game's options menu reads back
+        // what it wrote on any machine; `frame_generation_available` says whether it will show.
+        "frame_generation" => {
+            renderer.set_frame_generation(on);
+            return true;
+        }
         "virtual_geometry_error" => {
             let mut settings = renderer.virtual_geometry_settings();
             settings.error = value.max(0.0);
@@ -461,6 +473,38 @@ mod tests {
         let renderer = world.resource::<Renderer>().unwrap();
         assert_eq!(renderer.render_size(), (192, 128));
         assert_eq!(get(&world, "render_scale"), 1.0);
+    }
+
+    /// Phase 22g: frame generation is written to the renderer and read back as written on
+    /// any renderer, and whether this one can generate is read-only. A headless renderer never
+    /// can, so it stays off in fact whatever is set.
+    #[test]
+    fn frame_generation_is_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "frame_generation"), 0.0, "off by default");
+        let available = world
+            .resource::<Renderer>()
+            .unwrap()
+            .frame_generation_available();
+        assert!(!available, "an offscreen renderer never generates");
+        assert_eq!(
+            get(&world, "frame_generation_available"),
+            f32::from(available)
+        );
+        assert!(!set(&mut world, "frame_generation_available", 1.0));
+        assert_eq!(get(&world, "frame_generation_available"), 0.0);
+
+        assert!(set(&mut world, "frame_generation", 1.0));
+        assert_eq!(get(&world, "frame_generation"), 1.0);
+        assert!(world.resource::<Renderer>().unwrap().frame_generation());
+        // The blend leaves it alone: it is not one of the blended settings.
+        apply(&mut world);
+        assert_eq!(get(&world, "frame_generation"), 1.0);
+        assert!(set(&mut world, "frame_generation", 0.0));
+        assert_eq!(get(&world, "frame_generation"), 0.0);
+        assert!(!world.resource::<Renderer>().unwrap().frame_generation());
     }
 
     /// Phase 22f: Ray Reconstruction is a blended switch, on by default, and whether this

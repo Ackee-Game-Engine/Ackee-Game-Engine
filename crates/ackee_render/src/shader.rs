@@ -124,6 +124,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ),
     ("overlay.wgsl", include_str!("shaders/overlay.wgsl")),
     ("ui.wgsl", include_str!("shaders/ui.wgsl")),
+    (
+        "frame_generation_present.wgsl",
+        include_str!("shaders/frame_generation_present.wgsl"),
+    ),
     ("debug_lines.wgsl", include_str!("shaders/debug_lines.wgsl")),
     ("sky.wgsl", include_str!("shaders/sky.wgsl")),
     ("particles.wgsl", include_str!("shaders/particles.wgsl")),

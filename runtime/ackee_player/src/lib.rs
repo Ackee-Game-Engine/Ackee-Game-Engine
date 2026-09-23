@@ -7,6 +7,7 @@
 //!              [--report report.json] [--save-dir dir]
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
 //!              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
+//!              [--frame-generation | --no-frame-generation]   (the window only)
 //!              [--threads N]           (engine worker threads; 1 runs single-threaded)
 //!              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
@@ -52,7 +53,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--keep-open-on-escape] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
+                     [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--frame-generation | --no-frame-generation] [--keep-open-on-escape] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -87,6 +88,9 @@ struct Args {
     vsync: bool,
     /// `[window] hdr` from the project, or `--hdr` on the command line.
     hdr: bool,
+    /// `--frame-generation` or `--no-frame-generation`; otherwise `game.toml`'s `[window]
+    /// frame_generation`, and off without one.
+    frame_generation: Option<bool>,
     close_on_escape: bool,
     profile: Option<PathBuf>,
     pack: Option<PathBuf>,
@@ -188,6 +192,8 @@ fn parse_args() -> Result<Args, String> {
             }
             "--no-vsync" => args.vsync = false,
             "--hdr" => args.hdr = true,
+            "--frame-generation" => args.frame_generation = Some(true),
+            "--no-frame-generation" => args.frame_generation = Some(false),
             // A game with a pause menu of its own wants the key.
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
@@ -288,6 +294,8 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
         .get_or_insert((config.window.width, config.window.height));
     args.vsync &= config.window.vsync;
     args.hdr = config.window.hdr;
+    args.frame_generation
+        .get_or_insert(config.window.frame_generation);
     args.close_on_escape &= config.window.close_on_escape;
     if args.save_dir.is_none() {
         args.save_dir =
@@ -450,7 +458,37 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         height,
         vsync: args.vsync,
         hdr: args.hdr,
+        frame_generation: args.frame_generation.unwrap_or(false),
         ..defaults
+    }
+}
+
+/// Says how many images a windowed run presented and how fast, at the end of a run with a
+/// frame limit: the numbers frame generation is measured by. Frames before `warmup` presents
+/// (the first second's loading and pipeline building) are left out of the rates.
+fn report_presents(world: &mut World) {
+    let Some(renderer) = world.resource::<Renderer>() else {
+        return;
+    };
+    let history: Vec<_> = renderer.present_history().collect();
+    let warmup = (history.len() / 10).min(120);
+    let timed = &history[warmup.min(history.len())..];
+    let (presented, generated) = (renderer.presented_frames(), renderer.generated_frames());
+    let rate = match (timed.first(), timed.last()) {
+        (Some(first), Some(last)) if last.at > first.at => {
+            let seconds = (last.at - first.at).as_secs_f64();
+            let real = timed.iter().skip(1).filter(|p| !p.generated).count();
+            Some(((timed.len() - 1) as f64 / seconds, real as f64 / seconds))
+        }
+        _ => None,
+    };
+    let generator = renderer.frame_generator().unwrap_or("none");
+    match rate {
+        Some((shown, real)) => println!(
+            "presented {presented} frames ({generated} generated, generator {generator}): \
+             {shown:.1} fps presented, {real:.1} fps rendered after {warmup} warm-up presents"
+        ),
+        None => println!("presented {presented} frames ({generated} generated)"),
     }
 }
 
@@ -775,6 +813,11 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // is made for it. Screenshots and captures above are made as every headless
             // renderer is, the same with or without the DLSS libraries beside the player.
             ackee_engine::render::allow_dlss(true);
+            // A run with a frame limit is a measurement or a smoke test: say what reached the
+            // screen.
+            if args.frames.is_some() {
+                app.add_shutdown_system(report_presents);
+            }
             app.run().map_err(|e| e.to_string())
         }
     }

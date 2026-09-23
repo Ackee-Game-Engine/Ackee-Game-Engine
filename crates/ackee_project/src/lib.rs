@@ -15,6 +15,7 @@
 //! height = 720
 //! vsync = true
 //! hdr = "off"       # or "auto", to present to an HDR display
+//! frame_generation = false   # true presents a generated frame between rendered ones
 //!
 //! # Graph modules, loaded after the project's module in this order.
 //! [[graphs]]
@@ -322,6 +323,11 @@ pub struct WindowSection {
     /// Whether Escape closes the player. A game with a pause menu of its own wants Escape,
     /// so it turns this off and handles the key itself.
     pub close_on_escape: bool,
+    /// Present a generated frame between every two rendered ones (Phase 22): FSR 3's frame
+    /// generation, or DLSS's where DLSS draws. Only the windowed player generates; headless
+    /// runs, replays, screenshots and the editor never see a generated frame. Off by default:
+    /// it adds a frame of latency.
+    pub frame_generation: bool,
 }
 
 impl Default for WindowSection {
@@ -333,6 +339,7 @@ impl Default for WindowSection {
             vsync: true,
             hdr: HdrOutput::Off,
             close_on_escape: true,
+            frame_generation: false,
         }
     }
 }
@@ -520,6 +527,11 @@ pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String
         HdrOutput::Auto => "auto",
         HdrOutput::Off => "off",
     });
+    // Written where it is on or was already written, so a project that never asked for it
+    // keeps the file it had.
+    if window.frame_generation || table.contains_key("frame_generation") {
+        table["frame_generation"] = value(window.frame_generation);
+    }
 
     fn section<'a>(document: &'a mut DocumentMut, name: &str) -> &'a mut Table {
         if !document.get(name).is_some_and(Item::is_table) {
@@ -678,6 +690,29 @@ mod tests {
         // Default window settings don't add a section that wasn't there.
         let plain = Manifest::parse(text).unwrap();
         assert!(!update_settings(text, &plain).unwrap().contains("[window]"));
+    }
+
+    /// `[window] frame_generation` (Phase 22): off in files that never mention it, read where
+    /// they do, and kept by the settings writer without being added to files that never
+    /// asked for it.
+    #[test]
+    fn frame_generation_parses_and_round_trips() {
+        let base = "[project]\nname = \"g\"\nlanguage = \"rust\"\n[window]\nwidth = 800\n";
+        let manifest = Manifest::parse(base).unwrap();
+        assert!(!manifest.window.frame_generation, "off by default");
+        let saved = update_settings(base, &manifest).unwrap();
+        assert!(!saved.contains("frame_generation"), "{saved}");
+
+        let mut on = manifest.clone();
+        on.window.frame_generation = true;
+        let saved = update_settings(base, &on).unwrap();
+        assert!(saved.contains("frame_generation = true"), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), on);
+
+        // Turned off again, the line stays and says so.
+        let saved = update_settings(&saved, &manifest).unwrap();
+        assert!(saved.contains("frame_generation = false"), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
     }
 
     #[test]

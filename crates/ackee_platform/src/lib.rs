@@ -28,6 +28,10 @@ pub struct WindowConfig {
     /// Take an HDR surface where the display offers one. A display that has none gets the
     /// sRGB surface it always had, so this is a preference rather than a requirement.
     pub hdr: bool,
+    /// Present a generated frame between every two rendered ones (`[window] frame_generation`,
+    /// Phase 22). It takes effect in the window alone, on the Full tier; headless runs,
+    /// replays and screenshots store it and draw what they draw without it.
+    pub frame_generation: bool,
 }
 
 impl Default for WindowConfig {
@@ -39,6 +43,7 @@ impl Default for WindowConfig {
             vsync: true,
             resizable: true,
             hdr: false,
+            frame_generation: false,
         }
     }
 }

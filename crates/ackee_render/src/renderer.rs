@@ -1469,6 +1469,28 @@ enum Target {
         texture: wgpu::Texture,
         view: wgpu::TextureView,
     },
+    /// A stand-in for a window that tests present to ([`Renderer::recording`]): every frame
+    /// acquires a texture of its own, and presenting one reads it back and keeps it.
+    Recording {
+        width: u32,
+        height: u32,
+        images: Vec<crate::frame_generation::PresentedImage>,
+    },
+}
+
+/// A texture acquired to present: the window's, or a recording renderer's.
+enum Acquired {
+    Surface(wgpu::SurfaceTexture),
+    Recording(wgpu::Texture),
+}
+
+impl Acquired {
+    fn texture(&self) -> &wgpu::Texture {
+        match self {
+            Self::Surface(frame) => &frame.texture,
+            Self::Recording(texture) => texture,
+        }
+    }
 }
 
 /// What the frame bind group's screen-space and traced textures were made for: rebuilt when
@@ -1699,6 +1721,10 @@ pub struct Renderer {
     /// Which fallbacks have been said in the log (DLSS to FSR, an upscaler to TAA), so each
     /// is said once rather than once a frame.
     upscale_fallbacks_logged: [bool; 2],
+    /// Frame generation: the setting, the generator, the HUD-less frame and UI layer it
+    /// reads, the real frame waiting to be presented, and what was presented
+    /// ([`crate::frame_generation`]).
+    frame_generation: crate::frame_generation::FrameGeneration,
     /// Cascade and spot/point shadow maps for the current tier.
     shadow_maps: ShadowMaps,
     /// How far the shadows reach, how finely they are sampled and how soft they are.
@@ -1923,6 +1949,10 @@ impl Renderer {
         } else {
             wgpu::PresentMode::AutoNoVsync
         };
+        // Two frames in flight, which is wgpu's default, said here because frame generation
+        // relies on it: a generating frame acquires and presents twice, and the second acquire
+        // must not wait for the first present to reach the display.
+        config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
 
         let color_format = config.format;
@@ -1983,6 +2013,34 @@ impl Renderer {
             width,
             height,
         )
+    }
+
+    /// Creates a renderer that presents as a window does, but into offscreen images it keeps
+    /// ([`Renderer::take_presented_images`]): for tests and tools that need to see what a
+    /// window would show, frame generation included. Every frame acquires a texture of its own
+    /// and presenting it reads it back, so it is slow; the images are sRGB RGBA8, like an
+    /// offscreen renderer's.
+    pub async fn recording(
+        instance: &wgpu::Instance,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, RenderError> {
+        let adapter = request_adapter(instance, None).await?;
+        let (device, queue) = request_device(&adapter).await?;
+        let (width, height) = (width.max(1), height.max(1));
+        Ok(Self::build(
+            adapter,
+            device,
+            queue,
+            Target::Recording {
+                width,
+                height,
+                images: Vec::new(),
+            },
+            OFFSCREEN_FORMAT,
+            width,
+            height,
+        ))
     }
 
     /// A wgpu instance configured from the environment (`WGPU_BACKEND` and friends).
@@ -2603,6 +2661,7 @@ impl Renderer {
             ray_reconstructed: false,
             upscale_key: None,
             upscale_fallbacks_logged: [false; 2],
+            frame_generation: crate::frame_generation::FrameGeneration::new(),
             caps,
             detected_caps: caps,
             graph_pool: TexturePool::new(),
@@ -3507,6 +3566,8 @@ impl Renderer {
             &shaders.debug_lines,
             cache,
         );
+        // Frame generation's composite is made again from the new sources on its next frame.
+        self.frame_generation.drop_composite();
         let sky_pipeline = self
             .environment
             .create_pipeline(&self.device, &shaders.sky, cache);
@@ -4441,7 +4502,7 @@ impl Renderer {
     pub fn target_view(&self) -> Option<&wgpu::TextureView> {
         match &self.target {
             Target::Offscreen { view, .. } => Some(view),
-            Target::Surface { .. } => None,
+            Target::Surface { .. } | Target::Recording { .. } => None,
         }
     }
 
@@ -4457,6 +4518,9 @@ impl Renderer {
         }
         self.output_width = width;
         self.output_height = height;
+        // A real frame still waiting was drawn for the old size; the next frame draws at the
+        // new one, and the generator starts over at it.
+        self.frame_generation.set_pending(false);
         match &mut self.target {
             Target::Surface { surface, config } => {
                 config.width = width;
@@ -4467,8 +4531,196 @@ impl Renderer {
                 (*texture, *view) = create_offscreen_target(&self.device, width, height);
                 self.target_generation += 1;
             }
+            Target::Recording {
+                width: w,
+                height: h,
+                ..
+            } => (*w, *h) = (width, height),
         }
         self.apply_render_size();
+    }
+
+    // ----- Presentation and frame generation ------------------------------------------------
+
+    /// Whether this renderer presents what it draws: a window's, or a recording one's. Only
+    /// these ever generate frames.
+    fn presents(&self) -> bool {
+        matches!(
+            self.target,
+            Target::Surface { .. } | Target::Recording { .. }
+        )
+    }
+
+    /// Asks for frame generation, or not (`[window] frame_generation`, `frame_generation` by
+    /// name). It takes effect on a renderer that presents -- a window's -- on the Full tier; any
+    /// other renderer (headless runs, replays, screenshots, `ackee render`, the editor)
+    /// stores it, reads it back, and draws exactly what it draws without it. See
+    /// [`crate::frame_generation`] (in the crate's source) for what a generating frame does.
+    pub fn set_frame_generation(&mut self, enabled: bool) {
+        self.frame_generation.set_enabled(enabled);
+    }
+
+    /// What [`Renderer::set_frame_generation`] last set; off by default.
+    pub fn frame_generation(&self) -> bool {
+        self.frame_generation.enabled()
+    }
+
+    /// Whether this renderer can generate frames: it presents (a window), draws on the Full
+    /// tier with what the portable generator needs (compute and float targets), its target's
+    /// format is one the generators take, it is not a browser, and no generator has failed
+    /// for good on it. What `frame_generation_available` says by name.
+    pub fn frame_generation_available(&self) -> bool {
+        !cfg!(target_arch = "wasm32")
+            && self.presents()
+            && self.upscaling_supported()
+            && crate::frame_generation::FrameGeneration::takes_format(self.color_format)
+            && !self.frame_generation.failed()
+    }
+
+    /// The generator drawing the in-between frames (`"dlss frame generation"` or
+    /// `"fsr3 frame generation"`), or `None` before one is made.
+    pub fn frame_generator(&self) -> Option<&'static str> {
+        self.frame_generation.generator_name()
+    }
+
+    /// How many images this renderer has presented, generated ones included.
+    pub fn presented_frames(&self) -> u64 {
+        self.frame_generation.log().presented()
+    }
+
+    /// How many of the presented images were generated frames.
+    pub fn generated_frames(&self) -> u64 {
+        self.frame_generation.log().generated()
+    }
+
+    /// When the recent presents were (the last 65,536), oldest first, on the clock
+    /// [`ackee_core::profile::now`] reads.
+    pub fn present_history(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = crate::PresentRecord> + ExactSizeIterator + '_ {
+        self.frame_generation.log().recent().iter().copied()
+    }
+
+    /// Whether a real frame is drawn and waits to be presented after the generated frame
+    /// before it ([`Renderer::present_pending`]).
+    pub fn has_pending_present(&self) -> bool {
+        self.frame_generation.pending()
+    }
+
+    /// Presents the real frame a generating frame left waiting, if there is one: the caller
+    /// paces it after the generated frame (the windowed runner waits for half a frame
+    /// without vsync). A frame that starts with one still waiting presents it first, so it
+    /// is never lost, only shown late. Returns whether one was presented.
+    pub fn present_pending(&mut self) -> Result<bool, RenderError> {
+        if !self.frame_generation.pending() {
+            return Ok(false);
+        }
+        self.frame_generation.set_pending(false);
+        let Some(acquired) = self.acquire()? else {
+            return Ok(false);
+        };
+        let view = acquired.texture().create_view(&Default::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee frame generation real frame"),
+            });
+        self.frame_generation.record_real(&mut encoder, &view);
+        self.queue.submit([encoder.finish()]);
+        self.present(acquired, false)?;
+        Ok(true)
+    }
+
+    /// The images a recording renderer ([`Renderer::recording`]) presented since this was
+    /// last asked, in the order they were presented. Empty for every other renderer.
+    pub fn take_presented_images(&mut self) -> Vec<crate::PresentedImage> {
+        match &mut self.target {
+            Target::Recording { images, .. } => std::mem::take(images),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Acquires the texture this frame presents: the window's next one, or a recording
+    /// renderer's own. `None` when the window has none to give this frame (hidden, timed out,
+    /// or reconfigured because it changed), and the frame is skipped.
+    fn acquire(&mut self) -> Result<Option<Acquired>, RenderError> {
+        match &mut self.target {
+            Target::Surface { surface, config } => match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(texture) => {
+                    Ok(Some(Acquired::Surface(texture)))
+                }
+                wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
+                    surface.configure(&self.device, config);
+                    Ok(Some(Acquired::Surface(texture)))
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    Ok(None)
+                }
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    surface.configure(&self.device, config);
+                    Ok(None)
+                }
+                wgpu::CurrentSurfaceTexture::Validation => Err(RenderError::SurfaceValidation),
+            },
+            Target::Recording { width, height, .. } => {
+                let (texture, _) = create_offscreen_target(&self.device, *width, *height);
+                Ok(Some(Acquired::Recording(texture)))
+            }
+            Target::Offscreen { .. } => Ok(None),
+        }
+    }
+
+    /// Presents an acquired texture whose commands are submitted, and notes it.
+    fn present(&mut self, acquired: Acquired, generated: bool) -> Result<(), RenderError> {
+        match acquired {
+            Acquired::Surface(texture) => self.queue.present(texture),
+            Acquired::Recording(texture) => {
+                let image = read_texture(&self.device, &self.queue, &texture)?;
+                if let Target::Recording { images, .. } = &mut self.target {
+                    images.push(crate::PresentedImage { image, generated });
+                }
+            }
+        }
+        self.frame_generation.log_mut().record(generated);
+        Ok(())
+    }
+
+    /// Whether this frame generates, with everything it needs made; and whether the
+    /// generator's targets were made for it (which starts the generator over). A frame that
+    /// cannot generate lets the generator go.
+    fn frame_generation_frame(&mut self) -> (bool, bool) {
+        if !(self.frame_generation.enabled() && self.frame_generation_available()) {
+            self.frame_generation.release();
+            return (false, false);
+        }
+        // DLSS's generator where DLSS Super Resolution draws the frame (not the FSR it may
+        // have fallen back to), FSR 3's everywhere else.
+        let dlss_upscales = self.upscaling()
+            && self.post.settings.anti_aliasing == AntiAliasing::Dlss
+            && matches!(
+                self.upscaler
+                    .get_mut()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                Some((_, ActiveUpscaler::Dlss(_)))
+            );
+        let adapter = self.adapter.get_info();
+        let sources = &self.shader_sources;
+        let defines = shader_defines(&self.caps);
+        self.frame_generation.ensure(
+            &self.device,
+            &self.queue,
+            &adapter,
+            self.color_format,
+            (self.output_width, self.output_height),
+            dlss_upscales,
+            || match sources.build("frame_generation_present.wgsl", &defines) {
+                Ok(source) => Some(source),
+                Err(error) => {
+                    tracing::error!(%error, "the frame generation composite does not preprocess");
+                    None
+                }
+            },
+        )
     }
 
     /// What the surface takes: sRGB, or one of the two HDR encodings.
@@ -7291,26 +7543,19 @@ impl Renderer {
         // The global material parameters, where any changed. Every material bind group already
         // points at this buffer, so a change is four floats and nothing else.
         self.parameters.upload(&self.queue);
+        // A real frame the last frame left waiting goes out before this one is drawn: late
+        // rather than never, whoever forgot to present it.
+        self.present_pending()?;
+        // Whether the frame before this one generated, which the generator's history needs;
+        // taken before anything can skip this frame, so a skipped frame starts it over.
+        let generation_continues = self.frame_generation.take_continuing();
         // Acquire the frame first so a skipped frame does no work.
-        let surface_texture = match &mut self.target {
-            Target::Surface { surface, config } => match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
-                wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
-                    surface.configure(&self.device, config);
-                    Some(texture)
-                }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                    surface.configure(&self.device, config);
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Validation => {
-                    return Err(RenderError::SurfaceValidation);
-                }
+        let surface_texture = match self.presents() {
+            true => match self.acquire()? {
+                Some(acquired) => Some(acquired),
+                None => return Ok(()),
             },
-            Target::Offscreen { .. } => None,
+            false => None,
         };
 
         // Cluster pages the last frames asked for, read on the VFS workers and written into
@@ -7569,6 +7814,13 @@ impl Renderer {
         let soft_shadows = self.caps.tier == Tier::Full && self.shadow_settings.soft;
         let coloured_shadows = self.caps.tier == Tier::Full;
         let contact_shadows = self.caps.tier == Tier::Full && self.shadow_settings.contact;
+        // Frame generation, on a renderer that presents and asks for it (never an offscreen
+        // one): the generator made, its targets at the output's size. It reads the pre-pass's
+        // depth and motion, so it asks for the pre-pass too.
+        let (generating, generation_targets_made) = match self.presents() {
+            true => self.frame_generation_frame(),
+            false => (false, false),
+        };
         let pre_pass = taa
             || upscaling
             || upscale_debug.is_some()
@@ -7576,7 +7828,8 @@ impl Renderer {
             || reflections.is_some()
             || effects.wanted()
             || subsurface
-            || contact_shadows;
+            || contact_shadows
+            || generating;
         if effects.wanted() {
             self.camera_effects
                 .ensure_targets(&self.device, self.width, self.height);
@@ -9233,6 +9486,37 @@ impl Renderer {
                 None
             }
         };
+        // A generating frame's numbers: the upscaler's sizes and jitter, the camera without the
+        // jitter, and whether the generator starts over (see `frame_generation.rs`).
+        let generation_frame = generating.then(|| {
+            let numbers = crate::frame_generation::FrameNumbers {
+                render_size: [self.width, self.height],
+                // Clip space is two across the frame, so a pixel is two over the size.
+                jitter: clip_jitter.map_or([0.0; 2], |jitter| {
+                    [
+                        jitter.x * self.width as f32 * 0.5,
+                        jitter.y * self.height as f32 * 0.5,
+                    ]
+                }),
+                near: camera.near,
+                far: camera.far,
+                vertical_fov: 2.0 * (1.0 / camera.projection.y_axis.y).atan(),
+                delta_seconds: self.frame_delta,
+                world_to_view: camera.projection.inverse() * view_proj,
+                view_to_clip: camera.projection,
+                cut: self.screen_space.history.view_proj.is_none()
+                    || upscale_frame.is_some_and(|frame| frame.reset),
+                continuing: generation_continues,
+            };
+            let transfer =
+                crate::frame_generation::transfer_function(self.color_format, self.post.brightness);
+            self.frame_generation.prepare(
+                numbers,
+                [self.output_width, self.output_height],
+                transfer,
+                generation_targets_made,
+            )
+        });
         // FSR 1 in place of the composite's stretch, where an upscaling mode is drawn without a
         // temporal upscaler and below the output's size. Nowhere else: every other mode's frame
         // is composited exactly as it always was.
@@ -9254,11 +9538,20 @@ impl Renderer {
         }
         let surface_view = surface_texture
             .as_ref()
-            .map(|t| t.texture.create_view(&Default::default()));
-        let color_view = match (&self.target, &surface_view) {
-            (Target::Offscreen { view, .. }, _) => view,
-            (Target::Surface { .. }, Some(view)) => view,
-            (Target::Surface { .. }, None) => unreachable!("surface frames are acquired above"),
+            .map(|t| t.texture().create_view(&Default::default()));
+        // A generating frame draws the HUD-less frame into a texture of its own: the window's
+        // texture takes the generated frame, and the real one is put together when presented.
+        let generation_targets = self
+            .frame_generation
+            .targets()
+            .filter(|_| generation_frame.is_some());
+        let color_view = match (&self.target, &surface_view, generation_targets) {
+            (_, _, Some(targets)) => targets.hudless_view(),
+            (Target::Offscreen { view, .. }, _, None) => view,
+            (Target::Surface { .. } | Target::Recording { .. }, Some(view), None) => view,
+            (Target::Surface { .. } | Target::Recording { .. }, None, None) => {
+                unreachable!("presented frames are acquired above")
+            }
         };
 
         let ui_images: std::collections::HashMap<String, wgpu::TextureView> = match content.ui {
@@ -9556,6 +9849,7 @@ impl Renderer {
             ref hair,
             ref cloth,
             grooms: ref hair_grooms,
+            ref frame_generation,
             ..
         } = *self;
         // Every pass below that reaches into the arena also needs the ray scene, which only
@@ -11186,11 +11480,69 @@ impl Renderer {
                 debug_lines.draw(ctx.encoder, target, depth);
             });
         }
-        if let Some(canvas) = content.ui {
-            graph.add_pass("ui", &[], &[output], |ctx| {
-                let target = ctx.view(output);
-                ui.draw(device, queue, ctx.encoder, target, canvas, &ui_images, size);
-            });
+        match (generation_frame, generation_targets) {
+            // A generating frame: the UI goes into its own layer, cleared to transparent, with
+            // the pipeline and blending it always has, which leaves premultiplied colour and
+            // coverage there. The generator then writes the frame halfway between the last
+            // HUD-less frame and this one, with this UI over it, into the window's texture.
+            (Some(frame), Some(targets)) => {
+                let layer = graph.import("ui layer", targets.ui_view());
+                let canvas = content.ui;
+                let ui_images = &ui_images;
+                graph.add_pass("ui", &[], &[layer], move |ctx| {
+                    let target = ctx.view(layer);
+                    ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("ackee ui layer clear"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: target,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    if let Some(canvas) = canvas {
+                        ui.draw(device, queue, ctx.encoder, target, canvas, ui_images, size);
+                    }
+                });
+                if let (Some((scene_depth, velocity, _, _)), Some(view), Some(acquired)) = (
+                    motion_targets,
+                    surface_view.as_ref(),
+                    surface_texture.as_ref(),
+                ) {
+                    let generated = graph.import("generated frame", view);
+                    graph.add_pass(
+                        "frame generation",
+                        &[output, layer, scene_depth, velocity],
+                        &[generated],
+                        move |ctx| {
+                            frame_generation.record(
+                                device,
+                                queue,
+                                ctx.encoder,
+                                &frame,
+                                screen_space.depth_texture(),
+                                screen_space.velocity_texture(),
+                                acquired.texture(),
+                            );
+                        },
+                    );
+                }
+            }
+            _ => {
+                if let Some(canvas) = content.ui {
+                    graph.add_pass("ui", &[], &[output], |ctx| {
+                        let target = ctx.view(output);
+                        ui.draw(device, queue, ctx.encoder, target, canvas, &ui_images, size);
+                    });
+                }
+            }
         }
         let timer = gpu_timer
             .as_mut()
@@ -11238,6 +11590,21 @@ impl Renderer {
         // it and mapped after the submit: the CPU field culls against whichever copy has
         // arrived, and never waits for one that has not.
         self.precipitation.record_occlusion_readback(&mut encoder);
+        // A generating frame presents the generated frame now and leaves the real one waiting
+        // ([`Renderer::present_pending`]), unless the generator started over -- its frame is
+        // then a copy of this one -- or failed: the real frame is then drawn over the window's
+        // texture and presented at once.
+        let generated = match generation_frame {
+            Some(frame) => {
+                let drew = self.frame_generation.finish_frame();
+                let present_generated = drew && !frame.reset;
+                if !present_generated && let Some(view) = surface_view.as_ref() {
+                    self.frame_generation.record_real(&mut encoder, view);
+                }
+                present_generated
+            }
+            None => false,
+        };
         let timestamps = self
             .gpu_timer
             .as_mut()
@@ -11261,9 +11628,16 @@ impl Renderer {
         if let (Some(timer), Some(timestamps)) = (self.gpu_timer.as_mut(), timestamps) {
             timer.submitted(timestamps);
         }
-        if let Some(texture) = surface_texture {
-            self.queue.present(texture);
-        }
+        drop(surface_view);
+        let presented = match surface_texture {
+            Some(texture) => {
+                let presented = self.present(texture, generated);
+                self.frame_generation
+                    .set_pending(generated && presented.is_ok());
+                presented
+            }
+            None => Ok(()),
+        };
         // Whatever ran the pre-pass wants motion vectors, and a motion vector is the
         // difference between this frame's transforms and the last one's -- so the history is
         // kept for the pre-pass, not for TAA. Before the camera effects, TAA was the only
@@ -11315,7 +11689,7 @@ impl Renderer {
                 traced.reset_history();
             }
         }
-        Ok(())
+        presented
     }
 
     /// Reads the last rendered frame back from an offscreen renderer, blocking until the GPU

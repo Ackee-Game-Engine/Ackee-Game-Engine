@@ -30,6 +30,7 @@ pub mod exposure;
 pub mod faces;
 pub mod fog;
 pub mod foliage;
+mod frame_generation;
 mod geometry;
 mod gpu_scene;
 mod gpu_timing;
@@ -99,6 +100,7 @@ pub use foliage::{
     FoliageDesc, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc, FoliageRenderer,
     GpuFoliage, MAX_FOLIAGE_LODS,
 };
+pub use frame_generation::{PresentRecord, PresentedImage};
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use grading::{
     ColorGrading, DisplayBrightness, DisplayOutput, FilmEffects, LiftGammaGain,

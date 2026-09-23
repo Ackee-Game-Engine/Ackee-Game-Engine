@@ -2,6 +2,8 @@
 //! and sounds. Drag prefabs and models into the viewport, textures onto materials. Search
 //! the whole directory; right-click to rename (references follow), duplicate, delete (into
 //! the trash), find what refers to an asset, show it in the file manager or copy its path.
+//! Click an asset to see it in the inspector; drop files from Explorer on the panel to import
+//! them into the folder it shows.
 
 use ackee_editor_core::asset_ops;
 
@@ -47,6 +49,17 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         .clone()
         .filter(|d| d.starts_with(&root) && d.is_dir())
         .unwrap_or_else(|| root.clone());
+    let panel = ui.max_rect();
+    state.content_rect = Some(panel);
+    if crate::import::files_hovering(ui.ctx()) {
+        let folder = asset_ops::asset_reference(&root, &dir).unwrap_or_default();
+        let folder = match folder.is_empty() {
+            true => "the asset directory".to_owned(),
+            false => folder,
+        };
+        crate::import::drop_highlight(ui, panel, &format!("Drop to import into {folder}"));
+    }
+    let selected_asset = state.asset_selection.as_ref().map(|(path, _)| path.clone());
 
     folder_tree(ui, state, &root, &dir);
 
@@ -151,12 +164,13 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for entry in visible {
-                    let response = tile(ui, entry, &mut state.thumbnails).on_hover_text(format!(
-                        "{}\n{}{}",
-                        entry.name,
-                        entry.kind.label(),
-                        hint(entry.kind)
-                    ));
+                    let selected = selected_asset.as_deref() == Some(entry.path.as_path());
+                    let response = tile(ui, entry, selected, &mut state.thumbnails).on_hover_text(
+                        format!("{}\n{}{}", entry.name, entry.kind.label(), hint(entry.kind)),
+                    );
+                    if response.clicked() && entry.kind != AssetKind::Folder {
+                        command = Some(AssetCommand::Select(entry.path.clone()));
+                    }
                     if entry.kind.is_placeable()
                         || matches!(entry.kind, AssetKind::Texture | AssetKind::Material)
                     {
@@ -178,6 +192,10 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 Sense::click(),
             );
             rest.context_menu(|ui| {
+                if ui.button("Import Files Here...").clicked() {
+                    command = Some(AssetCommand::ImportHere);
+                    ui.close();
+                }
                 if ui.button("New Folder").clicked() {
                     command = Some(AssetCommand::NewFolder);
                     ui.close();
@@ -209,6 +227,13 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
 #[derive(Debug, Clone)]
 enum AssetCommand {
     Open(AssetEntry),
+    /// Show it in the inspector.
+    Select(PathBuf),
+    /// Import it again from its recorded source.
+    Reimport(PathBuf),
+    OpenSource(PathBuf),
+    /// Open the import dialog on the folder shown.
+    ImportHere,
     Reveal(PathBuf),
     CopyPath(PathBuf),
     Assign(PathBuf),
@@ -252,6 +277,17 @@ fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
             AssetCommand::References(path.clone()),
         );
     }
+    if matches!(entry.kind, AssetKind::Model | AssetKind::VirtualMesh)
+        && ackee_import::recorded_source(&path).is_ok()
+    {
+        ui.separator();
+        item(ui, "Reimport", AssetCommand::Reimport(path.clone()));
+        item(
+            ui,
+            "Open Source File",
+            AssetCommand::OpenSource(path.clone()),
+        );
+    }
     ui.separator();
     item(ui, "Rename...", AssetCommand::Rename(path.clone()));
     item(ui, "Duplicate", AssetCommand::Duplicate(path.clone()));
@@ -279,6 +315,38 @@ fn run(
     let root = editor.asset_root().to_path_buf();
     match command {
         AssetCommand::Open(entry) => open(editor, state, entry),
+        AssetCommand::Select(path) => crate::asset::select(editor, state, path),
+        AssetCommand::Reimport(path) => {
+            if let Some(file) = state.report(editor.reimport_model(&path)) {
+                state.notify(format!(
+                    "Reimported {}",
+                    file.asset.file_name().unwrap_or_default().to_string_lossy()
+                ));
+                if let Some(preview) = &mut state.asset.preview {
+                    preview.reload();
+                }
+            }
+            refresh(state);
+        }
+        AssetCommand::OpenSource(path) => {
+            let opened = ackee_import::recorded_source(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|(_, source)| {
+                    ackee_editor_core::asset_inspector::open_in_default_app(&source)
+                });
+            state.report(opened);
+        }
+        AssetCommand::ImportHere => {
+            if state.import.is_none() {
+                state.import = Some(crate::import::ImportDialog::new(
+                    editor,
+                    Vec::new(),
+                    dir,
+                    None,
+                    Some(ctx),
+                ));
+            }
+        }
         AssetCommand::Reveal(path) => {
             if let Err(error) = reveal(&path) {
                 state.error(error);
@@ -359,7 +427,7 @@ fn run(
 
 /// The files that refer to an asset (the open scene's file left out: what counts for it is
 /// the scene in memory) and how many entities of the open scene do.
-fn referrers(editor: &Editor, path: &Path) -> (Vec<PathBuf>, usize) {
+pub(crate) fn referrers(editor: &Editor, path: &Path) -> (Vec<PathBuf>, usize) {
     let root = editor.asset_root();
     let Some(reference) = asset_ops::asset_reference(root, path) else {
         return (Vec::new(), 0);
@@ -710,17 +778,25 @@ fn collect_folders(dir: &Path, depth: usize, out: &mut Vec<Folder>) {
 fn tile(
     ui: &mut egui::Ui,
     entry: &AssetEntry,
+    selected: bool,
     thumbnails: &mut crate::thumbnails::Thumbnails,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(TILE, Sense::click_and_drag());
     let (icon, color) = look(entry.kind);
-    // A texture shows itself; everything else, its kind's icon (and a texture too, until its
-    // thumbnail has been made).
-    let picture = (entry.kind == AssetKind::Texture && ui.is_rect_visible(rect))
-        .then(|| thumbnails.get(ui.ctx(), &entry.path))
-        .flatten();
+    // A texture shows itself, and a model or a material a drawing of itself; everything
+    // else its kind's icon (and those too, until their thumbnail has been made).
+    let visible = ui.is_rect_visible(rect);
+    let picture = match entry.kind {
+        AssetKind::Texture if visible => thumbnails.get(ui.ctx(), &entry.path),
+        AssetKind::Model | AssetKind::VirtualMesh | AssetKind::Material if visible => {
+            thumbnails.get_rendered(ui.ctx(), &entry.path)
+        }
+        _ => None,
+    };
     let painter = ui.painter();
-    if response.hovered() || response.dragged() {
+    if selected {
+        painter.rect_filled(rect, CornerRadius::same(6), theme::ACCENT_TINT);
+    } else if response.hovered() || response.dragged() {
         painter.rect_filled(rect, CornerRadius::same(6), theme::HOVER);
     }
     let thumbnail = Rect::from_min_size(
@@ -869,7 +945,7 @@ fn hint(kind: AssetKind) -> &'static str {
         AssetKind::Folder => "\nDouble-click to open",
         AssetKind::Scene => "\nDouble-click to edit",
         AssetKind::Prefab | AssetKind::Model => {
-            "\nDrag into the viewport, or double-click to place"
+            "\nClick to inspect it; drag into the viewport, or double-click to place"
         }
         AssetKind::Texture => "\nDrag onto a material, or double-click to assign to the selection",
         AssetKind::Material => {

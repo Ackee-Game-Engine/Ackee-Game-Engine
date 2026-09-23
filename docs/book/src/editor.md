@@ -169,17 +169,28 @@ as it is everywhere else.
 - **Content:** the asset directory: its folders as a tree down the left, and the open folder
   as tiles colored by kind, with the path above them and chips that narrow the folder to
   models, textures, materials, prefabs, scenes, graphs or sounds (folders always show). A
-  texture's tile is the texture itself; thumbnails are made off the UI thread and remade when
-  the file changes. Open scenes, place prefabs and models, and drag textures onto
-  material or sprite texture fields.
+  texture's tile is the texture itself, and a model's or a material's is a drawing of it,
+  rendered offscreen one at a time and kept in `<project>/.ackee/thumbnails` under a hash of
+  the file, so it is drawn once and again only when the file changes. Click a tile to show the
+  asset in the inspector (see [Importing assets](#importing-assets) below). Open scenes, place
+  prefabs and models, and drag textures onto material or sprite texture fields. Drop files
+  from Explorer on the panel to import them into the folder it shows.
   - **Search assets** looks through every folder under the open one, by name.
   - Right-click a tile to open it, show it in the file manager, copy its path, **Find
     References** (every file, and every entity of the open scene, that names it), **Rename**
     (every scene, prefab and asset that refers to it is rewritten; the open scene in memory, as
     an undo step, so its unsaved edits stay), **Duplicate**, or **Delete**, which says what
     still uses it and moves it into `<project>/.ackee/trash` rather than deleting it.
-    Right-click between the tiles for **New Folder** or **New Material**; a material or a
-    texture's menu also has **Assign to Selection**.
+    Right-click between the tiles for **Import Files Here...**, **New Folder** or **New
+    Material**; a material or a texture's menu also has **Assign to Selection**, and an
+    imported model's has **Reimport** and **Open Source File**.
+- **Preview:** the asset clicked in the content browser on its own (the inspector's
+  **Preview** opens it beside the inspector). A model is orbited (drag, and the wheel to come
+  closer) over the scene's sky or any `.hdr` in the project, **Lit**, **Unlit**, as a
+  **Wireframe**, as its **Normals** or as its **UV** layout, with a slider through its levels
+  of detail and their triangle counts; a texture is shown a channel at a time (**RGBA**, **R**,
+  **G**, **B**, **A**), which is how a packed occlusion-roughness-metallic map is read; a
+  material is shown on a sphere.
 - **Material:** double-click a material file to edit it here: the material on a sphere, a cube
   or a plane in a preview of its own (lit by the scene's sky and a sun; drag it to turn it),
   and every property below. The preview changes as you edit; **Save** writes the file as an
@@ -190,7 +201,11 @@ as it is everywhere else.
   a count, and the filter narrows by text.
 - **Problems:** what is wrong, in a list that stays: the compile errors and warnings of every
   open graph (a graph is compiled when it is saved, and **Compile open graphs** does them
-  all), each a link to its node, and the latest errors the log has seen.
+  all), each a link to its node; imported models whose source has changed, each with
+  **Reimport** and **Dismiss**; the warnings of this session's imports and what a walk of the
+  asset directory finds — an imported model no `LICENSES.md` names, a texture too large for a
+  tier or not a multiple of four, a material naming a map that is not there — each a link to
+  its asset; and the latest errors the log has seen.
 - **History:** the scene's undo steps, newest first, with undone steps above the current one.
   Click a step to undo or redo as far as it. Steps an attached
   [assistant](assistants.md) made carry its mark, and the menu bar shows when one is
@@ -249,6 +264,76 @@ autosaved every five minutes (or as often as the preferences say; 0 turns it off
 `<project>/.ackee/autosave/`. If the editor closes without saving them, the next time the
 scene opens the editor says so, and **File > Recover Autosave** brings the edits back as
 unsaved changes of that scene; saving keeps them.
+
+## Importing assets
+
+Models and images come into the project through the import dialog. Drag files from Explorer
+onto the Content panel to import them into the folder it shows, or onto the scene view to
+import them into that folder and place each model where it lands (several side by side);
+either one lights up while files are dragged over the window. **File > Import...** (or
+**Import Files** in the command palette, or **Import Files Here...** on a folder) opens the
+same dialog on an empty batch, to which files are added by path or through the small browser
+beside the field — there is no system file dialog.
+
+![The import dialog](images/editor_import_dialog.png)
+
+The dialog lists the batch down the left: each file with its format and what reading it found
+(read on a worker thread, so a large FBX never stalls the window). The selected file shows:
+
+- **What it holds:** primitives, triangles, vertices, materials, images, joints and clips for a
+  model, the size for an image, and the importer's warnings. A glTF that needs nothing changed
+  is copied as it is, with every buffer and image it names.
+- **Name** and **Overwrite:** the name it arrives as, and whether it may write over a file of
+  that name that another source made.
+- **Settings**, for a model: scale (on top of the source's own units, which become metres),
+  up axis, merging meshes, keeping or regenerating tangents, the collider (none, by Unreal's
+  `UCX_`/`UBX_`/`USP_` names, a box, a convex hull or the triangles) and generated levels of
+  detail. **Apply to all** gives every model in the batch the same.
+- **Licence:** author, an SPDX licence (`CC0-1.0`, `CC-BY-4.0`, ...) and the source URL. They
+  write the file's line in the nearest `LICENSES.md` above the destination (a new one at the
+  asset root when there is none), which is the file `ackee import` reads to tell whether a
+  model is credited. **Apply to all** fills every file's.
+
+**Into** is the destination folder under the asset directory (a folder that does not exist yet
+is made). **Import** brings the batch in as **one undo step**: Ctrl+Z takes away every file it
+wrote, the `LICENSES.md` lines and the entities placed from it, and puts back anything it wrote
+over; Ctrl+Y imports again from the same sources. A file that fails does not stop the others:
+it stays in the dialog with the reason, and the rest are in. Every import warning goes to the
+Problems panel.
+
+Each model imported this way records where it came from and how in the `import` section of its
+`<model>.model.ron`. The editor watches those sources, inside the project or outside it, every
+couple of seconds; when one changes the bell says so and the Problems panel offers
+**Reimport**. With **Auto reimport** on (**Edit > Editor Preferences**) it reimports at once.
+A reimport writes the same files at the same paths, so every entity that draws the model keeps
+its place, its material overrides and its references, and the scene view picks the new model up
+by itself. **Reimport Changed Sources** in the command palette does them all.
+
+### The asset inspector
+
+Click an asset in the Content panel and the inspector shows it, until an entity is selected
+again (or its close button is pressed). **Reimport**, **Open Source File** (in the program the
+system gives its kind) or **Open**, **References** and **Preview** sit at the top.
+
+![A model in the inspector](images/editor_asset_model.png)
+
+For a model:
+
+- **Model Settings:** its `<model>.model.ron` as a form — virtual geometry, the crossover
+  between levels, each level's screen size and the import settings. **Apply** saves the file as
+  an undo step and, when the import settings changed, reimports the model with them in the same
+  step; **Revert** goes back to the file.
+- **Cost:** triangles and vertices per level of detail, the cooked size as `ackee cook` writes
+  it, and the model's textures with their block format and memory on each tier: the Full tier
+  block-compressed (BC7, or BC5 for a normal map, and RGBA8 for a size that is not a multiple
+  of four), and the Downlevel tier at no more than 2048 on a side and decoded to RGBA8, as a
+  WebGL2-class GPU takes it.
+- **Import Report:** the same report the entity's Model section and `ackee import` show:
+  joints, primitives, materials and clips, whether a `LICENSES.md` credits it, and its
+  warnings.
+
+A texture shows its size, its format, its size on disk, what its name says it is used as (a
+colour, normal or data map, by the suffixes texture sets use) and the same per-tier table.
 
 ## Weather
 

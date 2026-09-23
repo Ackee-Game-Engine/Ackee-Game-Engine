@@ -15,6 +15,7 @@ ackee_editor_core.workspace = true
 ackee_mcp.workspace = true
 ackee_engine.workspace = true
 ackee_geometry.workspace = true
+ackee_import.workspace = true
 ackee_project.workspace = true
 egui = "0.36"
 egui-wgpu = { version = "0.36", default-features = false, features = ["winit"] }

@@ -606,7 +606,7 @@ pub struct Editor {
     /// Selected entities, in the order they were selected; the last is the primary one.
     selection: Vec<Entity>,
     state: PlayState,
-    bounds: MeshBounds,
+    pub(crate) bounds: MeshBounds,
     audio: bool,
     input_map: Option<PathBuf>,
     /// Play mode: the gameplay systems (rebuilt when play starts).
@@ -636,6 +636,8 @@ pub struct Editor {
     pub(crate) view_state: crate::level_tools::SceneViewState,
     /// Meshes' triangles, for surface and vertex snapping and wireframes.
     pub(crate) geometry: crate::geometry::GeometryCache,
+    /// The sources imported models came from, watched for changes (see `crate::import`).
+    pub(crate) sources: crate::import::SourceWatch,
 }
 
 impl std::fmt::Debug for Editor {
@@ -736,6 +738,7 @@ impl Editor {
             preview: None,
             view_state: Default::default(),
             geometry: Default::default(),
+            sources: Default::default(),
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -1570,6 +1573,9 @@ impl Editor {
         {
             return self.apply_terrain_patch(terrain, *tile, *rect, after);
         }
+        if let Edit::Import { record, present } = edit {
+            return self.apply_import(record, *present);
+        }
         if let Edit::File { path, after, .. } = edit {
             let full = self.asset_root.join(path);
             match after {
@@ -1639,6 +1645,7 @@ impl Editor {
             }
             Edit::Batch(_) => unreachable!("batches are applied edit by edit"),
             Edit::File { .. }
+            | Edit::Import { .. }
             | Edit::Graph { .. }
             | Edit::Recipe { .. }
             | Edit::TerrainPatch { .. } => {

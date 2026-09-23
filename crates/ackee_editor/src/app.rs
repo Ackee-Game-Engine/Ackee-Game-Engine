@@ -34,6 +34,9 @@ pub enum Tab {
     Place,
     /// A material file with a preview.
     Material,
+    /// The asset selected in the content browser on its own: a model orbited, a texture a
+    /// channel at a time, a material on a sphere.
+    Preview,
     /// The character creator: the pack's sliders, skin, eyes, hair and outfits.
     Character,
     /// The scene's undo steps, the assistant's among them.
@@ -50,11 +53,12 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
         Self::Material,
+        Self::Preview,
         Self::Inspector,
         Self::Content,
         Self::Console,
@@ -81,6 +85,7 @@ impl Tab {
             Self::Terrain => "Terrain",
             Self::Place => "Place Actors",
             Self::Material => "Material",
+            Self::Preview => "Preview",
             Self::Character => "Character",
             Self::History => "History",
             Self::Debugger => "Debugger",
@@ -167,6 +172,8 @@ pub enum PendingAction {
     OpenModel(PathBuf),
     /// Open a material file in the Material tab.
     OpenMaterial(PathBuf),
+    /// Show an asset: its folder in the content browser, and itself in the inspector.
+    ShowAsset(PathBuf),
     /// Bring a panel forward, opening it if it was closed.
     ShowTab(Tab),
     /// Show a node (or just a section) of a graph that is open in a tab.
@@ -347,8 +354,22 @@ pub struct UiState {
     pub content_listing: Option<(PathBuf, Instant, Vec<AssetEntry>)>,
     /// The asset directory's folders, for the content browser's tree: depth, path and name.
     pub content_tree: Option<(Instant, Vec<crate::content::Folder>)>,
-    /// Thumbnails of the textures the content browser has shown.
+    /// Thumbnails of the textures, models and materials the content browser has shown.
     pub thumbnails: crate::thumbnails::Thumbnails,
+    /// Where the content browser was drawn last frame, for files dropped on it.
+    pub content_rect: Option<egui::Rect>,
+    /// The import dialog, while it is open.
+    pub import: Option<crate::import::ImportDialog>,
+    /// Files dropped on the window, waiting to learn where.
+    pub pending_drop: Option<crate::import::PendingDrop>,
+    /// The warnings of the imports made this session, with the asset each is about, for the
+    /// Problems panel.
+    pub import_warnings: Vec<(PathBuf, String)>,
+    /// The asset clicked in the content browser, which the inspector shows while the entity
+    /// selection stays what it was then.
+    pub asset_selection: Option<(PathBuf, Option<Entity>)>,
+    /// The asset inspector's and the Preview tab's state.
+    pub asset: crate::asset::AssetPanel,
     pub hierarchy_filter: String,
     /// The primary selection the hierarchy last scrolled to: when the selection changes
     /// (a click in the scene view), the hierarchy opens the entity's parents and shows it.
@@ -565,6 +586,12 @@ impl EditorApp {
                 content_listing: None,
                 content_tree: None,
                 thumbnails: Default::default(),
+                content_rect: None,
+                import: None,
+                pending_drop: None,
+                import_warnings: Vec::new(),
+                asset_selection: None,
+                asset: Default::default(),
                 hierarchy_filter: String::new(),
                 hierarchy_follow: None,
                 hierarchy_scroll: None,
@@ -924,6 +951,9 @@ impl EditorApp {
         self.autosave();
         self.ui.frame_time = delta;
         self.editor.update(delta.min(Duration::from_millis(100)));
+        // The sources imported models came from, a couple of times a second at most.
+        let changes = self.editor.poll_source_changes();
+        crate::asset::sources_changed(&mut self.editor, &mut self.ui, changes);
         self.poll_bake();
         if let Some(job) = &mut self.ui.build {
             for event in job.poll() {
@@ -998,6 +1028,7 @@ impl EditorApp {
         self.sync_client_tabs();
         self.follow_graph_pause();
         self.shortcuts(ui.ctx());
+        crate::import::handle_drops(ui.ctx(), &mut self.editor, &mut self.ui);
 
         let window = ui.max_rect();
         let bar = |fill: egui::Color32, vertical: i8| {
@@ -1066,6 +1097,7 @@ impl EditorApp {
         }
         self.advance_ragdoll_preview();
         self.dialogs(ui.ctx());
+        crate::import::show(ui.ctx(), &mut self.editor, &mut self.ui);
 
         if !ui.ctx().input(|i| i.pointer.any_down()) {
             self.editor.end_interaction();
@@ -1083,6 +1115,14 @@ impl EditorApp {
                     .error(format!("the material preview failed: {error}"));
             }
         }
+        // The Preview tab's picture, while the tab is open.
+        if self.dock.find_tab(&Tab::Preview).is_some()
+            && let Err(error) = self.ui.asset.render_preview()
+        {
+            self.ui.error(format!("the asset preview failed: {error}"));
+        }
+        // One model or material thumbnail at a time, after the scene.
+        self.ui.thumbnails.render_next(&self.editor);
         let game_view = self.ui.view == ViewCamera::Game && self.editor.has_game_camera();
         let scene_camera = (self.editor.camera.transform(), self.editor.camera.camera());
         let orthographic = self.editor.camera.render_orthographic();
@@ -1188,6 +1228,13 @@ impl EditorApp {
                 view.texture = texture;
             }
         }
+        self.ui.asset.preview_texture = self
+            .ui
+            .asset
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.renderer())
+            .and_then(|renderer| painter.asset_texture(renderer));
         self.ui.material.texture = self
             .ui
             .material
@@ -1330,6 +1377,13 @@ impl EditorApp {
                         self.show_tab(Tab::Material);
                     }
                 }
+            }
+            PendingAction::ShowAsset(path) => {
+                self.ui.content_dir = path.parent().map(std::path::Path::to_path_buf);
+                self.ui.content_listing = None;
+                crate::asset::select(&self.editor, &mut self.ui, path);
+                self.focus(Tab::Content);
+                self.focus(Tab::Inspector);
             }
             PendingAction::OpenModel(path) => {
                 let relative = path
@@ -1689,6 +1743,15 @@ impl EditorApp {
             }
             ui.separator();
             if ui
+                .button("Import...")
+                .on_hover_text("Bring models (glTF, FBX, OBJ) and images into the asset directory")
+                .clicked()
+            {
+                self.open_import(Vec::new(), None, None);
+                ui.close();
+            }
+            ui.separator();
+            if ui
                 .add_enabled(editing, egui::Button::new("Save").shortcut_text("Ctrl+S"))
                 .clicked()
             {
@@ -1898,6 +1961,39 @@ impl EditorApp {
         crate::place::create_at(&mut self.editor, &mut self.ui, preset, point);
     }
 
+    /// Opens the import dialog on `files`, importing into `into` (the content browser's
+    /// folder without one) and placing the models at `place_at` when given. With the dialog
+    /// already open, the files join its batch.
+    pub fn open_import(
+        &mut self,
+        files: Vec<PathBuf>,
+        into: Option<PathBuf>,
+        place_at: Option<ackee_engine::core::math::Vec3>,
+    ) {
+        match &mut self.ui.import {
+            Some(dialog) => dialog.add(files, None),
+            None => {
+                let into =
+                    into.unwrap_or_else(|| crate::import::content_folder(&self.editor, &self.ui));
+                self.ui.import = Some(crate::import::ImportDialog::new(
+                    &self.editor,
+                    files,
+                    &into,
+                    place_at,
+                    None,
+                ));
+            }
+        }
+    }
+
+    /// Shows an asset in the inspector (and the Preview tab), reading it at once rather than
+    /// on a worker: what a click on its tile does, for scripts and screenshots.
+    pub fn select_asset(&mut self, path: PathBuf) {
+        let path = ackee_project::normalize(&path).unwrap_or(path);
+        self.ui.asset.load_now(&self.editor, &path);
+        crate::asset::select(&self.editor, &mut self.ui, path);
+    }
+
     /// Opens the command palette, or closes it.
     pub fn toggle_palette(&mut self) {
         self.ui.palette = match self.ui.palette {
@@ -1910,7 +2006,7 @@ impl EditorApp {
     pub fn show_tab(&mut self, tab: Tab) {
         if self.dock.find_tab(&tab).is_none() {
             // An editor of one thing opens beside the inspector, where there is height for it.
-            if tab == Tab::Material
+            if matches!(tab, Tab::Material | Tab::Preview)
                 && let Some(inspector) = self.dock.find_tab(&Tab::Inspector)
             {
                 self.dock
@@ -1944,6 +2040,7 @@ impl EditorApp {
                     | Command::SnapToFloor
                     | Command::Group
                     | Command::Ungroup
+                    | Command::ReimportChanged
             ),
             _ => false,
         };
@@ -2059,6 +2156,15 @@ impl EditorApp {
                 Command::ProjectSettings => self.ui.dialog = Some(Dialog::ProjectSettings),
                 Command::EditorPreferences => self.ui.dialog = Some(Dialog::Preferences),
                 Command::ResetLayout => self.dock = default_layout(),
+                Command::Import => self.open_import(Vec::new(), None, None),
+                Command::ReimportChanged => {
+                    self.editor.check_source_changes();
+                    if self.editor.pending_source_changes().is_empty() {
+                        self.ui.notify("No imported model's source has changed");
+                    } else {
+                        crate::asset::reimport_all(&mut self.editor, &mut self.ui);
+                    }
+                }
                 Command::About => self.ui.dialog = Some(Dialog::About),
             },
         }
@@ -2772,6 +2878,7 @@ impl TabViewer for Panels<'_> {
             Tab::Hierarchy => crate::hierarchy::show(ui, self.editor, self.ui),
             Tab::Place => crate::place::show(ui, self.editor, self.ui),
             Tab::Material => crate::material::show(ui, self.editor, self.ui),
+            Tab::Preview => crate::asset::preview_tab(ui, self.editor, self.ui),
             Tab::Inspector => crate::inspector::show(ui, self.editor, self.ui),
             Tab::Content => crate::content::show(ui, self.editor, self.ui),
             Tab::Console => crate::console::show(ui, self.ui),
@@ -2835,6 +2942,7 @@ impl TabViewer for Panels<'_> {
             | Tab::Console
             | Tab::History
             | Tab::Debugger
+            | Tab::Preview
             | Tab::Problems => [false, false],
             _ => [true, true],
         }

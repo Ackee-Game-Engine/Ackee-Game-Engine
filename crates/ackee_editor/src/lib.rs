@@ -8,6 +8,7 @@
 //! `ackee edit <project>`.
 
 mod app;
+mod asset;
 mod character;
 mod console;
 mod content;
@@ -17,6 +18,7 @@ mod graph;
 mod hierarchy;
 mod history;
 pub mod icons;
+mod import;
 mod inspector;
 mod keymap;
 mod level;

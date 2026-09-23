@@ -501,6 +501,9 @@ pub struct RendererInfo {
     /// Whether shaders on this device can trace acceleration structures. The status bar and
     /// `RenderStats` report it; features check [`RenderCaps::ray_query`].
     pub ray_query: bool,
+    /// Whether NVIDIA DLSS can draw here ([`RenderCaps::dlss`]); asking for it without draws
+    /// with the portable FSR.
+    pub dlss: bool,
 }
 
 #[repr(C)]
@@ -1511,6 +1514,36 @@ struct UpscaleFrame {
     exposure: f32,
 }
 
+/// What NGX's recommended render size is asked for: the output size and the quality mode.
+type DlssSizeKey = ([u32; 2], ackee_upscale::Quality);
+
+/// The upscaler drawing the frames. DLSS is kept as itself rather than behind the trait, since
+/// the render size is NGX's to recommend and its quality mode is set on it.
+enum ActiveUpscaler {
+    Dlss(Box<ackee_upscale::dlss::Dlss>),
+    Other(Box<dyn ackee_upscale::Upscaler>),
+    /// The bilinear stretch standing in after the upscaler made for the mode failed. It stays
+    /// until the mode changes, rather than the failing one being made again every frame.
+    Failed(Box<dyn ackee_upscale::Upscaler>),
+}
+
+impl ActiveUpscaler {
+    fn upscaler(&mut self) -> &mut dyn ackee_upscale::Upscaler {
+        match self {
+            Self::Dlss(dlss) => dlss.as_mut(),
+            Self::Other(other) | Self::Failed(other) => other.as_mut(),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        use ackee_upscale::Upscaler as _;
+        match self {
+            Self::Dlss(dlss) => dlss.name(),
+            Self::Other(other) | Self::Failed(other) => other.name(),
+        }
+    }
+}
+
 /// Owns the GPU device and all GPU resources, and draws the scene.
 pub struct Renderer {
     adapter: wgpu::Adapter,
@@ -1536,6 +1569,19 @@ pub struct Renderer {
     /// set by name after it, never above 1. Kept apart from `render_scale` so turning the
     /// upscaler off gives back the scale the game had before it.
     upscale_scale: f32,
+    /// Whether `upscale_scale` was set by name ([`Renderer::set_render_scale`]) since the mode
+    /// or the quality last chose it. DLSS draws at NGX's recommended size only while it was not.
+    upscale_scale_by_name: bool,
+    /// Whether the render size is the one NGX recommended, rather than the output's times a
+    /// scale.
+    dlss_sized: bool,
+    /// NGX's last recommendation: for which output and mode, and the size (`None` where NGX
+    /// has none). Asked again only when either changes, or the upscaler is made again.
+    dlss_recommended: Option<(DlssSizeKey, Option<[u32; 2]>)>,
+    /// The switch on top of [`RenderCaps::dlss`] ([`Renderer::set_dlss`]).
+    dlss_enabled: bool,
+    /// The upscaler was made since the last upscaled frame, which starts its history over.
+    upscaler_fresh: bool,
     caps: RenderCaps,
     /// What the adapter supports, before any [`Renderer::set_tier`].
     detected_caps: RenderCaps,
@@ -1628,7 +1674,7 @@ pub struct Renderer {
     /// The upscaler drawing the frame and the mode it was made for, from the first frame one
     /// is asked for. Behind a lock because the frame graph holds the renderer by shared
     /// reference and the renderer must stay `Sync`; it is taken once a frame.
-    upscaler: std::sync::Mutex<Option<(AntiAliasing, Box<dyn ackee_upscale::Upscaler>)>>,
+    upscaler: std::sync::Mutex<Option<(AntiAliasing, ActiveUpscaler)>>,
     /// What the last upscaled frame was drawn with; a change throws the history away.
     upscale_key: Option<UpscaleKey>,
     /// Which fallbacks have been said in the log (DLSS to FSR, an upscaler to TAA), so each
@@ -1921,8 +1967,25 @@ impl Renderer {
     }
 
     /// A wgpu instance configured from the environment (`WGPU_BACKEND` and friends).
+    ///
+    /// Where DLSS was asked for ([`crate::allow_dlss`] or `ACKEE_DLSS=on`) and can run through
+    /// Vulkan -- an NVIDIA GPU picked on Vulkan, the `ackee_ngx` shim beside the executable --
+    /// the instance carries the Vulkan extensions NGX needs, which can only be enabled here.
+    /// Everywhere else it is the plain instance, created exactly as without DLSS.
     pub fn create_instance() -> wgpu::Instance {
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+        crate::dlss_device::create_instance(
+            wgpu::InstanceDescriptor::new_without_display_handle_from_env,
+        )
+    }
+
+    /// [`Renderer::create_instance`] on `backends` alone, whatever `WGPU_BACKEND` says; the
+    /// other options still come from the environment. For tools and tests that want a backend
+    /// without changing the process's environment.
+    pub fn create_instance_on(backends: wgpu::Backends) -> wgpu::Instance {
+        crate::dlss_device::create_instance(move || wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+        })
     }
 
     fn build(
@@ -1946,20 +2009,38 @@ impl Renderer {
         // is easy to miss: every other axis here narrows to a feature the device was given.
         caps.gpu_driven &= RenderCaps::gpu_driven_limits(&device.limits());
         caps.mesh_shaders &= caps.gpu_driven;
+        // DLSS as the adapter allows it, narrowed to what the device was created with: the
+        // questions `detect` asked of the adapter, then, on Vulkan, whether the instance and
+        // device carry NGX's extensions (`dlss_device`).
+        let why_no_dlss = RenderCaps::why_no_dlss(&adapter, &device, caps.tier);
+        caps.dlss &= why_no_dlss.is_none();
         let info = RendererInfo {
             adapter_name: adapter_info.name,
             backend: format!("{:?}", adapter_info.backend),
             device_type: format!("{:?}", adapter_info.device_type),
             tier: caps.tier,
             ray_query: caps.ray_query,
+            dlss: caps.dlss,
         };
         tracing::info!(
             adapter = %info.adapter_name,
             backend = %info.backend,
             tier = caps.tier.name(),
             ray_query = caps.ray_query,
+            dlss = caps.dlss,
             "renderer initialized"
         );
+        // Like ray tracing, DLSS says why it is off on a Full-tier device that asked for it: the
+        // answer is usually a file next to the binary, or a vendor. Not asking is the default
+        // and says nothing.
+        if let Some(reason) =
+            why_no_dlss.filter(|_| caps.tier == Tier::Full && crate::dlss_device::dlss_asked_for())
+        {
+            tracing::info!(
+                reason,
+                "DLSS is off; asking for it draws with the portable FSR"
+            );
+        }
         // Say why, on a Full-tier card that ought to trace. A missing DXC looks exactly like a
         // backend that cannot do it at all, and the difference is a file next to the binary.
         if let Some(reason) =
@@ -2532,6 +2613,11 @@ impl Renderer {
             output_height: height,
             render_scale: 1.0,
             upscale_scale: 1.0,
+            upscale_scale_by_name: false,
+            dlss_sized: false,
+            dlss_recommended: None,
+            dlss_enabled: true,
+            upscaler_fresh: false,
             scene,
             material_layout,
             material_surface_maps,
@@ -2679,6 +2765,7 @@ impl Renderer {
                 bindless_materials: false,
                 gpu_driven: false,
                 mesh_shaders: false,
+                dlss: false,
                 ..self.detected_caps
             },
         };
@@ -2688,6 +2775,7 @@ impl Renderer {
         }
         self.info.tier = tier;
         self.info.ray_query = self.ray_tracing();
+        self.info.dlss = self.dlss();
         self.gpu_driven = self.caps.gpu_driven;
         // An upscaler draws on one tier and not the other, and the scale it draws at goes
         // with it.
@@ -2740,6 +2828,34 @@ impl Renderer {
     /// [`RenderCaps::ray_query`]; this is the switch on top of it.
     pub fn ray_tracing(&self) -> bool {
         self.ray_tracing && self.caps.ray_query
+    }
+
+    /// Lets [`AntiAliasing::Dlss`] draw with DLSS where the device can (`true`, the default), or
+    /// makes it draw with the portable FSR as a machine without DLSS does (`false`) -- what
+    /// `ACKEE_DLSS=off` does from the start, for one renderer rather than the process. The
+    /// instance and device stay as they were created. A device that cannot run DLSS refuses to
+    /// turn it on.
+    pub fn set_dlss(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !self.detected_caps.dlss {
+            return Err("this device cannot run DLSS".into());
+        }
+        if enabled == self.dlss_enabled {
+            return Ok(());
+        }
+        self.dlss_enabled = enabled;
+        self.info.dlss = self.dlss();
+        if self.post.settings.anti_aliasing == AntiAliasing::Dlss {
+            self.log_upscale_fallback(AntiAliasing::Dlss);
+            // The upscaler in use is the other one now, and so may be the render size.
+            self.apply_render_size();
+        }
+        Ok(())
+    }
+
+    /// Whether [`AntiAliasing::Dlss`] draws with DLSS: the device's [`RenderCaps::dlss`] and
+    /// the switch on top of it ([`Renderer::set_dlss`]).
+    pub fn dlss(&self) -> bool {
+        self.dlss_enabled && self.caps.dlss
     }
 
     /// Renders as if the GPU had no renderable 32-bit float textures (`false`), packing the
@@ -3800,14 +3916,23 @@ impl Renderer {
         (self.width, self.height)
     }
 
-    /// Render size over output size, along each axis: the upscaler's while one draws, and the
-    /// one [`Renderer::set_render_scale`] last set otherwise.
+    /// Render size over output size, along each axis: the upscaler's while one draws (the
+    /// horizontal ratio of NGX's recommended size while DLSS draws at it), and the one
+    /// [`Renderer::set_render_scale`] last set otherwise.
     pub fn render_scale(&self) -> f32 {
-        if self.upscaling() {
+        if self.dlss_sized {
+            self.width as f32 / self.output_width.max(1) as f32
+        } else if self.upscale_mode() {
             self.upscale_scale
         } else {
             self.render_scale
         }
+    }
+
+    /// Whether an upscaling mode sets the render scale: a temporal upscaler draws
+    /// ([`Renderer::upscaling`]), or FSR 1 stands in for one ([`Renderer::spatial_upscaling`]).
+    fn upscale_mode(&self) -> bool {
+        self.post.settings.anti_aliasing.upscales()
     }
 
     /// Renders the scene at a fraction (or a multiple) of the output's size. The composite
@@ -3815,22 +3940,23 @@ impl Renderer {
     /// size. Clamped to 0.25..=2. Debug lines are not drawn at any scale but 1: they test
     /// against the scene's depth buffer, which is no longer the output's size.
     ///
-    /// While an upscaler draws ([`AntiAliasing::upscales`]) this sets the scale it draws at
-    /// instead, over what its quality mode chose, and no higher than 1: an upscaler
-    /// reconstructs the output from below it. The scale without one is kept for when it is
-    /// turned off.
+    /// While an upscaling mode is chosen ([`AntiAliasing::upscales`]) this sets the scale it
+    /// draws at instead, over what its quality mode chose (and over NGX's recommended size,
+    /// for DLSS), and no higher than 1: an upscaler reconstructs the output from below it. The
+    /// scale without one is kept for when it is turned off.
     pub fn set_render_scale(&mut self, scale: f32) {
         let scale = if scale.is_finite() {
             scale.clamp(0.25, 2.0)
         } else {
             1.0
         };
-        if self.upscaling() {
+        if self.upscale_mode() {
             let scale = scale.min(1.0);
-            if scale == self.upscale_scale {
+            if scale == self.upscale_scale && self.upscale_scale_by_name {
                 return;
             }
             self.upscale_scale = scale;
+            self.upscale_scale_by_name = true;
         } else {
             if scale == self.render_scale {
                 return;
@@ -3840,13 +3966,20 @@ impl Renderer {
         self.apply_render_size();
     }
 
-    /// Works the render size out from the output's and the scale in force, and resizes what is
-    /// sized by it. Everything but the post chain sizes itself on the frame it is next used.
-    /// Returns whether the size changed.
+    /// Works the render size out from the output's and the scale in force (or NGX's
+    /// recommendation while DLSS draws), and resizes what is sized by it. Everything but the
+    /// post chain sizes itself on the frame it is next used. Returns whether the size changed.
     fn apply_render_size(&mut self) -> bool {
-        let scale = self.render_scale();
-        let scaled = |v: u32| ((v as f32 * scale).round() as u32).clamp(1, 16384);
-        let (width, height) = (scaled(self.output_width), scaled(self.output_height));
+        let recommended = self.dlss_recommended_size();
+        self.dlss_sized = recommended.is_some();
+        let (width, height) = match recommended {
+            Some([width, height]) => (width.clamp(1, 16384), height.clamp(1, 16384)),
+            None => {
+                let scale = self.render_scale();
+                let scaled = |v: u32| ((v as f32 * scale).round() as u32).clamp(1, 16384);
+                (scaled(self.output_width), scaled(self.output_height))
+            }
+        };
         if (width, height) == (self.width, self.height) {
             return false;
         }
@@ -3856,29 +3989,115 @@ impl Renderer {
         true
     }
 
+    /// The render size NGX recommends for the output and the quality mode, while DLSS draws
+    /// and no scale was set by name; `None` otherwise, and where NGX has no recommendation.
+    /// Makes the upscaler if it is not made yet, since the recommendation is its to give.
+    fn dlss_recommended_size(&mut self) -> Option<[u32; 2]> {
+        if !self.upscaling()
+            || self.post.settings.anti_aliasing != AntiAliasing::Dlss
+            || self.upscale_scale_by_name
+            || !self.dlss()
+        {
+            return None;
+        }
+        self.ensure_upscaler();
+        let key = (
+            [self.output_width, self.output_height],
+            self.post.settings.upscaler_quality,
+        );
+        if let Some((cached, size)) = self.dlss_recommended
+            && cached == key
+        {
+            return size;
+        }
+        let slot = self
+            .upscaler
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some((_, ActiveUpscaler::Dlss(dlss))) = slot.as_ref() else {
+            // DLSS could not start after all: the portable FSR draws, at its own scale.
+            return None;
+        };
+        let size = dlss.optimal_render_size(key.0, key.1);
+        self.dlss_recommended = Some((key, size));
+        size
+    }
+
     /// Whether this device can run a temporal upscaler at all: the Full tier, with the compute
     /// the portable FSR is written in and the 32-bit float depth every upscaler reads.
     fn upscaling_supported(&self) -> bool {
         self.caps.tier == Tier::Full && self.caps.compute_shaders && self.caps.float_render_targets
     }
 
-    /// Whether an upscaler draws the frames: one is asked for and the device can run one. On
-    /// a device that cannot, [`AntiAliasing::Fsr`] and [`AntiAliasing::Dlss`] draw with TAA.
+    /// Whether a temporal upscaler draws the frames: one is asked for and the device can run
+    /// one. On a device that cannot, [`AntiAliasing::Fsr`] and [`AntiAliasing::Dlss`] draw
+    /// with TAA at the render size and FSR 1 ([`Renderer::spatial_upscaling`]).
     pub fn upscaling(&self) -> bool {
-        self.post.settings.anti_aliasing.upscales() && self.upscaling_supported()
+        self.upscale_mode() && self.upscaling_supported()
+    }
+
+    /// Whether an upscaling mode is drawn with FSR 1 in place of a temporal upscaler: on the
+    /// Downlevel tier, and on a Full-tier device without what the temporal ones need. TAA
+    /// resolves at the render size, the quality mode sets that size as it does for the others,
+    /// and FSR 1's EASU and RCAS take the tonemapped frame to the output's size where the
+    /// composite would stretch it. No history, no compute: it fits the WebGL2-class budget.
+    pub fn spatial_upscaling(&self) -> bool {
+        self.upscale_mode() && !self.upscaling_supported()
     }
 
     /// Whether `mode` runs as itself here rather than falling back.
     ///
-    /// The three that are not upscalers always do. The portable FSR runs on every Full-tier
-    /// device (and falls back to TAA below it). DLSS reports false until the renderer has a
-    /// path that can drive it, and asking for it draws with the portable FSR instead.
+    /// The three that are not upscalers always do. FSR does everywhere too: the portable
+    /// FSR 3.1 on a device that can run a temporal upscaler, and FSR 1 (with TAA at the render
+    /// size) on every other, so a menu can offer it on any machine. DLSS runs where the device
+    /// can drive it ([`RenderCaps::dlss`], and [`Renderer::set_dlss`] on top); asking for it
+    /// elsewhere draws with FSR.
     pub fn upscaler_available(&self, mode: AntiAliasing) -> bool {
         match mode {
             AntiAliasing::None | AntiAliasing::Fxaa | AntiAliasing::Taa => true,
-            AntiAliasing::Fsr => self.upscaling_supported(),
-            AntiAliasing::Dlss => false,
+            AntiAliasing::Fsr => true,
+            AntiAliasing::Dlss => self.upscaling_supported() && self.dlss(),
         }
+    }
+
+    /// The name of the temporal upscaler drawing the frames (`"fsr3"`, `"dlss"`, or
+    /// `"bilinear"` after one failed), or `None` while none is. FSR 1 is not a temporal
+    /// upscaler and is not named here.
+    pub fn active_upscaler(&self) -> Option<&'static str> {
+        if !self.upscaling() {
+            return None;
+        }
+        let slot = self
+            .upscaler
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        slot.as_ref().map(|(_, upscaler)| upscaler.name())
+    }
+
+    /// Makes the upscaler for the mode asked for, if the one there was made for another mode
+    /// or DLSS has come or gone beneath it. Returns whether it made one.
+    fn ensure_upscaler(&mut self) -> bool {
+        let mode = self.post.settings.anti_aliasing;
+        let wants_dlss = mode == AntiAliasing::Dlss && self.upscaler_available(mode);
+        let current = self
+            .upscaler
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if current.as_ref().is_some_and(|(made_for, upscaler)| {
+            *made_for == mode
+                && (matches!(upscaler, ActiveUpscaler::Failed(_))
+                    || matches!(upscaler, ActiveUpscaler::Dlss(_)) == wants_dlss)
+        }) {
+            return false;
+        }
+        let upscaler = self.make_upscaler(mode);
+        self.dlss_recommended = None;
+        self.upscaler_fresh = true;
+        *self
+            .upscaler
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((mode, upscaler));
+        true
     }
 
     /// The upscaler for `mode`: the one step where the choice between them is made.
@@ -3886,9 +4105,31 @@ impl Renderer {
     /// DLSS where [`Renderer::upscaler_available`] says it runs, and the portable FSR (the
     /// FSR 3.1 port in `ackee_upscale::fsr3`) for FSR and wherever DLSS does not. The portable
     /// FSR is our shader and our history, so a frame drawn twice is the same frame twice.
-    fn make_upscaler(&self, mode: AntiAliasing) -> Box<dyn ackee_upscale::Upscaler> {
+    ///
+    /// [`RenderCaps::dlss`] is answered without starting NGX, so DLSS can still turn out not to
+    /// run here (an old driver, no `nvngx_dlss.dll`): that is said once in the log, the axis
+    /// goes off for good, and the portable FSR draws.
+    fn make_upscaler(&mut self, mode: AntiAliasing) -> ActiveUpscaler {
         debug_assert!(mode.upscales(), "only an upscaling mode makes an upscaler");
-        Box::new(ackee_upscale::fsr3::Fsr3::new(&self.device))
+        if mode == AntiAliasing::Dlss && self.upscaler_available(mode) {
+            match ackee_upscale::dlss::Dlss::new(&self.device, &self.queue) {
+                Ok(mut dlss) => {
+                    dlss.set_quality(self.post.settings.upscaler_quality);
+                    tracing::info!(backend = ?dlss.backend(), "DLSS draws the frames");
+                    return ActiveUpscaler::Dlss(Box::new(dlss));
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        reason = crate::caps::why(&error),
+                        "DLSS could not start; drawing with the portable FSR"
+                    );
+                    self.caps.dlss = false;
+                    self.detected_caps.dlss = false;
+                    self.info.dlss = false;
+                }
+            }
+        }
+        ActiveUpscaler::Other(Box::new(ackee_upscale::fsr3::Fsr3::new(&self.device)))
     }
 
     /// Says once in the log that an asked-for mode is drawn with another.
@@ -3902,7 +4143,7 @@ impl Renderer {
                 tracing::warn!(
                     requested = ?requested,
                     tier = self.caps.tier.name(),
-                    "temporal upscaling needs the Full tier; drawing with TAA instead"
+                    "temporal upscaling needs the Full tier; drawing with TAA and FSR 1 instead"
                 );
             }
         } else if !self.upscaler_available(requested) && !self.upscale_fallbacks_logged[0] {
@@ -4379,6 +4620,7 @@ impl Renderer {
                 || previous.upscaler_quality != settings.upscaler_quality)
         {
             self.upscale_scale = settings.upscaler_quality.render_scale().min(1.0);
+            self.upscale_scale_by_name = false;
         }
         self.post.settings = settings;
         if upscales || previous.anti_aliasing.upscales() {
@@ -6732,12 +6974,17 @@ impl Renderer {
             self.post
                 .set_upscaled(&self.device, Some((targets.id, &targets.output_view)));
         }
+        // The upscaler was made (or made again) at the top of the frame, before anything was
+        // sized: a new one has no history to keep.
+        if std::mem::take(&mut self.upscaler_fresh) {
+            reset = true;
+        }
+        if let Some((_, ActiveUpscaler::Dlss(dlss))) = self
+            .upscaler
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
         {
-            let mut slot = self.upscaler.lock().expect("not poisoned");
-            if slot.as_ref().is_none_or(|(made_for, _)| *made_for != mode) {
-                *slot = Some((mode, self.make_upscaler(mode)));
-                reset = true;
-            }
+            dlss.set_quality(settings.upscaler_quality);
         }
         // A new mode, quality or size is a new image to accumulate, and a pre-pass history
         // that was thrown away (a cut, a tier change, a frame without motion vectors) is a
@@ -6788,6 +7035,11 @@ impl Renderer {
         // would be at the output's: the mip bias rides in the parameter uniform, written before
         // it is uploaded. Zero whenever no upscaler draws, which uploads nothing new.
         let upscaling = self.upscaling();
+        // The upscaler for the mode, made before anything is sized: DLSS's recommended render
+        // size is its to give, and one that could not start after all gives the size back.
+        if upscaling && self.ensure_upscaler() {
+            self.apply_render_size();
+        }
         self.parameters.set_mip_bias(match upscaling {
             true => ackee_upscale::mip_bias(self.width, self.output_width),
             false => 0.0,
@@ -8726,6 +8978,15 @@ impl Renderer {
                 None
             }
         };
+        // FSR 1 in place of the composite's stretch, where an upscaling mode is drawn without a
+        // temporal upscaler and below the output's size. Nowhere else: every other mode's frame
+        // is composited exactly as it always was.
+        let spatial = self.spatial_upscaling()
+            && (self.width, self.height) != (self.output_width, self.output_height);
+        self.post.set_spatial(
+            &self.device,
+            spatial.then_some([self.output_width, self.output_height]),
+        );
         // The sky's motion and the debug views reproject by the camera alone: last frame's
         // unjittered view-projection times the inverse of this frame's, as TAA does.
         if upscaling || upscale_debug.is_some() {
@@ -10428,26 +10689,36 @@ impl Renderer {
                         exposure: frame.exposure,
                     };
                     let mut slot = upscaler.lock().expect("not poisoned");
-                    let Some((_, upscaler)) = slot.as_mut() else {
+                    let Some((_, active)) = slot.as_mut() else {
                         return;
                     };
-                    if let Err(error) = upscaler.record(device, queue, ctx.encoder, &inputs) {
+                    // DLSS submits the encoder it is handed and replaces it with a fresh one;
+                    // every pass after this one, and the GPU timer's closing timestamp, records
+                    // into the replacement.
+                    let result = active
+                        .upscaler()
+                        .record(device, queue, ctx.encoder, &inputs);
+                    if let Err(error) = result {
                         // A frame must still come out: the bilinear stretch cannot fail, and it
                         // stands in from here on rather than failing again every frame.
                         tracing::error!(
-                            upscaler = upscaler.name(),
+                            upscaler = active.name(),
                             %error,
                             "the upscaler failed; the frame is stretched instead from now on"
                         );
-                        *upscaler = Box::new(ackee_upscale::bilinear::Bilinear::new(device));
-                        let _ = upscaler.record(device, queue, ctx.encoder, &inputs);
+                        *active = ActiveUpscaler::Failed(Box::new(
+                            ackee_upscale::bilinear::Bilinear::new(device),
+                        ));
+                        let _ = active
+                            .upscaler()
+                            .record(device, queue, ctx.encoder, &inputs);
                     }
                 },
             );
         }
         graph.add_pass("post-processing", &[post_source], &[output], |ctx| {
             let target = ctx.view(output);
-            post.run(queue, ctx.encoder, target, delta);
+            post.run(device, queue, ctx.encoder, target, delta);
         });
         if debug_lines.has_lines() && native_scale {
             graph.add_pass("debug lines", &[depth], &[output], |ctx| {
@@ -11072,14 +11343,20 @@ async fn request_device(
     // [ADR 0035](../../../docs/adr/0035-gpu-driven-meshlets.md)), and either can be turned off
     // (`ACKEE_RAY_TRACING=off`, `ACKEE_MESH_SHADERS=off`); no other one is requested.
     let experimental_features = unsafe { wgpu::ExperimentalFeatures::enabled() };
+    let descriptor = wgpu::DeviceDescriptor {
+        label: Some("ackee device"),
+        required_features: features,
+        required_limits: limits,
+        experimental_features,
+        ..Default::default()
+    };
+    // The same device with NGX's Vulkan extensions added, where DLSS can run on it; the plain
+    // one everywhere else, and wherever that fails.
+    if let Some(device) = crate::dlss_device::request_device(adapter, &descriptor) {
+        return Ok(device);
+    }
     adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("ackee device"),
-            required_features: features,
-            required_limits: limits,
-            experimental_features,
-            ..Default::default()
-        })
+        .request_device(&descriptor)
         .await
         .map_err(RenderError::RequestDevice)
 }

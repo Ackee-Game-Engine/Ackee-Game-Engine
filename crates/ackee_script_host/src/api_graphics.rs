@@ -122,8 +122,8 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         "reflections" | "reflection_resolution" if !full_tier => return false,
         "ray_traced_reflections" if !full_tier || (on && !traces) => return false,
         // 0 none, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. An upscaler this GPU cannot run is still
-        // accepted: it falls back (DLSS to FSR, either to TAA on the Downlevel tier), which is
-        // what `upscaler_available_*` is there to tell a menu beforehand.
+        // accepted: it falls back (DLSS to FSR, and below the Full tier either to TAA with
+        // FSR 1), which is what `upscaler_available_*` is there to tell a menu beforehand.
         "anti_aliasing" if !(0.0..5.0).contains(&value) => return false,
         // 0 Native, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance.
         "upscaler_quality" if !(0.0..5.0).contains(&value) => return false,
@@ -345,7 +345,7 @@ pub(crate) unsafe extern "C" fn scene_reload(host: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ackee_render::{AntiAliasing, Tier, UpscalerQuality};
+    use ackee_render::{AntiAliasing, UpscalerQuality};
 
     /// A world with a headless renderer, a scene environment and a camera to be inside of,
     /// which is what the render-volume blend needs to lay gameplay's settings over. `None`
@@ -382,12 +382,23 @@ mod tests {
         let Some(mut world) = world_with_renderer() else {
             return;
         };
-        let full = world.resource::<Renderer>().unwrap().caps().tier == Tier::Full;
+        // FSR runs everywhere (FSR 1 below the Full tier); DLSS where the renderer can drive it.
+        let dlss = world.resource::<Renderer>().unwrap().dlss();
+        assert_eq!(get(&world, "upscaler_available_fsr"), 1.0);
         assert_eq!(
-            get(&world, "upscaler_available_fsr"),
-            f32::from(u8::from(full))
+            get(&world, "upscaler_available_dlss"),
+            f32::from(u8::from(dlss))
         );
-        assert_eq!(get(&world, "upscaler_available_dlss"), 0.0);
+        world
+            .resource_mut::<Renderer>()
+            .unwrap()
+            .set_dlss(false)
+            .unwrap();
+        assert_eq!(
+            get(&world, "upscaler_available_dlss"),
+            0.0,
+            "DLSS turned off"
+        );
         assert!(!set(&mut world, "upscaler_available_fsr", 1.0));
         assert!(!set(&mut world, "upscaler_available_dlss", 0.0));
 
@@ -415,11 +426,8 @@ mod tests {
         assert_eq!(post.anti_aliasing, AntiAliasing::Fsr);
         assert_eq!(post.upscaler_quality, UpscalerQuality::Performance);
         assert_eq!(post.sharpness, 0.25);
-        if !full {
-            // FSR draws with TAA below the Full tier, at the window's size.
-            assert_eq!(renderer.render_size(), (192, 128));
-            return;
-        }
+        // On either tier: below the Full tier FSR draws with TAA at the size the quality asks
+        // for, and FSR 1 takes it to the window's.
         assert_eq!(renderer.render_size(), (96, 64));
 
         // A render scale by name after the quality has the last word, held to 1...

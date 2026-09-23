@@ -2,16 +2,19 @@
 //! jitter and a mip bias, the reactive mask, and the output at the output's size.
 //!
 //! Skips (passes with a message) when no GPU adapter is available, unless
-//! `ACKEE_REQUIRE_GPU=1` is set.
+//! `ACKEE_REQUIRE_GPU=1` is set. The DLSS tests skip where the renderer cannot run DLSS (no
+//! NVIDIA GPU, or no `ackee_ngx.dll` built with the SDK beside the test binary), unless
+//! `ACKEE_REQUIRE_DLSS=1` is set.
 
 use std::path::PathBuf;
 
 use ackee_asset::{ImageData, MeshData};
 use ackee_core::math::{Quat, Vec3};
+use ackee_core::profile;
 use ackee_ecs::{Entity, World};
 use ackee_render::{
     AntiAliasing, Camera, DebugView, MaterialDesc, MaterialTemplate, MeshRenderer, PostSettings,
-    RenderError, Renderer, Tier, UpscalerQuality,
+    RenderCaps, RenderError, Renderer, Tier, UpscalerQuality,
 };
 use ackee_scene::Transform;
 
@@ -296,17 +299,24 @@ fn the_jitter_and_the_mip_bias_follow_the_ratio() {
     assert_eq!(renderer.render_scale(), 1.0);
     assert_eq!(renderer.texture_mip_bias().to_bits(), 0.0f32.to_bits());
 
-    // The Downlevel tier has no temporal upscaler: FSR draws with TAA there, at full size.
+    // The Downlevel tier has no temporal upscaler: FSR draws with TAA there, at the size the
+    // quality mode asks for, and FSR 1 takes it to the output. TAA's jitter and no mip bias.
     renderer.set_tier(Tier::Downlevel).unwrap();
     set(&mut renderer, upscaler(UpscalerQuality::Performance));
     assert!(!renderer.upscaling());
-    assert!(!renderer.upscaler_available(AntiAliasing::Fsr));
-    render(&mut renderer, &world);
-    assert_eq!(renderer.render_size(), OUTPUT);
+    assert!(renderer.spatial_upscaling());
+    assert!(renderer.upscaler_available(AntiAliasing::Fsr), "FSR 1");
+    assert!(!renderer.upscaler_available(AntiAliasing::Dlss));
+    assert_eq!(renderer.active_upscaler(), None);
+    let spatial = render(&mut renderer, &world);
+    assert_eq!((spatial.width, spatial.height), OUTPUT);
+    assert_eq!(renderer.render_size(), (96, 64));
+    assert_eq!(renderer.render_scale(), 0.5);
     assert_eq!(renderer.jitter_phases(), 8);
     assert_eq!(renderer.texture_mip_bias().to_bits(), 0.0f32.to_bits());
     renderer.set_tier(Tier::Full).unwrap();
     assert!(renderer.upscaling());
+    assert!(!renderer.spatial_upscaling());
     assert_eq!(renderer.render_size(), (96, 64));
 }
 
@@ -410,4 +420,449 @@ fn upscaled_frames_are_deterministic() {
         frames[0] == frames[1],
         "two renderers drew different frames"
     );
+}
+
+// ----- DLSS through the renderer ----------------------------------------------------------------
+
+/// The output the DLSS tests draw at: NGX is not asked about the small sizes above.
+const DLSS_OUTPUT: (u32, u32) = (640, 360);
+
+/// Asks for DLSS for the renderers a test makes while it holds this ([`ackee_render::allow_dlss`]),
+/// and takes the request back after, so the other tests here make theirs as they always did.
+/// Only made while the GPU lock is held, which every test here takes first.
+struct DlssAllowed;
+
+impl DlssAllowed {
+    fn new() -> Self {
+        ackee_render::allow_dlss(true);
+        Self
+    }
+}
+
+impl Drop for DlssAllowed {
+    fn drop(&mut self) {
+        ackee_render::allow_dlss(false);
+    }
+}
+
+/// A renderer on `backends`, where DLSS can run on it; `None` (with the reason) where it
+/// cannot, unless `ACKEE_REQUIRE_DLSS` asks for a failure instead.
+fn dlss_renderer(
+    backends: ackee_render::wgpu::Backends,
+) -> Option<(ackee_render::wgpu::Instance, Renderer)> {
+    let instance = Renderer::create_instance_on(backends);
+    let renderer = match pollster::block_on(Renderer::offscreen(
+        &instance,
+        None,
+        DLSS_OUTPUT.0,
+        DLSS_OUTPUT.1,
+    )) {
+        Ok(renderer) => renderer,
+        Err(error) if std::env::var_os("ACKEE_REQUIRE_DLSS").is_none() => {
+            eprintln!("skipping DLSS test: no {backends:?} adapter ({error})");
+            return None;
+        }
+        Err(error) => panic!("no {backends:?} renderer: {error}"),
+    };
+    if !renderer.caps().dlss {
+        let why =
+            RenderCaps::why_no_dlss(renderer.adapter(), renderer.device(), renderer.caps().tier)
+                .unwrap_or_default();
+        assert!(
+            std::env::var_os("ACKEE_REQUIRE_DLSS").is_none(),
+            "ACKEE_REQUIRE_DLSS is set, but DLSS cannot run on {backends:?}: {why}"
+        );
+        eprintln!("skipping DLSS test on {backends:?}: {why}");
+        return None;
+    }
+    Some((instance, renderer))
+}
+
+/// DLSS drawing the renderer's frames: at the render size NGX recommends for Quality, to the
+/// output's size, close to native TAA; then DLAA at Native. The GPU timer is on for part of it,
+/// since DLSS swaps the frame's encoder in the middle of the graph and the timer's closing
+/// timestamp for the pass goes into the new one.
+fn dlss_draws_the_frames(backends: ackee_render::wgpu::Backends, backend_name: &str) {
+    let _gpu = one_at_a_time();
+    let _dlss = DlssAllowed::new();
+    let Some((instance, mut renderer)) = dlss_renderer(backends) else {
+        return;
+    };
+    assert_eq!(renderer.info().backend, backend_name);
+    assert!(renderer.info().dlss);
+    assert!(renderer.upscaler_available(AntiAliasing::Dlss));
+    let world = edge_scene(&mut renderer);
+
+    // NGX's own answer, from a context of the test's.
+    let ngx = ackee_upscale::dlss::Dlss::new(renderer.device(), renderer.queue()).unwrap();
+    let output = [DLSS_OUTPUT.0, DLSS_OUTPUT.1];
+    let recommended = ngx
+        .optimal_render_size(output, UpscalerQuality::Quality)
+        .expect("NGX recommends a size for Quality");
+    drop(ngx);
+
+    set(&mut renderer, |s| {
+        s.anti_aliasing = AntiAliasing::Dlss;
+        s.upscaler_quality = UpscalerQuality::Quality;
+    });
+    assert!(renderer.upscaling());
+    assert_eq!(renderer.render_size(), (recommended[0], recommended[1]));
+    let frames: Vec<ImageData> = (0..24).map(|_| render(&mut renderer, &world)).collect();
+    assert_eq!(renderer.active_upscaler(), Some("dlss"));
+    assert_eq!(renderer.render_size(), (recommended[0], recommended[1]));
+    let upscaled = frames.last().unwrap();
+    assert_eq!((upscaled.width, upscaled.height), DLSS_OUTPUT);
+    save(
+        upscaled,
+        &format!("upscale_dlss_quality_{backend_name}.png"),
+    );
+
+    let mut reference = pollster::block_on(Renderer::offscreen(
+        &instance,
+        None,
+        DLSS_OUTPUT.0,
+        DLSS_OUTPUT.1,
+    ))
+    .unwrap();
+    let reference_world = edge_scene(&mut reference);
+    set(&mut reference, |s| s.anti_aliasing = AntiAliasing::Taa);
+    let native = (0..24)
+        .map(|_| render(&mut reference, &reference_world))
+        .last()
+        .unwrap();
+    let similarity = ssim(upscaled, &native);
+    let difference = mean_difference(upscaled, &native);
+    eprintln!(
+        "{backend_name}: DLSS Quality at {recommended:?} against native TAA: SSIM {similarity:.4}, \
+         mean difference {difference:.3}"
+    );
+    // The FSR test's threshold.
+    assert!(similarity > 0.9, "SSIM against native TAA: {similarity}");
+    assert!(upscaled.pixel(DLSS_OUTPUT.0 / 2, DLSS_OUTPUT.1 / 2)[0] > 150);
+
+    // DLAA: the output's own size, DLSS as the anti-aliasing alone, with the GPU timer on.
+    set(&mut renderer, |s| {
+        s.anti_aliasing = AntiAliasing::Dlss;
+        s.upscaler_quality = UpscalerQuality::Native;
+    });
+    assert_eq!(renderer.render_size(), DLSS_OUTPUT);
+    let timed = renderer.gpu_timing_supported();
+    if timed {
+        profile::set_enabled(true);
+        profile::clear();
+    }
+    let mut dlaa = None;
+    for frame in 0..24 {
+        if timed {
+            profile::begin_frame(frame);
+        }
+        dlaa = Some(render(&mut renderer, &world));
+        if timed {
+            profile::end_frame();
+        }
+    }
+    let upscale_scopes = if timed {
+        let frames = profile::frames();
+        profile::set_enabled(false);
+        frames
+            .iter()
+            .flat_map(|f| f.scopes.iter())
+            .filter(|s| s.thread == profile::GPU_THREAD && s.name == "GPU upscale")
+            .count()
+    } else {
+        0
+    };
+    let dlaa = dlaa.unwrap();
+    assert_eq!(renderer.active_upscaler(), Some("dlss"));
+    assert_eq!((dlaa.width, dlaa.height), DLSS_OUTPUT);
+    save(&dlaa, &format!("upscale_dlaa_{backend_name}.png"));
+    let similarity = ssim(&dlaa, &native);
+    eprintln!("{backend_name}: DLAA against native TAA: SSIM {similarity:.4}");
+    assert!(
+        similarity > 0.9,
+        "DLAA SSIM against native TAA: {similarity}"
+    );
+    if timed {
+        assert!(
+            upscale_scopes > 0,
+            "the GPU timer timed no upscale pass across DLSS's encoder swap"
+        );
+    }
+}
+
+#[test]
+fn dlss_draws_the_frames_on_vulkan() {
+    dlss_draws_the_frames(ackee_render::wgpu::Backends::VULKAN, "Vulkan");
+}
+
+#[test]
+fn dlss_draws_the_frames_on_d3d12() {
+    if !cfg!(windows) {
+        return;
+    }
+    dlss_draws_the_frames(ackee_render::wgpu::Backends::DX12, "Dx12");
+}
+
+/// With DLSS turned off -- `ACKEE_DLSS=off` for the process, `set_dlss(false)` for one
+/// renderer -- asking for it draws with the portable FSR at FSR's scale, and the setting by
+/// name reads 0. On a machine without DLSS this is simply what it always does.
+#[test]
+fn dlss_turned_off_draws_with_fsr() {
+    let _gpu = one_at_a_time();
+    let _dlss = DlssAllowed::new();
+    let Some(mut renderer) = full_renderer() else {
+        return;
+    };
+    let could = renderer.caps().dlss;
+    renderer.set_dlss(false).unwrap();
+    assert!(!renderer.dlss());
+    assert!(!renderer.info().dlss);
+    assert!(!renderer.upscaler_available(AntiAliasing::Dlss));
+    assert!(renderer.upscaler_available(AntiAliasing::Fsr));
+    let world = edge_scene(&mut renderer);
+    set(&mut renderer, |s| {
+        s.anti_aliasing = AntiAliasing::Dlss;
+        s.upscaler_quality = UpscalerQuality::Quality;
+    });
+    let frame = render(&mut renderer, &world);
+    assert_eq!(renderer.active_upscaler(), Some("fsr3"));
+    assert_eq!(renderer.render_size(), (128, 85), "FSR's own Quality scale");
+    assert_eq!((frame.width, frame.height), OUTPUT);
+    // And back, where the device can.
+    assert_eq!(renderer.set_dlss(true).is_ok(), could);
+    if could {
+        render(&mut renderer, &world);
+        assert_eq!(renderer.active_upscaler(), Some("dlss"));
+    }
+}
+
+/// A renderer made without DLSS asked for is made the plain way and has no DLSS, whatever sits
+/// beside the test binary: asking for DLSS draws with FSR, and nothing says why at startup.
+#[test]
+fn dlss_is_off_unless_asked_for() {
+    let _gpu = one_at_a_time();
+    if RenderCaps::dlss_forced_off()
+        || std::env::var("ACKEE_DLSS").is_ok_and(|value| value.eq_ignore_ascii_case("on"))
+    {
+        eprintln!("skipping: ACKEE_DLSS decides for the whole process");
+        return;
+    }
+    let Some(mut renderer) = full_renderer() else {
+        return;
+    };
+    assert!(!renderer.caps().dlss);
+    assert!(!renderer.info().dlss);
+    assert!(!renderer.upscaler_available(AntiAliasing::Dlss));
+    assert!(renderer.set_dlss(true).is_err());
+    let why = RenderCaps::why_no_dlss(renderer.adapter(), renderer.device(), Tier::Full)
+        .expect("a reason");
+    assert!(why.contains("allow_dlss"), "{why}");
+    let world = edge_scene(&mut renderer);
+    set(&mut renderer, |s| s.anti_aliasing = AntiAliasing::Dlss);
+    render(&mut renderer, &world);
+    assert_eq!(renderer.active_upscaler(), Some("fsr3"));
+}
+
+// ----- FSR 1 on the Downlevel tier --------------------------------------------------------------
+
+/// Thin bright bars, a few pixels wide at the output, leaning at small angles over black: what a
+/// plain stretch smears and an edge-adaptive upscale keeps.
+fn thin_edge_scene(renderer: &mut Renderer) -> World {
+    let mut world = World::new();
+    camera(&mut world);
+    let cube = renderer.upload_mesh(&MeshData::cube(1.0));
+    let material = renderer.create_material(MaterialDesc {
+        template: MaterialTemplate::Unlit,
+        base_color: [0.9, 0.9, 0.9, 1.0],
+        ..Default::default()
+    });
+    for (i, angle) in [-0.25f32, -0.1, 0.05, 0.2, 0.35].into_iter().enumerate() {
+        world.spawn_bundle((
+            Transform {
+                translation: Vec3::new(-1.6 + 0.8 * i as f32, 0.0, 0.0),
+                rotation: Quat::from_rotation_z(angle),
+                scale: Vec3::new(0.035, 2.4, 0.035),
+            },
+            MeshRenderer {
+                mesh: cube,
+                material,
+            },
+        ));
+    }
+    world
+}
+
+/// The mean absolute difference in luma between neighbouring pixels, across and down: how much
+/// edge contrast an image keeps.
+fn edge_contrast(image: &ImageData) -> f64 {
+    let luma = |x: u32, y: u32| {
+        let p = image.pixel(x, y);
+        0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2])
+    };
+    let mut total = 0.0;
+    let mut count = 0u64;
+    for y in 0..image.height - 1 {
+        for x in 0..image.width - 1 {
+            total += (luma(x + 1, y) - luma(x, y)).abs() + (luma(x, y + 1) - luma(x, y)).abs();
+            count += 2;
+        }
+    }
+    total / count as f64
+}
+
+/// On the Downlevel tier, FSR at Quality draws with TAA at two thirds of the output and FSR 1
+/// takes it to the output: the same size as a plain stretch at that scale, with more of the
+/// native frame's edge contrast kept. A Full-tier device without what the temporal upscalers
+/// need falls back the same way.
+#[test]
+fn downlevel_fsr_is_fsr_1_and_sharper_than_the_stretch() {
+    let _gpu = one_at_a_time();
+    let Some(mut renderer) = headless_renderer(OUTPUT.0, OUTPUT.1) else {
+        return;
+    };
+    renderer.set_tier(Tier::Downlevel).unwrap();
+    let world = thin_edge_scene(&mut renderer);
+    let converge =
+        |renderer: &mut Renderer| (0..16).map(|_| render(renderer, &world)).last().unwrap();
+
+    // Native: TAA at the output's size.
+    set(&mut renderer, |s| s.anti_aliasing = AntiAliasing::Taa);
+    let native = converge(&mut renderer);
+    // The plain stretch: TAA at two thirds, stretched by the composite.
+    renderer.set_render_scale(1.0 / 1.5);
+    assert_eq!(renderer.render_size(), (128, 85));
+    let stretched = converge(&mut renderer);
+    renderer.set_render_scale(1.0);
+    // FSR 1 at the same render size.
+    set(&mut renderer, upscaler(UpscalerQuality::Quality));
+    assert!(renderer.spatial_upscaling());
+    assert_eq!(renderer.render_size(), (128, 85));
+    let fsr1 = converge(&mut renderer);
+    assert_eq!((fsr1.width, fsr1.height), OUTPUT);
+    save(&native, "fsr1_native_taa.png");
+    save(&stretched, "fsr1_stretch.png");
+    save(&fsr1, "fsr1_quality.png");
+
+    let (native_contrast, stretch_contrast, fsr1_contrast) = (
+        edge_contrast(&native),
+        edge_contrast(&stretched),
+        edge_contrast(&fsr1),
+    );
+    let (stretch_ssim, fsr1_ssim) = (ssim(&stretched, &native), ssim(&fsr1, &native));
+    eprintln!(
+        "Downlevel at 0.67: edge contrast native {native_contrast:.3}, stretch \
+         {stretch_contrast:.3} ({:.0} %), FSR 1 {fsr1_contrast:.3} ({:.0} %); SSIM against \
+         native: stretch {stretch_ssim:.4}, FSR 1 {fsr1_ssim:.4}",
+        100.0 * stretch_contrast / native_contrast,
+        100.0 * fsr1_contrast / native_contrast,
+    );
+    assert!(
+        fsr1_contrast > stretch_contrast * 1.05,
+        "FSR 1 keeps more edge contrast than the stretch: {fsr1_contrast} vs {stretch_contrast}"
+    );
+    assert!(
+        fsr1_ssim > stretch_ssim,
+        "FSR 1 is closer to native than the stretch: {fsr1_ssim} vs {stretch_ssim}"
+    );
+    // No sharpening is EASU alone, and still an upscale.
+    set(&mut renderer, |s| {
+        s.anti_aliasing = AntiAliasing::Fsr;
+        s.upscaler_quality = UpscalerQuality::Quality;
+        s.sharpness = 0.0;
+    });
+    let easu = converge(&mut renderer);
+    assert_eq!((easu.width, easu.height), OUTPUT);
+    assert!(edge_contrast(&easu) < fsr1_contrast, "RCAS sharpens");
+    // Native quality draws at the output's size: nothing to upscale, TAA alone.
+    set(&mut renderer, upscaler(UpscalerQuality::Native));
+    assert_eq!(renderer.render_size(), OUTPUT);
+    let at_native = converge(&mut renderer);
+    assert_eq!(
+        at_native.rgba8, native.rgba8,
+        "FSR at Native is TAA at the output's size"
+    );
+
+    // A Full-tier device that cannot run a temporal upscaler takes the same path.
+    renderer.set_tier(Tier::Full).unwrap();
+    if renderer.caps().tier == Tier::Full && renderer.set_float_render_targets(false).is_ok() {
+        set(&mut renderer, upscaler(UpscalerQuality::Quality));
+        assert!(!renderer.upscaling());
+        assert!(renderer.spatial_upscaling());
+        let fallback = converge(&mut renderer);
+        assert_eq!((fallback.width, fallback.height), OUTPUT);
+        assert_eq!(renderer.render_size(), (128, 85));
+        renderer.set_float_render_targets(true).unwrap();
+    }
+}
+
+// ----- Cost --------------------------------------------------------------------------------------
+
+/// The upscale pass's GPU time at 1920 x 1080 output, Quality, for the portable FSR and (where
+/// it runs) DLSS, from the profiler's GPU scopes. A measurement rather than a check: run with
+/// `cargo test -p ackee_render --test upscaling -- --ignored --nocapture upscale_cost`.
+#[test]
+#[ignore = "a measurement; run it on a quiet GPU with --ignored --nocapture"]
+fn upscale_cost_at_1080p() {
+    let _gpu = one_at_a_time();
+    let _dlss = DlssAllowed::new();
+    for backends in [
+        ackee_render::wgpu::Backends::VULKAN,
+        ackee_render::wgpu::Backends::DX12,
+    ] {
+        let instance = Renderer::create_instance_on(backends);
+        let Ok(mut renderer) = pollster::block_on(Renderer::offscreen(&instance, None, 1920, 1080))
+        else {
+            eprintln!("no {backends:?} adapter");
+            continue;
+        };
+        if !renderer.gpu_timing_supported() {
+            eprintln!("{backends:?}: no timestamp queries");
+            continue;
+        }
+        let world = edge_scene(&mut renderer);
+        // The portable FSR's shaders do not build under FXC, which is what wgpu's D3D12
+        // backend compiles with where DXC is not beside the binary (naga writes one of its
+        // helper functions twice), so it is measured on Vulkan.
+        let mut modes = Vec::new();
+        if backends == ackee_render::wgpu::Backends::VULKAN {
+            modes.push(AntiAliasing::Fsr);
+        }
+        if renderer.caps().dlss {
+            modes.push(AntiAliasing::Dlss);
+        }
+        for mode in modes {
+            set(&mut renderer, |s| {
+                s.anti_aliasing = mode;
+                s.upscaler_quality = UpscalerQuality::Quality;
+            });
+            for _ in 0..10 {
+                render(&mut renderer, &world);
+            }
+            profile::set_enabled(true);
+            profile::clear();
+            for frame in 0..60 {
+                profile::begin_frame(frame);
+                render(&mut renderer, &world);
+                profile::end_frame();
+            }
+            let frames = profile::frames();
+            profile::set_enabled(false);
+            let mut times: Vec<f64> = frames
+                .iter()
+                .flat_map(|f| f.scopes.iter())
+                .filter(|s| s.thread == profile::GPU_THREAD && s.name == "GPU upscale")
+                .map(|s| s.duration.as_secs_f64() * 1000.0)
+                .collect();
+            times.sort_by(f64::total_cmp);
+            let median = times.get(times.len() / 2).copied().unwrap_or(f64::NAN);
+            let mean = times.iter().sum::<f64>() / times.len().max(1) as f64;
+            eprintln!(
+                "{backends:?} {mode:?} Quality {:?} -> 1920x1080 ({}): upscale pass median \
+                 {median:.3} ms, mean {mean:.3} ms over {} frames",
+                renderer.render_size(),
+                renderer.active_upscaler().unwrap_or("none"),
+                times.len()
+            );
+        }
+    }
 }

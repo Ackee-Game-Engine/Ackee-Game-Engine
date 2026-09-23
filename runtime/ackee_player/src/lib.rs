@@ -770,7 +770,13 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             println!("saved {}", path.display());
             Ok(())
         }
-        None => app.run().map_err(|e| e.to_string()),
+        None => {
+            // The game on screen may upscale with DLSS where the machine can, so its renderer
+            // is made for it. Screenshots and captures above are made as every headless
+            // renderer is, the same with or without the DLSS libraries beside the player.
+            ackee_engine::render::allow_dlss(true);
+            app.run().map_err(|e| e.to_string())
+        }
     }
 }
 

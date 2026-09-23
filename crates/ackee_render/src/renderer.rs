@@ -8180,6 +8180,7 @@ impl Renderer {
             &self.queue,
             &crate::clouds::CloudView {
                 view_proj: draw_view_proj,
+                camera_view_proj: view_proj,
                 previous_view_proj: self
                     .screen_space
                     .history
@@ -8339,6 +8340,7 @@ impl Renderer {
                     settings: fog_settings,
                     volumes: &content.fog_volumes,
                     view_proj: draw_view_proj,
+                    camera_view_proj: view_proj,
                     previous_view_proj: self.screen_space.history.view_proj,
                     camera: camera_position,
                     frame: self.screen_space.frame_counter(),

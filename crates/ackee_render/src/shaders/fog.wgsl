@@ -20,6 +20,15 @@
 // froxel's worth of lag for a great deal of noise, because the jitter that hides the grid
 // would otherwise flicker. The jitter is a Halton sequence on the frame counter, so a replay
 // of the same frames gives the same fog.
+//
+// Where the camera has not moved, the history is not reprojected at all: a froxel's last value
+// is the texel it is written to, and it is read there. Reprojecting would be the identity
+// worked out the long way -- a world point unprojected through the jittered matrix and
+// projected again through last frame's -- and the long way is not repeatable on every GPU:
+// the same inputs have come back a few ulps apart from one run to the next (RTX 4070, Vulkan),
+// and a blend of nine parts history rounded to half floats every frame keeps a one-ulp change
+// for good and spreads it. That was the seasons row's "does not repeat" at frames 405 and
+// 660, a pixel in a thousand a level or two out, while every input to the pass was identical.
 
 #include "common/lighting.wgsl"
 
@@ -37,7 +46,8 @@ struct FogParams {
     albedo: vec4<f32>,
     // xyz: the jitter inside a froxel this frame, w: the camera's near plane
     jitter: vec4<f32>,
-    // x: how many fog volumes there are, y: 1 when the history is worth reading
+    // x: how many fog volumes there are, y: 1 when the history is worth reading, z: 1 when the
+    // camera has not moved since last frame, so the history is read in place
     counts: vec4<u32>,
 };
 
@@ -199,8 +209,11 @@ fn cs_scatter(@builtin(global_invocation_id) id: vec3<u32>) {
 
         var value = vec4<f32>(scattered * air.albedo * air.density, air.density);
         // Last frame's fog, where the froxel was then. A froxel that has just come into view,
-        // or one the camera has turned away from, has no history worth keeping.
-        if fog.counts.y > 0u {
+        // or one the camera has turned away from, has no history worth keeping. A camera that
+        // has stayed where it was left every froxel where it was.
+        if fog.counts.y > 0u && fog.counts.z > 0u {
+            value = mix(value, textureLoad(scatter_history, coord, 0), fog.albedo.w);
+        } else if fog.counts.y > 0u {
             let clip = fog.previous_view_proj * vec4<f32>(position, 1.0);
             if clip.w > 0.0 {
                 let ndc = clip.xyz / clip.w;

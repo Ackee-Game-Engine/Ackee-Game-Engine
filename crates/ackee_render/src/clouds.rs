@@ -289,7 +289,10 @@ pub(crate) struct CloudShaders<'a> {
 
 /// What a frame tells the clouds about where the camera and the sun are.
 pub(crate) struct CloudView {
+    /// The view-projection the frame is drawn with, the temporal filter's jitter and all.
     pub view_proj: Mat4,
+    /// The same without the jitter, which is what [`CloudView::previous_view_proj`] is.
+    pub camera_view_proj: Mat4,
     pub previous_view_proj: Mat4,
     pub camera: Vec3,
     /// The direction towards the sun, and its colour times its intensity.
@@ -731,7 +734,14 @@ impl Clouds {
                 weather,
                 detail,
                 flash,
-                sun: [view.sun.x, view.sun.y, view.sun.z, 0.0],
+                // w: a camera that has not moved since last frame, whose history is read in
+                // place rather than reprojected (`clouds.wgsl` says why).
+                sun: [
+                    view.sun.x,
+                    view.sun.y,
+                    view.sun.z,
+                    f32::from(u8::from(view.previous_view_proj == view.camera_view_proj)),
+                ],
                 sun_colour: [
                     view.sun_colour[0],
                     view.sun_colour[1],

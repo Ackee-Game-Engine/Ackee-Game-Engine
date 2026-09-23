@@ -94,13 +94,25 @@ pub fn session(name: &str) -> (PathBuf, Shared) {
 /// The same, with gameplay modules loaded so their components are reflected.
 pub fn session_with(name: &str, modules: Vec<PathBuf>) -> (PathBuf, Shared) {
     let dir = project(name);
-    let session = Session::open(SessionOptions {
+    let mut session = Session::open(SessionOptions {
         project: dir.clone(),
         modules,
         ..SessionOptions::default()
     })
     .unwrap_or_else(|error| panic!("{error}"));
+    // Every harness allows `network`, so the library tools must have something other than
+    // the internet behind them; a test that exercises them puts a recording here instead.
+    session.set_library(Box::new(Offline), dir.join("library-cache"));
     (dir, session.shared())
+}
+
+/// A fetcher that refuses every URL: no test reaches the network.
+pub struct Offline;
+
+impl ackee_import::library::Fetch for Offline {
+    fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+        Err(format!("the tests do not reach the network: {url}"))
+    }
 }
 
 /// Builds the Phase 3 demo's Rust module, the way the editor's own tests do, so the

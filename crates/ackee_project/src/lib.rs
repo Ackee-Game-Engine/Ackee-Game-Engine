@@ -258,10 +258,11 @@ impl NetSection {
 /// ```
 ///
 /// `read` looks at the project, `edit` changes scenes and assets, `code` reads and writes
-/// the source tree, `build` runs the compiler and the packager, `run` runs the game, and
-/// `live` drives an editor someone has open. The default is everything but `live`, so a
-/// server never takes hold of a window unless the project says it may. `--allow` on the
-/// command line replaces whatever this says.
+/// the source tree, `build` runs the compiler and the packager, `run` runs the game, `live`
+/// drives an editor someone has open, and `network` lets the asset library tools reach the
+/// internet. The default is everything but `live` and `network`, so a server never takes hold
+/// of a window or contacts anything unless the project says it may. `--allow` on the command
+/// line replaces whatever this says.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct McpSection {

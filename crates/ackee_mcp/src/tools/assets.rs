@@ -2,6 +2,12 @@
 //!
 //! An asset is written only after the type it is classified as has parsed it, so a bad
 //! material or scene is refused with the parser's own message instead of landing on disk.
+//!
+//! Phase 24 adds importing ([`importing`]): files from anywhere brought in through the
+//! editor's import pipeline, their settings side-cars read and changed, reports and presets,
+//! and the free asset libraries behind the `network` permission.
+
+mod importing;
 
 use std::path::Path;
 
@@ -87,6 +93,361 @@ pub const TOOLS: &[ToolDesc] = &[
         read_only: false,
         long_running: false,
     },
+    // ----- Importing (Phase 24) --------------------------------------------------------------
+    ToolDesc {
+        name: "assets.import",
+        title: "Import files",
+        summary: "Imports models and images into a folder under the asset root, as one undo step.",
+        details: "Models (glTF, GLB, FBX, OBJ) are written as the glTF the engine loads with a \
+                  `<model>.model.ron` recording the source and settings; images are copied, \
+                  and two or more maps named as one texture set (`rock_diff.png`, \
+                  `rock_nor_gl.png`) become a material. A source is relative to the project, \
+                  or an absolute path anywhere on disk; one outside the project has to be a \
+                  model or an image that reads as one. A file that fails is named with why \
+                  and the rest go on. `scene.undo` takes back the files, the `LICENSES.md` \
+                  line and any entity placed, together.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required(
+                "sources",
+                ParamType::Array(&ParamType::Text),
+                "The files to import: relative to the project, or absolute",
+            ),
+            Param::optional(
+                "into",
+                ParamType::Path,
+                "The folder under the asset root; `imported` when there is one, the asset \
+                 root otherwise",
+            ),
+            Param::optional(
+                "name",
+                ParamType::Text,
+                "The name the file gets, without an extension; only for one source",
+            ),
+            Param::optional(
+                "preset",
+                ParamType::Text,
+                "An import preset's key from `assets.presets`, which the settings start from",
+            ),
+            Param::optional(
+                "settings",
+                ParamType::Object(SETTINGS),
+                "Import settings over the preset's or the defaults",
+            ),
+            Param::optional(
+                "licence",
+                ParamType::Object(LICENCE),
+                "Who made the files and on what terms, written as a `LICENSES.md` line",
+            ),
+            Param::optional(
+                "place_at",
+                VEC3,
+                "Place the models imported here in the open scene, side by side, as [x, y, z]",
+            ),
+            Param::optional(
+                "overwrite",
+                ParamType::Bool,
+                "Write over a file at the destination that another source made",
+            ),
+        ],
+        result: "one entry per source with the asset it became, every file written, whether \
+                 it was copied as it was and its warnings, or why it failed; the materials made \
+                 from texture sets, the `LICENSES.md` written, the ids of the entities placed \
+                 and the undo step's label.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "assets.reimport",
+        title: "Reimport",
+        summary: "Imports a model again from the source and settings its settings file records.",
+        details: "The model keeps its path, so every entity drawing it stays where it is. With \
+                  `all_changed` every model whose source changed since it was imported is \
+                  reimported, as one undo step.",
+        permission: Permission::Edit,
+        params: &[
+            Param::optional("model", ParamType::Path, "The model, under the asset root"),
+            Param::optional(
+                "all_changed",
+                ParamType::Bool,
+                "Reimport every model whose source changed, instead of one model",
+            ),
+        ],
+        result: "one entry per model with its source, the files written and its warnings, or \
+                 why it failed, and the undo step's label.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "assets.settings_get",
+        title: "Asset settings",
+        summary: "Returns a model's or a texture's settings side-car as JSON.",
+        details: "A model's is its `<model>.model.ron` (`ModelSettings`), with the `import` \
+                  section that records its source and how it was imported; a texture's is its \
+                  `<texture>.texture.ron` (`TextureSettings`). A file with no side-car has the \
+                  defaults. The path may also name the side-car itself.",
+        permission: Permission::Read,
+        params: &[Param::required(
+            "path",
+            ParamType::Path,
+            "The model or texture, under the asset root",
+        )],
+        result: "the kind (`model` or `texture`), the side-car's path and whether it exists, \
+                 and the settings; for an imported model also its source and whether that \
+                 changed since.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "assets.settings_set",
+        title: "Change asset settings",
+        summary: "Changes a model's or a texture's settings side-car, as one undo step.",
+        details: "`settings` is merged into the current settings as `assets.settings_get` \
+                  returns them: an object merges key by key, anything else replaces, and null \
+                  puts a field back to its default. The result is checked by the same parser \
+                  the cook uses before it is written. When a model's `import` section changes, \
+                  the model is imported again with it, in the same undo step.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required(
+                "path",
+                ParamType::Path,
+                "The model or texture, under the asset root",
+            ),
+            Param::required(
+                "settings",
+                ParamType::Any,
+                "The fields to change, shaped as `assets.settings_get` returns them",
+            ),
+        ],
+        result: "the settings as written, whether the model was imported again, and the undo \
+                 step's label.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "assets.report",
+        title: "Import report",
+        summary: "Reports on a model, a texture or a source file, with what it costs.",
+        details: "For a model under the asset root, the report `ackee import --json` prints \
+                  with the asset inspector's figures: its cooked size, its levels of detail \
+                  and their triangles, and its texture memory on each tier. For a source file \
+                  not yet imported, the report on what an import with `preset` and `settings` \
+                  would bring in, without writing anything. For a texture, its size, format \
+                  and block-compressed cost on each tier. Give `path` or `source`, not both.",
+        permission: Permission::Read,
+        params: &[
+            Param::optional(
+                "path",
+                ParamType::Path,
+                "A model or texture under the asset root",
+            ),
+            Param::optional(
+                "source",
+                ParamType::Text,
+                "A source file: relative to the project, or absolute",
+            ),
+            Param::optional(
+                "preset",
+                ParamType::Text,
+                "For a source, the import preset to read it with",
+            ),
+            Param::optional(
+                "settings",
+                ParamType::Object(SETTINGS),
+                "For a source, import settings over the preset's or the defaults",
+            ),
+        ],
+        result: "the import report (primitives, materials, morphs, animations, textures, \
+                 licence and warnings) and the costs: cooked bytes, texture bytes on the Full \
+                 and Downlevel tiers and each level of detail's triangles; for a texture its \
+                 size, format and cost on each tier.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "assets.presets",
+        title: "Import presets",
+        summary: "Lists the import presets: the engine's, one per tool, and the project's own.",
+        details: "A project adds or replaces presets with `*.importpreset.ron` files in an \
+                  `import_presets` folder beside `ackee.toml` or in the asset root.",
+        permission: Permission::Read,
+        params: &[Param::optional(
+            "format",
+            ParamType::Text,
+            "Only presets meant for this kind of file, by extension (`fbx`, `obj`)",
+        )],
+        result: "each preset's key, name, description, formats, settings, normal-map \
+                 convention and file, and the preset files that do not parse.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "assets.library_search",
+        title: "Search the asset libraries",
+        summary: "Searches Poly Haven and ambientCG for CC0 models, texture sets and skies.",
+        details: "Reaches the internet, so it needs `network` in `[mcp] allow`, which only the \
+                  person running the server can give. Without words it lists the most \
+                  popular. Everything both libraries publish is CC0-1.0.",
+        permission: Permission::Network,
+        params: &[
+            Param::required(
+                "kind",
+                ParamType::Enum(LIBRARY_KINDS),
+                "Models, texture sets or HDRI skies",
+            ),
+            Param::optional(
+                "text",
+                ParamType::Text,
+                "Words to look for; the most popular when left out",
+            ),
+            Param::optional(
+                "source",
+                ParamType::Enum(LIBRARY_SOURCES),
+                "One library; both when left out",
+            ),
+            Param::optional(
+                "limit",
+                ParamType::Int {
+                    min: Some(1),
+                    max: Some(100),
+                },
+                "Return at most this many from each library (20 when left out)",
+            ),
+        ],
+        result: "each asset's source, id, name, kind, authors, page, thumbnail and the \
+                 resolutions it comes in, which `assets.library_download` takes, and any \
+                 library that could not be reached.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "assets.library_download",
+        title: "Download from an asset library",
+        summary: "Downloads a library asset and imports it into the project, as one undo step.",
+        details: "Needs `network` beside `edit`. The import is the editor Library tab's own. \
+                  The files are cached per user, so a second download of the same asset reads \
+                  the cache. A model is imported through the pipeline, a texture set becomes \
+                  a material and a sky is copied as its `.hdr`, each named after the asset's \
+                  id, with a `LICENSES.md` line giving the author, the library, the page and \
+                  CC0-1.0. Downloading an asset again replaces what the last download wrote. \
+                  `scene.undo` takes it all back, a placed model or a new sky included.",
+        permission: Permission::Network,
+        params: &[
+            Param::required(
+                "source",
+                ParamType::Enum(LIBRARY_SOURCES),
+                "The library the asset is in",
+            ),
+            Param::required(
+                "kind",
+                ParamType::Enum(LIBRARY_KINDS),
+                "What the asset is, as it was searched for",
+            ),
+            Param::required(
+                "id",
+                ParamType::Text,
+                "The asset's id, as `assets.library_search` gave it",
+            ),
+            Param::optional(
+                "resolution",
+                ParamType::Text,
+                "One of the asset's resolutions (`1k`, `2K-JPG`); the smallest when left out",
+            ),
+            Param::optional(
+                "into",
+                ParamType::Path,
+                "The folder under the asset root; `imported` when there is one, the asset \
+                 root otherwise",
+            ),
+            Param::optional(
+                "place_at",
+                VEC3,
+                "Place a model in the open scene here, as [x, y, z]",
+            ),
+            Param::optional(
+                "set_sky",
+                ParamType::Bool,
+                "Make an HDRI the open scene's sky",
+            ),
+        ],
+        result: "the asset and the resolution downloaded, and what the import did: the file \
+                 a scene uses (the model, the material or the sky), every file written, the \
+                 credit, the `LICENSES.md` written, any entity placed, whether the sky changed \
+                 and the undo step's label.",
+        read_only: false,
+        long_running: true,
+    },
+];
+
+/// `[x, y, z]`.
+const VEC3: ParamType = ParamType::Array(&ParamType::Number);
+
+const LIBRARY_SOURCES: &[&str] = &["polyhaven", "ambientcg"];
+const LIBRARY_KINDS: &[&str] = &["model", "texture", "hdri"];
+
+const LODS: &[Param] = &[
+    Param::optional(
+        "count",
+        ParamType::Int {
+            min: Some(0),
+            max: Some(8),
+        },
+        "How many coarser levels to make; 0 makes none",
+    ),
+    Param::optional(
+        "ratio",
+        ParamType::Number,
+        "The share of the triangles each level keeps, between 0 and 1",
+    ),
+];
+
+/// The import settings a call can change, by the names `ImportSettings` gives them.
+const SETTINGS: &[Param] = &[
+    Param::optional(
+        "scale",
+        ParamType::Number,
+        "A multiplier on the source's own units, which are converted to metres",
+    ),
+    Param::optional(
+        "up_axis",
+        ParamType::Enum(&["auto", "y", "z"]),
+        "Which way is up in the source; `auto` trusts the file",
+    ),
+    Param::optional(
+        "merge_meshes",
+        ParamType::Bool,
+        "Merge the static primitives that share a material",
+    ),
+    Param::optional(
+        "tangents",
+        ParamType::Enum(&["keep", "regenerate"]),
+        "Keep the source's tangents where it has them, or always rebuild them",
+    ),
+    Param::optional(
+        "collider",
+        ParamType::Enum(&["none", "convention", "box", "convex", "mesh"]),
+        "What becomes the model's collider when it is placed",
+    ),
+    Param::optional(
+        "lods",
+        ParamType::Object(LODS),
+        "Coarser levels of detail to generate with the simplifier",
+    ),
+];
+
+const LICENCE: &[Param] = &[
+    Param::optional("author", ParamType::Text, "Who made it"),
+    Param::optional(
+        "licence",
+        ParamType::Text,
+        "An SPDX licence identifier or expression, such as CC0-1.0 or CC-BY-4.0",
+    ),
+    Param::optional(
+        "url",
+        ParamType::Text,
+        "Where it came from, when it came from the web",
+    ),
 ];
 
 const TEMPLATES: &[ResourceTemplateDesc] = &[ResourceTemplateDesc {
@@ -122,12 +483,24 @@ impl ToolSet for AssetTools {
         &mut self,
         desc: &'static ToolDesc,
         args: &Args,
-        _ctx: &CallCtx<'_>,
+        ctx: &CallCtx<'_>,
     ) -> Result<ToolOutput, ToolError> {
         match desc.name {
             "assets.list" => list(&self.session.borrow(), args),
             "assets.read" => read(&self.session.borrow(), args),
             "assets.write" => write(&self.session.borrow(), args),
+            "assets.import" => importing::import(&mut self.session.borrow_mut(), args),
+            "assets.reimport" => importing::reimport(&mut self.session.borrow_mut(), args),
+            "assets.settings_get" => importing::settings_get(&self.session.borrow(), args),
+            "assets.settings_set" => importing::settings_set(&mut self.session.borrow_mut(), args),
+            "assets.report" => importing::report(&self.session.borrow(), args),
+            "assets.presets" => importing::presets(&self.session.borrow(), args),
+            "assets.library_search" => {
+                importing::library_search(&mut self.session.borrow_mut(), args)
+            }
+            "assets.library_download" => {
+                importing::library_download(&mut self.session.borrow_mut(), args, ctx)
+            }
             other => Err(ToolError::new(format!("`{other}` has no handler"))),
         }
     }

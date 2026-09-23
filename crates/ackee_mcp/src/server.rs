@@ -276,9 +276,11 @@ impl Server {
         Ok(json!({}))
     }
 
-    /// True when the server may run a tool needing `permission`.
-    fn allows(&self, permission: Permission) -> bool {
-        self.allow.contains(&permission)
+    /// The first permission `tool` needs that the server was not given, if any.
+    fn missing(&self, tool: &ToolDesc) -> Option<Permission> {
+        tool.requires()
+            .into_iter()
+            .find(|permission| !self.allow.contains(permission))
     }
 
     fn tools_list(&mut self, params: &Map<String, Value>) -> Result<Value, RpcError> {
@@ -286,7 +288,7 @@ impl Server {
             .sets
             .iter()
             .flat_map(|set| set.tools().iter())
-            .filter(|tool| self.allows(tool.permission))
+            .filter(|tool| self.missing(tool).is_none())
             .map(ToolDesc::listing)
             .collect();
         page(params, entries, "tools")
@@ -337,11 +339,19 @@ impl Server {
         let (index, desc) = self
             .find_tool(name)
             .ok_or_else(|| RpcError::invalid_params(format!("unknown tool `{name}`")))?;
-        if !self.allows(desc.permission) {
+        if let Some(missing) = self.missing(desc) {
+            // The network is the one permission an assistant should never talk someone into,
+            // so its refusal says whose decision it is.
+            let how = match missing {
+                Permission::Network => {
+                    "It reaches the internet, which only the person running the server can \
+                     allow: `network` in `[mcp] allow` in ackee.toml, or in --allow."
+                }
+                _ => "Add it to `[mcp] allow` in ackee.toml or to --allow.",
+            };
             return Err(Failure::Tool(ToolError::new(format!(
-                "`{name}` needs the `{}` permission, which this server was not given. Add it \
-                 to `[mcp] allow` in ackee.toml or to --allow.",
-                desc.permission.as_str()
+                "`{name}` needs the `{}` permission, which this server was not given. {how}",
+                missing.as_str()
             ))));
         }
         let empty = Map::new();

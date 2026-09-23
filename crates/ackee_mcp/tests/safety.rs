@@ -52,14 +52,14 @@ fn no_tool_takes_a_command_to_run() {
     }
 }
 
-/// Every tool needs one of the six permissions, and the ones that change something are never
+/// Every tool needs one of the seven permissions, and the ones that change something are never
 /// `read`.
 #[test]
 fn a_tool_that_changes_something_is_never_read_only() {
     for tool in all_tools() {
         assert!(
             Permission::ALL.contains(&tool.permission),
-            "`{}` has a permission that is not one of the six",
+            "`{}` has a permission that is not one of the seven",
             tool.name
         );
         if tool.permission == Permission::Read {

@@ -205,3 +205,37 @@ fn unknown_files_are_refused_by_name() {
     let error = ackee_import::import(&ImportRequest::new(&path, &dir)).unwrap_err();
     assert!(error.to_string().contains(".fbx"), "{error}");
 }
+
+#[test]
+fn an_import_says_what_it_wrote_over() {
+    let dir = scratch("replaced");
+    let source = write_glb(&dir, "crate.glb");
+    let into = dir.join("assets");
+    let first = ackee_import::import(&ImportRequest::new(&source, &into)).unwrap();
+    assert!(first.replaced.is_empty(), "nothing was there before");
+    let old_model = std::fs::read(&first.model_path).unwrap();
+    let old_settings = std::fs::read(&first.settings_path).unwrap();
+
+    let mut request = ImportRequest::new(&source, &into);
+    request.settings.scale = 2.0;
+    let again = ackee_import::import(&request).unwrap();
+    let kept = |path: &Path| {
+        again
+            .replaced
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, bytes)| bytes.clone())
+    };
+    assert_eq!(kept(&again.model_path), Some(old_model));
+    assert_eq!(kept(&again.settings_path), Some(old_settings));
+}
+
+#[test]
+fn external_files_are_listed_decoded() {
+    let dir = scratch("external");
+    let source = write_gltf_with_bin(&dir);
+    assert_eq!(
+        ackee_import::external_files(&source).unwrap(),
+        vec![PathBuf::from("data/cube data.bin")]
+    );
+}

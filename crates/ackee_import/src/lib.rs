@@ -39,6 +39,7 @@ mod space;
 pub mod texture_set;
 mod transform;
 
+pub use gltf_source::external_files;
 pub use hash::{hash_bytes, hash_file};
 pub use transform::apply_settings;
 
@@ -294,6 +295,11 @@ pub struct Imported {
     pub written: Vec<PathBuf>,
     /// Whether the source was copied as it was rather than rewritten.
     pub copied: bool,
+    /// Files that were there before and that the import wrote over or removed, with what
+    /// they held, in the order they were first touched. An editor's undo writes these back
+    /// after deleting [`Imported::written`], so undoing a reimport restores the model it
+    /// replaced rather than leaving nothing.
+    pub replaced: Vec<(PathBuf, Vec<u8>)>,
     pub warnings: Vec<String>,
     /// What was imported, for a report.
     pub model: ModelData,
@@ -377,14 +383,22 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
     settings.source_hash = hash_bytes(&bytes);
 
     let mut written = Vec::new();
+    let mut replaced = Vec::new();
     if copied {
-        written.extend(gltf_source::copy(source_path, &model_path, format)?);
+        written.extend(gltf_source::copy(
+            source_path,
+            &model_path,
+            format,
+            &mut replaced,
+        )?);
     } else {
         let glb = ackee_asset::export_glb(&source.model);
+        remember(&mut replaced, &model_path);
         write(&model_path, &glb)?;
         written.push(model_path.clone());
     }
     for (path, bytes) in &files {
+        remember(&mut replaced, path);
         write(path, bytes)?;
         written.push(path.clone());
     }
@@ -392,6 +406,7 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
     // longer has.
     for stale in &owned {
         if stale.is_file() && !written.iter().any(|w| canonical(w) == *stale) {
+            remember(&mut replaced, stale);
             let _ = std::fs::remove_file(stale);
         }
     }
@@ -469,6 +484,7 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
     let mut warnings = source.warnings;
     warnings.extend(extras.warnings);
     model_settings.import = Some(settings);
+    remember(&mut replaced, &settings_path);
     write(&settings_path, model_settings.to_ron().as_bytes())?;
     written.push(settings_path.clone());
 
@@ -477,6 +493,7 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
         settings_path,
         written,
         copied,
+        replaced,
         warnings,
         model: source.model,
     })
@@ -667,6 +684,17 @@ pub fn recorded_source(model: &Path) -> Result<(ImportSettings, PathBuf), Import
 fn read_settings(path: &Path) -> Option<ModelSettings> {
     let text = std::fs::read_to_string(path).ok()?;
     ModelSettings::parse(&text, path).ok()
+}
+
+/// Keeps what `path` holds, if anything, before the import writes over it: once per path, so
+/// the bytes kept are the ones from before the import began.
+pub(crate) fn remember(replaced: &mut Vec<(PathBuf, Vec<u8>)>, path: &Path) {
+    if replaced.iter().any(|(kept, _)| kept == path) {
+        return;
+    }
+    if let Ok(bytes) = std::fs::read(path) {
+        replaced.push((path.to_owned(), bytes));
+    }
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), ImportError> {

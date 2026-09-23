@@ -58,6 +58,7 @@ pub(crate) fn copy(
     from: &Path,
     to: &Path,
     format: SourceFormat,
+    replaced: &mut Vec<(PathBuf, Vec<u8>)>,
 ) -> Result<Vec<PathBuf>, ImportError> {
     let mut written = Vec::new();
     if format == SourceFormat::Gltf {
@@ -72,13 +73,26 @@ pub(crate) fn copy(
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| ImportError::io(parent, e))?;
             }
+            crate::remember(replaced, &target);
             std::fs::copy(&source, &target).map_err(|e| ImportError::io(&source, e))?;
             written.push(target);
         }
     }
+    crate::remember(replaced, to);
     std::fs::copy(from, to).map_err(|e| ImportError::io(from, e))?;
     written.push(to.to_owned());
     Ok(written)
+}
+
+/// The files a glTF keeps its buffers and images in, as paths relative to it, decoded from
+/// their URIs; empty for a `.glb` or a glTF whose data is all embedded.
+pub fn external_files(path: &Path) -> Result<Vec<PathBuf>, ImportError> {
+    let bytes = std::fs::read(path).map_err(|e| ImportError::io(path, e))?;
+    let json = document_json(path, &bytes)?;
+    Ok(dependencies(&json)
+        .iter()
+        .map(|uri| PathBuf::from(percent_decode(uri)))
+        .collect())
 }
 
 /// The JSON document of a `.gltf`, or the JSON chunk of a `.glb`.

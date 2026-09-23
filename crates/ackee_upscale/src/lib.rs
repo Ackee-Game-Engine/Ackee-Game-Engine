@@ -198,9 +198,22 @@ impl std::fmt::Display for UpscaleError {
 
 impl std::error::Error for UpscaleError {}
 
+/// `Send` on native targets and nothing on wasm32, where wgpu's WebGPU objects live on one
+/// thread and are not `Send`: the renderer can hand an upscaler across threads wherever wgpu
+/// lets it, and the crate still builds for the web.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSend: Send {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send> MaybeSend for T {}
+/// `Send` on native targets and nothing on wasm32 (see the native definition).
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSend {}
+#[cfg(target_arch = "wasm32")]
+impl<T> MaybeSend for T {}
+
 /// An upscaler. It owns its history and any size-dependent resources, and reallocates them
 /// when the sizes in [`UpscaleInputs`] change.
-pub trait Upscaler: Send {
+pub trait Upscaler: MaybeSend {
     /// A short name for logs and the profiler.
     fn name(&self) -> &'static str;
 

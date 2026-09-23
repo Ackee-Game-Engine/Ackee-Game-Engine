@@ -60,8 +60,13 @@ var<workgroup> mesh_out: MeshletOutput;
 @mesh(mesh_out) @workgroup_size(64)
 fn ms_meshlet(
     @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
+    // Not `@builtin(local_invocation_index)`: naga 30's HLSL writer wraps a mesh entry point in
+    // an outer function and passes that builtin to it twice when the entry point takes it by
+    // name, and DXC refuses the redefinition. In a one-dimensional workgroup `.x` is the same
+    // value. `tests/shaders.rs` checks the HLSL for this.
+    @builtin(local_invocation_id) local_id: vec3<u32>,
 ) {
+    let lane = local_id.x;
     let pair = meshlet_visible[meshlet_draw.base.x + group.x];
     let instance = meshlet_instances[pair.x];
     let at = instance.data.z + pair.y;

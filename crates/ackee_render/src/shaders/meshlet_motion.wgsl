@@ -186,8 +186,11 @@ var<workgroup> motion_mesh_out: MotionMeshOutput;
 @mesh(motion_mesh_out) @workgroup_size(64)
 fn ms_meshlet_motion(
     @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
+    // `local_invocation_id.x` rather than `local_invocation_index`, which naga 30 declares
+    // twice in the HLSL it gives DXC: see `ms_meshlet` in `meshlet_mesh.wgsl`.
+    @builtin(local_invocation_id) local_id: vec3<u32>,
 ) {
+    let lane = local_id.x;
     let pair = meshlet_visible[meshlet_draw.base.x + group.x];
     let instance = meshlet_instances[pair.x];
     let meshlet = meshlet_table[instance.data.z + pair.y];

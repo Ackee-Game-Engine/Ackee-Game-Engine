@@ -28,7 +28,9 @@ wgpu.workspace = true
 # hands guide positions in and hashes them into a report.
 ackee_anim.workspace = true
 glam.workspace = true
-naga.workspace = true
+# The HLSL back end too, so `tests/shaders.rs` can check what naga hands DXC for the mesh
+# shaders on D3D12 without a GPU (or Windows) to hand.
+naga = { workspace = true, features = ["hlsl-out"] }
 
 [lints]
 workspace = true

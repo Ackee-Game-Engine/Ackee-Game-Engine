@@ -493,6 +493,53 @@ fn a_folder_of_maps_becomes_a_material_in_the_same_step() {
     assert!(into.join("decal.png").is_file());
 }
 
+/// A plain `_Normal` map is OpenGL unless its preset is for a tool that writes DirectX ones.
+#[test]
+fn a_directx_preset_flips_a_plain_normal_map() {
+    let (mut editor, assets, art) = setup("texture-set-directx");
+    let map = |name: &str, rgb: [u8; 3]| {
+        let path = art.join(name);
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([rgb[0], rgb[1], rgb[2], 255]))
+            .save(&path)
+            .unwrap();
+        path
+    };
+    let files = [
+        map("crate_BaseColor.png", [120, 110, 100]),
+        map("crate_Normal.png", [128, 128, 255]),
+    ];
+    let side_car = |into: &std::path::Path| into.join("crate_Normal.png.texture.ron");
+
+    let plain = assets.join("plain");
+    editor
+        .import_batch(&ImportBatch {
+            items: files.iter().map(ImportItem::new).collect(),
+            into: plain.clone(),
+            place_at: None,
+        })
+        .unwrap();
+    assert!(!side_car(&plain).exists(), "OpenGL by default");
+
+    let unreal = assets.join("unreal");
+    let items = files
+        .iter()
+        .map(|file| {
+            let mut item = ImportItem::new(file);
+            item.settings.preset = Some("substance_unreal".into());
+            item
+        })
+        .collect();
+    editor
+        .import_batch(&ImportBatch {
+            items,
+            into: unreal.clone(),
+            place_at: None,
+        })
+        .unwrap();
+    let text = std::fs::read_to_string(side_car(&unreal)).expect("a side-car that flips it");
+    assert!(text.contains("flip_green: true"), "{text}");
+}
+
 fn sphere_model(segments: u32, rings: u32) -> ModelData {
     let mut model = ModelData::default();
     model.materials.push(MaterialData::default());

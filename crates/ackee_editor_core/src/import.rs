@@ -176,7 +176,8 @@ pub struct ImportItem {
     pub source: PathBuf,
     /// The name it gets, without an extension; the source's own when `None`.
     pub name: Option<String>,
-    /// How a model is imported. Images ignore it.
+    /// How a model is imported. Of it, images read only the preset, which says which way a
+    /// normal map called plain `_Normal` points.
     pub settings: ImportSettings,
     pub licence: Licence,
     /// Write over a file at the destination that another source made.
@@ -969,16 +970,31 @@ fn settings_files(root: &Path) -> Vec<PathBuf> {
 ///
 /// A set is two maps or more: one image whose name happens to end in `_diff` is a texture
 /// someone wants, not a material they asked for.
-fn texture_sets(batch: &ImportBatch) -> Vec<TextureSet> {
-    let images: Vec<PathBuf> = batch
+///
+/// A map called only `_Normal` says nothing about which way its green channel points. When an
+/// image in the batch was given a preset for a tool that writes DirectX normal maps
+/// (Substance's Unreal preset, say), such a map is read as DirectX and flipped; a map that
+/// names its convention (`_nor_dx`, `_NormalGL`) is read as it says.
+fn texture_sets(batch: &ImportBatch, project: Option<&Path>, asset_root: &Path) -> Vec<TextureSet> {
+    let images: Vec<&ImportItem> = batch
         .items
         .iter()
         .filter(|item| SourceKind::of(&item.source) == Some(SourceKind::Image))
-        .map(|item| item.source.clone())
         .collect();
+    let normal_is_directx = images.iter().any(|item| {
+        item.settings.preset.as_deref().is_some_and(|key| {
+            ackee_import::presets::find(key, project, Some(asset_root)).is_some_and(|found| {
+                found.preset.normal_maps == ackee_import::presets::NormalConvention::DirectX
+            })
+        })
+    });
+    let images: Vec<PathBuf> = images.iter().map(|item| item.source.clone()).collect();
     ackee_import::texture_set::detect(
         &images,
-        &ackee_import::texture_set::DetectOptions::default(),
+        &ackee_import::texture_set::DetectOptions {
+            normal_is_directx,
+            ..Default::default()
+        },
     )
     .into_iter()
     .filter(|set| set.maps.len() >= 2)
@@ -1031,7 +1047,8 @@ impl Editor {
         // Maps that make a material between them go in as that material, set by set; every
         // other file goes in on its own.
         let mut results: Vec<Option<Result<ImportedFile, String>>> = vec![None; batch.items.len()];
-        for set in texture_sets(batch) {
+        let project = self.project().map(|project| project.dir.clone());
+        for set in texture_sets(batch, project.as_deref(), self.asset_root()) {
             let members: Vec<usize> = (0..batch.items.len())
                 .filter(|&i| set.maps.values().any(|map| *map == batch.items[i].source))
                 .collect();

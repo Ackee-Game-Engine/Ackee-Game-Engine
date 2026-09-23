@@ -60,6 +60,16 @@ impl ShowFlags {
     pub const GRID_SIZES: [f32; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
 }
 
+/// The measuring tool: whether it is on, and the two ends of what it measured (the end moves
+/// while the button is held).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Measure {
+    pub on: bool,
+    pub start: Option<Vec3>,
+    pub end: Option<Vec3>,
+    pub dragging: bool,
+}
+
 /// A camera navigation drag in progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Navigation {
@@ -400,8 +410,13 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         }
     }
 
-    // Terrain brushes take the primary button over the terrain they edit.
-    let brushing = crate::terrain::viewport(ui, editor, state, &painter, rect, hovered);
+    // The measuring tool and terrain brushes take the primary button.
+    let measuring = state.measure.on;
+    if measuring {
+        measure(ui, editor, state, &painter, rect, hovered);
+    }
+    let brushing =
+        measuring || crate::terrain::viewport(ui, editor, state, &painter, rect, hovered);
     let over_gizmo = state.gizmo.is_focused() && editor.selection().is_some();
     let gizmo_used = !brushing && gizmo(ui, editor, state, rect);
 
@@ -551,6 +566,102 @@ fn draw_stats(painter: &egui::Painter, editor: &Editor, state: &UiState, rect: R
     );
     painter.rect_filled(panel, 5.0, theme::WINDOW.gamma_multiply(0.78));
     painter.galley(panel.min + egui::vec2(8.0, 5.0), galley, theme::TEXT);
+}
+
+/// The point of the scene under `pos`: the nearest vertex with V held, else the surface.
+fn snapped_point(ui: &egui::Ui, editor: &mut Editor, rect: Rect, pos: Pos2) -> Option<Vec3> {
+    let camera = editor.camera;
+    let aspect = rect.width() / rect.height().max(1.0);
+    if ui.input(|i| i.key_down(egui::Key::V)) {
+        let uv = Vec2::new(
+            (pos.x - rect.left()) / rect.width().max(1.0),
+            (pos.y - rect.top()) / rect.height().max(1.0),
+        );
+        if let Some(vertex) = editor.nearest_vertex(&camera, aspect, uv, 0.03, &[]) {
+            return Some(vertex);
+        }
+    }
+    let ray = viewport_ray(&camera, rect, pos);
+    Some(
+        editor
+            .raycast_surface(&ray, &[])
+            .map_or_else(|| editor.point_under(&ray), |hit| hit.point),
+    )
+}
+
+/// The measuring tool: press on one point, drag to another. The distance stays up until the
+/// next measurement or the tool is put away.
+fn measure(
+    ui: &egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    painter: &egui::Painter,
+    rect: Rect,
+    hovered: bool,
+) {
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    if hovered
+        && ui.input(|i| i.pointer.primary_pressed() && !i.modifiers.alt)
+        && let Some(pos) = pointer
+    {
+        let point = snapped_point(ui, editor, rect, pos);
+        state.measure.start = point;
+        state.measure.end = point;
+        state.measure.dragging = true;
+    }
+    if state.measure.dragging {
+        if let Some(pos) = pointer {
+            state.measure.end = snapped_point(ui, editor, rect, pos).or(state.measure.end);
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            state.measure.dragging = false;
+        }
+    }
+    // Where V would snap to, under the cursor.
+    if hovered
+        && ui.input(|i| i.key_down(egui::Key::V))
+        && let Some(pos) = pointer
+        && let Some(point) = snapped_point(ui, editor, rect, pos)
+        && let Some(at) = to_screen(&editor.camera, rect, point)
+    {
+        painter.circle_stroke(at, 5.0, Stroke::new(1.5, theme::ACCENT));
+    }
+    let (Some(start), Some(end)) = (state.measure.start, state.measure.end) else {
+        overlay_text(
+            painter,
+            rect,
+            "Measure: drag between two points    V snaps to vertices    Esc puts it away",
+        );
+        return;
+    };
+    let stroke = Stroke::new(2.0, theme::ACCENT);
+    if let Some((p, q)) = project_segment(&editor.camera, rect, start, end) {
+        painter.line_segment([p, q], stroke);
+        painter.circle_filled(p, 3.5, theme::ACCENT);
+        painter.circle_filled(q, 3.5, theme::ACCENT);
+        let delta = end - start;
+        let text = format!(
+            "{:.3} m\nX {:.2}   Y {:.2}   Z {:.2}",
+            delta.length(),
+            delta.x,
+            delta.y,
+            delta.z
+        );
+        let galley = painter.layout_no_wrap(text, egui::FontId::monospace(11.5), theme::TEXT);
+        let middle = p + (q - p) * 0.5 + egui::vec2(10.0, -10.0);
+        let pill = Rect::from_min_size(middle, galley.size() + egui::vec2(12.0, 8.0));
+        painter.rect_filled(pill, 4.0, theme::WINDOW.gamma_multiply(0.85));
+        painter.galley(pill.min + egui::vec2(6.0, 4.0), galley, theme::TEXT);
+    }
+}
+
+/// Where a point of the scene is in the view, if it is in front of the camera.
+fn to_screen(camera: &EditorCamera, rect: Rect, point: Vec3) -> Option<Pos2> {
+    let uv = camera.project(point, rect.width() / rect.height().max(1.0))?;
+    Some(Pos2::new(
+        rect.left() + uv.x * rect.width(),
+        rect.top() + uv.y * rect.height(),
+    ))
 }
 
 /// Selecting by dragging a rectangle over empty space: what is inside replaces the
@@ -895,6 +1006,12 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
             ),
             scale: Vec3::new(scale.x as f32, scale.y as f32, scale.z as f32),
         };
+        let mut moved = moved;
+        if state.gizmo_kind == GizmoKind::Translate
+            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+        {
+            snap_move(ui, editor, state, rect, pos, &transform, &mut moved);
+        }
         let result = if editor.movable_selection().len() > 1 || !on_primary {
             editor.transform_selection(&transform, &moved, Some("gizmo".into()))
         } else {
@@ -905,6 +1022,50 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
         return true;
     }
     state.gizmo.is_focused()
+}
+
+/// Moving onto what is under the cursor: with V held, the pivot goes to the nearest vertex of
+/// another entity; with surface snapping on, the selection goes onto the surface there (its
+/// bottom resting on it) and, with aligning on, turns to stand on it.
+fn snap_move(
+    ui: &egui::Ui,
+    editor: &mut Editor,
+    state: &UiState,
+    rect: Rect,
+    pos: Pos2,
+    from: &Transform,
+    moved: &mut Transform,
+) {
+    let moving = editor.movable_selection();
+    let camera = editor.camera;
+    let aspect = rect.width() / rect.height().max(1.0);
+    if ui.input(|i| i.key_down(egui::Key::V)) {
+        let uv = Vec2::new(
+            (pos.x - rect.left()) / rect.width().max(1.0),
+            (pos.y - rect.top()) / rect.height().max(1.0),
+        );
+        if let Some(vertex) = editor.nearest_vertex(&camera, aspect, uv, 0.03, &moving) {
+            moved.translation = vertex;
+        }
+        return;
+    }
+    if !state.surface_snap {
+        return;
+    }
+    let ray = viewport_ray(&camera, rect, pos);
+    let Some(hit) = editor.raycast_surface(&ray, &moving) else {
+        return;
+    };
+    // How far the pivot is above the selection's bottom, kept above the surface.
+    let lift = editor
+        .selection_bounds()
+        .map_or(0.0, |bounds| (from.translation.y - bounds.min.y).max(0.0));
+    moved.translation = hit.point + hit.normal * lift;
+    if state.align_to_surface {
+        let up = (from.rotation * Vec3::Y).normalize_or(Vec3::Y);
+        moved.rotation =
+            ackee_engine::core::math::Quat::from_rotation_arc(up, hit.normal) * from.rotation;
+    }
 }
 
 /// Projects a world-space segment into the viewport, clipped against the near plane.

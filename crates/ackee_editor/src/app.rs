@@ -258,6 +258,12 @@ pub struct UiState {
     pub snapping: bool,
     /// How far the transform tools step while snapping.
     pub snap: crate::level::SnapSettings,
+    /// Moving with the gizmo puts the selection on the surface under the cursor (and turns
+    /// it to the surface's normal with `align_to_surface`).
+    pub surface_snap: bool,
+    pub align_to_surface: bool,
+    /// The measuring tool: on, and what it last measured.
+    pub measure: crate::viewport::Measure,
     /// Where the gizmo sits for a selection.
     pub pivot: crate::level::PivotMode,
     /// A pivot set with "Set Pivot Here", for the selection it was set for.
@@ -504,6 +510,9 @@ impl EditorApp {
                 snap: Default::default(),
                 pivot: Default::default(),
                 pivot_here: None,
+                surface_snap: false,
+                align_to_surface: false,
+                measure: Default::default(),
                 place_search: String::new(),
                 recent_presets: Vec::new(),
                 show: Default::default(),
@@ -1507,7 +1516,14 @@ impl EditorApp {
             self.show_tab(Tab::Hierarchy);
         }
         if key(Key::Escape) && !game_had_focus {
-            self.editor.select(None);
+            if self.ui.measure.on {
+                self.ui.measure = Default::default();
+            } else {
+                self.editor.select(None);
+            }
+        }
+        if key(Key::M) {
+            self.ui.measure.on = !self.ui.measure.on;
         }
         if key(Key::G) {
             self.ui.show.game_view = !self.ui.show.game_view;
@@ -1975,6 +1991,8 @@ impl EditorApp {
                 Command::UnlockAll => self.editor.unlock_all(),
                 Command::SnapToFloor => crate::level::snap_to_floor(&mut self.editor, &mut self.ui),
                 Command::Group => crate::level::group(&mut self.editor, &mut self.ui),
+                Command::ToggleSurfaceSnap => self.ui.surface_snap = !self.ui.surface_snap,
+                Command::Measure => self.ui.measure.on = !self.ui.measure.on,
                 Command::Ungroup => crate::level::ungroup(&mut self.editor, &mut self.ui),
                 Command::Pivot(mode) => {
                     self.ui.pivot = mode;
@@ -2309,6 +2327,48 @@ impl EditorApp {
                     self.ui.snapping = !snapping;
                 }
                 crate::level::snap_sizes(ui, &mut self.ui.snap);
+                let surface = self.ui.surface_snap;
+                if widgets::button(
+                    ui,
+                    Some(Icon::Surface),
+                    "Surface",
+                    if surface { ButtonKind::On } else { ButtonKind::Normal },
+                )
+                .on_hover_text(
+                    "Moving puts the selection on the surface under the cursor. Hold V while \
+                     moving to snap to the nearest vertex instead.",
+                )
+                .clicked()
+                {
+                    self.ui.surface_snap = !surface;
+                }
+                if surface {
+                    widgets::icon_toggle(
+                        ui,
+                        &mut self.ui.align_to_surface,
+                        Icon::Axes,
+                        "Also turn the selection to stand on the surface",
+                    );
+                }
+                let measuring = self.ui.measure.on;
+                if widgets::button(
+                    ui,
+                    Some(Icon::Ruler),
+                    "Measure",
+                    if measuring {
+                        ButtonKind::On
+                    } else {
+                        ButtonKind::Normal
+                    },
+                )
+                .on_hover_text(
+                    "Drag in the scene view to measure between two points (M). Hold V to \
+                     measure from vertex to vertex.",
+                )
+                .clicked()
+                {
+                    self.ui.measure.on = !measuring;
+                }
                 let can_simulate = self.editor.is_editing() && self.editor.selection().is_some();
                 if ui
                     .add_enabled_ui(can_simulate, |ui| {

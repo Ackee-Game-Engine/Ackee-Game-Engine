@@ -754,3 +754,55 @@ fn turning_a_selection_around_its_middle() {
     assert!(position(&editor, "Crate1").abs_diff_eq(pb, 1e-3));
     assert!(position(&editor, "Crate2").abs_diff_eq(pa, 1e-3));
 }
+
+#[test]
+fn surfaces_and_vertices_under_the_cursor() {
+    let dir = scratch("surfaces");
+    let mut editor = open(&dir);
+    let crate1 = find(&editor, "Crate1");
+    let top = position(&editor, "Crate1") + Vec3::Y * 5.0;
+    let hit = editor
+        .raycast_surface(
+            &Ray {
+                origin: top,
+                direction: Vec3::NEG_Y,
+            },
+            &[],
+        )
+        .expect("the crate is below");
+    assert_eq!(hit.entity, Some(crate1));
+    assert!(
+        (hit.point.y - 1.0).abs() < 1e-3,
+        "its top face: {}",
+        hit.point
+    );
+    assert!(hit.normal.abs_diff_eq(Vec3::Y, 1e-3));
+
+    // Looking through the crate finds the floor.
+    let floor = editor
+        .raycast_surface(
+            &Ray {
+                origin: top,
+                direction: Vec3::NEG_Y,
+            },
+            &[crate1],
+        )
+        .unwrap();
+    assert_ne!(floor.entity, Some(crate1));
+    assert!(floor.point.y.abs() < 0.02, "{}", floor.point);
+
+    // A corner of the crate, found from its place on the screen.
+    let aspect = 16.0 / 9.0;
+    let camera = editor.camera;
+    let corner = position(&editor, "Crate1") + Vec3::new(0.5, 0.5, 0.5);
+    let at = camera
+        .project(corner + Vec3::new(0.01, 0.0, 0.0), aspect)
+        .unwrap();
+    let vertex = editor
+        .nearest_vertex(&camera, aspect, at, 0.02, &[])
+        .expect("a vertex near there");
+    assert!(vertex.abs_diff_eq(corner, 1e-3), "{vertex} vs {corner}");
+
+    let edges = editor.wire_edges(crate1);
+    assert!(edges.len() >= 12, "{} edges", edges.len());
+}

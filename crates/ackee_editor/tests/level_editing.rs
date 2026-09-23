@@ -318,3 +318,78 @@ fn the_preferences_window_changes_nothing_by_itself() {
     assert_eq!(h.app.ui.prefs, prefs);
     assert_eq!(h.app.editor.camera, camera);
 }
+
+#[test]
+fn the_measuring_tool_measures_between_two_points() {
+    let mut h = Harness::new("measure");
+    h.key(Key::M, Modifiers::NONE);
+    assert!(h.app.ui.measure.on);
+    let crate1 = h
+        .app
+        .editor
+        .world_transform(h.find("Crate1"))
+        .unwrap()
+        .translation;
+    let crate2 = h
+        .app
+        .editor
+        .world_transform(h.find("Crate2"))
+        .unwrap()
+        .translation;
+    let (a, b) = (
+        h.on_screen(crate1 + Vec3::Y * 0.5),
+        h.on_screen(crate2 + Vec3::Y * 0.5),
+    );
+    h.pointer(a, None);
+    h.pointer(a, Some((PointerButton::Primary, true)));
+    h.pointer(b, None);
+    h.pointer(b, Some((PointerButton::Primary, false)));
+    let measure = h.app.ui.measure;
+    let (start, end) = (measure.start.unwrap(), measure.end.unwrap());
+    // The tops of two crates 1.2 m apart.
+    assert!(
+        (start.distance(end) - 1.2).abs() < 0.1,
+        "{start} to {end}: {}",
+        start.distance(end)
+    );
+    assert!(
+        h.app.editor.selected().is_empty(),
+        "measuring doesn't select"
+    );
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(!h.app.ui.measure.on);
+}
+
+#[test]
+fn surface_snapping_puts_a_dragged_entity_on_what_is_under_the_cursor() {
+    let mut h = Harness::new("surface");
+    let crate4 = h.find("Crate4");
+    h.app.editor.select(Some(crate4));
+    h.app.ui.surface_snap = true;
+    h.run(Vec::new());
+    let from = h.on_screen(h.app.editor.world_transform(crate4).unwrap().translation);
+    // The platform's top, 2 m up, with nothing above it.
+    let target = h
+        .app
+        .editor
+        .world_transform(h.find("Platform"))
+        .unwrap()
+        .translation;
+    let to = h.on_screen(target + Vec3::Y);
+    // Grab the gizmo's middle (it moves in the view's plane) and drag.
+    h.pointer(from, None);
+    h.pointer(from, None);
+    h.pointer(from, Some((PointerButton::Primary, true)));
+    for step in 1..=8 {
+        h.pointer(from + (to - from) * (step as f32 / 8.0), None);
+    }
+    h.pointer(to, Some((PointerButton::Primary, false)));
+    let crate4 = h.find("Crate4");
+    let at = h.app.editor.world_transform(crate4).unwrap().translation;
+    assert!(
+        (at.y - 2.5).abs() < 0.05
+            && Vec3::new(at.x - target.x, 0.0, at.z - target.z).length() < 0.6,
+        "resting on the platform ({target}): {at}"
+    );
+    assert_eq!(h.app.editor.history().undo_label(), Some("Transform"));
+}

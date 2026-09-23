@@ -89,6 +89,9 @@ icons! {
     Floor => "M 12 3 v 12 M 8 11 l 4 4 l 4 -4 M 4 20 h 16",
     Bookmark => "M 6 3 h 12 v 18 l -6 -5 l -6 5 z",
     Speed => "M 4 18 a 9 9 0 1 1 16 0 M 12 14 l 4 -5",
+    Ruler => "M 3 17 L 17 3 L 21 7 L 7 21 z M 7 13 l 2 2 M 10 10 l 2 2 M 13 7 l 2 2",
+    Surface => "M 3 19 h 18 M 12 4 v 10 M 8 10 l 4 4 l 4 -4",
+    Views => "M 3 4 h 18 v 16 H 3 z M 12 4 v 16 M 3 12 h 18",
     Kebab => "",
 }
 

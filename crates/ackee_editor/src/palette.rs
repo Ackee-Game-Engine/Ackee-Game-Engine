@@ -44,6 +44,8 @@ pub enum Command {
     SnapToFloor,
     Group,
     Ungroup,
+    ToggleSurfaceSnap,
+    Measure,
     Pivot(crate::level::PivotMode),
     PlayOrStop,
     PauseOrResume,
@@ -67,7 +69,7 @@ pub enum Command {
 }
 
 /// Every command: its name as typed, its shortcut as shown, and its icon.
-const COMMANDS: [(Command, &str, &str, Icon); 52] = [
+const COMMANDS: [(Command, &str, &str, Icon); 54] = [
     (Command::Save, "Save Scene", "Ctrl+S", Icon::File),
     (
         Command::SaveAs,
@@ -152,6 +154,13 @@ const COMMANDS: [(Command, &str, &str, Icon); 52] = [
     (Command::UnlockAll, "Unlock All", "", Icon::Unlock),
     (Command::SnapToFloor, "Snap to Floor", "End", Icon::Floor),
     (Command::Group, "Group Selection", "Ctrl+G", Icon::Box),
+    (
+        Command::ToggleSurfaceSnap,
+        "Toggle Surface Snapping",
+        "",
+        Icon::Surface,
+    ),
+    (Command::Measure, "Measure Tool", "M", Icon::Ruler),
     (Command::Ungroup, "Ungroup", "Ctrl+Shift+G", Icon::Empty),
     (
         Command::Pivot(crate::level::PivotMode::Primary),

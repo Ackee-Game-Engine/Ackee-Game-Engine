@@ -13,6 +13,7 @@ pub mod build;
 pub mod camera;
 pub mod character_creator;
 mod editor;
+pub mod geometry;
 pub mod gizmos;
 pub mod graph_debug;
 pub mod graph_editor;

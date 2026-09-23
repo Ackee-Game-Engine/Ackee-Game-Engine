@@ -634,6 +634,8 @@ pub struct Editor {
     pub(crate) preview: Option<crate::model_inspector::ModelPreview>,
     /// What the scene view hides and locks in the open scene (see `crate::level_tools`).
     pub(crate) view_state: crate::level_tools::SceneViewState,
+    /// Meshes' triangles, for surface and vertex snapping and wireframes.
+    pub(crate) geometry: crate::geometry::GeometryCache,
 }
 
 impl std::fmt::Debug for Editor {
@@ -733,6 +735,7 @@ impl Editor {
             terrain_stroke: None,
             preview: None,
             view_state: Default::default(),
+            geometry: Default::default(),
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -1188,6 +1191,7 @@ impl Editor {
         self.saved_state = self.history.state_id();
         self.selection.clear();
         self.bounds.clear();
+        self.geometry.clear();
         self.load_view_state();
         self.install_game_resources();
         self.rebuild();

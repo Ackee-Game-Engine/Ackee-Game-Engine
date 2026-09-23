@@ -131,12 +131,18 @@ package = true
 # ours, so a run repeats itself exactly and C++ and Rust, dynamic and packaged, draw the same
 # bytes -- which DLSS's, the driver's, never could. No `simulate_frames`: the headless engine
 # test has no renderer for an upscaler to change, so it would only repeat the row above.
+#
+# Ray-traced reflections are off in both FSR rows. The traced rays differ very slightly between
+# runs (under TAA too, where the resolve hides it: the reflection debug views change and the
+# final frame does not), and FSR's reactive mask trusts the current frame on water and glass, so
+# the difference reaches the screenshot a few times in a hundred. That is a fault in the
+# reflections, not in the upscaler, and these rows are here to hold FSR to its bytes.
 name = "villa_fsr"
 sample = "villa"
 frames = 420
 replay = "villa_assets/replays/tour.ron"
 package = true
-graphics = { anti_aliasing = 3, upscaler_quality = 1 }
+graphics = { anti_aliasing = 3, upscaler_quality = 1, ray_traced_reflections = 0 }
 
 [[sample]]
 # The portrait. At frame 500 -- eight and a third seconds in -- Ada has the indigo dress on
@@ -186,19 +192,15 @@ package = true
 [[sample]]
 # The island through the portable FSR at Quality, at frame 300: five seconds in, the rain has
 # set in, the ground is darkening and the reeds are moving, which is what an upscaler's reactive
-# mask is for.
+# mask is for. Traced reflections are off, as in villa_fsr and for the same reason.
 #
 # Not frame 405 with the row above, and that is a known fault rather than a choice: with FSR
-# drawing below the window's size the storm's arrival does not repeat. Three runs of the same
-# build at 405 gave two pictures (about one pixel in thirty-five off by up to six levels, all
-# over the frame), five single-threaded runs gave five, while TAA at the same render size
-# (render_scale 0.667) and FSR at Native both repeated four times in four, and so did this row's
-# frame. What sets Quality apart from both is the negative texture mip bias and the longer
-# jitter cycle, which points at something that arrives on its own time -- streamed detail that
-# only a finer mip samples -- rather than at FSR's own passes. Move this to 405 when it repeats.
+# drawing below the window's size the storm's arrival does not repeat, with the reflections
+# traced or not -- twelve captures of it gave twelve pictures -- while TAA at the same render
+# size and FSR at Native repeat. Move this to 405 when it does.
 name = "seasons_fsr"
 sample = "seasons"
 frames = 300
 replay = "seasons_assets/replays/day.ron"
 package = true
-graphics = { anti_aliasing = 3, upscaler_quality = 1 }
+graphics = { anti_aliasing = 3, upscaler_quality = 1, ray_traced_reflections = 0 }

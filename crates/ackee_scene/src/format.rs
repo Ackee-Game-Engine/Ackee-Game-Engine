@@ -1894,32 +1894,42 @@ impl Default for PhysicalCameraDesc {
 /// The box is the entity's own unit cube scaled by its transform, and the decal projects down
 /// the entity's forward (-Z) -- so a decal on a floor is an entity looking down at it. What is
 /// painted follows the surface, so a number stencilled across a curved panel bends with it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct DecalDesc {
     /// The image it paints, relative to the asset root. Without one it paints `base_color`
     /// over the whole box, which is what a plain wet patch or scorch mark wants.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset)]
     pub image: Option<String>,
     /// A tangent-space normal map beside it, for a decal with relief: a dent, a tyre tread.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Normal map")]
     pub normal: Option<String>,
     /// Multiplies the image. The fourth component is how opaque the decal is over and above
     /// whatever the image's own alpha says.
+    #[reflect(color, label = "Base color")]
     pub base_color: [f32; 4],
+    #[reflect(range(0.0, 1.0))]
     pub roughness: f32,
+    #[reflect(range(0.0, 1.0))]
     pub metallic: f32,
     /// How strongly the normal map counts, from 0 (flat) to 1.
+    #[reflect(range(0.0, 1.0), label = "Normal strength")]
     pub normal_strength: f32,
     /// How much of the surface's own base colour it replaces, and how much of its roughness
     /// and metallic. A puddle changes the roughness and leaves the colour where it was.
+    #[reflect(range(0.0, 1.0), label = "Color blend")]
     pub color_blend: f32,
+    #[reflect(range(0.0, 1.0), label = "Surface blend")]
     pub surface_blend: f32,
     /// How far from facing the projector a surface may be and still take the decal, in
     /// degrees. Sixty keeps a mark on a floor off the skirting beside it.
+    #[reflect(range(0.0, 90.0), label = "Angle fade")]
     pub angle_fade: f32,
     /// How far in from the box's faces the decal fades up, as a fraction of the box. Without
     /// it the decal has a visible edge where the box ends.
+    #[reflect(range(0.0, 0.5), label = "Edge fade")]
     pub edge_fade: f32,
 }
 
@@ -2012,7 +2022,7 @@ impl Default for FogVolumeDesc {
 /// The defaults are Earth's, at the numbers Hillaire's paper uses, so a scene that writes
 /// `sky_atmosphere: ()` gets a clear day at sea level. The coefficients are per kilometre and
 /// the distances are kilometres, which is how the literature writes them.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct AtmosphereDesc {
     /// How strongly air scatters red, green and blue. This is why the sky is blue: the short

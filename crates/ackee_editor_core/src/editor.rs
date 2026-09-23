@@ -147,10 +147,58 @@ pub enum Preset {
     Sprite,
     Camera2d,
     Particles,
+    RectLight,
+    DiscLight,
+    SkyAtmosphere,
+    FogVolume,
+    Decal,
+    RenderVolume,
+    LightProbes,
+    ReflectionProbe,
+    WindZone,
+    TriggerBox,
+    TriggerSphere,
+    BlockingVolume,
+}
+
+/// The groups the Place Actors panel shows presets in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PresetCategory {
+    Basic,
+    Lights,
+    Cameras,
+    VisualEffects,
+    Volumes,
+    Physics,
+    TwoD,
+}
+
+impl PresetCategory {
+    pub const ALL: [Self; 7] = [
+        Self::Basic,
+        Self::Lights,
+        Self::Cameras,
+        Self::VisualEffects,
+        Self::Volumes,
+        Self::Physics,
+        Self::TwoD,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Basic => "Basic",
+            Self::Lights => "Lights",
+            Self::Cameras => "Cameras",
+            Self::VisualEffects => "Visual Effects",
+            Self::Volumes => "Volumes",
+            Self::Physics => "Physics",
+            Self::TwoD => "2D",
+        }
+    }
 }
 
 impl Preset {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 25] = [
         Self::Empty,
         Self::Cube,
         Self::Sphere,
@@ -160,11 +208,83 @@ impl Preset {
         Self::DirectionalLight,
         Self::PointLight,
         Self::SpotLight,
+        Self::RectLight,
+        Self::DiscLight,
         Self::Camera,
         Self::Sprite,
         Self::Camera2d,
         Self::Particles,
+        Self::SkyAtmosphere,
+        Self::FogVolume,
+        Self::Decal,
+        Self::RenderVolume,
+        Self::LightProbes,
+        Self::ReflectionProbe,
+        Self::WindZone,
+        Self::TriggerBox,
+        Self::TriggerSphere,
+        Self::BlockingVolume,
     ];
+
+    /// The Place Actors panel's group for it.
+    pub fn category(self) -> PresetCategory {
+        match self {
+            Self::Empty | Self::Cube | Self::Sphere | Self::Plane | Self::Capsule => {
+                PresetCategory::Basic
+            }
+            Self::DirectionalLight
+            | Self::PointLight
+            | Self::SpotLight
+            | Self::RectLight
+            | Self::DiscLight => PresetCategory::Lights,
+            Self::Camera => PresetCategory::Cameras,
+            Self::Particles | Self::SkyAtmosphere | Self::FogVolume | Self::Decal => {
+                PresetCategory::VisualEffects
+            }
+            Self::RenderVolume
+            | Self::LightProbes
+            | Self::ReflectionProbe
+            | Self::WindZone
+            | Self::TriggerBox
+            | Self::TriggerSphere
+            | Self::BlockingVolume => PresetCategory::Volumes,
+            Self::PhysicsCube => PresetCategory::Physics,
+            Self::Sprite | Self::Camera2d => PresetCategory::TwoD,
+        }
+    }
+
+    /// What it is for, in a line (the Place Actors panel's tooltip).
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Empty => "An entity with only a transform: a parent, a marker, a group",
+            Self::Cube | Self::Sphere | Self::Plane | Self::Capsule => {
+                "A primitive mesh with the default material"
+            }
+            Self::PhysicsCube => "A cube with a dynamic rigid body and a box collider",
+            Self::DirectionalLight => "The sun: parallel light that casts cascaded shadows",
+            Self::PointLight => "Light in every direction from a point",
+            Self::SpotLight => "A cone of light",
+            Self::RectLight => "An area light: a glowing rectangle, like a window or a panel",
+            Self::DiscLight => "An area light: a glowing disc",
+            Self::Camera => "A game camera: the first active one is what the player sees",
+            Self::Sprite => "A 2D image",
+            Self::Camera2d => "An orthographic camera for 2D games",
+            Self::Particles => "A particle emitter",
+            Self::SkyAtmosphere => "A physically based sky and aerial perspective",
+            Self::FogVolume => "Height fog and volumetric fog",
+            Self::Decal => "An image projected onto the surfaces inside a box",
+            Self::RenderVolume => {
+                "A post-process volume: exposure, grading, bloom and more inside a box, or \
+                 everywhere"
+            }
+            Self::LightProbes => "A grid of light probes for baked indirect light",
+            Self::ReflectionProbe => "A captured cube map for reflections inside a box",
+            Self::WindZone => "Wind for foliage, cloth, hair and particles",
+            Self::TriggerBox => "A box that reports what enters and leaves it, and blocks nothing",
+            Self::TriggerSphere => "A sphere that reports what enters and leaves it",
+            Self::BlockingVolume => "An invisible box that stops bodies and characters",
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -181,6 +301,18 @@ impl Preset {
             Self::Sprite => "Sprite",
             Self::Camera2d => "2D Camera",
             Self::Particles => "Particle Emitter",
+            Self::RectLight => "Rect Light",
+            Self::DiscLight => "Disc Light",
+            Self::SkyAtmosphere => "Sky Atmosphere",
+            Self::FogVolume => "Fog Volume",
+            Self::Decal => "Decal",
+            Self::RenderVolume => "Post Process Volume",
+            Self::LightProbes => "Light Probe Volume",
+            Self::ReflectionProbe => "Reflection Probe",
+            Self::WindZone => "Wind Zone",
+            Self::TriggerBox => "Trigger Box",
+            Self::TriggerSphere => "Trigger Sphere",
+            Self::BlockingVolume => "Blocking Volume",
         }
     }
 
@@ -281,6 +413,97 @@ impl Preset {
                 particles: Some(ackee_engine::scene::format::ParticlesDesc::default()),
                 ..named("Particles")
             },
+            Self::RectLight => EntityDesc {
+                transform: TransformDesc {
+                    translation: [0.0, 3.0, 0.0],
+                    rotation: [-90.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                rect_light: Some(ackee_engine::scene::format::RectLightDesc::default()),
+                ..named("Rect Light")
+            },
+            Self::DiscLight => EntityDesc {
+                transform: TransformDesc {
+                    translation: [0.0, 3.0, 0.0],
+                    rotation: [-90.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                disc_light: Some(ackee_engine::scene::format::DiscLightDesc::default()),
+                ..named("Disc Light")
+            },
+            Self::SkyAtmosphere => EntityDesc {
+                sky_atmosphere: Some(ackee_engine::scene::format::AtmosphereDesc::default()),
+                ..named("Sky Atmosphere")
+            },
+            Self::FogVolume => EntityDesc {
+                fog_volume: Some(ackee_engine::scene::format::FogVolumeDesc::default()),
+                ..named("Fog Volume")
+            },
+            Self::Decal => EntityDesc {
+                transform: TransformDesc {
+                    rotation: [-90.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                decal: Some(ackee_engine::scene::format::DecalDesc::default()),
+                ..named("Decal")
+            },
+            Self::RenderVolume => EntityDesc {
+                render_volume: Some(ackee_engine::scene::volume::RenderVolumeDesc::default()),
+                ..named("Post Process Volume")
+            },
+            Self::LightProbes => EntityDesc {
+                light_probes: Some(ackee_engine::scene::format::LightProbesDesc::default()),
+                ..named("Light Probes")
+            },
+            Self::ReflectionProbe => EntityDesc {
+                transform: TransformDesc {
+                    translation: [0.0, 2.0, 0.0],
+                    ..Default::default()
+                },
+                reflection_probe: Some(ackee_engine::scene::format::ReflectionProbeDesc::default()),
+                ..named("Reflection Probe")
+            },
+            Self::WindZone => EntityDesc {
+                wind_zone: Some(ackee_engine::scene::format::WindZoneDesc::default()),
+                ..named("Wind Zone")
+            },
+            Self::TriggerBox | Self::TriggerSphere | Self::BlockingVolume => {
+                let (name, shape, sensor) = match self {
+                    Self::TriggerBox => (
+                        "Trigger Box",
+                        ShapeDesc::Cuboid {
+                            half_extents: [1.0; 3],
+                        },
+                        true,
+                    ),
+                    Self::TriggerSphere => {
+                        ("Trigger Sphere", ShapeDesc::Ball { radius: 1.0 }, true)
+                    }
+                    _ => (
+                        "Blocking Volume",
+                        ShapeDesc::Cuboid {
+                            half_extents: [1.0; 3],
+                        },
+                        false,
+                    ),
+                };
+                EntityDesc {
+                    transform: TransformDesc {
+                        translation: [0.0, 1.0, 0.0],
+                        ..Default::default()
+                    },
+                    rigid_body: Some(RigidBodyDesc {
+                        kind: BodyKind::Fixed,
+                        ..Default::default()
+                    }),
+                    collider: Some(ColliderDesc {
+                        shape,
+                        sensor,
+                        ..Default::default()
+                    }),
+                    ..named(name)
+                }
+            }
         }
     }
 }
@@ -3189,6 +3412,8 @@ fn row(
     } else if desc.directional_light.is_some()
         || desc.point_light.is_some()
         || desc.spot_light.is_some()
+        || desc.rect_light.is_some()
+        || desc.disc_light.is_some()
     {
         EntityKind::Light
     } else if desc.mesh.is_some() {

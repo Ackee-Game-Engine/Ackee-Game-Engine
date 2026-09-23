@@ -42,6 +42,9 @@ pub enum Command {
     ToggleLock,
     UnlockAll,
     SnapToFloor,
+    Group,
+    Ungroup,
+    Pivot(crate::level::PivotMode),
     PlayOrStop,
     PauseOrResume,
     StepFrame,
@@ -64,7 +67,7 @@ pub enum Command {
 }
 
 /// Every command: its name as typed, its shortcut as shown, and its icon.
-const COMMANDS: [(Command, &str, &str, Icon); 47] = [
+const COMMANDS: [(Command, &str, &str, Icon); 52] = [
     (Command::Save, "Save Scene", "Ctrl+S", Icon::File),
     (
         Command::SaveAs,
@@ -148,6 +151,26 @@ const COMMANDS: [(Command, &str, &str, Icon); 47] = [
     ),
     (Command::UnlockAll, "Unlock All", "", Icon::Unlock),
     (Command::SnapToFloor, "Snap to Floor", "End", Icon::Floor),
+    (Command::Group, "Group Selection", "Ctrl+G", Icon::Box),
+    (Command::Ungroup, "Ungroup", "Ctrl+Shift+G", Icon::Empty),
+    (
+        Command::Pivot(crate::level::PivotMode::Primary),
+        "Pivot: Primary Entity",
+        "",
+        Icon::Axes,
+    ),
+    (
+        Command::Pivot(crate::level::PivotMode::Center),
+        "Pivot: Selection Center",
+        "",
+        Icon::Axes,
+    ),
+    (
+        Command::Pivot(crate::level::PivotMode::Bottom),
+        "Pivot: Selection Bottom",
+        "",
+        Icon::Axes,
+    ),
     (Command::PlayOrStop, "Play / Stop", "Ctrl+P", Icon::Play),
     (Command::PauseOrResume, "Pause / Resume", "", Icon::Pause),
     (Command::StepFrame, "Step One Frame", "", Icon::Step),

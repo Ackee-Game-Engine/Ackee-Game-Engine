@@ -7,6 +7,50 @@ use ackee_engine::core::math::Vec3;
 
 use crate::app::UiState;
 
+/// Where the gizmo sits, and so what the selection turns and scales around.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PivotMode {
+    /// The primary entity's origin.
+    #[default]
+    Primary,
+    /// The middle of the selection's bounds.
+    Center,
+    /// The middle of the bottom of the selection's bounds.
+    Bottom,
+}
+
+impl PivotMode {
+    pub const ALL: [Self; 3] = [Self::Primary, Self::Center, Self::Bottom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Primary => "Pivot: Primary Entity",
+            Self::Center => "Pivot: Selection Center",
+            Self::Bottom => "Pivot: Selection Bottom",
+        }
+    }
+}
+
+/// The point the gizmo sits on: a pivot set with "Set Pivot Here" while the selection is the
+/// one it was set for, or else what the pivot mode says.
+pub fn pivot_point(editor: &mut Editor, state: &UiState) -> Option<Vec3> {
+    let selected = editor.selected();
+    if let Some((for_selection, point)) = &state.pivot_here
+        && *for_selection == selected
+    {
+        return Some(*point);
+    }
+    let primary = editor.world_transform(editor.selection()?)?.translation;
+    match state.pivot {
+        PivotMode::Primary => Some(primary),
+        PivotMode::Center => editor.selection_bounds().map(|b| b.center()),
+        PivotMode::Bottom => editor
+            .selection_bounds()
+            .map(|b| Vec3::new(b.center().x, b.min.y, b.center().z)),
+    }
+    .or(Some(primary))
+}
+
 /// How far the transform tools step while snapping.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -205,6 +249,31 @@ pub fn select_menu(ui: &mut egui::Ui, editor: &mut Editor) {
 pub fn entity_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let selected = editor.selection().is_some();
     let editing = editor.is_editing();
+    if item(ui, editing && selected, "Group", "Ctrl+G") {
+        group(editor, state);
+    }
+    if item(ui, editing && selected, "Ungroup", "Ctrl+Shift+G") {
+        ungroup(editor, state);
+    }
+    ui.menu_button("Pivot", |ui| {
+        for mode in PivotMode::ALL {
+            if ui
+                .radio(
+                    state.pivot == mode && state.pivot_here.is_none(),
+                    mode.label(),
+                )
+                .clicked()
+            {
+                state.pivot = mode;
+                state.pivot_here = None;
+                ui.close();
+            }
+        }
+        if item(ui, state.pivot_here.is_some(), "Reset Pivot", "") {
+            state.pivot_here = None;
+        }
+    });
+    ui.separator();
     if item(ui, selected, "Hide Selected", "H") {
         editor.hide_selection();
     }
@@ -252,6 +321,24 @@ pub fn entity_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) 
     }
     if item(ui, true, "Frame All", "Home") {
         editor.frame_all();
+    }
+}
+
+/// Puts the selection in a new group.
+pub fn group(editor: &mut Editor, state: &mut UiState) {
+    match editor.group_selection() {
+        Ok(Some(_)) => state.notify("Grouped: the group moves them together"),
+        Ok(None) => {}
+        Err(error) => state.error(error),
+    }
+}
+
+/// Takes the selected groups apart.
+pub fn ungroup(editor: &mut Editor, state: &mut UiState) {
+    match editor.ungroup_selection() {
+        Ok(freed) if freed.is_empty() => state.notify("Select a group (an entity with children)"),
+        Ok(_) => {}
+        Err(error) => state.error(error),
     }
 }
 

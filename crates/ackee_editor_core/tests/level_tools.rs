@@ -660,3 +660,97 @@ fn autosaves_are_written_and_recovered() {
         "saving makes the autosave old"
     );
 }
+
+#[test]
+fn every_preset_can_be_placed() {
+    let dir = scratch("presets");
+    let mut editor = open(&dir);
+    for preset in Preset::ALL {
+        let entity = editor
+            .create(preset.entity(), "Create")
+            .unwrap_or_else(|e| panic!("{}: {e}", preset.label()));
+        assert!(
+            editor.description(entity).is_some(),
+            "{} spawned",
+            preset.label()
+        );
+        assert!(!preset.description().is_empty());
+    }
+}
+
+#[test]
+fn grouping_and_ungrouping() {
+    let dir = scratch("groups");
+    let mut editor = open(&dir);
+    let names = ["Crate1", "Crate2", "Crate4"];
+    let before: Vec<Vec3> = names.iter().map(|n| position(&editor, n)).collect();
+    let count = editor.document().entities.len();
+    editor.set_selection(names.iter().map(|n| find(&editor, n)).collect());
+
+    let group = editor.group_selection().unwrap().expect("a group");
+    assert_eq!(editor.selection(), Some(group));
+    assert_eq!(editor.history().undo_label(), Some("Group"));
+    assert_eq!(editor.children_of(group).len(), 3);
+    assert_eq!(
+        editor.document().entities.len(),
+        count - 2,
+        "three top-level entities became one"
+    );
+    for (name, at) in names.iter().zip(&before) {
+        assert!(
+            position(&editor, name).abs_diff_eq(*at, 1e-4),
+            "{name} stays where it was"
+        );
+    }
+    // The group sits under the middle of their bounds, on the floor.
+    let pivot = editor.world_transform(group).unwrap().translation;
+    assert!(pivot.y.abs() < 0.02, "{pivot}");
+
+    // Moving the group moves them.
+    let moved = ackee_engine::scene::Transform::from_translation(pivot + Vec3::X * 2.0);
+    editor.set_world_transform(group, moved, None).unwrap();
+    assert!(position(&editor, "Crate1").abs_diff_eq(before[0] + Vec3::X * 2.0, 1e-4));
+    editor.undo().unwrap();
+
+    let group = find(&editor, "Group");
+    editor.select(Some(group));
+    let freed = editor.ungroup_selection().unwrap();
+    assert_eq!(freed.len(), 3);
+    assert_eq!(editor.history().undo_label(), Some("Ungroup"));
+    assert!(
+        editor.hierarchy().iter().all(|r| r.label != "Group"),
+        "the empty group is gone"
+    );
+    assert_eq!(editor.document().entities.len(), count);
+    for (name, at) in names.iter().zip(&before) {
+        assert!(position(&editor, name).abs_diff_eq(*at, 1e-4));
+    }
+    editor.undo().unwrap();
+    assert!(editor.hierarchy().iter().any(|r| r.label == "Group"));
+    editor.undo().unwrap();
+    assert_eq!(
+        editor.document().entities.len(),
+        count,
+        "one step undoes Group"
+    );
+}
+
+#[test]
+fn turning_a_selection_around_its_middle() {
+    let dir = scratch("pivot");
+    let mut editor = open(&dir);
+    let (a, b) = (find(&editor, "Crate1"), find(&editor, "Crate2"));
+    editor.set_selection(vec![a, b]);
+    let bounds = editor.selection_bounds().unwrap();
+    let middle = bounds.center();
+    let (pa, pb) = (position(&editor, "Crate1"), position(&editor, "Crate2"));
+    let from = ackee_engine::scene::Transform::from_translation(middle);
+    let to = ackee_engine::scene::Transform {
+        rotation: ackee_engine::core::math::Quat::from_rotation_y(std::f32::consts::PI),
+        ..from
+    };
+    editor.transform_selection(&from, &to, None).unwrap();
+    // Half a turn around the middle swaps them.
+    assert!(position(&editor, "Crate1").abs_diff_eq(pb, 1e-3));
+    assert!(position(&editor, "Crate2").abs_diff_eq(pa, 1e-3));
+}

@@ -16,6 +16,9 @@ use ackee_engine::scene::format::{
     RagdollNetworkDesc, ReplicatedDesc, RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc,
     StreamingSourceDesc, TerrainDesc, TransformDesc, WindZoneDesc,
 };
+use ackee_engine::scene::format::{
+    AtmosphereDesc, DecalDesc, DiscLightDesc, FogVolumeDesc, RectLightDesc, ReflectionProbeDesc,
+};
 use ackee_engine::scene::volume::{RenderProfile, RenderVolumeDesc, VolumeShapeDesc};
 use egui::{Color32, RichText, Ui};
 
@@ -141,6 +144,85 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     |ui, light| {
                         with_baseline(ui, template.as_ref().and_then(|t| t.spot_light.as_ref()));
                         reflected_ui(ui, "spot light", light, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Rect Light",
+                    &mut desc.rect_light,
+                    !inherited(|t| t.rect_light.is_some()),
+                    |ui, light| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.rect_light.as_ref()));
+                        reflected_ui(ui, "rect light", light, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Disc Light",
+                    &mut desc.disc_light,
+                    !inherited(|t| t.disc_light.is_some()),
+                    |ui, light| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.disc_light.as_ref()));
+                        reflected_ui(ui, "disc light", light, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Reflection Probe",
+                    &mut desc.reflection_probe,
+                    !inherited(|t| t.reflection_probe.is_some()),
+                    |ui, probe| {
+                        with_baseline(
+                            ui,
+                            template.as_ref().and_then(|t| t.reflection_probe.as_ref()),
+                        );
+                        reflected_ui(ui, "reflection probe", probe, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Sky Atmosphere",
+                    &mut desc.sky_atmosphere,
+                    !inherited(|t| t.sky_atmosphere.is_some()),
+                    |ui, sky| {
+                        with_baseline(
+                            ui,
+                            template.as_ref().and_then(|t| t.sky_atmosphere.as_ref()),
+                        );
+                        reflected_ui(ui, "sky atmosphere", sky, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Fog Volume",
+                    &mut desc.fog_volume,
+                    !inherited(|t| t.fog_volume.is_some()),
+                    |ui, volume| {
+                        grid(ui, "fog volume", |ui| {
+                            volume_shape_ui(ui, "fog volume shape", &mut volume.shape);
+                            if !matches!(volume.shape, VolumeShapeDesc::Global) {
+                                drag(ui, "Blend", &mut volume.blend, 0.05);
+                            }
+                        });
+                        ui.add_space(4.0);
+                        reflected_ui(ui, "fog volume fog", &mut volume.fog, editor.asset_root());
+                    },
+                );
+                optional(
+                    ui,
+                    "Decal",
+                    &mut desc.decal,
+                    !inherited(|t| t.decal.is_some()),
+                    |ui, decal| {
+                        ui.label(
+                            RichText::new(
+                                "Projects along the entity's forward; scale sets the box",
+                            )
+                            .size(11.0)
+                            .color(theme::TEXT_TERTIARY),
+                        );
+                        with_baseline(ui, template.as_ref().and_then(|t| t.decal.as_ref()));
+                        reflected_ui(ui, "decal", decal, editor.asset_root())
                     },
                 );
                 optional(
@@ -487,7 +569,12 @@ fn component_icon(title: &str) -> (Icon, Color32) {
         "Mesh" => (Icon::Cube, theme::TEXT_SECONDARY),
         "Material" => (Icon::Sphere, theme::TEXT_SECONDARY),
         "Camera" | "2D Camera" => (Icon::Camera, Color32::from_rgb(0x8C, 0xC3, 0xF5)),
-        "Directional Light" | "Point Light" | "Spot Light" => (Icon::Sun, theme::ACCENT),
+        "Directional Light" | "Point Light" | "Spot Light" | "Rect Light" | "Disc Light" => {
+            (Icon::Sun, theme::ACCENT)
+        }
+        "Reflection Probe" => (Icon::Sphere, theme::ACCENT),
+        "Sky Atmosphere" | "Fog Volume" => (Icon::Cloud, theme::BLUE),
+        "Decal" => (Icon::Image, Color32::from_rgb(0xF0, 0x96, 0x6E)),
         "Light Probes" => (Icon::Grid, theme::ACCENT),
         "Render Volume" => (Icon::Box, Color32::from_rgb(0xC8, 0xA0, 0xFF)),
         "Terrain" => (Icon::Mountain, Color32::from_rgb(0x8C, 0xBE, 0x6E)),
@@ -630,6 +717,36 @@ fn optional<T>(
     }
 }
 
+/// A volume's shape (global, a box or a sphere) and its size, as grid rows.
+fn volume_shape_ui(ui: &mut Ui, id: &str, shape: &mut VolumeShapeDesc) {
+    ui.label("Shape");
+    let mut kind = match shape {
+        VolumeShapeDesc::Global => 0,
+        VolumeShapeDesc::Box { .. } => 1,
+        VolumeShapeDesc::Sphere { .. } => 2,
+    };
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(["Global", "Box", "Sphere"][kind])
+        .show_ui(ui, |ui| {
+            for (index, label) in ["Global", "Box", "Sphere"].into_iter().enumerate() {
+                ui.selectable_value(&mut kind, index, label);
+            }
+        });
+    ui.end_row();
+    *shape = match (kind, *shape) {
+        (1, VolumeShapeDesc::Box { size }) => VolumeShapeDesc::Box { size },
+        (1, _) => VolumeShapeDesc::Box { size: [10.0; 3] },
+        (2, VolumeShapeDesc::Sphere { radius }) => VolumeShapeDesc::Sphere { radius },
+        (2, _) => VolumeShapeDesc::Sphere { radius: 5.0 },
+        _ => VolumeShapeDesc::Global,
+    };
+    match shape {
+        VolumeShapeDesc::Global => {}
+        VolumeShapeDesc::Box { size } => vec3(ui, "Size", size, 0.1),
+        VolumeShapeDesc::Sphere { radius } => drag(ui, "Radius", radius, 0.1),
+    }
+}
+
 /// A render volume: where it applies, and the overrides it carries.
 ///
 /// Each override is a checkbox and a value, as HDRP's volume inspector is: unchecked is not a
@@ -644,32 +761,7 @@ fn render_volume_ui(ui: &mut Ui, volume: &mut RenderVolumeDesc, asset_root: &Pat
         ui.end_row();
         let _ = asset_root;
 
-        ui.label("Shape");
-        let mut kind = match volume.shape {
-            VolumeShapeDesc::Global => 0,
-            VolumeShapeDesc::Box { .. } => 1,
-            VolumeShapeDesc::Sphere { .. } => 2,
-        };
-        egui::ComboBox::from_id_salt("volume shape")
-            .selected_text(["Global", "Box", "Sphere"][kind])
-            .show_ui(ui, |ui| {
-                for (index, label) in ["Global", "Box", "Sphere"].into_iter().enumerate() {
-                    ui.selectable_value(&mut kind, index, label);
-                }
-            });
-        ui.end_row();
-        volume.shape = match (kind, volume.shape) {
-            (1, VolumeShapeDesc::Box { size }) => VolumeShapeDesc::Box { size },
-            (1, _) => VolumeShapeDesc::Box { size: [10.0; 3] },
-            (2, VolumeShapeDesc::Sphere { radius }) => VolumeShapeDesc::Sphere { radius },
-            (2, _) => VolumeShapeDesc::Sphere { radius: 5.0 },
-            _ => VolumeShapeDesc::Global,
-        };
-        match &mut volume.shape {
-            VolumeShapeDesc::Global => {}
-            VolumeShapeDesc::Box { size } => vec3(ui, "Size", size, 0.1),
-            VolumeShapeDesc::Sphere { radius } => drag(ui, "Radius", radius, 0.1),
-        }
+        volume_shape_ui(ui, "volume shape", &mut volume.shape);
         if !matches!(volume.shape, VolumeShapeDesc::Global) {
             drag(ui, "Blend", &mut volume.blend, 0.05);
         }
@@ -2673,7 +2765,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 22] = [
+        let engine: [(&str, bool, AddComponent); 28] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -2692,8 +2784,26 @@ fn add_component_menu(
             ("Spot Light", desc.spot_light.is_some(), |d| {
                 d.spot_light = Some(SpotLightDesc::default());
             }),
+            ("Rect Light", desc.rect_light.is_some(), |d| {
+                d.rect_light = Some(RectLightDesc::default());
+            }),
+            ("Disc Light", desc.disc_light.is_some(), |d| {
+                d.disc_light = Some(DiscLightDesc::default());
+            }),
             ("Light Probes", desc.light_probes.is_some(), |d| {
                 d.light_probes = Some(LightProbesDesc::default());
+            }),
+            ("Reflection Probe", desc.reflection_probe.is_some(), |d| {
+                d.reflection_probe = Some(ReflectionProbeDesc::default());
+            }),
+            ("Sky Atmosphere", desc.sky_atmosphere.is_some(), |d| {
+                d.sky_atmosphere = Some(AtmosphereDesc::default());
+            }),
+            ("Fog Volume", desc.fog_volume.is_some(), |d| {
+                d.fog_volume = Some(FogVolumeDesc::default());
+            }),
+            ("Decal", desc.decal.is_some(), |d| {
+                d.decal = Some(DecalDesc::default());
             }),
             ("Render Volume", desc.render_volume.is_some(), |d| {
                 d.render_volume = Some(RenderVolumeDesc::default())

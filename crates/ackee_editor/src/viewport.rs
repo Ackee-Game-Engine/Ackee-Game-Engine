@@ -629,17 +629,17 @@ fn context_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, rec
         let here = state.context_point;
         ui.add_enabled_ui(editing, |ui| {
             ui.menu_button("Create Here", |ui| {
-                for preset in ackee_editor_core::Preset::ALL {
-                    if ui.button(preset.label()).clicked() {
-                        let mut desc = preset.entity();
-                        if let Some(here) = here {
-                            let offset = Vec3::from(desc.transform.translation);
-                            desc.transform.translation = (here + offset).to_array();
+                for category in ackee_editor_core::PresetCategory::ALL {
+                    ui.menu_button(category.label(), |ui| {
+                        for preset in ackee_editor_core::Preset::ALL {
+                            if preset.category() == category && ui.button(preset.label()).clicked()
+                            {
+                                let point = here.unwrap_or_else(|| editor.placement_point());
+                                crate::place::create_at(editor, state, preset, point);
+                                ui.close();
+                            }
                         }
-                        let result = editor.create(desc, &format!("Create {}", preset.label()));
-                        state.report(result);
-                        ui.close();
-                    }
+                    });
                 }
             });
         });
@@ -666,6 +666,18 @@ fn context_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, rec
         {
             let result = editor.delete_selection();
             state.report(result);
+            ui.close();
+        }
+        if let Some(here) = here
+            && ui
+                .add_enabled(
+                    editor.selection().is_some(),
+                    egui::Button::new("Set Pivot Here"),
+                )
+                .on_hover_text("Turn and scale the selection around this point")
+                .clicked()
+        {
+            state.pivot_here = Some((editor.selected(), here));
             ui.close();
         }
         ui.separator();
@@ -788,9 +800,15 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
     if editor.is_locked(entity) {
         return false;
     }
-    let Some(transform) = editor.world_transform(entity) else {
+    let Some(primary) = editor.world_transform(entity) else {
         return false;
     };
+    // The gizmo sits on the pivot, turned and scaled like the primary entity.
+    let transform = Transform {
+        translation: crate::level::pivot_point(editor, state).unwrap_or(primary.translation),
+        ..primary
+    };
+    let on_primary = transform.translation.abs_diff_eq(primary.translation, 1e-6);
     let camera = editor.camera;
     let aspect = rect.width() / rect.height().max(1.0);
     // The gizmo expects an OpenGL-style depth range; screen positions are the same.
@@ -877,7 +895,7 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
             ),
             scale: Vec3::new(scale.x as f32, scale.y as f32, scale.z as f32),
         };
-        let result = if editor.movable_selection().len() > 1 {
+        let result = if editor.movable_selection().len() > 1 || !on_primary {
             editor.transform_selection(&transform, &moved, Some("gizmo".into()))
         } else {
             let primary = editor.selection().unwrap_or(entity);
@@ -1173,7 +1191,8 @@ fn handle_drop(
     _aspect: f32,
 ) {
     let ctx = ui.ctx();
-    if !hovered || !egui::DragAndDrop::has_payload_of_type::<AssetPayload>(ctx) {
+    let preset = egui::DragAndDrop::has_payload_of_type::<crate::place::PresetPayload>(ctx);
+    if !hovered || !(preset || egui::DragAndDrop::has_payload_of_type::<AssetPayload>(ctx)) {
         return;
     }
     let Some(pos) = ui.input(|i| i.pointer.hover_pos()) else {
@@ -1193,10 +1212,12 @@ fn handle_drop(
         ui.painter_at(rect)
             .circle_stroke(at, 12.0, Stroke::new(2.0, theme::gizmo::DROP));
     }
-    if ui.input(|i| i.pointer.any_released())
-        && let Some(payload) = egui::DragAndDrop::take_payload::<AssetPayload>(ctx)
-    {
-        let result = editor.instantiate(&payload.0, point);
-        state.report(result);
+    if ui.input(|i| i.pointer.any_released()) {
+        if let Some(payload) = egui::DragAndDrop::take_payload::<crate::place::PresetPayload>(ctx) {
+            crate::place::create_at(editor, state, payload.0, point);
+        } else if let Some(payload) = egui::DragAndDrop::take_payload::<AssetPayload>(ctx) {
+            let result = editor.instantiate(&payload.0, point);
+            state.report(result);
+        }
     }
 }

@@ -495,3 +495,20 @@ fn the_content_browser_searches_and_preferences_open() {
     let content = distinct_colors(&image, 400..1000, 560..700);
     assert!(content > 4, "the search found something ({content} colors)");
 }
+
+/// The Place Actors panel in front of the hierarchy, a preset placed from it.
+#[test]
+fn the_place_actors_panel_lists_presets() {
+    let Some(image) = render(
+        |app| {
+            app.show_tab(ackee_editor::Tab::Place);
+            app.create_preset(ackee_editor_core::Preset::RectLight);
+        },
+        6,
+    ) else {
+        return;
+    };
+    save(&image, "editor_place.png");
+    let panel = distinct_colors(&image, 10..220, 100..500);
+    assert!(panel > 4, "the panel lists presets ({panel} colors)");
+}

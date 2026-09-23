@@ -22,6 +22,7 @@ mod level;
 mod model;
 mod network;
 mod palette;
+mod place;
 mod prefs;
 mod problems;
 mod profiler;

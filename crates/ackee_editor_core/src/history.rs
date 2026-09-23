@@ -397,6 +397,23 @@ impl History {
         }
     }
 
+    /// Joins the last `count` undo steps into one called `label` (for an operation made of
+    /// smaller ones). Does nothing unless there are that many.
+    pub fn combine_last(&mut self, count: usize, label: impl Into<String>) {
+        if count < 2 || self.undo.len() < count {
+            return;
+        }
+        let entries = self.undo.split_off(self.undo.len() - count);
+        let id = entries.last().map_or(self.next_id, |e| e.id);
+        let edits = entries.into_iter().map(|e| e.edit).collect();
+        self.undo.push(Entry {
+            edit: Edit::Batch(edits),
+            label: label.into(),
+            merge_key: None,
+            id,
+        });
+    }
+
     /// Renames the last undo step if it has the label `from`. Returns whether it did.
     pub fn relabel_last_if(&mut self, from: &str, to: impl Into<String>) -> bool {
         match self.undo.last_mut() {

@@ -30,6 +30,8 @@ pub enum Tab {
     Network,
     /// Terrain creation, brushes and heightmaps.
     Terrain,
+    /// Presets by category, to click or drag into the scene.
+    Place,
     /// The character creator: the pack's sliders, skin, eyes, hair and outfits.
     Character,
     /// The scene's undo steps, the assistant's among them.
@@ -46,9 +48,10 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Viewport,
         Self::Hierarchy,
+        Self::Place,
         Self::Inspector,
         Self::Content,
         Self::Console,
@@ -73,6 +76,7 @@ impl Tab {
             Self::Profiler => "Profiler",
             Self::Network => "Network",
             Self::Terrain => "Terrain",
+            Self::Place => "Place Actors",
             Self::Character => "Character",
             Self::History => "History",
             Self::Debugger => "Debugger",
@@ -88,7 +92,8 @@ impl Tab {
 pub fn default_layout() -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::Viewport]);
     let surface = dock.main_surface_mut();
-    let [center, left] = surface.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy]);
+    let [center, left] =
+        surface.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy, Tab::Place]);
     let [_hierarchy, _history] = surface.split_below(left, 0.72, vec![Tab::History]);
     // The Character tab goes last in its group so the Inspector is still the focused one.
     // CI's parity step screenshots the editor on both demo projects (`ackee edit ...
@@ -253,6 +258,13 @@ pub struct UiState {
     pub snapping: bool,
     /// How far the transform tools step while snapping.
     pub snap: crate::level::SnapSettings,
+    /// Where the gizmo sits for a selection.
+    pub pivot: crate::level::PivotMode,
+    /// A pivot set with "Set Pivot Here", for the selection it was set for.
+    pub pivot_here: Option<(Vec<Entity>, ackee_engine::core::math::Vec3)>,
+    /// The Place Actors panel's search, and the presets placed lately.
+    pub place_search: String,
+    pub recent_presets: Vec<ackee_editor_core::Preset>,
     /// What the scene view draws over the scene.
     pub show: crate::viewport::ShowFlags,
     /// The project's editor preferences (`.ackee/editor.ron`).
@@ -490,6 +502,10 @@ impl EditorApp {
                 gizmo_local: false,
                 snapping: false,
                 snap: Default::default(),
+                pivot: Default::default(),
+                pivot_here: None,
+                place_search: String::new(),
+                recent_presets: Vec::new(),
                 show: Default::default(),
                 prefs: Default::default(),
                 last_autosave: Instant::now(),
@@ -1451,6 +1467,12 @@ impl EditorApp {
         if pressed(command(Key::L)) {
             self.editor.toggle_lock_selection();
         }
+        if pressed(command_shift(Key::G)) {
+            crate::level::ungroup(&mut self.editor, &mut self.ui);
+        }
+        if pressed(command(Key::G)) {
+            crate::level::group(&mut self.editor, &mut self.ui);
+        }
         if pressed(KeyboardShortcut::new(Modifiers::SHIFT, Key::H)) {
             self.editor.isolate_selection();
         }
@@ -1851,19 +1873,8 @@ impl EditorApp {
 
     /// Creates a preset entity where the camera is looking.
     pub fn create_preset(&mut self, preset: ackee_editor_core::Preset) {
-        let mut desc = preset.entity();
-        if !matches!(
-            preset,
-            ackee_editor_core::Preset::DirectionalLight | ackee_editor_core::Preset::Camera
-        ) {
-            // Presets like lights sit above the point they're placed at.
-            let offset = ackee_engine::prelude::Vec3::from(desc.transform.translation);
-            desc.transform.translation = (self.editor.placement_point() + offset).to_array();
-        }
-        let result = self
-            .editor
-            .create(desc, &format!("Create {}", preset.label()));
-        self.ui.report(result);
+        let point = self.editor.placement_point();
+        crate::place::create_at(&mut self.editor, &mut self.ui, preset, point);
     }
 
     /// Opens the command palette, or closes it.
@@ -1903,6 +1914,8 @@ impl EditorApp {
                     | Command::Cut
                     | Command::Paste
                     | Command::SnapToFloor
+                    | Command::Group
+                    | Command::Ungroup
             ),
             _ => false,
         };
@@ -1961,6 +1974,12 @@ impl EditorApp {
                 Command::ToggleLock => self.editor.toggle_lock_selection(),
                 Command::UnlockAll => self.editor.unlock_all(),
                 Command::SnapToFloor => crate::level::snap_to_floor(&mut self.editor, &mut self.ui),
+                Command::Group => crate::level::group(&mut self.editor, &mut self.ui),
+                Command::Ungroup => crate::level::ungroup(&mut self.editor, &mut self.ui),
+                Command::Pivot(mode) => {
+                    self.ui.pivot = mode;
+                    self.ui.pivot_here = None;
+                }
                 Command::PlayOrStop => self.toggle_play(),
                 Command::PauseOrResume => match self.editor.state() {
                     PlayState::Playing => self.editor.pause(),
@@ -2660,6 +2679,7 @@ impl TabViewer for Panels<'_> {
         match tab {
             Tab::Viewport => crate::viewport::show(ui, self.editor, self.ui),
             Tab::Hierarchy => crate::hierarchy::show(ui, self.editor, self.ui),
+            Tab::Place => crate::place::show(ui, self.editor, self.ui),
             Tab::Inspector => crate::inspector::show(ui, self.editor, self.ui),
             Tab::Content => crate::content::show(ui, self.editor, self.ui),
             Tab::Console => crate::console::show(ui, self.ui),

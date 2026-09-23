@@ -549,6 +549,151 @@ impl Editor {
         }
     }
 
+    /// The world-space bounds of the selection's movable entities and their children.
+    pub fn selection_bounds(&mut self) -> Option<Aabb> {
+        let mut shapes = Vec::new();
+        let mut stack = self.movable_selection();
+        while let Some(e) = stack.pop() {
+            shapes.extend(self.shapes(e));
+            stack.extend(self.children_of(e));
+        }
+        Aabb::from_points(
+            shapes
+                .iter()
+                .flat_map(|(b, m)| b.corners().map(|c| m.transform_point3(c))),
+        )
+    }
+
+    // ----- Groups ---------------------------------------------------------------------------
+
+    /// Puts the selected entities under a new empty entity, "Group", placed at the middle of
+    /// the bottom of their bounds (where it is handy to move them from), keeping where they are
+    /// in the world, and selects it. The group goes last among the first member's siblings.
+    /// One undo step.
+    pub fn group_selection(&mut self) -> Result<Option<Entity>, String> {
+        self.require_editing()?;
+        let authored: Vec<Entity> = self
+            .selected()
+            .into_iter()
+            .filter(|&e| self.path_of(e).is_some())
+            .collect();
+        let paths = self.topmost_paths(&authored)?;
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        let members: Vec<Entity> = paths
+            .iter()
+            .filter_map(|p| self.entity_at_path(p))
+            .collect();
+        let mut shapes = Vec::new();
+        for &member in &members {
+            let mut stack = vec![member];
+            while let Some(e) = stack.pop() {
+                shapes.extend(self.shapes(e));
+                stack.extend(self.children_of(e));
+            }
+        }
+        let corners = shapes
+            .iter()
+            .flat_map(|(b, m)| b.corners().map(|c| m.transform_point3(c)));
+        let pivot = Aabb::from_points(corners)
+            .map(|b| Vec3::new(b.center().x, b.min.y, b.center().z))
+            .or_else(|| self.world_transform(members[0]).map(|t| t.translation))
+            .unwrap_or(Vec3::ZERO);
+        // The group sits where the first member does in the tree.
+        let first = members[0];
+        let parent = self.parent_of(first);
+        let parent_world = parent
+            .and_then(|p| self.world_transform(p))
+            .unwrap_or_default();
+        let local = parent_world.relative(&Transform::from_translation(pivot));
+        let steps_before = self.history.undo_steps().count();
+        let group_desc = EntityDesc {
+            name: Some("Group".into()),
+            transform: transform_desc(&Default::default(), &local),
+            ..Default::default()
+        };
+        let group = self.create_in(parent, group_desc, "Group")?;
+        let group_id = self.saved_scene_id(group);
+        let result = self.reparent(&members, crate::editor::DropTarget::Into(Some(group)));
+        let made = self.history.undo_steps().count() - steps_before;
+        if let Err(error) = result {
+            for _ in 0..made {
+                let _ = self.undo();
+            }
+            return Err(error);
+        }
+        self.history.combine_last(made, "Group");
+        // Reparenting can respawn entities: find the group again by its id.
+        let group = group_id
+            .and_then(|id| self.entity_with_scene_id(id))
+            .unwrap_or(group);
+        self.select(Some(group));
+        Ok(Some(group))
+    }
+
+    /// Takes the children out of each selected entity that has any (a group) and puts them
+    /// beside it, keeping where they are in the world, then deletes the emptied entity if
+    /// it has no components of its own. Selects what was in the groups. One undo step.
+    pub fn ungroup_selection(&mut self) -> Result<Vec<Entity>, String> {
+        self.require_editing()?;
+        let groups: Vec<Entity> = self
+            .selected()
+            .into_iter()
+            .filter(|&e| self.path_of(e).is_some() && !self.children_of(e).is_empty())
+            .collect();
+        if groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        let steps_before = self.history.undo_steps().count();
+        let mut freed_paths = Vec::new();
+        for group in groups {
+            // Entities move around as their siblings do: find the group again by its id.
+            let Some(id) = self.saved_scene_id(group) else {
+                continue;
+            };
+            let Some(group) = self.entity_with_scene_id(id) else {
+                continue;
+            };
+            let children = self.children_of(group);
+            let ids: Vec<u64> = children
+                .iter()
+                .filter_map(|&c| self.saved_scene_id(c))
+                .collect();
+            if let Err(error) = self.reparent(&children, crate::editor::DropTarget::After(group)) {
+                let made = self.history.undo_steps().count() - steps_before;
+                for _ in 0..made {
+                    let _ = self.undo();
+                }
+                return Err(error);
+            }
+            freed_paths.extend(ids);
+            let Some(group) = self.entity_with_scene_id(id) else {
+                continue;
+            };
+            let empty = self.description(group).is_some_and(|d| {
+                let bare = EntityDesc {
+                    name: d.name.clone(),
+                    id: d.id,
+                    transform: d.transform,
+                    ..Default::default()
+                };
+                bare == d
+            });
+            if empty {
+                self.delete(group)?;
+            }
+        }
+        let made = self.history.undo_steps().count() - steps_before;
+        self.history.combine_last(made, "Ungroup");
+        let freed: Vec<Entity> = freed_paths
+            .into_iter()
+            .filter_map(|id| self.entity_with_scene_id(id))
+            .collect();
+        self.set_selection(freed.clone());
+        Ok(freed)
+    }
+
     // ----- Camera bookmarks and piloting -------------------------------------------------
 
     /// Saves the scene view under a number key (1 to 9).

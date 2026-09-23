@@ -30,7 +30,7 @@ pub use camera::{EditorCamera, ViewAngle};
 pub use character_creator::{CreatorSession, CreatorState};
 pub use editor::{
     ComponentView, DropTarget, Editor, EditorOptions, EntityKind, HierarchyRow, PlayState, Preset,
-    PropertyRow, transform_desc,
+    PresetCategory, PropertyRow, transform_desc,
 };
 pub use history::{Edit, EntityPath, History};
 pub use level_tools::{CameraBookmark, Matching, SceneViewState};

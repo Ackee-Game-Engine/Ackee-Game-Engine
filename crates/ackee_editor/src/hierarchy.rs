@@ -390,7 +390,9 @@ fn show_row(
             ui.separator();
             crate::level::clipboard_items(ui, editor, state, None);
             ui.separator();
-            ui.menu_button("Select", |ui| crate::level::select_menu(ui, editor));
+            ui.menu_button("Select", |ui| {
+                crate::level::select_menu(ui, editor, &state.prefs.keys.clone())
+            });
             crate::level::entity_menu(ui, editor, state);
         });
     });

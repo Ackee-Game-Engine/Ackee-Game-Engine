@@ -574,3 +574,23 @@ fn four_views_split_the_scene_view() {
     let pane = distinct_colors(&image, 640..990, 150..300);
     assert!(pane > 3, "a wireframe view ({pane} colors)");
 }
+
+/// The preferences' keyboard page: every command with its shortcut, one of them changed.
+#[test]
+fn the_keyboard_preferences_list_every_command() {
+    let Some(image) = render_sized(
+        [1280, 900],
+        |app| {
+            app.ui
+                .prefs
+                .keys
+                .insert("Measure Tool".into(), "Ctrl+Shift+M".into());
+            app.ui.prefs_keyboard = true;
+            app.ui.dialog = Some(ackee_editor::Dialog::Preferences);
+        },
+        20,
+    ) else {
+        return;
+    };
+    save(&image, "editor_keyboard.png");
+}

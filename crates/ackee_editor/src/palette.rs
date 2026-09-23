@@ -46,6 +46,10 @@ pub enum Command {
     Ungroup,
     ToggleSurfaceSnap,
     Measure,
+    ToggleGameView,
+    NextTool,
+    Rename,
+    Pilot,
     Pivot(crate::level::PivotMode),
     PlayOrStop,
     PauseOrResume,
@@ -68,8 +72,21 @@ pub enum Command {
     About,
 }
 
-/// Every command: its name as typed, its shortcut as shown, and its icon.
-const COMMANDS: [(Command, &str, &str, Icon); 54] = [
+/// Every command, for the keymap: its name and its default shortcut.
+pub(crate) fn command_table() -> &'static [(Command, &'static str, &'static str, Icon)] {
+    &COMMANDS
+}
+
+/// A command's name and default shortcut.
+pub(crate) fn command_names(command: Command) -> Option<(&'static str, &'static str)> {
+    COMMANDS
+        .iter()
+        .find(|(c, ..)| *c == command)
+        .map(|(_, label, shortcut, _)| (*label, *shortcut))
+}
+
+/// Every command: its name as typed, its default shortcut, and its icon.
+const COMMANDS: [(Command, &str, &str, Icon); 58] = [
     (Command::Save, "Save Scene", "Ctrl+S", Icon::File),
     (
         Command::SaveAs,
@@ -161,6 +178,20 @@ const COMMANDS: [(Command, &str, &str, Icon); 54] = [
         Icon::Surface,
     ),
     (Command::Measure, "Measure Tool", "M", Icon::Ruler),
+    (Command::ToggleGameView, "Toggle Game View", "G", Icon::Eye),
+    (
+        Command::NextTool,
+        "Next Transform Tool",
+        "Space",
+        Icon::Move,
+    ),
+    (Command::Rename, "Rename Selection", "F2", Icon::File),
+    (
+        Command::Pilot,
+        "Pilot Selection",
+        "Ctrl+Shift+P",
+        Icon::Camera,
+    ),
     (Command::Ungroup, "Ungroup", "Ctrl+Shift+G", Icon::Empty),
     (
         Command::Pivot(crate::level::PivotMode::Primary),
@@ -358,7 +389,12 @@ struct Row {
 
 /// Draws the palette over everything. Returns the chosen action; closes itself when one is
 /// chosen, on Escape and on a click outside.
-pub fn show(ctx: &egui::Context, slot: &mut Option<Palette>, editor: &Editor) -> Option<Action> {
+pub fn show(
+    ctx: &egui::Context,
+    slot: &mut Option<Palette>,
+    editor: &Editor,
+    keys: &std::collections::BTreeMap<String, String>,
+) -> Option<Action> {
     let palette = slot.as_mut()?;
     let query = palette.query.trim().to_lowercase();
     let scope = palette.scope;
@@ -400,13 +436,13 @@ pub fn show(ctx: &egui::Context, slot: &mut Option<Palette>, editor: &Editor) ->
         Scope::Commands,
         COMMANDS
             .iter()
-            .filter_map(|(command, label, shortcut, icon)| {
+            .filter_map(|(command, label, _, icon)| {
                 Some(Row {
                     icon: *icon,
                     tint: theme::TEXT_SECONDARY,
                     title: (*label).to_owned(),
                     detail: String::new(),
-                    hint: (*shortcut).to_owned(),
+                    hint: crate::keymap::shown(keys, *command),
                     action: Action::Run(*command),
                     score: score(&query, label)?,
                 })

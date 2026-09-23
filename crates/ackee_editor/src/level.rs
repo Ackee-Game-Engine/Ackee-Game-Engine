@@ -5,7 +5,10 @@
 use ackee_editor_core::{Editor, Matching};
 use ackee_engine::core::math::Vec3;
 
+use std::collections::BTreeMap;
+
 use crate::app::UiState;
+use crate::palette::Command;
 
 /// Where the gizmo sits, and so what the selection turns and scales around.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -192,15 +195,22 @@ pub fn clipboard_items(
     state: &mut UiState,
     here: Option<Vec3>,
 ) {
+    let keys = state.prefs.keys.clone();
+    let key = |command| crate::keymap::shown(&keys, command);
     let editing = editor.is_editing();
     let selected = editor.selection().is_some();
-    if item(ui, editing && selected, "Cut", "Ctrl+X") {
+    if item(ui, editing && selected, "Cut", &key(Command::Cut)) {
         cut(editor, state);
     }
-    if item(ui, editing && selected, "Copy", "Ctrl+C") {
+    if item(ui, editing && selected, "Copy", &key(Command::Copy)) {
         copy(editor, state);
     }
-    if item(ui, editing && can_paste(state), "Paste", "Ctrl+V") {
+    if item(
+        ui,
+        editing && can_paste(state),
+        "Paste",
+        &key(Command::Paste),
+    ) {
         paste(editor, state, None, None);
     }
     if let Some(here) = here
@@ -212,15 +222,16 @@ pub fn clipboard_items(
 
 /// The Select menu: everything, nothing, the inverse, children and parents, and entities
 /// like the selected one.
-pub fn select_menu(ui: &mut egui::Ui, editor: &mut Editor) {
+pub fn select_menu(ui: &mut egui::Ui, editor: &mut Editor, keys: &BTreeMap<String, String>) {
+    let key = |command| crate::keymap::shown(keys, command);
     let selected = editor.selection().is_some();
-    if item(ui, true, "Select All", "Ctrl+A") {
+    if item(ui, true, "Select All", &key(Command::SelectAll)) {
         editor.select_all();
     }
     if item(ui, selected, "Deselect All", "Esc") {
         editor.select(None);
     }
-    if item(ui, true, "Invert Selection", "Ctrl+I") {
+    if item(ui, true, "Invert Selection", &key(Command::InvertSelection)) {
         editor.invert_selection();
     }
     ui.separator();
@@ -247,12 +258,14 @@ pub fn select_menu(ui: &mut egui::Ui, editor: &mut Editor) {
 
 /// Hiding, isolating, locking and snapping the selection to the floor.
 pub fn entity_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    let keys = state.prefs.keys.clone();
+    let key = |command| crate::keymap::shown(&keys, command);
     let selected = editor.selection().is_some();
     let editing = editor.is_editing();
-    if item(ui, editing && selected, "Group", "Ctrl+G") {
+    if item(ui, editing && selected, "Group", &key(Command::Group)) {
         group(editor, state);
     }
-    if item(ui, editing && selected, "Ungroup", "Ctrl+Shift+G") {
+    if item(ui, editing && selected, "Ungroup", &key(Command::Ungroup)) {
         ungroup(editor, state);
     }
     ui.menu_button("Pivot", |ui| {
@@ -274,10 +287,15 @@ pub fn entity_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) 
         }
     });
     ui.separator();
-    if item(ui, selected, "Hide Selected", "H") {
+    if item(ui, selected, "Hide Selected", &key(Command::HideSelection)) {
         editor.hide_selection();
     }
-    if item(ui, selected, "Show Only Selected", "Shift+H") {
+    if item(
+        ui,
+        selected,
+        "Show Only Selected",
+        &key(Command::IsolateSelection),
+    ) {
         editor.isolate_selection();
     }
     let hidden = editor.hidden_count();
@@ -289,7 +307,7 @@ pub fn entity_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) 
         } else {
             "Show All".to_owned()
         },
-        "Ctrl+H",
+        &key(Command::ShowAll),
     ) {
         editor.show_all();
     }
@@ -305,7 +323,7 @@ pub fn entity_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) 
         } else {
             "Lock Selected"
         },
-        "Ctrl+L",
+        &key(Command::ToggleLock),
     ) {
         editor.toggle_lock_selection();
     }
@@ -313,13 +331,23 @@ pub fn entity_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) 
         editor.unlock_all();
     }
     ui.separator();
-    if item(ui, editing && selected, "Snap to Floor", "End") {
+    if item(
+        ui,
+        editing && selected,
+        "Snap to Floor",
+        &key(Command::SnapToFloor),
+    ) {
         snap_to_floor(editor, state);
     }
-    if item(ui, selected, "Frame Selection", "F") {
+    if item(
+        ui,
+        selected,
+        "Frame Selection",
+        &key(Command::FrameSelection),
+    ) {
         editor.frame_selection();
     }
-    if item(ui, true, "Frame All", "Home") {
+    if item(ui, true, "Frame All", &key(Command::FrameAll)) {
         editor.frame_all();
     }
 }

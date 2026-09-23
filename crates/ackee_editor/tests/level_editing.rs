@@ -423,3 +423,29 @@ fn a_wireframe_view_selects_with_its_own_camera() {
         "the scene view keeps its own camera"
     );
 }
+
+#[test]
+fn a_rebound_shortcut_runs_its_new_command() {
+    let mut h = Harness::new("keymap");
+    // Measure takes Ctrl+G from Group, as the preferences' key editor would give it.
+    h.app
+        .ui
+        .prefs
+        .keys
+        .insert("Measure Tool".into(), "Ctrl+G".into());
+    h.app
+        .ui
+        .prefs
+        .keys
+        .insert("Group Selection".into(), String::new());
+    let crate1 = h.find("Crate1");
+    h.app.editor.select(Some(crate1));
+    h.key(Key::G, Modifiers::COMMAND);
+    assert!(h.app.ui.measure.on, "Ctrl+G measures now");
+    assert!(
+        h.app.editor.hierarchy().iter().all(|r| r.label != "Group"),
+        "and no longer groups"
+    );
+    h.key(Key::M, Modifiers::NONE);
+    assert!(h.app.ui.measure.on, "M does nothing on its own now");
+}

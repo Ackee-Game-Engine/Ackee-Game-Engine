@@ -273,8 +273,10 @@ pub struct UiState {
     pub recent_presets: Vec<ackee_editor_core::Preset>,
     /// What the scene view draws over the scene.
     pub show: crate::viewport::ShowFlags,
-    /// The project's editor preferences (`.ackee/editor.ron`).
+    /// The project's editor preferences (`.ackee/editor.ron`), and whether their window
+    /// shows the keyboard page.
     pub prefs: crate::prefs::Preferences,
+    pub prefs_keyboard: bool,
     /// When the scene was last autosaved (or the editor opened).
     pub last_autosave: Instant,
     /// The entity the scene view is piloting: it moves with the view.
@@ -522,6 +524,7 @@ impl EditorApp {
                 recent_presets: Vec::new(),
                 show: Default::default(),
                 prefs: Default::default(),
+                prefs_keyboard: false,
                 last_autosave: Instant::now(),
                 pilot: None,
                 gizmo_dragging: false,
@@ -1036,7 +1039,12 @@ impl EditorApp {
                 );
         }
 
-        if let Some(action) = crate::palette::show(ui.ctx(), &mut self.ui.palette, &self.editor) {
+        if let Some(action) = crate::palette::show(
+            ui.ctx(),
+            &mut self.ui.palette,
+            &self.editor,
+            &self.ui.prefs.keys,
+        ) {
             self.run_palette(action);
         }
 
@@ -1397,6 +1405,10 @@ impl EditorApp {
         let command_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
         let pressed = |shortcut: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&shortcut));
 
+        // A key being given to a command in the preferences goes there, not here.
+        if crate::prefs::capturing(ctx) {
+            return;
+        }
         // The palette opens from anywhere, a graph tab included.
         if pressed(command(Key::K)) {
             self.toggle_palette();
@@ -1422,25 +1434,20 @@ impl EditorApp {
             return;
         }
 
-        if pressed(command_shift(Key::S)) {
-            self.ui.dialog = Some(Dialog::SaveAs(self.default_save_name()));
-        }
-        if pressed(command(Key::S)) {
-            self.save();
-        }
-        if pressed(command_shift(Key::Z)) || pressed(command(Key::Y)) {
+        // The keymap: the user's shortcuts over the defaults, more modifiers first.
+        let bindings = crate::keymap::bindings(&self.ui.prefs.keys);
+        let fire = |binding: crate::keymap::Binding| {
+            ctx.input_mut(|i| i.consume_key(binding.modifiers(), binding.key))
+        };
+        // Ctrl+Shift+Z redoes as well as the Redo shortcut, as it does everywhere.
+        if pressed(command_shift(Key::Z)) {
             let result = self.editor.redo();
             self.ui.report(result);
         }
-        if pressed(command(Key::Z)) {
-            let result = self.editor.undo();
-            self.ui.report(result);
-        }
-        if pressed(command(Key::P)) {
-            self.toggle_play();
-        }
-        if pressed(command(Key::N)) {
-            self.guarded(PendingAction::NewScene);
+        for &(command, binding) in &bindings {
+            if crate::keymap::works_while_typing(command) && fire(binding) {
+                self.run_palette(crate::palette::Action::Run(command));
+            }
         }
 
         // Esc gives the keyboard back from the game first; only then does it deselect.
@@ -1454,11 +1461,18 @@ impl EditorApp {
         {
             return;
         }
-        if pressed(command(Key::D)) && self.editor.selection().is_some() {
-            let result = self.editor.duplicate_selection();
-            self.ui.report(result);
-        }
-        // The clipboard: egui turns Ctrl+C, Ctrl+X and Ctrl+V into events of their own.
+        // The clipboard: egui turns Ctrl+C, Ctrl+X and Ctrl+V into events of their own, so
+        // while those are the shortcuts the events are what count.
+        use crate::palette::Command;
+        let keys = &self.ui.prefs.keys;
+        let default = |command: Command, text: &str| {
+            crate::keymap::binding(keys, command) == crate::keymap::Binding::parse(text)
+        };
+        let clipboard_events = [
+            default(Command::Copy, "Ctrl+C"),
+            default(Command::Cut, "Ctrl+X"),
+            default(Command::Paste, "Ctrl+V"),
+        ];
         let (copied, cut, pasted) = ctx.input(|i| {
             (
                 i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
@@ -1469,81 +1483,40 @@ impl EditorApp {
                 }),
             )
         });
-        if copied || pressed(command(Key::C)) {
+        if clipboard_events[0] && copied {
             crate::level::copy(&self.editor, &mut self.ui);
         }
-        if cut || pressed(command(Key::X)) {
+        if clipboard_events[1] && cut {
             crate::level::cut(&mut self.editor, &mut self.ui);
         }
-        if pasted.is_some() || pressed(command(Key::V)) {
-            crate::level::paste(&mut self.editor, &mut self.ui, pasted, None);
+        if clipboard_events[2]
+            && let Some(text) = pasted
+        {
+            crate::level::paste(&mut self.editor, &mut self.ui, Some(text), None);
         }
-        if pressed(command(Key::A)) {
-            self.editor.select_all();
-        }
-        if pressed(command(Key::I)) {
-            self.editor.invert_selection();
-        }
-        if pressed(command(Key::H)) {
-            self.editor.show_all();
-        }
-        if pressed(command(Key::L)) {
-            self.editor.toggle_lock_selection();
-        }
-        if pressed(command_shift(Key::G)) {
-            crate::level::ungroup(&mut self.editor, &mut self.ui);
-        }
-        if pressed(command(Key::G)) {
-            crate::level::group(&mut self.editor, &mut self.ui);
-        }
-        if pressed(KeyboardShortcut::new(Modifiers::SHIFT, Key::H)) {
-            self.editor.isolate_selection();
+        for &(command, binding) in &bindings {
+            let by_event = match command {
+                Command::Copy => clipboard_events[0],
+                Command::Cut => clipboard_events[1],
+                Command::Paste => clipboard_events[2],
+                _ => false,
+            };
+            // Esc has its own work to do first (below).
+            if crate::keymap::works_while_typing(command) || by_event || binding.key == Key::Escape
+            {
+                continue;
+            }
+            if fire(binding) {
+                self.run_palette(crate::palette::Action::Run(command));
+            }
         }
         let key = |k| ctx.input(|i| i.key_pressed(k) && i.modifiers.is_none());
-        if key(Key::Delete) && self.editor.selection().is_some() {
-            let result = self.editor.delete_selection();
-            self.ui.report(result);
-        }
-        if key(Key::F) {
-            self.editor.frame_selection();
-        }
-        if key(Key::Home) {
-            self.editor.frame_all();
-        }
-        if key(Key::H) {
-            self.editor.hide_selection();
-        }
-        if key(Key::End) && self.editor.is_editing() && self.editor.selection().is_some() {
-            crate::level::snap_to_floor(&mut self.editor, &mut self.ui);
-        }
-        if key(Key::F2)
-            && self.editor.is_editing()
-            && let Some(entity) = self.editor.selection()
-            && self.editor.path_of(entity).is_some()
-        {
-            let name = self
-                .editor
-                .description(entity)
-                .and_then(|d| d.name)
-                .unwrap_or_default();
-            self.ui.renaming = Some((entity, name));
-            self.show_tab(Tab::Hierarchy);
-        }
         if key(Key::Escape) && !game_had_focus {
             if self.ui.measure.on {
                 self.ui.measure = Default::default();
             } else {
                 self.editor.select(None);
             }
-        }
-        if key(Key::M) {
-            self.ui.measure.on = !self.ui.measure.on;
-        }
-        if key(Key::G) {
-            self.ui.show.game_view = !self.ui.show.game_view;
-        }
-        if pressed(command_shift(Key::P)) {
-            self.toggle_pilot();
         }
         // Number keys go to saved views; with Ctrl they save the view.
         for (slot, number) in [
@@ -1568,23 +1541,6 @@ impl EditorApp {
                 self.ui
                     .notify(format!("No view saved as {slot}: Ctrl+{slot} saves one"));
             }
-        }
-        if key(Key::W) {
-            self.ui.gizmo_kind = GizmoKind::Translate;
-        }
-        if key(Key::E) {
-            self.ui.gizmo_kind = GizmoKind::Rotate;
-        }
-        if key(Key::R) {
-            self.ui.gizmo_kind = GizmoKind::Scale;
-        }
-        // Space goes round the three tools.
-        if key(Key::Space) {
-            self.ui.gizmo_kind = match self.ui.gizmo_kind {
-                GizmoKind::Translate => GizmoKind::Rotate,
-                GizmoKind::Rotate => GizmoKind::Scale,
-                GizmoKind::Scale => GizmoKind::Translate,
-            };
         }
     }
 
@@ -1789,7 +1745,7 @@ impl EditorApp {
             }
         });
         ui.menu_button("Select", |ui| {
-            crate::level::select_menu(ui, &mut self.editor);
+            crate::level::select_menu(ui, &mut self.editor, &self.ui.prefs.keys);
         });
         ui.menu_button("Entity", |ui| {
             crate::level::entity_menu(ui, &mut self.editor, &mut self.ui);
@@ -2006,6 +1962,29 @@ impl EditorApp {
                 Command::SnapToFloor => crate::level::snap_to_floor(&mut self.editor, &mut self.ui),
                 Command::Group => crate::level::group(&mut self.editor, &mut self.ui),
                 Command::ToggleSurfaceSnap => self.ui.surface_snap = !self.ui.surface_snap,
+                Command::ToggleGameView => self.ui.show.game_view = !self.ui.show.game_view,
+                Command::NextTool => {
+                    self.ui.gizmo_kind = match self.ui.gizmo_kind {
+                        GizmoKind::Translate => GizmoKind::Rotate,
+                        GizmoKind::Rotate => GizmoKind::Scale,
+                        GizmoKind::Scale => GizmoKind::Translate,
+                    };
+                }
+                Command::Rename => {
+                    if let Some(entity) = self.editor.selection()
+                        && self.editor.is_editing()
+                        && self.editor.path_of(entity).is_some()
+                    {
+                        let name = self
+                            .editor
+                            .description(entity)
+                            .and_then(|d| d.name)
+                            .unwrap_or_default();
+                        self.ui.renaming = Some((entity, name));
+                        self.show_tab(Tab::Hierarchy);
+                    }
+                }
+                Command::Pilot => self.toggle_pilot(),
                 Command::Measure => self.ui.measure.on = !self.ui.measure.on,
                 Command::Ungroup => crate::level::ungroup(&mut self.editor, &mut self.ui),
                 Command::Pivot(mode) => {
@@ -2646,7 +2625,11 @@ impl EditorApp {
                     .pivot(egui::Align2::CENTER_CENTER)
                     .default_pos(ctx.content_rect().center())
                     .show(ctx, |ui| {
-                        changed = crate::prefs::preferences_ui(ui, &mut self.ui.prefs);
+                        changed = crate::prefs::preferences_ui(
+                            ui,
+                            &mut self.ui.prefs,
+                            &mut self.ui.prefs_keyboard,
+                        );
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new(match self.editor.project() {

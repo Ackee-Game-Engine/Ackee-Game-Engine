@@ -1,4 +1,5 @@
-// ackee_ngx: the C++ side of Ackee's shim over NVIDIA NGX (DLSS Super Resolution and DLAA).
+// ackee_ngx: the C++ side of Ackee's shim over NVIDIA NGX (DLSS Super Resolution, DLAA and Ray
+// Reconstruction).
 //
 // Built by build.rs only when DLSS_SDK points at NVIDIA's DLSS SDK; it includes the SDK's
 // headers from there and links nvsdk_ngx_d.lib (the dynamic-CRT build, matching Rust's /MD).
@@ -22,6 +23,9 @@
 #include "nvsdk_ngx_helpers.h"
 #include "nvsdk_ngx_helpers_vk.h"
 #include "nvsdk_ngx_vk.h"
+// The Ray Reconstruction helpers use the Super Resolution ones' types, so they come after them.
+#include "nvsdk_ngx_helpers_dlssd_d3d.h"
+#include "nvsdk_ngx_helpers_dlssd_vk.h"
 
 #include "ackee_ngx.h"
 
@@ -202,6 +206,79 @@ AckeeNgxStatus check_dlss_available(NVSDK_NGX_Parameter *params, char *err, size
     return ACKEE_NGX_OK;
 }
 
+// Checks what a capability parameter map says about Ray Reconstruction on this device.
+AckeeNgxStatus check_rr_available(NVSDK_NGX_Parameter *params, char *err, size_t err_len) {
+    int needs_driver = 0;
+    if (NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetI(
+            params, NVSDK_NGX_Parameter_SuperSamplingDenoising_NeedsUpdatedDriver,
+            &needs_driver)) &&
+        needs_driver) {
+        unsigned major = 0, minor = 0;
+        NVSDK_NGX_Parameter_GetUI(
+            params, NVSDK_NGX_Parameter_SuperSamplingDenoising_MinDriverVersionMajor, &major);
+        NVSDK_NGX_Parameter_GetUI(
+            params, NVSDK_NGX_Parameter_SuperSamplingDenoising_MinDriverVersionMinor, &minor);
+        write_error(err, err_len, "DLSS Ray Reconstruction needs NVIDIA driver %u.%u or newer",
+                    major, minor);
+        return ACKEE_NGX_UNAVAILABLE;
+    }
+    int available = 0;
+    if (NVSDK_NGX_FAILED(NVSDK_NGX_Parameter_GetI(
+            params, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &available)) ||
+        !available) {
+        int init = 0;
+        NVSDK_NGX_Parameter_GetI(params,
+                                 NVSDK_NGX_Parameter_SuperSamplingDenoising_FeatureInitResult,
+                                 &init);
+        write_error(err, err_len,
+                    "NGX reports DLSS Ray Reconstruction unavailable on this GPU (feature init "
+                    "result %s); is nvngx_dlssd.dll beside ackee_ngx.dll or the executable?",
+                    result_name(static_cast<NVSDK_NGX_Result>(init)).c_str());
+        return ACKEE_NGX_UNAVAILABLE;
+    }
+    return ACKEE_NGX_OK;
+}
+
+NVSDK_NGX_DLSSD_Create_Params rr_create_params(const AckeeNgxRrCreate &desc) {
+    NVSDK_NGX_DLSSD_Create_Params params = {};
+    params.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
+    params.InRoughnessMode = desc.roughness_packed ? NVSDK_NGX_DLSS_Roughness_Mode_Packed
+                                                   : NVSDK_NGX_DLSS_Roughness_Mode_Unpacked;
+    params.InUseHWDepth =
+        desc.hardware_depth ? NVSDK_NGX_DLSS_Depth_Type_HW : NVSDK_NGX_DLSS_Depth_Type_Linear;
+    params.InWidth = desc.render_width;
+    params.InHeight = desc.render_height;
+    params.InTargetWidth = desc.output_width;
+    params.InTargetHeight = desc.output_height;
+    params.InPerfQualityValue = perf_quality(desc.quality);
+    // Ray Reconstruction has no auto-exposure (the programming guide's section 3.7).
+    params.InFeatureCreateFlags = create_flags(desc.flags & ~ACKEE_NGX_FLAG_AUTO_EXPOSURE);
+    params.InEnableOutputSubrects = false;
+    return params;
+}
+
+// Sets the Ray Reconstruction preset hint for a quality mode before a feature is created.
+void set_rr_preset(NVSDK_NGX_Parameter *params, int32_t quality, uint32_t preset) {
+    const char *name = NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Quality;
+    switch (quality) {
+    case ACKEE_NGX_QUALITY_NATIVE:
+        name = NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_DLAA;
+        break;
+    case ACKEE_NGX_QUALITY_BALANCED:
+        name = NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Balanced;
+        break;
+    case ACKEE_NGX_QUALITY_PERFORMANCE:
+        name = NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Performance;
+        break;
+    case ACKEE_NGX_QUALITY_ULTRA_PERFORMANCE:
+        name = NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraPerformance;
+        break;
+    default:
+        break;
+    }
+    NVSDK_NGX_Parameter_SetUI(params, name, preset);
+}
+
 // What every context has, whichever the API.
 struct Context {
     bool vulkan = false;
@@ -367,10 +444,11 @@ struct VulkanContext : Context {
     VkDevice device = nullptr;
 };
 
-NVSDK_NGX_FeatureDiscoveryInfo discovery_info(const wchar_t *data_path) {
+NVSDK_NGX_FeatureDiscoveryInfo discovery_info(const wchar_t *data_path,
+                                              NVSDK_NGX_Feature feature) {
     NVSDK_NGX_FeatureDiscoveryInfo info = {};
     info.SDKVersion = NVSDK_NGX_Version_API;
-    info.FeatureID = NVSDK_NGX_Feature_SuperSampling;
+    info.FeatureID = feature;
     info.Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
     info.Identifier.v.ProjectDesc.ProjectId = kProjectId;
     info.Identifier.v.ProjectDesc.EngineType = NVSDK_NGX_ENGINE_TYPE_CUSTOM;
@@ -380,12 +458,48 @@ NVSDK_NGX_FeatureDiscoveryInfo discovery_info(const wchar_t *data_path) {
     return info;
 }
 
-// Writes extension names as a NUL-separated, NUL-terminated list.
+// A copy of an extension list NGX returned, owned by the shim.
+struct ExtensionCopy {
+    VkExtensionProperties *extensions = nullptr;
+    uint32_t count = 0;
+
+    ExtensionCopy(const VkExtensionProperties *from, uint32_t from_count) {
+        if (from == nullptr || from_count == 0) {
+            return;
+        }
+        extensions = new VkExtensionProperties[from_count];
+        std::memcpy(extensions, from, sizeof(VkExtensionProperties) * from_count);
+        count = from_count;
+    }
+    ~ExtensionCopy() { delete[] extensions; }
+    ExtensionCopy(const ExtensionCopy &) = delete;
+    ExtensionCopy &operator=(const ExtensionCopy &) = delete;
+};
+
+// Whether `name` is among the first `count` of `extensions`.
+bool has_extension(const VkExtensionProperties *extensions, uint32_t count, const char *name) {
+    for (uint32_t i = 0; i < count; ++i) {
+        if (std::strcmp(extensions[i].extensionName, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Writes the names of Super Resolution's extensions, then those of Ray Reconstruction's it did
+// not already name, as a NUL-separated, NUL-terminated list.
 AckeeNgxStatus write_extensions(const VkExtensionProperties *extensions, uint32_t count,
+                                const VkExtensionProperties *more, uint32_t more_count,
                                 char *out, size_t out_len, size_t *needed) {
     size_t size = 1;
     for (uint32_t i = 0; i < count; ++i) {
         size += std::strlen(extensions[i].extensionName) + 1;
+    }
+    for (uint32_t i = 0; i < more_count; ++i) {
+        if (!has_extension(extensions, count, more[i].extensionName) &&
+            !has_extension(more, i, more[i].extensionName)) {
+            size += std::strlen(more[i].extensionName) + 1;
+        }
     }
     if (needed != nullptr) {
         *needed = size;
@@ -398,6 +512,14 @@ AckeeNgxStatus write_extensions(const VkExtensionProperties *extensions, uint32_
         size_t length = std::strlen(extensions[i].extensionName);
         std::memcpy(cursor, extensions[i].extensionName, length + 1);
         cursor += length + 1;
+    }
+    for (uint32_t i = 0; i < more_count; ++i) {
+        if (!has_extension(extensions, count, more[i].extensionName) &&
+            !has_extension(more, i, more[i].extensionName)) {
+            size_t length = std::strlen(more[i].extensionName);
+            std::memcpy(cursor, more[i].extensionName, length + 1);
+            cursor += length + 1;
+        }
     }
     *cursor = 0;
     return ACKEE_NGX_OK;
@@ -646,7 +768,8 @@ void ackee_ngx_impl_d3d12_destroy_context(void *context) {
 AckeeNgxStatus ackee_ngx_impl_vulkan_instance_extensions(char *out, size_t out_len,
                                                          size_t *needed, char *err,
                                                          size_t err_len) {
-    NVSDK_NGX_FeatureDiscoveryInfo info = discovery_info(common_info().directory);
+    NVSDK_NGX_FeatureDiscoveryInfo info =
+        discovery_info(common_info().directory, NVSDK_NGX_Feature_SuperSampling);
     uint32_t count = 0;
     VkExtensionProperties *extensions = nullptr;
     NVSDK_NGX_Result result =
@@ -657,7 +780,20 @@ AckeeNgxStatus ackee_ngx_impl_vulkan_instance_extensions(char *out, size_t out_l
                     result_name(result).c_str());
         return ngx_status(result);
     }
-    return write_extensions(extensions, count, out, out_len, needed);
+    // NGX may reuse its answer's storage for the next query, so Super Resolution's is copied
+    // before Ray Reconstruction's is asked for.
+    ExtensionCopy super_resolution(extensions, count);
+    // Ray Reconstruction's list is added when NGX has one; without it Super Resolution's stands.
+    NVSDK_NGX_FeatureDiscoveryInfo rr_info =
+        discovery_info(common_info().directory, NVSDK_NGX_Feature_RayReconstruction);
+    uint32_t rr_count = 0;
+    VkExtensionProperties *rr_extensions = nullptr;
+    if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(
+            &rr_info, &rr_count, &rr_extensions))) {
+        rr_count = 0;
+    }
+    return write_extensions(super_resolution.extensions, super_resolution.count, rr_extensions,
+                            rr_count, out, out_len, needed);
 }
 
 AckeeNgxStatus ackee_ngx_impl_vulkan_device_extensions(void *instance, void *physical_device,
@@ -668,7 +804,8 @@ AckeeNgxStatus ackee_ngx_impl_vulkan_device_extensions(void *instance, void *phy
         write_error(err, err_len, "a null instance or physical device");
         return ACKEE_NGX_INVALID;
     }
-    NVSDK_NGX_FeatureDiscoveryInfo info = discovery_info(common_info().directory);
+    NVSDK_NGX_FeatureDiscoveryInfo info =
+        discovery_info(common_info().directory, NVSDK_NGX_Feature_SuperSampling);
     uint32_t count = 0;
     VkExtensionProperties *extensions = nullptr;
     NVSDK_NGX_Result result = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(
@@ -680,7 +817,18 @@ AckeeNgxStatus ackee_ngx_impl_vulkan_device_extensions(void *instance, void *phy
                     result_name(result).c_str());
         return ngx_status(result);
     }
-    return write_extensions(extensions, count, out, out_len, needed);
+    ExtensionCopy super_resolution(extensions, count);
+    NVSDK_NGX_FeatureDiscoveryInfo rr_info =
+        discovery_info(common_info().directory, NVSDK_NGX_Feature_RayReconstruction);
+    uint32_t rr_count = 0;
+    VkExtensionProperties *rr_extensions = nullptr;
+    if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(
+            static_cast<VkInstance>(instance), static_cast<VkPhysicalDevice>(physical_device),
+            &rr_info, &rr_count, &rr_extensions))) {
+        rr_count = 0;
+    }
+    return write_extensions(super_resolution.extensions, super_resolution.count, rr_extensions,
+                            rr_count, out, out_len, needed);
 }
 
 AckeeNgxStatus ackee_ngx_impl_vulkan_create_context(void *instance, void *physical_device,
@@ -826,6 +974,251 @@ void ackee_ngx_impl_vulkan_destroy_context(void *context) {
     if (context != nullptr) {
         vulkan_free(static_cast<VulkanContext *>(context));
     }
+}
+
+// ---- Ray Reconstruction ---------------------------------------------------------------------
+
+AckeeNgxStatus ackee_ngx_impl_rr_available(void *context, char *err, size_t err_len) {
+    if (context == nullptr) {
+        write_error(err, err_len, "a null context");
+        return ACKEE_NGX_INVALID;
+    }
+    return check_rr_available(static_cast<Context *>(context)->params, err, err_len);
+}
+
+AckeeNgxStatus ackee_ngx_impl_rr_optimal_settings(void *context, uint32_t output_width,
+                                                  uint32_t output_height, int32_t quality,
+                                                  AckeeNgxOptimalSettings *out, char *err,
+                                                  size_t err_len) {
+    if (context == nullptr || out == nullptr) {
+        write_error(err, err_len, "a null context or output");
+        return ACKEE_NGX_INVALID;
+    }
+    auto *ctx = static_cast<Context *>(context);
+    *out = {};
+    if (quality == ACKEE_NGX_QUALITY_NATIVE) {
+        out->render_width = out->min_width = out->max_width = output_width;
+        out->render_height = out->min_height = out->max_height = output_height;
+        return ACKEE_NGX_OK;
+    }
+    float sharpness = 0.0f;
+    NVSDK_NGX_Result result = NGX_DLSSD_GET_OPTIMAL_SETTINGS(
+        ctx->params, output_width, output_height, perf_quality(quality), &out->render_width,
+        &out->render_height, &out->max_width, &out->max_height, &out->min_width,
+        &out->min_height, &sharpness);
+    if (NVSDK_NGX_FAILED(result)) {
+        write_error(err, err_len, "NGX_DLSSD_GET_OPTIMAL_SETTINGS failed: %s",
+                    result_name(result).c_str());
+        return ngx_status(result);
+    }
+    // No dynamic resolution: whatever range NGX reports, the feature runs at one size.
+    out->min_width = out->max_width = out->render_width;
+    out->min_height = out->max_height = out->render_height;
+    return ACKEE_NGX_OK;
+}
+
+AckeeNgxStatus ackee_ngx_impl_d3d12_create_rr(void *context, const AckeeNgxRrCreate *desc,
+                                              void **out_feature, char *err, size_t err_len) {
+    if (context == nullptr || desc == nullptr || out_feature == nullptr) {
+        write_error(err, err_len, "a null context, description or output");
+        return ACKEE_NGX_INVALID;
+    }
+    *out_feature = nullptr;
+    auto *ctx = static_cast<D3d12Context *>(context);
+    AckeeNgxStatus status = check_rr_available(ctx->params, err, err_len);
+    if (status != ACKEE_NGX_OK) {
+        return status;
+    }
+    status = d3d12_begin(ctx, err, err_len);
+    if (status != ACKEE_NGX_OK) {
+        return status;
+    }
+    set_rr_preset(ctx->params, desc->quality, desc->preset);
+    NVSDK_NGX_DLSSD_Create_Params params = rr_create_params(*desc);
+    NVSDK_NGX_Handle *handle = nullptr;
+    NVSDK_NGX_Result result =
+        NGX_D3D12_CREATE_DLSSD_EXT(ctx->list, 1, 1, &handle, ctx->params, &params);
+    status = d3d12_submit(ctx, err, err_len);
+    if (NVSDK_NGX_FAILED(result)) {
+        write_error(err, err_len, "NGX_D3D12_CREATE_DLSSD_EXT (%ux%u -> %ux%u) failed: %s",
+                    desc->render_width, desc->render_height, desc->output_width,
+                    desc->output_height, result_name(result).c_str());
+        return ngx_status(result);
+    }
+    if (status != ACKEE_NGX_OK) {
+        NVSDK_NGX_D3D12_ReleaseFeature(handle);
+        return status;
+    }
+    d3d12_wait(ctx, ctx->fence_value);
+    *out_feature = handle;
+    return ACKEE_NGX_OK;
+}
+
+AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_rr(void *context, void *feature,
+                                                const AckeeNgxD3d12RrImages *images,
+                                                const AckeeNgxRrFrame *frame, char *err,
+                                                size_t err_len) {
+    if (context == nullptr || feature == nullptr || images == nullptr || frame == nullptr ||
+        images->colour == nullptr || images->depth == nullptr || images->motion == nullptr ||
+        images->output == nullptr || images->diffuse_albedo == nullptr ||
+        images->specular_albedo == nullptr || images->normals == nullptr) {
+        write_error(err, err_len, "a null context, feature, frame or required image");
+        return ACKEE_NGX_INVALID;
+    }
+    auto *ctx = static_cast<D3d12Context *>(context);
+    AckeeNgxStatus status = d3d12_begin(ctx, err, err_len);
+    if (status != ACKEE_NGX_OK) {
+        return status;
+    }
+    auto resource = [](void *pointer) { return static_cast<ID3D12Resource *>(pointer); };
+    // The matrices are read while the evaluation is recorded, so copies on the stack serve.
+    float world_to_view[16];
+    float view_to_clip[16];
+    std::memcpy(world_to_view, frame->world_to_view, sizeof world_to_view);
+    std::memcpy(view_to_clip, frame->view_to_clip, sizeof view_to_clip);
+
+    NVSDK_NGX_D3D12_DLSSD_Eval_Params params = {};
+    params.pInColor = resource(images->colour);
+    params.pInOutput = resource(images->output);
+    params.pInDepth = resource(images->depth);
+    params.pInMotionVectors = resource(images->motion);
+    params.pInDiffuseAlbedo = resource(images->diffuse_albedo);
+    params.pInSpecularAlbedo = resource(images->specular_albedo);
+    params.pInNormals = resource(images->normals);
+    params.pInRoughness = resource(images->roughness);
+    params.pInSpecularHitDistance = resource(images->specular_hit_distance);
+    params.pInMotionVectorsReflections = resource(images->specular_motion);
+    params.InJitterOffsetX = frame->base.jitter_x;
+    params.InJitterOffsetY = frame->base.jitter_y;
+    params.InMVScaleX = frame->base.motion_scale_x;
+    params.InMVScaleY = frame->base.motion_scale_y;
+    params.InRenderSubrectDimensions.Width = frame->base.render_width;
+    params.InRenderSubrectDimensions.Height = frame->base.render_height;
+    params.InReset = frame->base.reset;
+    params.InFrameTimeDeltaInMsec = frame->base.frame_time_ms;
+    params.InPreExposure = frame->base.pre_exposure;
+    params.InExposureScale = 1.0f;
+    if (frame->has_matrices) {
+        params.pInWorldToViewMatrix = world_to_view;
+        params.pInViewToClipMatrix = view_to_clip;
+    }
+    NVSDK_NGX_Result result = NGX_D3D12_EVALUATE_DLSSD_EXT(
+        ctx->list, static_cast<NVSDK_NGX_Handle *>(feature), ctx->params, &params);
+    status = d3d12_submit(ctx, err, err_len);
+    if (NVSDK_NGX_FAILED(result)) {
+        write_error(err, err_len, "NGX_D3D12_EVALUATE_DLSSD_EXT failed: %s",
+                    result_name(result).c_str());
+        return ngx_status(result);
+    }
+    return status;
+}
+
+AckeeNgxStatus ackee_ngx_impl_vulkan_create_rr(void *context, void *command_buffer,
+                                               const AckeeNgxRrCreate *desc, void **out_feature,
+                                               char *err, size_t err_len) {
+    if (context == nullptr || command_buffer == nullptr || desc == nullptr ||
+        out_feature == nullptr) {
+        write_error(err, err_len, "a null context, command buffer, description or output");
+        return ACKEE_NGX_INVALID;
+    }
+    *out_feature = nullptr;
+    auto *ctx = static_cast<VulkanContext *>(context);
+    AckeeNgxStatus status = check_rr_available(ctx->params, err, err_len);
+    if (status != ACKEE_NGX_OK) {
+        return status;
+    }
+    set_rr_preset(ctx->params, desc->quality, desc->preset);
+    NVSDK_NGX_DLSSD_Create_Params params = rr_create_params(*desc);
+    NVSDK_NGX_Handle *handle = nullptr;
+    NVSDK_NGX_Result result =
+        NGX_VULKAN_CREATE_DLSSD_EXT1(ctx->device, static_cast<VkCommandBuffer>(command_buffer),
+                                     1, 1, &handle, ctx->params, &params);
+    if (NVSDK_NGX_FAILED(result)) {
+        write_error(err, err_len, "NGX_VULKAN_CREATE_DLSSD_EXT1 (%ux%u -> %ux%u) failed: %s",
+                    desc->render_width, desc->render_height, desc->output_width,
+                    desc->output_height, result_name(result).c_str());
+        return ngx_status(result);
+    }
+    *out_feature = handle;
+    return ACKEE_NGX_OK;
+}
+
+AckeeNgxStatus ackee_ngx_impl_vulkan_evaluate_rr(void *context, void *command_buffer,
+                                                 void *feature, const AckeeNgxVkRrImages *images,
+                                                 const AckeeNgxRrFrame *frame, char *err,
+                                                 size_t err_len) {
+    if (context == nullptr || command_buffer == nullptr || feature == nullptr ||
+        images == nullptr || frame == nullptr || images->colour == nullptr ||
+        images->depth == nullptr || images->motion == nullptr || images->output == nullptr ||
+        images->diffuse_albedo == nullptr || images->specular_albedo == nullptr ||
+        images->normals == nullptr) {
+        write_error(err, err_len,
+                    "a null context, command buffer, feature, frame or required image");
+        return ACKEE_NGX_INVALID;
+    }
+    auto *ctx = static_cast<VulkanContext *>(context);
+    // Each image NGX is given, or an empty one it is not given.
+    struct Optional {
+        NVSDK_NGX_Resource_VK resource = {};
+        NVSDK_NGX_Resource_VK *pointer = nullptr;
+        explicit Optional(const AckeeNgxVkImage *image) {
+            if (image != nullptr) {
+                resource = vk_resource(*image);
+                pointer = &resource;
+            }
+        }
+        Optional(const Optional &) = delete;
+        Optional &operator=(const Optional &) = delete;
+    };
+    Optional colour(images->colour);
+    Optional depth(images->depth);
+    Optional motion(images->motion);
+    Optional output(images->output);
+    Optional diffuse_albedo(images->diffuse_albedo);
+    Optional specular_albedo(images->specular_albedo);
+    Optional normals(images->normals);
+    Optional roughness(images->roughness);
+    Optional specular_hit_distance(images->specular_hit_distance);
+    Optional specular_motion(images->specular_motion);
+    float world_to_view[16];
+    float view_to_clip[16];
+    std::memcpy(world_to_view, frame->world_to_view, sizeof world_to_view);
+    std::memcpy(view_to_clip, frame->view_to_clip, sizeof view_to_clip);
+
+    NVSDK_NGX_VK_DLSSD_Eval_Params params = {};
+    params.pInColor = colour.pointer;
+    params.pInOutput = output.pointer;
+    params.pInDepth = depth.pointer;
+    params.pInMotionVectors = motion.pointer;
+    params.pInDiffuseAlbedo = diffuse_albedo.pointer;
+    params.pInSpecularAlbedo = specular_albedo.pointer;
+    params.pInNormals = normals.pointer;
+    params.pInRoughness = roughness.pointer;
+    params.pInSpecularHitDistance = specular_hit_distance.pointer;
+    params.pInMotionVectorsReflections = specular_motion.pointer;
+    params.InJitterOffsetX = frame->base.jitter_x;
+    params.InJitterOffsetY = frame->base.jitter_y;
+    params.InMVScaleX = frame->base.motion_scale_x;
+    params.InMVScaleY = frame->base.motion_scale_y;
+    params.InRenderSubrectDimensions.Width = frame->base.render_width;
+    params.InRenderSubrectDimensions.Height = frame->base.render_height;
+    params.InReset = frame->base.reset;
+    params.InFrameTimeDeltaInMsec = frame->base.frame_time_ms;
+    params.InPreExposure = frame->base.pre_exposure;
+    params.InExposureScale = 1.0f;
+    if (frame->has_matrices) {
+        params.pInWorldToViewMatrix = world_to_view;
+        params.pInViewToClipMatrix = view_to_clip;
+    }
+    NVSDK_NGX_Result result = NGX_VULKAN_EVALUATE_DLSSD_EXT(
+        static_cast<VkCommandBuffer>(command_buffer), static_cast<NVSDK_NGX_Handle *>(feature),
+        ctx->params, &params);
+    if (NVSDK_NGX_FAILED(result)) {
+        write_error(err, err_len, "NGX_VULKAN_EVALUATE_DLSSD_EXT failed: %s",
+                    result_name(result).c_str());
+        return ngx_status(result);
+    }
+    return ACKEE_NGX_OK;
 }
 
 } // extern "C"

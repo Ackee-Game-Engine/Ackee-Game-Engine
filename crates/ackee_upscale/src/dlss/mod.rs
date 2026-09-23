@@ -64,7 +64,18 @@
 //! The caller's work recorded before `record` is therefore submitted early, which costs one
 //! extra queue submission a frame and changes nothing else: queue writes staged before the
 //! call land before it, as they would have.
+//!
+//! # Ray Reconstruction
+//!
+//! [`DlssRayReconstruction`] (milestone 22f) denoises and upscales noisy ray-traced lighting in
+//! one pass, guided by the albedos, normal and roughness in [`RayReconstructionGuides`]. It
+//! needs shim interface 2 (an interface-1 `ackee_ngx.dll` still serves [`Dlss`]) and
+//! `nvngx_dlssd.dll` beside the shim, and it records the way [`Dlss`] does. Its module
+//! documentation lists what the renderer must write.
 
+mod ray_reconstruction;
+#[cfg(windows)]
+mod rr_native;
 #[cfg(windows)]
 mod shim;
 #[cfg(windows)]
@@ -72,6 +83,10 @@ mod vulkan;
 
 use crate::{Quality, UpscaleError, UpscaleInputs, Upscaler};
 
+pub use ray_reconstruction::{
+    DlssRayReconstruction, NormalRoughness, RayReconstructionGuides, RayReconstructionMatrices,
+    SKY_DIFFUSE_ALBEDO, SKY_HIT_DISTANCE, SPECULAR_ALBEDO_WGSL,
+};
 pub use vulkan_api::*;
 
 /// NVIDIA's PCI vendor id.

@@ -1,5 +1,5 @@
-//! A C shim over NVIDIA NGX (DLSS Super Resolution and DLAA), loaded at run time by
-//! `ackee_upscale::dlss` (Phase 22).
+//! A C shim over NVIDIA NGX (DLSS Super Resolution, DLAA and, from interface version 2, Ray
+//! Reconstruction), loaded at run time by `ackee_upscale::dlss` (Phase 22).
 //!
 //! The work is in `src/shim.cpp`, which `build.rs` compiles against NVIDIA's DLSS SDK when
 //! `DLSS_SDK` names it on 64-bit Windows. Its functions are called `ackee_ngx_impl_*`; this file
@@ -73,7 +73,8 @@ macro_rules! shim {
     };
 }
 
-/// The shim's interface version: 1 when built with the DLSS SDK, 0 without.
+/// The shim's interface version: 2 when built with the DLSS SDK, 0 without. Version 2 adds Ray
+/// Reconstruction to version 1 and changes nothing of it.
 #[unsafe(no_mangle)]
 pub extern "C" fn ackee_ngx_version() -> u32 {
     #[cfg(ackee_ngx_sdk)]
@@ -216,4 +217,62 @@ shim! {
     fn ackee_ngx_vulkan_destroy_context => ackee_ngx_impl_vulkan_destroy_context(
         context: *mut c_void,
     ) = ();
+
+    /// Whether DLSS Ray Reconstruction can run on a context's device (interface version 2).
+    fn ackee_ngx_rr_available => ackee_ngx_impl_rr_available(
+        context: *mut c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Ray Reconstruction's optimal render size for a quality mode at an output size.
+    fn ackee_ngx_rr_optimal_settings => ackee_ngx_impl_rr_optimal_settings(
+        context: *mut c_void,
+        output_width: u32,
+        output_height: u32,
+        quality: i32,
+        out: *mut c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Creates a Ray Reconstruction feature on a D3D12 context.
+    fn ackee_ngx_d3d12_create_rr => ackee_ngx_impl_d3d12_create_rr(
+        context: *mut c_void,
+        desc: *const c_void,
+        out_feature: *mut *mut c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Evaluates Ray Reconstruction on a D3D12 context's queue.
+    fn ackee_ngx_d3d12_evaluate_rr => ackee_ngx_impl_d3d12_evaluate_rr(
+        context: *mut c_void,
+        feature: *mut c_void,
+        images: *const c_void,
+        frame: *const c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Records a Ray Reconstruction feature's creation into a Vulkan command buffer.
+    fn ackee_ngx_vulkan_create_rr => ackee_ngx_impl_vulkan_create_rr(
+        context: *mut c_void,
+        command_buffer: *mut c_void,
+        desc: *const c_void,
+        out_feature: *mut *mut c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Records a Ray Reconstruction evaluation into a Vulkan command buffer.
+    fn ackee_ngx_vulkan_evaluate_rr => ackee_ngx_impl_vulkan_evaluate_rr(
+        context: *mut c_void,
+        command_buffer: *mut c_void,
+        feature: *mut c_void,
+        images: *const c_void,
+        frame: *const c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
 }

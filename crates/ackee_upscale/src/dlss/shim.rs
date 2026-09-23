@@ -15,6 +15,9 @@ pub(crate) const LIBRARY: &str = "ackee_ngx.dll";
 /// The lowest shim interface this crate speaks.
 const INTERFACE: u32 = 1;
 
+/// The shim interface that added Ray Reconstruction.
+pub(crate) const RR_INTERFACE: u32 = 2;
+
 const OK: i32 = 0;
 const UNAVAILABLE: i32 = 1;
 
@@ -74,7 +77,102 @@ pub(crate) struct VkImage {
     pub read_write: u32,
 }
 
+/// Mirrors `AckeeNgxRrCreate`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RrCreate {
+    pub render_width: u32,
+    pub render_height: u32,
+    pub output_width: u32,
+    pub output_height: u32,
+    pub quality: i32,
+    pub flags: u32,
+    pub roughness_packed: u32,
+    pub hardware_depth: u32,
+    pub preset: u32,
+}
+
+/// Mirrors `AckeeNgxRrFrame`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RrFrame {
+    pub base: DlssFrame,
+    pub world_to_view: [f32; 16],
+    pub view_to_clip: [f32; 16],
+    pub has_matrices: i32,
+}
+
+/// Mirrors `AckeeNgxD3d12RrImages`: `ID3D12Resource*`s, null where absent.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct D3d12RrImages {
+    pub colour: *mut c_void,
+    pub depth: *mut c_void,
+    pub motion: *mut c_void,
+    pub output: *mut c_void,
+    pub diffuse_albedo: *mut c_void,
+    pub specular_albedo: *mut c_void,
+    pub normals: *mut c_void,
+    pub roughness: *mut c_void,
+    pub specular_hit_distance: *mut c_void,
+    pub specular_motion: *mut c_void,
+}
+
+/// Mirrors `AckeeNgxVkRrImages`: image descriptions, null where absent.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VkRrImages {
+    pub colour: *const VkImage,
+    pub depth: *const VkImage,
+    pub motion: *const VkImage,
+    pub output: *const VkImage,
+    pub diffuse_albedo: *const VkImage,
+    pub specular_albedo: *const VkImage,
+    pub normals: *const VkImage,
+    pub roughness: *const VkImage,
+    pub specular_hit_distance: *const VkImage,
+    pub specular_motion: *const VkImage,
+}
+
 type Version = unsafe extern "C" fn() -> u32;
+type RrAvailable = unsafe extern "C" fn(*mut c_void, *mut c_char, usize) -> i32;
+type D3d12CreateRr =
+    unsafe extern "C" fn(*mut c_void, *const RrCreate, *mut *mut c_void, *mut c_char, usize) -> i32;
+type D3d12EvaluateRr = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *const D3d12RrImages,
+    *const RrFrame,
+    *mut c_char,
+    usize,
+) -> i32;
+type VulkanCreateRr = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *const RrCreate,
+    *mut *mut c_void,
+    *mut c_char,
+    usize,
+) -> i32;
+type VulkanEvaluateRr = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *const VkRrImages,
+    *const RrFrame,
+    *mut c_char,
+    usize,
+) -> i32;
+
+/// The Ray Reconstruction entry points of an interface-2 shim.
+pub(crate) struct RrEntryPoints {
+    available: RrAvailable,
+    optimal_settings: OptimalSettingsFn,
+    d3d12_create: D3d12CreateRr,
+    d3d12_evaluate: D3d12EvaluateRr,
+    vulkan_create: VulkanCreateRr,
+    vulkan_evaluate: VulkanEvaluateRr,
+}
 type OptimalSettingsFn = unsafe extern "C" fn(
     *mut c_void,
     u32,
@@ -177,6 +275,10 @@ pub(crate) struct Shim {
     vulkan_evaluate_dlss: VulkanEvaluateDlss,
     vulkan_release_dlss: Release,
     vulkan_destroy_context: Destroy,
+    /// The interface version the shim reported.
+    pub version: u32,
+    /// Ray Reconstruction's entry points, when the shim speaks [`RR_INTERFACE`] or later.
+    rr: Option<RrEntryPoints>,
 }
 
 impl std::fmt::Debug for Shim {
@@ -290,6 +392,21 @@ fn open(path: &Path) -> Result<Shim, UpscaleError> {
         vulkan_evaluate_dlss: symbol!(b"ackee_ngx_vulkan_evaluate_dlss\0"),
         vulkan_release_dlss: symbol!(b"ackee_ngx_vulkan_release_dlss\0"),
         vulkan_destroy_context: symbol!(b"ackee_ngx_vulkan_destroy_context\0"),
+        version,
+        // An interface-1 shim still serves Super Resolution; only Ray Reconstruction is
+        // missing from it.
+        rr: if version >= RR_INTERFACE {
+            Some(RrEntryPoints {
+                available: symbol!(b"ackee_ngx_rr_available\0"),
+                optimal_settings: symbol!(b"ackee_ngx_rr_optimal_settings\0"),
+                d3d12_create: symbol!(b"ackee_ngx_d3d12_create_rr\0"),
+                d3d12_evaluate: symbol!(b"ackee_ngx_d3d12_evaluate_rr\0"),
+                vulkan_create: symbol!(b"ackee_ngx_vulkan_create_rr\0"),
+                vulkan_evaluate: symbol!(b"ackee_ngx_vulkan_evaluate_rr\0"),
+            })
+        } else {
+            None
+        },
     };
     // The function pointers above stay valid because the library is never unloaded.
     std::mem::forget(library);
@@ -679,5 +796,142 @@ impl Shim {
     pub unsafe fn vulkan_destroy_context(&self, context: *mut c_void) {
         // SAFETY: as the caller promises.
         unsafe { (self.vulkan_destroy_context)(context) }
+    }
+
+    /// Ray Reconstruction's entry points, or why the shim has none.
+    pub fn rr(&self) -> Result<&RrEntryPoints, UpscaleError> {
+        self.rr.as_ref().ok_or_else(|| {
+            UpscaleError::Unavailable(format!(
+                "{} speaks shim interface {}; DLSS Ray Reconstruction needs {RR_INTERFACE} \
+                 (rebuild ackee_ngx with DLSS_SDK set)",
+                self.path.display(),
+                self.version
+            ))
+        })
+    }
+}
+
+impl RrEntryPoints {
+    /// Whether Ray Reconstruction can run on a context's device.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a live context from this shim.
+    pub unsafe fn available(&self, context: *mut c_void) -> Result<(), UpscaleError> {
+        call("ackee_ngx_rr_available", |err, len| {
+            // SAFETY: the caller promises a live context; the error buffer is ours.
+            unsafe { (self.available)(context, err, len) }
+        })
+    }
+
+    /// Ray Reconstruction's optimal settings for a quality index at an output size.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a live context from this shim.
+    pub unsafe fn optimal_settings(
+        &self,
+        context: *mut c_void,
+        output: [u32; 2],
+        quality: i32,
+    ) -> Result<OptimalSettings, UpscaleError> {
+        let mut settings = OptimalSettings::default();
+        call("ackee_ngx_rr_optimal_settings", |err, len| {
+            // SAFETY: the caller promises a live context; the output and error buffers are
+            // ours and sized as the call expects.
+            unsafe {
+                (self.optimal_settings)(
+                    context,
+                    output[0],
+                    output[1],
+                    quality,
+                    &mut settings,
+                    err,
+                    len,
+                )
+            }
+        })?;
+        Ok(settings)
+    }
+
+    /// Creates a Ray Reconstruction feature on a D3D12 context.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a live D3D12 context from this shim.
+    pub unsafe fn d3d12_create(
+        &self,
+        context: *mut c_void,
+        desc: &RrCreate,
+    ) -> Result<*mut c_void, UpscaleError> {
+        let mut feature = std::ptr::null_mut();
+        call("ackee_ngx_d3d12_create_rr", |err, len| {
+            // SAFETY: the caller promises a live context; the description and outputs are ours.
+            unsafe { (self.d3d12_create)(context, desc, &mut feature, err, len) }
+        })?;
+        Ok(feature)
+    }
+
+    /// Evaluates Ray Reconstruction on a D3D12 context's queue.
+    ///
+    /// # Safety
+    ///
+    /// `context` and `feature` must be live and belong together, and the images must be live
+    /// `ID3D12Resource*`s (or null where optional) in the states `ackee_ngx.h` describes.
+    pub unsafe fn d3d12_evaluate(
+        &self,
+        context: *mut c_void,
+        feature: *mut c_void,
+        images: &D3d12RrImages,
+        frame: &RrFrame,
+    ) -> Result<(), UpscaleError> {
+        call("ackee_ngx_d3d12_evaluate_rr", |err, len| {
+            // SAFETY: the caller promises live objects in the right states; the image list,
+            // the frame and the error buffer are ours.
+            unsafe { (self.d3d12_evaluate)(context, feature, images, frame, err, len) }
+        })
+    }
+
+    /// Records a Ray Reconstruction feature's creation into a Vulkan command buffer.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a live Vulkan context and `command_buffer` a `VkCommandBuffer` in the
+    /// recording state on its device.
+    pub unsafe fn vulkan_create(
+        &self,
+        context: *mut c_void,
+        command_buffer: *mut c_void,
+        desc: &RrCreate,
+    ) -> Result<*mut c_void, UpscaleError> {
+        let mut feature = std::ptr::null_mut();
+        call("ackee_ngx_vulkan_create_rr", |err, len| {
+            // SAFETY: as the caller promises; the description and outputs are ours.
+            unsafe { (self.vulkan_create)(context, command_buffer, desc, &mut feature, err, len) }
+        })?;
+        Ok(feature)
+    }
+
+    /// Records a Ray Reconstruction evaluation into a Vulkan command buffer.
+    ///
+    /// # Safety
+    ///
+    /// As [`RrEntryPoints::vulkan_create`], `feature` must belong to `context`, and every image
+    /// `images` points at must be live, in the layouts `ackee_ngx.h` describes, and stay alive
+    /// until the command buffer has executed.
+    pub unsafe fn vulkan_evaluate(
+        &self,
+        context: *mut c_void,
+        command_buffer: *mut c_void,
+        feature: *mut c_void,
+        images: &VkRrImages,
+        frame: &RrFrame,
+    ) -> Result<(), UpscaleError> {
+        call("ackee_ngx_vulkan_evaluate_rr", |err, len| {
+            // SAFETY: as the caller promises; the image list, frame and error buffer are ours.
+            unsafe {
+                (self.vulkan_evaluate)(context, command_buffer, feature, images, frame, err, len)
+            }
+        })
     }
 }

@@ -1,8 +1,9 @@
 /*
- * ackee_ngx: Ackee's C interface over NVIDIA NGX (DLSS Super Resolution and DLAA).
+ * ackee_ngx: Ackee's C interface over NVIDIA NGX (DLSS Super Resolution, DLAA and Ray
+ * Reconstruction).
  *
  * ackee_ngx.dll is built from crates/ackee_ngx when the DLSS SDK is present and is loaded at
- * run time by ackee_upscale (crates/ackee_upscale/src/dlss.rs). This header is Ackee's own; the
+ * run time by ackee_upscale (crates/ackee_upscale/src/dlss/). This header is Ackee's own; the
  * shim's implementation (src/shim.cpp) includes NVIDIA's SDK headers from the SDK directory at
  * build time, and nothing of NVIDIA's is in the repository.
  *
@@ -19,8 +20,12 @@
  *  - A context is single-threaded: NGX is not thread safe, so calls on one context (and its
  *    features) must not overlap.
  *
- * Interface version 1. ackee_ngx_version() returns 0 when the DLL was built without the SDK, in
- * which case every other function returns ACKEE_NGX_UNAVAILABLE.
+ * Interface version 2. Version 1 had DLSS Super Resolution and DLAA; version 2 adds DLSS Ray
+ * Reconstruction (NGX's "DLSSD" feature, nvngx_dlssd.dll) and changes nothing of version 1, so a
+ * caller written for version 1 works unchanged against a version-2 DLL. A caller that wants Ray
+ * Reconstruction checks ackee_ngx_version() >= 2 before looking the version-2 functions up.
+ * ackee_ngx_version() returns 0 when the DLL was built without the SDK, in which case every
+ * other function returns ACKEE_NGX_UNAVAILABLE.
  */
 
 #ifndef ACKEE_NGX_H
@@ -35,7 +40,7 @@ extern "C" {
 #endif
 
 /* The interface version this header describes. */
-#define ACKEE_NGX_INTERFACE_VERSION 1u
+#define ACKEE_NGX_INTERFACE_VERSION 2u
 
 /* What a call returned. */
 typedef int32_t AckeeNgxStatus;
@@ -205,6 +210,125 @@ void ackee_ngx_vulkan_release_dlss(void *context, void *feature);
 /* Releases the context and, with the last context on its device, shuts NGX down on that
  * device. The caller makes sure the device is idle. */
 void ackee_ngx_vulkan_destroy_context(void *context);
+
+/* ---- Ray Reconstruction (interface version 2) --------------------------------------------
+ *
+ * DLSS Ray Reconstruction denoises and upscales in one pass: it takes the noisy lit colour and
+ * replaces both the ray-traced effects' denoiser and the upscaler. It runs on the same contexts
+ * as DLSS Super Resolution (a context is created by ackee_ngx_d3d12_create_context or
+ * ackee_ngx_vulkan_create_context as before) and its features are released with
+ * ackee_ngx_d3d12_release_dlss and ackee_ngx_vulkan_release_dlss, which release any feature.
+ * The Vulkan extension lists above include what Ray Reconstruction needs from version 2 on.
+ *
+ * Ray Reconstruction does not support dynamic resolution, exposure or sharpening: a feature is
+ * evaluated at the render size it was created at, and AckeeNgxDlssFrame::pre_exposure is the
+ * only exposure it takes. */
+
+/* A Ray Reconstruction feature to create. */
+typedef struct AckeeNgxRrCreate {
+    /* The render size every evaluation uses. */
+    uint32_t render_width;
+    uint32_t render_height;
+    /* The output size. */
+    uint32_t output_width;
+    uint32_t output_height;
+    /* One of ACKEE_NGX_QUALITY_*. */
+    int32_t quality;
+    /* ACKEE_NGX_FLAG_* bits (AUTO_EXPOSURE is ignored). */
+    uint32_t flags;
+    /* Non-zero: the roughness is in the normals' fourth channel and `roughness` is not given.
+     * Zero: it is the first channel of a texture of its own. */
+    uint32_t roughness_packed;
+    /* Non-zero: depth is device depth (0 near, 1 far unless DEPTH_INVERTED). Zero: it is linear
+     * view-space depth. */
+    uint32_t hardware_depth;
+    /* NGX's Ray Reconstruction render preset for the quality mode
+     * (NVSDK_NGX_RayReconstruction_Hint_Render_Preset); 0 is NGX's default, which NVIDIA
+     * recommends. */
+    uint32_t preset;
+} AckeeNgxRrCreate;
+
+/* The per-frame values a Ray Reconstruction evaluation takes besides its images. */
+typedef struct AckeeNgxRrFrame {
+    /* As for DLSS Super Resolution. */
+    AckeeNgxDlssFrame base;
+    /* The camera's world-to-view and (unjittered) view-to-clip matrices in NGX's convention:
+     * row-major with the vector on the left (v' = v * M) -- which is the memory layout of a
+     * column-major matrix that multiplies column vectors (M * v), such as glam's
+     * Mat4::to_cols_array(). Needed with a specular hit distance; ignored when `has_matrices`
+     * is zero. */
+    float world_to_view[16];
+    float view_to_clip[16];
+    int32_t has_matrices;
+} AckeeNgxRrFrame;
+
+/* The images of a D3D12 Ray Reconstruction evaluation, as ID3D12Resource pointers, all at the
+ * render size except `output`. Every input must be in
+ * D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE and the output in
+ * D3D12_RESOURCE_STATE_UNORDERED_ACCESS; they are in the same states afterwards. */
+typedef struct AckeeNgxD3d12RrImages {
+    void *colour;          /* noisy linear HDR colour */
+    void *depth;           /* device or linear depth, as the feature was created */
+    void *motion;          /* motion vectors, as for DLSS Super Resolution */
+    void *output;          /* the output size, written */
+    void *diffuse_albedo;  /* linear diffuse albedo (not sRGB) */
+    void *specular_albedo; /* view-dependent specular albedo (NVIDIA's EnvBRDFApprox2) */
+    void *normals;         /* world-space unit shading normals (w: roughness when packed) */
+    void *roughness;       /* linear roughness in r; null when packed */
+    void *specular_hit_distance; /* world-space reflection ray length; may be null */
+    void *specular_motion;       /* motion vectors of reflected geometry; may be null */
+} AckeeNgxD3d12RrImages;
+
+/* The images of a Vulkan Ray Reconstruction evaluation, as for D3D12. Every input must be in
+ * VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL and the output in VK_IMAGE_LAYOUT_GENERAL. */
+typedef struct AckeeNgxVkRrImages {
+    const AckeeNgxVkImage *colour;
+    const AckeeNgxVkImage *depth;
+    const AckeeNgxVkImage *motion;
+    const AckeeNgxVkImage *output;
+    const AckeeNgxVkImage *diffuse_albedo;
+    const AckeeNgxVkImage *specular_albedo;
+    const AckeeNgxVkImage *normals;
+    const AckeeNgxVkImage *roughness;             /* null when packed */
+    const AckeeNgxVkImage *specular_hit_distance; /* may be null */
+    const AckeeNgxVkImage *specular_motion;       /* may be null */
+} AckeeNgxVkRrImages;
+
+/* ACKEE_NGX_OK when Ray Reconstruction can run on the context's device; otherwise
+ * ACKEE_NGX_UNAVAILABLE with the reason (a GPU without it, an old driver, or no
+ * nvngx_dlssd.dll beside ackee_ngx.dll or the executable). */
+AckeeNgxStatus ackee_ngx_rr_available(void *context, char *err, size_t err_len);
+
+/* Ray Reconstruction's optimal render size for `quality` at an output size. The minimum and
+ * maximum equal the optimal size, as Ray Reconstruction has no dynamic resolution. */
+AckeeNgxStatus ackee_ngx_rr_optimal_settings(void *context, uint32_t output_width,
+                                             uint32_t output_height, int32_t quality,
+                                             AckeeNgxOptimalSettings *out, char *err,
+                                             size_t err_len);
+
+/* Creates a Ray Reconstruction feature on a D3D12 context, executing the creation on the
+ * context's queue and waiting for it. */
+AckeeNgxStatus ackee_ngx_d3d12_create_rr(void *context, const AckeeNgxRrCreate *desc,
+                                         void **out_feature, char *err, size_t err_len);
+
+/* Records one Ray Reconstruction evaluation into a command list the shim owns and executes it
+ * on the context's queue, as ackee_ngx_d3d12_evaluate_dlss does. */
+AckeeNgxStatus ackee_ngx_d3d12_evaluate_rr(void *context, void *feature,
+                                           const AckeeNgxD3d12RrImages *images,
+                                           const AckeeNgxRrFrame *frame, char *err,
+                                           size_t err_len);
+
+/* Records a Ray Reconstruction feature's creation into `command_buffer`, which the caller
+ * submits. */
+AckeeNgxStatus ackee_ngx_vulkan_create_rr(void *context, void *command_buffer,
+                                          const AckeeNgxRrCreate *desc, void **out_feature,
+                                          char *err, size_t err_len);
+
+/* Records one Ray Reconstruction evaluation into `command_buffer`. */
+AckeeNgxStatus ackee_ngx_vulkan_evaluate_rr(void *context, void *command_buffer, void *feature,
+                                            const AckeeNgxVkRrImages *images,
+                                            const AckeeNgxRrFrame *frame, char *err,
+                                            size_t err_len);
 
 #ifdef __cplusplus
 }

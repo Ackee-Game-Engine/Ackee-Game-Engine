@@ -15,11 +15,11 @@ type Dx12 = wgpu::hal::api::Dx12;
 type Vulkan = wgpu::hal::api::Vulkan;
 
 /// Binds nothing it reads: the pass exists for the states its bindings put resources in.
-const PREPARE_SHADER: &str = "@compute @workgroup_size(1)\nfn cs_prepare() {}\n";
+pub(super) const PREPARE_SHADER: &str = "@compute @workgroup_size(1)\nfn cs_prepare() {}\n";
 
 /// Which API NGX runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Api {
+pub(super) enum Api {
     D3d12,
     Vulkan,
 }
@@ -39,7 +39,7 @@ struct Feature {
 }
 
 /// The pass that puts DLSS's inputs and output in the states NGX expects.
-struct Prepare {
+pub(super) struct Prepare {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
 }
@@ -79,12 +79,12 @@ impl Drop for Inner {
     }
 }
 
-fn ngx_quality(quality: Quality) -> i32 {
+pub(super) fn ngx_quality(quality: Quality) -> i32 {
     quality.index() as i32
 }
 
 /// A texture's `ID3D12Resource*`.
-fn d3d12_resource(texture: &wgpu::Texture) -> Result<*mut c_void, UpscaleError> {
+pub(super) fn d3d12_resource(texture: &wgpu::Texture) -> Result<*mut c_void, UpscaleError> {
     // SAFETY: the resource is only read for its pointer here and is not destroyed through it.
     let hal = unsafe { texture.as_hal::<Dx12>() }
         .ok_or_else(|| UpscaleError::Failed("a DLSS texture is not a D3D12 texture".into()))?;
@@ -93,7 +93,7 @@ fn d3d12_resource(texture: &wgpu::Texture) -> Result<*mut c_void, UpscaleError> 
 }
 
 /// The `VkFormat` of the formats DLSS is given.
-fn vk_format(format: wgpu::TextureFormat) -> Result<u32, UpscaleError> {
+pub(super) fn vk_format(format: wgpu::TextureFormat) -> Result<u32, UpscaleError> {
     use ash::vk::Format;
     let format = match format {
         wgpu::TextureFormat::Rgba16Float => Format::R16G16B16A16_SFLOAT,
@@ -101,6 +101,13 @@ fn vk_format(format: wgpu::TextureFormat) -> Result<u32, UpscaleError> {
         wgpu::TextureFormat::R32Float => Format::R32_SFLOAT,
         wgpu::TextureFormat::Rg32Float => Format::R32G32_SFLOAT,
         wgpu::TextureFormat::R16Float => Format::R16_SFLOAT,
+        // Ray Reconstruction's guides.
+        wgpu::TextureFormat::Rgba32Float => Format::R32G32B32A32_SFLOAT,
+        wgpu::TextureFormat::Rgba8Unorm => Format::R8G8B8A8_UNORM,
+        wgpu::TextureFormat::Rgba8Snorm => Format::R8G8B8A8_SNORM,
+        wgpu::TextureFormat::Rgb10a2Unorm => Format::A2B10G10R10_UNORM_PACK32,
+        wgpu::TextureFormat::Rg11b10Ufloat => Format::B10G11R11_UFLOAT_PACK32,
+        wgpu::TextureFormat::R8Unorm => Format::R8_UNORM,
         other => {
             return Err(UpscaleError::Failed(format!(
                 "DLSS on Vulkan is not given {other:?} textures"
@@ -111,7 +118,7 @@ fn vk_format(format: wgpu::TextureFormat) -> Result<u32, UpscaleError> {
 }
 
 /// A texture and its mip-0 view as NGX sees them on Vulkan.
-fn vk_image(
+pub(super) fn vk_image(
     texture: &wgpu::Texture,
     view: &wgpu::TextureView,
     read_write: bool,
@@ -146,7 +153,7 @@ fn vk_image(
 }
 
 /// A dispatchable Vulkan handle as the pointer the shim takes.
-fn vk_pointer(handle: impl ash::vk::Handle) -> *mut c_void {
+pub(super) fn vk_pointer(handle: impl ash::vk::Handle) -> *mut c_void {
     handle.as_raw() as usize as *mut c_void
 }
 
@@ -192,7 +199,7 @@ impl Inner {
         })
     }
 
-    fn d3d12_context(
+    pub(super) fn d3d12_context(
         shim: &'static Shim,
         device: &wgpu::Device,
     ) -> Result<Option<*mut c_void>, UpscaleError> {
@@ -209,7 +216,7 @@ impl Inner {
         unsafe { shim.d3d12_create_context(raw_device, raw_queue) }.map(Some)
     }
 
-    fn vulkan_context(
+    pub(super) fn vulkan_context(
         shim: &'static Shim,
         device: &wgpu::Device,
     ) -> Result<Option<*mut c_void>, UpscaleError> {
@@ -588,34 +595,36 @@ impl Inner {
 
 impl Prepare {
     fn new(device: &wgpu::Device) -> Self {
-        let texture = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
+        Self::with_sampled(device, 4)
+    }
+
+    /// A pass binding `sampled` textures and then one `Rgba16Float` storage texture.
+    pub(super) fn with_sampled(device: &wgpu::Device, sampled: u32) -> Self {
+        let mut entries: Vec<wgpu::BindGroupLayoutEntry> = (0..sampled)
+            .map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            })
+            .collect();
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: sampled,
             visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: wgpu::TextureFormat::Rgba16Float,
                 view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
             },
             count: None,
-        };
+        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee dlss prepare"),
-            entries: &[
-                texture(0),
-                texture(1),
-                texture(2),
-                texture(3),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &entries,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ackee dlss prepare"),
@@ -637,8 +646,13 @@ impl Prepare {
         Self { layout, pipeline }
     }
 
-    /// Colour, depth, motion, exposure (sampled) and output (storage).
-    fn bind_group(&self, device: &wgpu::Device, views: &[wgpu::TextureView; 5]) -> wgpu::BindGroup {
+    /// The sampled views in binding order, then the storage view: for Super Resolution colour,
+    /// depth, motion, exposure and the output.
+    pub(super) fn bind_group(
+        &self,
+        device: &wgpu::Device,
+        views: &[wgpu::TextureView],
+    ) -> wgpu::BindGroup {
         let entries: Vec<wgpu::BindGroupEntry<'_>> = views
             .iter()
             .enumerate()
@@ -654,7 +668,7 @@ impl Prepare {
         })
     }
 
-    fn record(&self, encoder: &mut wgpu::CommandEncoder, bind_group: &wgpu::BindGroup) {
+    pub(super) fn record(&self, encoder: &mut wgpu::CommandEncoder, bind_group: &wgpu::BindGroup) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee dlss prepare"),
             timestamp_writes: None,

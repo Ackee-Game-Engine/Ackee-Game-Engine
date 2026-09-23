@@ -804,10 +804,15 @@ pub enum DebugView {
     /// cascade. Deep blue in a scene with no clouds, which is not the same picture as a sky
     /// that lets everything through.
     CloudShadow,
+    /// Only the light: every surface a plain mid grey, lit as usual, with its mesh's own
+    /// normals (normal maps left out), so the lighting shows without the materials over it.
+    LightingOnly,
+    /// The same with the normal maps: the light as the surface detail catches it.
+    DetailLighting,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -832,6 +837,8 @@ impl DebugView {
         Self::SkyExposure,
         Self::Wetness,
         Self::CloudShadow,
+        Self::LightingOnly,
+        Self::DetailLighting,
     ];
 
     pub fn label(self) -> &'static str {
@@ -860,7 +867,15 @@ impl DebugView {
             Self::SkyExposure => "Sky exposure",
             Self::Wetness => "Wetness",
             Self::CloudShadow => "Cloud shadow",
+            Self::LightingOnly => "Lighting only",
+            Self::DetailLighting => "Detail lighting",
         }
+    }
+
+    /// Whether the view is the scene lit as usual on grey surfaces, which keeps the post chain
+    /// (exposure, bloom, tone mapping) the lit view has.
+    pub fn is_lighting(self) -> bool {
+        matches!(self, Self::LightingOnly | Self::DetailLighting)
     }
 
     /// The shader's code for this view. The voxel view is a pass of its own over the finished
@@ -3040,7 +3055,7 @@ impl Renderer {
             return;
         }
         self.debug_view = view;
-        self.post.debug = view != DebugView::None;
+        self.post.debug = view != DebugView::None && !view.is_lighting();
         self.post.debug_exposure = view == DebugView::Exposure;
         self.post.resize(&self.device, self.width, self.height);
     }

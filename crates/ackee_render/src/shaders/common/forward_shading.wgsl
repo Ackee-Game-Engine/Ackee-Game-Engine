@@ -444,7 +444,17 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     roughness = weather.roughness;
     metallic = weather.metallic;
     n = weather.normal;
-    if frame.debug.x != 0u {
+    // Lighting Only (24) and Detail Lighting (25): the light on plain grey surfaces, the
+    // first with the mesh's own normals, the second with the normal maps.
+    let lighting_view = frame.debug.x == 24u || frame.debug.x == 25u;
+    if lighting_view {
+        albedo = vec4<f32>(vec3<f32>(0.5), albedo.a);
+        metallic = 0.0;
+        if frame.debug.x == 24u {
+            n = geometry_normal;
+        }
+    }
+    if frame.debug.x != 0u && !lighting_view {
         return vec4<f32>(debug_color(in, albedo.rgb, n), albedo.a);
     }
     let v = normalize(frame.camera_position.xyz - in.world_position);
@@ -706,6 +716,10 @@ fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
     material_screen_gradients(in.uv, in.uv1);
     let albedo = material_albedo(in.uv, in.uv1);
     let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, in.uv, in.uv1).rgb;
+    if frame.debug.x == 24u || frame.debug.x == 25u {
+        // An unlit surface catches no light: in the lighting views it is plain grey.
+        return vec4<f32>(vec3<f32>(0.5), albedo.a);
+    }
     if frame.debug.x != 0u {
         return vec4<f32>(debug_color(in, albedo.rgb, normalize(in.world_normal)), albedo.a);
     }

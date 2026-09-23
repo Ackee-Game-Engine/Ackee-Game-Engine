@@ -512,3 +512,40 @@ fn the_place_actors_panel_lists_presets() {
     let panel = distinct_colors(&image, 10..220, 100..500);
     assert!(panel > 4, "the panel lists presets ({panel} colors)");
 }
+
+/// The view modes Unreal's viewport has beside Lit: only the light on grey surfaces, and the
+/// scene's edges.
+#[test]
+fn lighting_only_and_wireframe_views() {
+    let Some(lighting) = render(
+        |app| app.ui.debug_view = ackee_engine::render::DebugView::LightingOnly,
+        4,
+    ) else {
+        return;
+    };
+    save(&lighting, "editor_lighting_only.png");
+    let wireframe = render(|app| app.ui.wireframe = true, 4).expect("rendered once already");
+    save(&wireframe, "editor_wireframe.png");
+    let lit = render(|_| {}, 4).expect("rendered once already");
+    // Grey surfaces: the lit view's colored floor and crates are gone, so the view is nearer
+    // to grey than the lit one.
+    let saturation = |image: &ImageData| {
+        let mut total = 0u32;
+        for y in (160..460).step_by(9) {
+            for x in (360..920).step_by(9) {
+                let p = image.pixel(x, y);
+                let (max, min) = (p[..3].iter().max().unwrap(), p[..3].iter().min().unwrap());
+                total += u32::from(max - min);
+            }
+        }
+        total
+    };
+    assert!(
+        saturation(&lighting) * 2 < saturation(&lit),
+        "lighting only is grey: {} against {}",
+        saturation(&lighting),
+        saturation(&lit)
+    );
+    let lines = distinct_colors(&wireframe, 360..920, 160..460);
+    assert!(lines > 3, "edges over the background ({lines} colors)");
+}

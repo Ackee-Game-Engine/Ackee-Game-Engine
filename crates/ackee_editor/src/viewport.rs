@@ -115,18 +115,50 @@ fn header(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, strip: Re
         Icon::Physics,
         "Draw collider shapes, joints and contacts",
     );
+    use ackee_engine::render::DebugView;
+    let shown = match (state.wireframe, state.debug_view) {
+        (true, _) => "Wireframe",
+        (false, DebugView::Albedo) => "Unlit",
+        (false, view) => view.label(),
+    };
     egui::ComboBox::from_id_salt("debug_view")
-        .selected_text(state.debug_view.label())
+        .selected_text(shown)
         .show_ui(ui, |ui| {
-            for view in ackee_engine::render::DebugView::ALL {
-                ui.selectable_value(&mut state.debug_view, view, view.label());
+            let mut pick = |ui: &mut egui::Ui, wireframe: bool, view: DebugView, label: &str| {
+                let on = state.wireframe == wireframe && (wireframe || state.debug_view == view);
+                if ui.selectable_label(on, label).clicked() {
+                    state.wireframe = wireframe;
+                    state.debug_view = view;
+                }
+            };
+            pick(ui, false, DebugView::None, "Lit");
+            pick(ui, false, DebugView::Albedo, "Unlit");
+            pick(ui, true, DebugView::None, "Wireframe");
+            pick(ui, false, DebugView::LightingOnly, "Lighting Only");
+            pick(ui, false, DebugView::DetailLighting, "Detail Lighting");
+            ui.separator();
+            ui.label(
+                egui::RichText::new("Buffers and optimization")
+                    .size(11.0)
+                    .color(theme::TEXT_TERTIARY),
+            );
+            for view in DebugView::ALL {
+                if !matches!(
+                    view,
+                    DebugView::None
+                        | DebugView::Albedo
+                        | DebugView::LightingOnly
+                        | DebugView::DetailLighting
+                ) {
+                    pick(ui, false, view, view.label());
+                }
             }
         })
         .response
         .on_hover_text(
-            "Albedo, normals, how many lights shade each cluster, shadow cascades, overdraw, \
-             the voxel clipmap, the dynamic probes, the traced reflections and how far their \
-             rays went, the meshlets the GPU draws, or what the depth pyramid culled",
+            "Lit, unlit, wireframe, only the light, or a buffer: normals, how many lights \
+             shade each cluster, shadow cascades, overdraw, the voxel clipmap, the dynamic \
+             probes, the traced reflections, the meshlets the GPU draws, or what was culled",
         );
     // Right to left: Game is laid out first so Scene reads first.
     widgets::segmented(
@@ -323,6 +355,10 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     ]);
     let painter = ui.painter_at(rect);
     match state.viewport_texture {
+        _ if state.wireframe && !(state.view == ViewCamera::Game) => {
+            painter.rect_filled(rect, 0.0, theme::WIREFRAME_BACKGROUND);
+            draw_wireframe(&painter, editor, rect);
+        }
         Some(texture) => {
             painter.image(
                 texture,
@@ -496,6 +532,52 @@ fn pilot(
     );
     painter.rect_filled(pill, 5.0, theme::STOP.gamma_multiply(0.85));
     painter.galley(pill.min + egui::vec2(10.0, 5.0), galley, theme::TEXT);
+}
+
+/// Most edges the wireframe draws in a frame; past it, entities are drawn by their bounds.
+const WIREFRAME_BUDGET: usize = 250_000;
+
+/// Every entity that isn't hidden as its edges (its bounds when it has no mesh, or when the
+/// frame's budget of lines is spent), the selection in the accent color.
+pub(crate) fn draw_wireframe(painter: &egui::Painter, editor: &mut Editor, rect: Rect) {
+    let rows: Vec<(ackee_engine::ecs::Entity, EntityKind)> = editor
+        .hierarchy()
+        .into_iter()
+        .map(|row| (row.entity, row.kind))
+        .filter(|(e, _)| !editor.is_hidden(*e))
+        .collect();
+    let mut drawn = 0;
+    for (entity, kind) in rows {
+        // Markers stand for cameras, lights and emitters; a box around them says nothing.
+        if editor.mesh_geometry(entity).is_none()
+            && matches!(
+                kind,
+                EntityKind::Camera | EntityKind::Light | EntityKind::Particles | EntityKind::Empty
+            )
+        {
+            continue;
+        }
+        let color = if editor.is_selected(entity) {
+            theme::ACCENT
+        } else {
+            match kind {
+                EntityKind::Physics => theme::gizmo::COLLIDER.gamma_multiply(0.8),
+                _ => theme::WIREFRAME,
+            }
+        };
+        let stroke = Stroke::new(1.0, color);
+        let edges = if drawn > WIREFRAME_BUDGET {
+            Vec::new()
+        } else {
+            editor.wire_edges(entity)
+        };
+        drawn += edges.len();
+        for (a, b) in edges {
+            if let Some((p, q)) = project_segment(&editor.camera, rect, a, b) {
+                painter.line_segment([p, q], stroke);
+            }
+        }
+    }
 }
 
 /// The world's axes as the view sees them, in the bottom-right corner.

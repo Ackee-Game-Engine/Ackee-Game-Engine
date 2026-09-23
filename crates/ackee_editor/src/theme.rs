@@ -68,6 +68,9 @@ pub const STOP: Color32 = RUST;
 /// Numbers that are the running game's rather than the scene's.
 pub const LIVE: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x8C);
 
+/// The scene view in wireframe: its background, and the edges on it.
+pub const WIREFRAME_BACKGROUND: Color32 = Color32::from_rgb(0x12, 0x13, 0x16);
+pub const WIREFRAME: Color32 = Color32::from_rgb(0x9A, 0xA3, 0xB0);
 pub const AXIS_X: Color32 = Color32::from_rgb(0xE5, 0x60, 0x4D);
 pub const AXIS_Y: Color32 = Color32::from_rgb(0x7C, 0xC3, 0x6A);
 pub const AXIS_Z: Color32 = Color32::from_rgb(0x5A, 0xA2, 0xE6);

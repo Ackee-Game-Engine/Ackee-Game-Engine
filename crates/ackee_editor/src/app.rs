@@ -294,6 +294,8 @@ pub struct UiState {
     pub view: ViewCamera,
     /// What the view shows: the lit scene or a renderer debug view.
     pub debug_view: ackee_engine::render::DebugView,
+    /// The scene view draws the scene's edges instead of rendering it.
+    pub wireframe: bool,
     /// Draw collider shapes, joints and contacts over the view.
     pub physics_debug: bool,
     /// The scale tool resizes the selection's collider shape instead of the entity.
@@ -526,6 +528,7 @@ impl EditorApp {
                 to_system_clipboard: None,
                 view: ViewCamera::Scene,
                 debug_view: ackee_engine::render::DebugView::None,
+                wireframe: false,
                 physics_debug: false,
                 collider_handles: false,
                 ragdoll_preview: None,
@@ -1089,6 +1092,10 @@ impl EditorApp {
         }
         let pixels = self.ui.viewport_pixels;
         let debug_view = self.ui.debug_view;
+        // A wireframe scene view is drawn by the editor, not rendered.
+        if self.ui.wireframe && !game_view && self.editor.play_clients() == 0 {
+            return;
+        }
         // What the scene view hides stays hidden while editing; the game draws everything.
         let hidden = if editing {
             self.editor.hidden_entities()

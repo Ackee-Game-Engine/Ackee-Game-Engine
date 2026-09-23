@@ -23,8 +23,8 @@ pub const MODEL_MAGIC: &[u8; 8] = b"ACKMODEL";
 /// images; version 4 alpha modes and double-sided materials; version 5 meshlets; version 6
 /// the glTF material extensions and their maps; version 7 characters: eight influences,
 /// vertex colours, morph targets, cubic-spline and morph weight keys, material variants,
-/// and quantized attributes (see [`quantize_character_meshes`]).
-pub const MODEL_VERSION: u32 = 7;
+/// and quantized attributes (see [`quantize_character_meshes`]); version 8 unlit materials.
+pub const MODEL_VERSION: u32 = 8;
 
 pub const TEXTURE_MAGIC: &[u8; 8] = b"ACKTEXTR";
 pub const TEXTURE_VERSION: u32 = 1;
@@ -552,6 +552,7 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
         w.f32s(&t.offset);
         w.f32(t.rotation);
         w.f32s(&t.scale);
+        w.u8(u8::from(material.unlit));
     }
     w.len(model.primitives.len());
     for primitive in &model.primitives {
@@ -827,6 +828,7 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
                 rotation: r.f32()?,
                 scale: r.f32s()?,
             },
+            unlit: r.u8()? != 0,
         });
     }
     for _ in 0..r.len()? {
@@ -1117,6 +1119,10 @@ impl Writer {
             TextureEncoding::Rgba8 => 0,
             TextureEncoding::Bc7 => 1,
             TextureEncoding::Bc5 => 2,
+            // Added after the version was 1, and a new value rather than a new version: a pack
+            // cooked before them has none of them and still reads.
+            TextureEncoding::Bc6h => 3,
+            TextureEncoding::Rgba16f => 4,
         });
         self.len(texture.levels.len());
         texture.levels.iter().for_each(|level| self.bytes(level));
@@ -1194,6 +1200,8 @@ impl<'a> Reader<'a> {
             0 => TextureEncoding::Rgba8,
             1 => TextureEncoding::Bc7,
             2 => TextureEncoding::Bc5,
+            3 => TextureEncoding::Bc6h,
+            4 => TextureEncoding::Rgba16f,
             other => return Err(format!("unknown texture encoding {other}")),
         };
         let levels = self.vec(|r| r.bytes().map(<[u8]>::to_vec))?;
@@ -1388,6 +1396,7 @@ mod tests {
                     rotation: 0.3,
                     scale: [2.0, 3.0],
                 },
+                unlit: true,
             }],
             images: vec![
                 TextureData::Image(ImageData {

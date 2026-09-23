@@ -111,7 +111,7 @@ pub fn classify(path: &Path) -> AssetKind {
             false => AssetKind::Model,
         },
         "ackhair" => AssetKind::Groom,
-        "png" | "jpg" | "jpeg" => AssetKind::Texture,
+        e if ackee_engine::asset::TEXTURE_EXTENSIONS.contains(&e) => AssetKind::Texture,
         "wav" | "ogg" | "mp3" | "flac" => AssetKind::Sound,
         "ron"
             if path

@@ -5020,6 +5020,17 @@ impl Renderer {
             TextureEncoding::Bc5 if compressed => {
                 (wgpu::TextureFormat::Bc5RgUnorm, texture.levels.concat())
             }
+            // Linear light, whatever the slot's colour space: neither format has an sRGB form.
+            TextureEncoding::Bc6h if compressed => {
+                (wgpu::TextureFormat::Bc6hRgbUfloat, texture.levels.concat())
+            }
+            TextureEncoding::Rgba16f => (wgpu::TextureFormat::Rgba16Float, texture.levels.concat()),
+            TextureEncoding::Bc6h => (
+                wgpu::TextureFormat::Rgba16Float,
+                (0..texture.levels.len())
+                    .flat_map(|level| texture.decode_level_rgba16f(level))
+                    .collect(),
+            ),
             TextureEncoding::Rgba8 => (rgba8_format(color_space), texture.levels.concat()),
             TextureEncoding::Bc7 | TextureEncoding::Bc5 => (
                 rgba8_format(color_space),

@@ -1,0 +1,10 @@
+// Autodesk Maya's FBX exporter. Maya works in centimetres with Y up and records both in the
+// file; the importer converts centimetres to meters. Tangents come from the file where Maya
+// wrote them (Tangents and Binormals ticked), because a normal map baked against Maya's
+// tangents shades correctly only with them.
+(
+    name: "Maya (FBX)",
+    description: "Maya's FBX exporter: centimetres to meters, Y up, the file's own tangents where it has them.",
+    formats: ["fbx"],
+    settings: (tangents: Keep, collider: Convention),
+)

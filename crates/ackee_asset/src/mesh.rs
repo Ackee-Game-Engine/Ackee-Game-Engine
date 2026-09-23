@@ -356,6 +356,10 @@ pub struct MaterialData {
     /// allows a transform per map; a model that uses different ones per map is rare enough
     /// that Ackee takes the base colour's and warns.
     pub texture_transform: crate::extensions::TextureTransform,
+    /// `KHR_materials_unlit`: the surface shows its base colour and is lit by nothing, the
+    /// way scanned and baked-lighting assets are authored. The other factors stay as the
+    /// file gave them, for a loader that ignores the extension.
+    pub unlit: bool,
 }
 
 impl Default for MaterialData {
@@ -382,6 +386,7 @@ impl Default for MaterialData {
             sheen_texture: None,
             layer_texture: None,
             texture_transform: Default::default(),
+            unlit: false,
         }
     }
 }

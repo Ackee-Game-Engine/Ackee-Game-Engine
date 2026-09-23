@@ -1,0 +1,9 @@
+// SideFX Houdini's glTF and FBX output nodes (ROPs). Houdini is meters and Y up. Procedural
+// output tends to arrive as many small pieces with the same material, which is what merging
+// is for; generated levels of detail suit the dense geometry it makes.
+(
+    name: "Houdini",
+    description: "Houdini's glTF and FBX ROPs: meters, Y up; pieces sharing a material merged, three generated levels of detail.",
+    formats: ["gltf", "glb", "fbx"],
+    settings: (merge_meshes: true, lods: Some((count: 3, ratio: 0.5))),
+)

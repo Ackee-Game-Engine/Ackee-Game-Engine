@@ -16,13 +16,21 @@ pub(crate) fn read(path: &Path, settings: &ImportSettings) -> Result<SourceModel
     let json = document_json(path, &bytes)?;
     let required = unsupported_required(&json);
     let mut warnings = Vec::new();
-    let (model, decoded) = if required.is_empty() {
+    let (model, decoded) = if required.is_empty() && !crate::gltf_ext::needs_decoding(&json) {
         let model =
             ackee_asset::load_gltf(path).map_err(|e| ImportError::source(path, e.to_string()))?;
         (model, false)
     } else {
         (crate::gltf_ext::decode(path, &bytes, &required)?, true)
     };
+    let lights = punctual_lights(&json);
+    if lights > 0 {
+        warnings.push(format!(
+            "the file has {lights} punctual light{} (KHR_lights_punctual), which are not \
+             imported: a model brings no lights with it, so place them in the scene",
+            if lights == 1 { "" } else { "s" }
+        ));
+    }
     let dependencies = dependencies(&json);
     let portable = dependencies.iter().all(|uri| is_portable(uri));
     if !portable {
@@ -38,6 +46,7 @@ pub(crate) fn read(path: &Path, settings: &ImportSettings) -> Result<SourceModel
         model,
         lods: Vec::new(),
         collision: Vec::new(),
+        sockets: Vec::new(),
         warnings,
         copy_as_is,
     })
@@ -108,6 +117,15 @@ pub(crate) fn unsupported_required(json: &Value) -> Vec<String> {
         .collect()
 }
 
+/// How many lights a glTF defines through `KHR_lights_punctual`.
+fn punctual_lights(json: &Value) -> usize {
+    json.get("extensions")
+        .and_then(|e| e.get("KHR_lights_punctual"))
+        .and_then(|e| e.get("lights"))
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
+}
+
 /// The URIs of the buffers and images a glTF keeps in other files (not `data:` URIs).
 fn dependencies(json: &Value) -> Vec<String> {
     let mut uris: Vec<String> = ["buffers", "images"]
@@ -134,7 +152,7 @@ fn is_portable(uri: &str) -> bool {
 }
 
 /// glTF URIs are percent-encoded (a space is `%20`); the file on disk is not.
-fn percent_decode(uri: &str) -> String {
+pub(crate) fn percent_decode(uri: &str) -> String {
     let bytes = uri.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

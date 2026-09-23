@@ -28,6 +28,7 @@ use ackee_scene::format::{
     PropertyLiteral, RagdollDesc, RagdollModeDesc, ReflectionModeDesc, ReflectionResolutionDesc,
     SceneFile, TransformDesc,
 };
+use ackee_scene::texture_settings::TextureSettings;
 use ackee_scene::ui::{UiCanvas, UiCommand};
 use ackee_scene::{
     EngineRequests, EntityMap, GameRandom, Globals, Name, PrefabSource, Rng, SceneEntity, SceneId,
@@ -2910,32 +2911,40 @@ pub fn reload_changed_render_assets(world: &mut World) {
         .map(|(path, _)| path.clone())
         .collect();
     let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    let downlevel = renderer.caps().tier == ackee_render::Tier::Downlevel;
     for path in changed {
-        let handles: Vec<Handle<GpuTexture>> = cache
-            .textures
-            .get(&path)
-            .into_iter()
-            .chain(
-                cache
-                    .material_textures
-                    .iter()
-                    .filter(|((file, _), _)| *file == path)
-                    .map(|(_, handle)| handle),
-            )
-            .copied()
+        // A texture's settings file stands for the texture: the pixels it makes changed.
+        let texture = TextureSettings::texture_for(&path).unwrap_or_else(|| path.clone());
+        let sprites: Vec<Handle<GpuTexture>> =
+            cache.textures.get(&texture).into_iter().copied().collect();
+        let materials: Vec<(ColorSpace, Handle<GpuTexture>)> = cache
+            .material_textures
+            .iter()
+            .filter(|((file, _), _)| *file == texture)
+            .map(|((_, space), handle)| (*space, *handle))
             .collect();
-        if !handles.is_empty() {
-            match ackee_asset::load_image(&path) {
-                Ok(image) => {
-                    for handle in handles {
-                        renderer.replace_texture(handle, &image);
-                    }
-                    ackee_core::log::info!(path = %path.display(), "hot reloaded texture");
+        let reloaded = (|| -> Result<(), ackee_asset::AssetError> {
+            if !sprites.is_empty() {
+                let image = ackee_asset::load_image(&texture)?;
+                for &handle in &sprites {
+                    renderer.replace_texture(handle, &image);
                 }
-                Err(error) => {
-                    ackee_core::log::warn!(%error, "texture reload failed; will retry");
-                    continue;
-                }
+            }
+            // A material texture is loaded again the way it was first loaded, settings and
+            // all; the renderer rebuilds its mip chain from the first level.
+            for (space, handle) in materials.iter().copied() {
+                let loaded =
+                    crate::texture_settings::load_material_texture(&texture, space, downlevel)?;
+                renderer.replace_texture(handle, &loaded.data.image());
+            }
+            Ok(())
+        })();
+        match reloaded {
+            Ok(()) if sprites.is_empty() && materials.is_empty() => {}
+            Ok(()) => ackee_core::log::info!(path = %texture.display(), "hot reloaded texture"),
+            Err(error) => {
+                ackee_core::log::warn!(%error, "texture reload failed; will retry");
+                continue;
             }
         }
         if cache.material_files.contains_key(&path) {
@@ -3167,14 +3176,19 @@ fn attach_terrain_renderer(
         return;
     }
     // Layer textures are named relative to the asset directory; one that doesn't load is
-    // drawn plain.
+    // drawn plain. Their settings files apply as the cook applies them, all but the Downlevel
+    // size limit: a layer shares a texture array with the others, and one layer shrunk on its
+    // own would no longer fit it.
+    let spaces = [ColorSpace::Srgb, ColorSpace::Linear, ColorSpace::Linear];
     let loaded: Vec<[Option<ackee_asset::TextureData>; 3]> = manifest
         .layers
         .iter()
         .map(|layer| {
-            layer.texture_files().map(|file| {
-                let path = asset_root.join(file?);
-                ackee_asset::load_texture(&path)
+            let files = layer.texture_files();
+            std::array::from_fn(|kind| {
+                let path = asset_root.join(files[kind]?);
+                crate::texture_settings::load_material_texture(&path, spaces[kind], false)
+                    .map(|texture| texture.data)
                     .inspect_err(|error| {
                         ackee_core::log::warn!(%error, "cannot load a terrain layer texture");
                     })
@@ -4287,6 +4301,9 @@ fn build_material_desc(
         },
         (None, Some(m)) => MaterialDesc {
             template: match m.alpha_mode {
+                // The unlit template is opaque; an unlit material that blends or cuts out
+                // keeps the lit template that can, rather than lose its alpha.
+                AlphaMode::Opaque if m.unlit => MaterialTemplate::Unlit,
                 AlphaMode::Opaque => MaterialTemplate::Lit,
                 AlphaMode::Mask => MaterialTemplate::Masked,
                 AlphaMode::Blend => MaterialTemplate::Transparent,
@@ -4592,7 +4609,8 @@ impl MaterialMap {
     }
 }
 
-/// Loads (once per color space) and uploads a mipmapped material texture from an image file.
+/// Loads (once per color space) and uploads a mipmapped material texture from an image file,
+/// with its settings file applied (see [`crate::texture_settings::load_material_texture`]).
 fn material_file_texture(
     cache: &mut RenderAssetCache,
     renderer: &mut Renderer,
@@ -4603,14 +4621,17 @@ fn material_file_texture(
     if let Some(&handle) = cache.material_textures.get(&key) {
         return Some(handle.into());
     }
-    match ackee_asset::load_texture(path) {
+    let downlevel = renderer.caps().tier == ackee_render::Tier::Downlevel;
+    match crate::texture_settings::load_material_texture(path, color_space, downlevel) {
         Ok(texture) => {
             let options = TextureOptions {
-                color_space,
+                color_space: texture.color_space,
                 mipmaps: true,
             };
-            let handle = renderer.upload_texture_data(&texture, options);
+            let handle = renderer.upload_texture_data(&texture.data, options);
             cache.watch(path);
+            // A settings file written or changed later reloads the texture too.
+            cache.watch(&TextureSettings::path_for(path));
             cache.material_textures.insert(key, handle);
             Some(handle.into())
         }

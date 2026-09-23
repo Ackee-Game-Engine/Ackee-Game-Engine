@@ -94,8 +94,8 @@ ackee_macros = { path = "sdk/rust/ackee_macros" }
 
 # Third-party
 bevy_mikktspace = "1.0"
-# CPU BC5 and BC7 encoding (cooking) and decoding (GPUs without BC support).
-block_compression = { version = "0.10", default-features = false, features = ["bc15", "bc7"] }
+# CPU BC5, BC6H and BC7 encoding (cooking) and decoding (GPUs without BC support).
+block_compression = { version = "0.10", default-features = false, features = ["bc15", "bc6h", "bc7"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 glam = { version = "0.33", features = ["bytemuck"] }
 gltf = { version = "1.4", features = [
@@ -104,6 +104,10 @@ gltf = { version = "1.4", features = [
     "extensions",
     # Mesh `extras.targetNames`: what morph targets are called.
     "extras",
+    # Accepted so that files requiring them load: lights are counted and left out (a model
+    # brings no lights), and an unlit material draws with the unlit template.
+    "KHR_lights_punctual",
+    "KHR_materials_unlit",
     "KHR_materials_emissive_strength",
     "KHR_materials_ior",
     "KHR_materials_specular",
@@ -122,7 +126,18 @@ kira = { version = "0.12", default-features = false, features = [
     "vorbis",
 ] }
 libloading = "0.8.9"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
+# The source formats textures arrive in. All pure Rust, so the runtime keeps its wasm build;
+# `dds` reads the DXT1 to DXT5 files older tools write, not BC7.
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "hdr",
+    "exr",
+    "tiff",
+    "tga",
+    "webp",
+    "dds",
+] }
 # MakeHuman ships its morph target library gzipped, and the character importer reads it.
 flate2 = "1.1"
 pollster = "1.0"

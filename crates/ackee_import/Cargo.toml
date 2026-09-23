@@ -22,6 +22,33 @@ gltf.workspace = true
 ron.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# KTX2 Basis Universal textures: MIT OR Apache-2.0 (Binomial's C++ transcoder, Apache-2.0).
+basis_transcoder = "0.1.3"
+# Draco meshes, a pure Rust decoder: Apache-2.0.
+draco-core = { version = "2.1", default-features = false, features = [
+    "decoder",
+    "edgebreaker_valence_decode",
+    "legacy_bitstream_decode",
+] }
+# Re-encoding transcoded textures as PNG: MIT OR Apache-2.0.
+image.workspace = true
+# Reading KTX2 headers, to say why a texture cannot be transcoded: Apache-2.0.
+ktx2 = "0.5"
+# meshoptimizer's decoders for EXT_meshopt_compression: MIT OR Apache-2.0 (meshoptimizer, MIT).
+meshopt = "0.6"
+# FBX, binary and ASCII, through ufbx (a single C file): MIT OR Unlicense.
+ufbx = "0.11"
+# OBJ and MTL: MIT. Without its default `ahash`, so the vertex map is the standard library's.
+tobj = { version = "4.0", default-features = false }
+# The project's startup scene, whose folder is the asset root that levels and colliders are
+# named from.
+ackee_project.workspace = true
+
+[dev-dependencies]
+# The Draco encoder, to make the compressed test fixtures: Apache-2.0.
+draco-core = { version = "2.1", default-features = false, features = ["encoder", "decoder"] }
+# Supercompressing a test KTX2 texture: MIT (zstd itself, BSD).
+zstd.workspace = true
 
 [lints]
 workspace = true

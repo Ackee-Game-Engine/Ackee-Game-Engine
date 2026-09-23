@@ -1,0 +1,11 @@
+// Adobe Substance 3D Painter's "Unreal Engine 4 (Packed)" export preset, and anything else
+// textured for Unreal (Fab and Marketplace assets exported from it): the same packed
+// occlusion-roughness-metallic map, but DirectX normal maps, whose green channel points the
+// other way.
+(
+    name: "Substance 3D Painter (Unreal packed)",
+    description: "Substance Painter's Unreal Engine (Packed) preset, or assets textured for Unreal: packed ORM, DirectX normal maps flipped on import.",
+    formats: ["gltf", "glb", "fbx", "obj"],
+    settings: (collider: Convention),
+    normal_maps: DirectX,
+)

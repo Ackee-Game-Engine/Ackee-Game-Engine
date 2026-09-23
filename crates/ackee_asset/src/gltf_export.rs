@@ -528,6 +528,9 @@ fn material_json(material: &MaterialData, used: &mut Vec<&'static str>) -> Value
             }),
         );
     }
+    if material.unlit {
+        add("KHR_materials_unlit", json!({}));
+    }
     if !extensions.is_empty() {
         out["extensions"] = Value::Object(extensions);
     }

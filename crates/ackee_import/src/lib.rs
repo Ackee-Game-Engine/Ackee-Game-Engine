@@ -19,16 +19,22 @@ use std::path::{Path, PathBuf};
 
 use ackee_asset::ModelData;
 pub use ackee_scene::format::{
-    AutoLods, ColliderImport, ImportSettings, ModelSettings, TangentImport, UpAxis,
+    AutoLods, ColliderImport, ImportSettings, LodDesc, ModelCollider, ModelSettings, ModelSocket,
+    ShapeDesc, TangentImport, UpAxis,
 };
+use glam::Mat4;
 
+mod colliders;
 pub mod conventions;
 mod fbx;
 mod gltf_ext;
 mod gltf_source;
 mod hash;
 pub mod lods;
+mod material_maps;
 mod obj;
+pub mod presets;
+mod space;
 pub mod texture_set;
 mod transform;
 
@@ -161,6 +167,16 @@ pub struct ImportedCollider {
     pub transform: [[f32; 4]; 4],
 }
 
+/// An attachment point a source named `SOCKET_…` where the model has no skeleton to carry
+/// it (below a bone it is a joint instead).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedSocket {
+    /// The node's name without its prefix.
+    pub name: String,
+    /// Where it is in the model's frame.
+    pub transform: [[f32; 4]; 4],
+}
+
 /// A source read into memory, with the settings applied, before anything is written.
 #[derive(Debug, Clone)]
 pub struct SourceModel {
@@ -168,8 +184,11 @@ pub struct SourceModel {
     pub model: ModelData,
     /// Coarser levels the source carried by name (`_LOD1` onwards), finest first.
     pub lods: Vec<ModelData>,
-    /// Meshes the source named as collision, taken out of the model.
+    /// Meshes the source named as collision, taken out of the model, each baked into the
+    /// model's frame as plain triangles.
     pub collision: Vec<(ColliderKind, ModelData)>,
+    /// `SOCKET_` nodes that are not joints of the model's skeleton.
+    pub sockets: Vec<ImportedSocket>,
     /// Everything worth telling the user that did not stop the import.
     pub warnings: Vec<String>,
     /// Whether the source is a glTF the engine can load as it is: nothing to decode and
@@ -189,6 +208,10 @@ pub enum ColliderKind {
 }
 
 /// Reads a source file and applies `settings` to it, without writing anything.
+///
+/// The naming conventions ([`conventions`]) are applied first, to every format: collision
+/// meshes and coarser levels come out of the model, and sockets off the skeleton are listed,
+/// and then the settings' scale and up axis move all of it together.
 pub fn read_source(path: &Path, settings: &ImportSettings) -> Result<SourceModel, ImportError> {
     let format = SourceFormat::of(path).ok_or_else(|| {
         ImportError::unsupported(
@@ -215,7 +238,15 @@ pub fn read_source(path: &Path, settings: &ImportSettings) -> Result<SourceModel
         SourceFormat::Obj => obj::read(path, settings)?,
     };
     source.format = format;
+    if format.is_gltf() {
+        conventions::gltf_sockets(path, &mut source);
+    }
+    conventions::apply(&mut source);
     transform::apply_settings(&mut source, settings);
+    let frame = transform::frame_of(settings);
+    for socket in &mut source.sockets {
+        socket.transform = (frame * Mat4::from_cols_array_2d(&socket.transform)).to_cols_array_2d();
+    }
     Ok(source)
 }
 
@@ -230,6 +261,11 @@ pub struct ImportRequest {
     pub settings: ImportSettings,
     /// Overwrite a model at the destination even when it was not imported from this source.
     pub overwrite: bool,
+    /// The directory the paths in the model's settings are relative to (levels of detail and
+    /// collision meshes), as a scene's paths are: the folder of the project's startup scene.
+    /// Found from the nearest `ackee.toml` when `None`, and the model's own folder outside a
+    /// project or outside that scene's folder.
+    pub asset_root: Option<PathBuf>,
 }
 
 impl ImportRequest {
@@ -240,6 +276,7 @@ impl ImportRequest {
             name: None,
             settings: ImportSettings::default(),
             overwrite: false,
+            asset_root: None,
         }
     }
 }
@@ -266,7 +303,7 @@ pub struct Imported {
 pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
     let source_path = &request.source;
     let mut settings = request.settings.clone();
-    let source = read_source(source_path, &settings)?;
+    let mut source = read_source(source_path, &settings)?;
     let format = source.format;
 
     std::fs::create_dir_all(&request.into).map_err(|e| ImportError::io(&request.into, e))?;
@@ -305,6 +342,36 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
     }
 
     let bytes = std::fs::read(source_path).map_err(|e| ImportError::io(source_path, e))?;
+    let asset_root = match &request.asset_root {
+        Some(root) => canonical(root),
+        None => default_asset_root(&request.into),
+    };
+    let mut model_settings = existing.unwrap_or_default();
+
+    // Everything written beside the model: levels of detail, then collision meshes.
+    let extras = beside_the_model(&mut source, &settings, &stem);
+    let files: Vec<(PathBuf, Vec<u8>)> = extras
+        .files
+        .iter()
+        .map(|(suffix, model)| {
+            (
+                request.into.join(format!("{stem}{suffix}.glb")),
+                ackee_asset::export_glb(model),
+            )
+        })
+        .collect();
+
+    // What an earlier import wrote beside the model, which this one may replace. Anything
+    // else in the way is somebody's own file.
+    let owned = owned_files(&model_settings, &asset_root, &model_path);
+    if !request.overwrite {
+        for (path, _) in &files {
+            if path.exists() && !owned.contains(&canonical(path)) {
+                return Err(ImportError::Exists { path: path.clone() });
+            }
+        }
+    }
+
     settings.source = source_reference(&model_path, source_path);
     settings.source_hash = hash_bytes(&bytes);
 
@@ -316,8 +383,90 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
         write(&model_path, &glb)?;
         written.push(model_path.clone());
     }
+    for (path, bytes) in &files {
+        write(path, bytes)?;
+        written.push(path.clone());
+    }
+    // Files an earlier import wrote that this one did not, such as a level the source no
+    // longer has.
+    for stale in &owned {
+        if stale.is_file() && !written.iter().any(|w| canonical(w) == *stale) {
+            let _ = std::fs::remove_file(stale);
+        }
+    }
 
-    let mut model_settings = existing.unwrap_or_default();
+    let reference = |path: &Path| asset_reference(&asset_root, path);
+    let file_of = |suffix: &str| reference(&request.into.join(format!("{stem}{suffix}.glb")));
+
+    // Levels: the hand-written ones stay where they are, and this import's follow them.
+    model_settings.lods.retain(|level| !level.imported);
+    if !extras.levels.is_empty() {
+        let first = match model_settings.lods.last() {
+            Some(last) => last.screen_size,
+            None => lods::FIRST_SCREEN_SIZE,
+        };
+        if first <= 0.0 {
+            source.warnings.push(
+                "the levels written by hand end at screen size 0, so the imported levels after \
+                 them are never drawn"
+                    .into(),
+            );
+        }
+        let sizes = lods::screen_sizes(first, &extras.fractions);
+        if model_settings.lods.is_empty() {
+            model_settings.lods.push(LodDesc {
+                model: None,
+                screen_size: sizes[0],
+                imported: true,
+            });
+        }
+        for (suffix, size) in extras.levels.iter().zip(&sizes[1..]) {
+            model_settings.lods.push(LodDesc {
+                model: Some(file_of(suffix)),
+                screen_size: *size,
+                imported: true,
+            });
+        }
+    }
+
+    model_settings.colliders = extras
+        .colliders
+        .into_iter()
+        .map(|planned| {
+            let mut shape = planned.collider.shape;
+            let named = match (&planned.mesh, planned.uses_model) {
+                (Some((suffix, _)), _) => Some(file_of(suffix)),
+                (None, true) => Some(reference(&model_path)),
+                (None, false) => None,
+            };
+            if let Some(named) = named
+                && let ShapeDesc::ConvexHull { mesh } | ShapeDesc::TriMesh { mesh } = &mut shape
+            {
+                *mesh = named;
+            }
+            let (translation, rotation) = placement(planned.collider.transform);
+            ModelCollider {
+                shape,
+                translation,
+                rotation,
+            }
+        })
+        .collect();
+    model_settings.sockets = source
+        .sockets
+        .iter()
+        .map(|socket| {
+            let (translation, rotation) = placement(socket.transform);
+            ModelSocket {
+                name: socket.name.clone(),
+                translation,
+                rotation,
+            }
+        })
+        .collect();
+
+    let mut warnings = source.warnings;
+    warnings.extend(extras.warnings);
     model_settings.import = Some(settings);
     write(&settings_path, model_settings.to_ron().as_bytes())?;
     written.push(settings_path.clone());
@@ -327,9 +476,148 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
         settings_path,
         written,
         copied,
-        warnings: source.warnings,
+        warnings,
         model: source.model,
     })
+}
+
+/// What an import writes beside the model, before it is named on disk.
+struct Extras {
+    /// Files by the suffix after the model's stem, in the order they are written.
+    files: Vec<(String, ModelData)>,
+    /// The suffixes of the level files listed in the settings, finest first, and each
+    /// level's share of the model's triangles.
+    levels: Vec<String>,
+    fractions: Vec<f32>,
+    colliders: Vec<colliders::Planned>,
+    warnings: Vec<String>,
+}
+
+/// The levels and colliders an import writes: the source's own levels, or generated ones for
+/// a static model that has none, and the colliders `settings.collider` asks for.
+fn beside_the_model(source: &mut SourceModel, settings: &ImportSettings, stem: &str) -> Extras {
+    let skinned = source.model.primitives.iter().any(|p| p.mesh.is_skinned());
+    let mut extras = Extras {
+        files: Vec::new(),
+        levels: Vec::new(),
+        fractions: Vec::new(),
+        colliders: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let mut levels = std::mem::take(&mut source.lods);
+    if let Some(auto) = settings.lods.filter(|auto| auto.count > 0) {
+        if skinned {
+            extras.warnings.push(
+                "the model is skinned, and the simplifier keeps no skin weights, so no levels \
+                 of detail are generated"
+                    .into(),
+            );
+        } else if !levels.is_empty() {
+            extras.warnings.push(
+                "the source carries its own levels of detail (`_LOD1` onwards), so none are \
+                 generated"
+                    .into(),
+            );
+        } else {
+            levels = lods::generate(&source.model, auto);
+        }
+    }
+    if skinned && !levels.is_empty() {
+        extras.warnings.push(format!(
+            "the skinned model's levels are written beside it ({stem}_LOD1.glb onwards) but \
+             not listed in its settings, which only static models draw from; name them in the \
+             character's levels file"
+        ));
+    }
+    let base = space::triangles(&source.model).max(1) as f32;
+    for (index, level) in levels.into_iter().enumerate() {
+        let suffix = format!("_LOD{}", index + 1);
+        if !skinned {
+            extras.levels.push(suffix.clone());
+            extras
+                .fractions
+                .push(space::triangles(&level) as f32 / base);
+        }
+        extras.files.push((suffix, level));
+    }
+
+    extras.colliders = colliders::plan(settings.collider, &source.model, &source.collision);
+    for planned in &mut extras.colliders {
+        if let Some((suffix, model)) = planned.mesh.take() {
+            extras.files.push((suffix.clone(), model));
+            planned.mesh = Some((suffix, ModelData::default()));
+        }
+    }
+    extras
+}
+
+/// The files beside the model that an earlier import wrote, as its settings record them.
+fn owned_files(settings: &ModelSettings, asset_root: &Path, model: &Path) -> Vec<PathBuf> {
+    let model = canonical(model);
+    let levels = settings
+        .lods
+        .iter()
+        .filter(|level| level.imported)
+        .filter_map(|level| level.model.as_deref());
+    let meshes = settings
+        .colliders
+        .iter()
+        .filter_map(|collider| match &collider.shape {
+            ShapeDesc::ConvexHull { mesh } | ShapeDesc::TriMesh { mesh } => Some(mesh.as_str()),
+            _ => None,
+        });
+    levels
+        .chain(meshes)
+        .map(|path| canonical(&asset_root.join(path)))
+        .filter(|path| *path != model)
+        .collect()
+}
+
+/// A transform's translation and rotation (`[x, y, z, w]`), for the settings file.
+fn placement(transform: [[f32; 4]; 4]) -> ([f32; 3], [f32; 4]) {
+    let (_, rotation, translation) =
+        Mat4::from_cols_array_2d(&transform).to_scale_rotation_translation();
+    // Rounded to what a text file should say, so a rotation that is none reads as none.
+    let clean = |v: f32| {
+        let rounded = (v * 1e6).round() / 1e6;
+        if rounded == 0.0 { 0.0 } else { rounded }
+    };
+    let mut rotation = rotation.normalize().to_array().map(clean);
+    if rotation[3] < 0.0 {
+        rotation = rotation.map(|v| clean(-v));
+    }
+    (translation.to_array().map(clean), rotation)
+}
+
+/// The asset root when the request names none: the folder of the project's startup scene,
+/// where the model is below it, and the model's own folder otherwise.
+fn default_asset_root(into: &Path) -> PathBuf {
+    let into = canonical(into);
+    if let Some(project) = project_root(&into)
+        && let Ok(manifest) = ackee_project::Project::load(&project)
+        && let Some(scene) = manifest.scene_path()
+        && let Some(dir) = scene.parent()
+    {
+        let dir = canonical(dir);
+        if into.starts_with(&dir) {
+            return dir;
+        }
+    }
+    into
+}
+
+/// How the model's settings name a file beside it: relative to the asset root with forward
+/// slashes, as a scene names a model.
+fn asset_reference(asset_root: &Path, file: &Path) -> String {
+    let file = canonical(file);
+    relative_path(asset_root, &file)
+        .filter(|relative| !relative.starts_with(".."))
+        .unwrap_or_else(|| {
+            file.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .replace('\\', "/")
 }
 
 /// Imports a model again from the source its settings file names, with the settings it
@@ -344,6 +632,7 @@ pub fn reimport(model: &Path) -> Result<Imported, ImportError> {
         name,
         settings,
         overwrite: true,
+        asset_root: None,
     })
 }
 

@@ -1,0 +1,9 @@
+// Autodesk 3ds Max's FBX exporter. Max is Z up and usually in centimetres or inches, and
+// writes both into the file, so the importer's own conversion turns the model upright and
+// to meters; nothing here overrides it.
+(
+    name: "3ds Max (FBX)",
+    description: "3ds Max's FBX exporter: Z up and the file's units, converted to meters and Y up.",
+    formats: ["fbx"],
+    settings: (collider: Convention),
+)

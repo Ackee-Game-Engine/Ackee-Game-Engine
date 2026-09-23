@@ -8,6 +8,12 @@
 // ray-traced reflections sample their lobe around. It costs a normal-map and a
 // metallic-roughness sample in what used to be a depth-only pass, so the material is bound for
 // every draw here rather than for the masked ones alone.
+//
+// Built with `RR_GUIDES` it writes three targets more, for DLSS Ray Reconstruction
+// (ray_reconstruction.rs): the diffuse albedo, the Fresnel reflectance at normal incidence and
+// the depth again, so the guide pass can tell the pixels these draws won from the ones a later
+// pass drew over. Only the permutation of the pipelines a frame with Ray Reconstruction uses is
+// built that way; every other frame draws with the four targets it always had.
 
 #define SKINNING
 #define SKIN_PREVIOUS
@@ -270,6 +276,16 @@ struct MotionTargets {
     // The root of the albedo a scattering surface was shaded with, which the subsurface blur
     // multiplies back once it has finished moving the light about.
     @location(3) scatter: vec4<f32>,
+#ifdef RR_GUIDES
+    // rgb: the diffuse albedo, `base colour * (1 - metallic)`, linear.
+    @location(4) diffuse_albedo: vec4<f32>,
+    // rgb: the reflectance at normal incidence the shading uses (`material_f0`). The guide
+    // pass turns it into the view-dependent specular albedo.
+    @location(5) specular_f0: vec4<f32>,
+    // The depth copy's value again: where it still matches the final one, these albedos are
+    // the visible surface's.
+    @location(6) guide_depth: vec4<f32>,
+#endif
 };
 
 // The shading normal, with the material's normal map applied the way the forward shader does.
@@ -307,6 +323,19 @@ fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
         material_subsurface_code_at(in.uv),
     );
     out.scatter = vec4<f32>(material_scatter_albedo(in.uv, in.uv1), 1.0);
+#ifdef RR_GUIDES
+    // The surface as the forward shader starts from it, before decals and the weather: a face
+    // (skin, an eye, a tooth) is shaded as a dielectric whatever its map says.
+    let base = material_albedo(in.uv, in.uv1).rgb;
+    var metallic = material.params.x
+        * material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, in.uv, in.uv1).b;
+    if surface_kind() != SURFACE_STANDARD {
+        metallic = 0.0;
+    }
+    out.diffuse_albedo = vec4<f32>(base * (1.0 - metallic), 1.0);
+    out.specular_f0 = vec4<f32>(material_f0(base, metallic), 1.0);
+    out.guide_depth = out.depth;
+#endif
     return out;
 }
 

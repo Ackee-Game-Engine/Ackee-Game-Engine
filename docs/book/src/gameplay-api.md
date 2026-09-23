@@ -62,7 +62,7 @@ A focus pull is `set_camera_focus` called every tick with a number that moves; a
 | `ctx.quit()` | `quit()` | Closes the game at the end of the frame (ABI 1.12) |
 | `ctx.setting(name)` / `ctx.set_setting(name, v)` / `ctx.clear_setting(name)` | `setting(name)` / `set_setting(name, v)` / `clear_setting(name)` | Player settings: numbers kept between runs, apart from any save (ABI 1.13) |
 | `ctx.reload_scene()` | `reload_scene()` | Puts the startup scene back as its file has it, at the end of the frame (ABI 1.13) |
-| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `exposure`, `virtual_geometry_error`, `render_scale` (ABI 1.11) |
+| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`; and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `frame_generation_available` and `dynamic_resolution_scale` (ABI 1.11) |
 | `ctx.resolution()` / `ctx.set_resolution(w, h)` | `resolution()` / `set_resolution(w, h)` | The window, in physical pixels; a change applies at the end of the frame (ABI 1.11) |
 | `ctx.set_status(text)` | `set_status(text)` | Status line (shown in the window title) |
 | `ctx.elapsed()` | `elapsed()` | Seconds since the game started |
@@ -118,6 +118,28 @@ set in, and it outlives a `load_game`, which brings a scene's own `environment` 
 own size, so text stays sharp at any scale. A game that offers "render at 1080p" sets the scale
 to 1080 over the window's height, and sets it again when the window changes. Debug lines are
 only drawn at a scale of 1.
+
+**Upscalers** are more values of `anti_aliasing`: 0 none, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS.
+`upscaler_quality` is how far below the window FSR or DLSS draws (0 Native, 1 Quality, 2
+Balanced, 3 Performance, 4 Ultra Performance), `sharpness` is FSR's sharpening from 0 to 1, and
+`ray_reconstruction` lets DLSS denoise traced reflections where it can; all three blend like
+`anti_aliasing` does. While an upscaler is chosen `render_scale` reads the scale it draws at, and
+setting it overrides the quality mode's, up to 1. Asking for DLSS on a machine without it is not
+refused — the frame draws with FSR — so a menu reads `upscaler_available_dlss` (and
+`upscaler_available_ray_reconstruction`) first to know what to offer. `upscaler_available_fsr`
+is always 1.
+
+`frame_generation` is written to the renderer rather than blended, and read back as written on
+any machine; only a window on the Full tier acts on it, which `frame_generation_available` says.
+`dynamic_resolution` is written the same way and acted on only by a window outside a replay: it
+moves the render scale between `dynamic_resolution_min` and `dynamic_resolution_max` (0.25 to 2,
+0.5 and 1 by default; a bound set past the other moves it) to hold `dynamic_resolution_budget`
+milliseconds of GPU time a frame (1 to 1000, 16.6 by default). `dynamic_resolution_scale` is
+read-only and says the scale in use, which is the fixed one wherever the controller does not
+run. While it runs `render_scale` reads the controller's scale, and a scale written by name waits
+until dynamic resolution is turned off.
+See [Upscaling and frame generation](upscaling.md#from-gameplay) for an options menu written
+with them in both languages.
 
 See [Input](input.md).
 

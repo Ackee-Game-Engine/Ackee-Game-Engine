@@ -7,6 +7,12 @@
 # module linked into the player (`ackee package --static`, not for graphs). The engine's tests (crates/ackee_engine/tests/parity.rs)
 # simulate the samples that have a replay headless and compare their reports. Add a sample
 # here to get all of it.
+#
+# A row can run another row's projects with graphics settings of its own: `sample` names the
+# projects (samples/<sample>_cpp and _rust), and `graphics` holds settings by name -- the ones
+# gameplay sets with `set_graphics` -- that every run of the row has from its first frame
+# (handed over in ACKEE_GRAPHICS; see crates/ackee_project/src/parity.rs for the names). The
+# row's own name is what `ackee parity <name>` selects and what its files are called.
 
 [[sample]]
 name = "spinner"
@@ -119,6 +125,26 @@ simulate_frames = 900
 package = true
 
 [[sample]]
+# The same frame of the villa drawn by the portable FSR (Phase 22): `anti_aliasing` 3 is FSR and
+# `upscaler_quality` 1 is Quality, so the scene is drawn at two thirds of the window's size on
+# each axis and FSR 3.1's WGSL port reconstructs the rest from its own history. That history is
+# ours, so a run repeats itself exactly and C++ and Rust, dynamic and packaged, draw the same
+# bytes -- which DLSS's, the driver's, never could. No `simulate_frames`: the headless engine
+# test has no renderer for an upscaler to change, so it would only repeat the row above.
+#
+# Ray-traced reflections are off in both FSR rows. The traced rays differ very slightly between
+# runs (under TAA too, where the resolve hides it: the reflection debug views change and the
+# final frame does not), and FSR's reactive mask trusts the current frame on water and glass, so
+# the difference reaches the screenshot a few times in a hundred. That is a fault in the
+# reflections, not in the upscaler, and these rows are here to hold FSR to its bytes.
+name = "villa_fsr"
+sample = "villa"
+frames = 420
+replay = "villa_assets/replays/tour.ron"
+package = true
+graphics = { anti_aliasing = 3, upscaler_quality = 1, ray_traced_reflections = 0 }
+
+[[sample]]
 # The portrait. At frame 500 -- eight and a third seconds in -- Ada has the indigo dress on
 # (the wardrobe changed at 420), she is a third of a second into the stroll with her feet
 # placed on the slope and her skirt swinging, her head and eyes are on the lens and the key is
@@ -162,3 +188,19 @@ frames = 405
 replay = "seasons_assets/replays/day.ron"
 simulate_frames = 1800
 package = true
+
+[[sample]]
+# The island through the portable FSR at Quality, at frame 300: five seconds in, the rain has
+# set in, the ground is darkening and the reeds are moving, which is what an upscaler's reactive
+# mask is for. Traced reflections are off, as in villa_fsr and for the same reason.
+#
+# Not frame 405 with the row above, and that is a known fault rather than a choice: with FSR
+# drawing below the window's size the storm's arrival does not repeat, with the reflections
+# traced or not -- twelve captures of it gave twelve pictures -- while TAA at the same render
+# size and FSR at Native repeat. Move this to 405 when it does.
+name = "seasons_fsr"
+sample = "seasons"
+frames = 300
+replay = "seasons_assets/replays/day.ron"
+package = true
+graphics = { anti_aliasing = 3, upscaler_quality = 1, ray_traced_reflections = 0 }

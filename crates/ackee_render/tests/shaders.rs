@@ -16,6 +16,8 @@ const DEFINE_SETS: &[&[&str]] = &[
     &["TIER_FULL", "MESH_SHADERS"],
     &["TIER_FULL", "DEPTH_PACKED"],
     &["TIER_FULL", "RAY_QUERY"],
+    // The pre-pass's permutation for DLSS Ray Reconstruction's guides.
+    &["TIER_FULL", "RR_GUIDES"],
     &["TIER_DOWNLEVEL"],
     &["TIER_DOWNLEVEL", "DEPTH_PACKED"],
 ];
@@ -112,7 +114,12 @@ fn the_meshlet_shaders_have_the_entry_points_the_renderer_asks_for() {
             .collect::<Vec<_>>()
     };
     let cull = entries("meshlet_cull.wgsl");
-    for wanted in ["cs_instance_cull", "cs_meshlet_cull", "cs_meshlet_deferred"] {
+    for wanted in [
+        "cs_instance_cull",
+        "cs_meshlet_cull",
+        "cs_meshlet_deferred",
+        "cs_meshlet_compact",
+    ] {
         assert!(cull.contains(&wanted.to_string()), "{wanted} in {cull:?}");
     }
     let mesh = entries("meshlet_mesh.wgsl");

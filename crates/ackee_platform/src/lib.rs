@@ -28,6 +28,37 @@ pub struct WindowConfig {
     /// Take an HDR surface where the display offers one. A display that has none gets the
     /// sRGB surface it always had, so this is a preference rather than a requirement.
     pub hdr: bool,
+    /// Present a generated frame between every two rendered ones (`[window] frame_generation`,
+    /// Phase 22). It takes effect in the window alone, on the Full tier; headless runs,
+    /// replays and screenshots store it and draw what they draw without it.
+    pub frame_generation: bool,
+    /// Move the render scale to hold a GPU frame budget (`[window] dynamic_resolution`,
+    /// Phase 22); `None` keeps the scale fixed. It takes effect in the window alone, and not in
+    /// a run on a fixed time step (a replay); headless runs, replays and screenshots store it
+    /// and draw at the fixed scale.
+    pub dynamic_resolution: Option<DynamicResolutionConfig>,
+}
+
+/// The window's dynamic resolution: the GPU time a frame may take and the render scales
+/// (render size over output size) to hold it between.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DynamicResolutionConfig {
+    /// Milliseconds a frame may take on the GPU.
+    pub budget_ms: f32,
+    /// The lowest render scale.
+    pub min: f32,
+    /// The highest render scale, where the window starts.
+    pub max: f32,
+}
+
+impl Default for DynamicResolutionConfig {
+    fn default() -> Self {
+        Self {
+            budget_ms: 16.6,
+            min: 0.5,
+            max: 1.0,
+        }
+    }
 }
 
 impl Default for WindowConfig {
@@ -39,6 +70,8 @@ impl Default for WindowConfig {
             vsync: true,
             resizable: true,
             hdr: false,
+            frame_generation: false,
+            dynamic_resolution: None,
         }
     }
 }

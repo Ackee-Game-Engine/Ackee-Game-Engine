@@ -578,6 +578,15 @@ What it is for is everything round the shooting:
   and a **render resolution** - 540p to 2160p, or native - which sets `render_scale` to that
   height over the window's. The scene is rendered at that size and scaled up, and the menus and
   HUD stay at the window's, so dropping the render resolution never blurs the text.
+- **Upscalers**: the **Anti-aliasing / upscaler** row offers the engine's own 0 to 4 (none,
+  FXAA, TAA, FSR, DLSS), so a saved setting or a recorded replay means the same thing to the
+  game and the engine. With FSR or DLSS chosen, the render resolution row becomes the quality
+  mode, and sharpness, Ray Reconstruction and frame generation appear where this machine can
+  run them, asked through the `upscaler_available_*` and `frame_generation_available` names.
+  In the windowed player a **Dynamic resolution** row beside frame generation holds 60, 90 or
+  120 frames a second (a GPU budget of 16.6, 11.1 or 8.3 ms) by moving the render resolution,
+  or is off; until the player chooses, it shows what the project's `[window]` setting asked for.
+  See [Upscaling and frame generation](upscaling.md).
 - **Options outlive saves.** They are the engine's player settings (`ctx.setting`), kept
   beside the saves and not in them, and go back on top of whatever rendering settings a
   loaded save brings with its scene.
@@ -637,6 +646,27 @@ byte-identical screenshots and reports. With `package = true` it also packages b
 compares the packaged runs with the dynamic ones. `cargo test -p ackee_engine --test parity`
 simulates the samples that have a replay without a GPU. To add a sample, create
 `samples/<name>_cpp` and `samples/<name>_rust` and add it to the table; both checks pick it up.
+
+A row can also run another row's projects with graphics settings of its own. `sample` names
+the projects, and `graphics` holds settings by name — the ones gameplay sets with
+`set_graphics` — that every run of the row has from its first frame:
+
+```toml
+[[sample]]
+name = "villa_fsr"                          # what `ackee parity villa_fsr` selects
+sample = "villa"                            # runs samples/villa_cpp and samples/villa_rust
+frames = 420
+replay = "villa_assets/replays/tour.ron"
+package = true
+graphics = { anti_aliasing = 3, upscaler_quality = 1 }   # FSR at Quality
+```
+
+The settings reach the player through the `ACKEE_GRAPHICS` environment variable
+(`anti_aliasing=3,upscaler_quality=1`) and are laid over the scene on its first frame, so the
+C++ and Rust builds, loose and packaged, all draw with them. A name the engine does not know, or
+a value outside its range, is refused when the table is read. `villa_fsr` and `seasons_fsr` are
+the rows that hold the portable FSR to the same byte-for-byte standard as everything else; see
+[What parity covers](upscaling.md#what-parity-covers).
 
 ## Graph interop
 

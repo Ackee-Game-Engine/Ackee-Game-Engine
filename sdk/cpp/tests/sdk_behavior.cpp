@@ -658,7 +658,7 @@ AckeeStatus fake_parameter_get(void*, const char* name, std::size_t length, floa
 // ABI 1.11 to 1.13: graphics settings and the window, mouse look, save slots, quitting, player
 // settings and reloading the scene.
 struct FakeFrontEnd {
-    std::map<std::string, float, std::less<>> graphics;
+    std::map<std::string, float, std::less<>> graphics{{"upscaler_available_fsr", 1.0f}};
     std::map<std::string, double, std::less<>> settings;
     AckeeVec2 resolution{1600.0f, 900.0f};
     bool has_window = true;
@@ -674,7 +674,8 @@ float fake_graphics_get(void*, const char* name, std::size_t length) {
 }
 bool fake_graphics_set(void*, const char* name, std::size_t length, float value) {
     const std::string_view setting(name, length);
-    if (setting == "no_such_setting") {
+    // What the machine can do is read, never written.
+    if (setting == "no_such_setting" || setting.starts_with("upscaler_available_")) {
         return false;
     }
     g_front.graphics[std::string(setting)] = value;
@@ -1435,6 +1436,17 @@ int main() {
               "a graphics setting is set and read back by name");
         check(!probe.set_graphics("no_such_setting", 1.0f) && probe.graphics("no_such_setting") == 0.0f,
               "an unknown graphics setting writes false and reads 0");
+        // Phase 22's upscalers are more names through the same two calls, not more ABI.
+        check(probe.set_graphics("anti_aliasing", 3.0f) && probe.graphics("anti_aliasing") == 3.0f,
+              "an upscaler is chosen by name");
+        check(probe.set_graphics("upscaler_quality", 2.0f) &&
+                  probe.graphics("upscaler_quality") == 2.0f,
+              "its quality mode is set and read back by name");
+        check(probe.set_graphics("sharpness", 0.25f) && probe.graphics("sharpness") == 0.25f,
+              "so is its sharpness");
+        check(!probe.set_graphics("upscaler_available_fsr", 0.0f) &&
+                  probe.graphics("upscaler_available_fsr") == 1.0f,
+              "whether an upscaler is available is read, not written");
         check(probe.set_resolution(1280, 720) && probe.resolution().x == 1280.0f &&
                   probe.resolution().y == 720.0f,
               "set_resolution asks the window for a size");

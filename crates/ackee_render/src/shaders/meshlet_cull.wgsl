@@ -9,6 +9,16 @@
 //    instead, to be looked at again once this frame's own depth is in the pyramid.
 // 3. `cs_meshlet_deferred`: one thread per deferred meshlet, after the pyramid has been rebuilt
 //    from what phase two drew. What is still hidden is gone; what is not joins its bucket.
+// 4. `cs_meshlet_compact`, after each of the two passes that keep meshlets: one workgroup per
+//    bucket, writing what they kept into the bucket's block of the visible list.
+//
+// Kept meshlets are marked rather than appended. An append takes the next slot of the block as
+// the lanes happen to reach it, which differs from run to run, and the order of a bucket's
+// meshlets is the order its one instanced draw rasterizes them in: where two of them meet at
+// exactly the same depth — the corner of two walls, a coplanar top — which one shows depends
+// on which came first. So the passes above only set a bit in the meshlet's own place in its
+// bucket (the draw's place in the bucket, `extra.z`, plus the meshlet), and the compaction
+// writes the marked ones out in draw order and then meshlet order, the same every run.
 //
 // Splitting the first two is what keeps the work proportional to what is on screen: a warehouse
 // of twenty thousand crates is twenty thousand threads in the first pass, and meshlet threads
@@ -40,8 +50,9 @@ struct MeshletCull {
     // pyramid culled and drop what it did not, which is the Occlusion debug view.
     flags: vec4<u32>,
     // Where this view's own blocks start, since every view culls the same draws into one set
-    // of buffers. x: its surviving draws in the scratch buffer. y: its control words. zw:
-    // unused.
+    // of buffers. x: its surviving draws in the scratch buffer. y: its control words. z: where
+    // the marks start in the control buffer, which are every view's and come after every
+    // view's control words. w: unused.
     offsets: vec4<u32>,
     // What the pyramid's depths were rendered with: the previous frame's view-projection in
     // the second pass, this frame's in the third.
@@ -63,19 +74,22 @@ struct MeshletDraw {
     // Where this bucket's block of the visible list starts. Every bucket's meshlet total is
     // known when the frame is recorded, so the blocks are exact rather than a shared pool.
     first_visible: u32,
-    // Three scalars rather than a `vec3<u32>`: a vec3 is sixteen-byte aligned, which would
-    // push the struct to forty-eight bytes and leave the shader striding past what the CPU
-    // wrote. `DrawArgs` in meshlets.rs is thirty-two.
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
+    // The bucket's draws, which are a run of `instances`: the first of them and how many —
+    // what the compaction walks. Three scalars rather than a `vec3<u32>`: a vec3 is
+    // sixteen-byte aligned, which would push the struct to forty-eight bytes and leave the
+    // shader striding past what the CPU wrote. `DrawArgs` in meshlets.rs is thirty-two.
+    bucket_first_instance: u32,
+    bucket_instances: u32,
+    pad: u32,
 };
 
 // Each view has nine of these, at `cull.offsets.y`. Word 0 to 2: the meshlet pass's indirect
 // dispatch (x is the surviving draw count, y and z are 1). Word 3 to 5: the deferred pass's, x
 // being its thread count in workgroups. Word 6: deferred meshlets, which is also the atomic the
 // third pass walks. Word 7: visible meshlets, word 8: meshlets the pyramid dropped — the last
-// two for `RenderStats`, read back a frame late.
+// two for `RenderStats`, read back a frame late. After every view's words come the marks
+// (`cull.offsets.z`), a bit for each slot of the visible list. They share this buffer because
+// the pass already binds the eight storage buffers the Full tier promises.
 const CONTROL_MESHLET_DISPATCH: u32 = 0u;
 const CONTROL_DEFERRED_DISPATCH: u32 = 3u;
 const CONTROL_DEFERRED: u32 = 6u;
@@ -151,7 +165,7 @@ fn cs_meshlet_cull(
         if cull.counts.w == 1u && meshlet_occluded(center, radius) {
             if cull.flags.y == 1u {
                 // The Occlusion view draws what the pyramid dropped, and nothing else.
-                append(instance.extra.x, index, m);
+                append(instance.extra.x, instance.extra.z + m);
                 continue;
             }
             let slot = atomicAdd(&control[cull.offsets.y + CONTROL_DEFERRED], 1u);
@@ -167,7 +181,7 @@ fn cs_meshlet_cull(
         if cull.flags.y == 1u {
             continue;
         }
-        append(instance.extra.x, index, m);
+        append(instance.extra.x, instance.extra.z + m);
     }
 }
 
@@ -187,20 +201,99 @@ fn cs_meshlet_deferred(@builtin(global_invocation_id) id: vec3<u32>) {
         atomicAdd(&control[cull.offsets.y + CONTROL_OCCLUDED], 1u);
         return;
     }
-    append(instance.extra.x, pair.x, pair.y);
+    append(instance.extra.x, instance.extra.z + pair.y);
 }
 
-// Puts a meshlet in its bucket's block and counts it into the bucket's indirect draw. The
-// block holds every meshlet the bucket's draws could contribute, so `slot` cannot run past it;
-// the check is there because a write that did would corrupt another bucket's.
-fn append(bucket_in_phase: u32, instance: u32, meshlet: u32) {
+// Marks a meshlet kept, at `slot`: its place among every meshlet the bucket's draws could
+// contribute, which is what the bucket's block holds, so it cannot run past the block. The
+// check is there because a mark that did would land in another bucket's, or past the marks.
+fn append(bucket_in_phase: u32, slot: u32) {
     let bucket = cull.flags.x + bucket_in_phase;
-    let slot = atomicAdd(&draws[bucket].instance_count, 1u);
-    atomicAdd(&tasks[bucket * 3u], 1u);
     atomicAdd(&control[cull.offsets.y + CONTROL_VISIBLE], 1u);
-    let at = draws[bucket].first_visible + slot;
-    if at < arrayLength(&visible) {
-        visible[at] = VisibleMeshlet(instance, meshlet);
+    let bit = draws[bucket].first_visible + slot;
+    let word = cull.offsets.z + bit / 32u;
+    if word < arrayLength(&control) {
+        atomicOr(&control[word], 1u << (bit % 32u));
+    }
+}
+
+// The marks set in the word holding `bit`, from `bit` up to `end` or the word's own end.
+fn marks_from(bit: u32, end: u32) -> u32 {
+    let offset = bit % 32u;
+    let take = min(32u - offset, end - bit);
+    let run = select((1u << take) - 1u, 0xffffffffu, take == 32u) << offset;
+    let word = cull.offsets.z + bit / 32u;
+    if word >= arrayLength(&control) {
+        return 0u;
+    }
+    return atomicLoad(&control[word]) & run;
+}
+
+var<workgroup> kept_through: array<u32, 64>;
+
+// One workgroup per bucket. The bucket's draws are split into 64 runs; each lane counts what
+// its run kept, a scan over the lanes says where each run's meshlets start, and each lane then
+// writes its run's out, draw by draw and meshlet by meshlet. The last lane sets the bucket's
+// counts. Nothing here depends on which lane got anywhere first.
+@compute @workgroup_size(64)
+fn cs_meshlet_compact(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let bucket = cull.flags.x + group.x;
+    let block = draws[bucket].first_visible;
+    let first = draws[bucket].bucket_first_instance;
+    let count = draws[bucket].bucket_instances;
+    let per_lane = (count + 63u) / 64u;
+    let begin = first + min(lane * per_lane, count);
+    let end = first + min((lane + 1u) * per_lane, count);
+
+    var kept = 0u;
+    for (var index = begin; index < end; index++) {
+        let instance = instances[index];
+        let start = block + instance.extra.z;
+        let stop = start + instance.data.w;
+        for (var bit = start; bit < stop; bit = (bit / 32u + 1u) * 32u) {
+            kept += countOneBits(marks_from(bit, stop));
+        }
+    }
+
+    // An inclusive scan over the lanes' counts.
+    kept_through[lane] = kept;
+    workgroupBarrier();
+    for (var stride = 1u; stride < 64u; stride *= 2u) {
+        var below = 0u;
+        if lane >= stride {
+            below = kept_through[lane - stride];
+        }
+        workgroupBarrier();
+        kept_through[lane] += below;
+        workgroupBarrier();
+    }
+
+    var at = block + kept_through[lane] - kept;
+    for (var index = begin; index < end; index++) {
+        let instance = instances[index];
+        let start = block + instance.extra.z;
+        let stop = start + instance.data.w;
+        for (var bit = start; bit < stop; bit = (bit / 32u + 1u) * 32u) {
+            var marks = marks_from(bit, stop);
+            let word_start = bit - bit % 32u;
+            while marks != 0u {
+                let meshlet = word_start + firstTrailingBit(marks) - start;
+                if at < arrayLength(&visible) {
+                    visible[at] = VisibleMeshlet(index, meshlet);
+                }
+                at += 1u;
+                marks &= marks - 1u;
+            }
+        }
+    }
+
+    if lane == 63u {
+        let total = kept_through[63];
+        atomicStore(&draws[bucket].instance_count, total);
+        atomicStore(&tasks[bucket * 3u], total);
     }
 }
 

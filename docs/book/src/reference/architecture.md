@@ -22,7 +22,10 @@ and each major decision has an
                      light probes and dynamic GI, screen-space and ray-traced reflections,
                      meshlets and virtual geometry, the atmosphere and volumetric fog, SSAO
                      and TAA, terrain and foliage, sprites, particles, skinning, the physical
-                     camera, depth of field, motion blur, grading, UI
+                     camera, depth of field, motion blur, grading, UI; the render and output
+                     sizes, and the upscale and frame generation driven between them
+ ackee_upscale       FSR 3.1 and FSR 3 frame generation in WGSL, FSR 1, and DLSS through the
+                     ackee_ngx shim, which is loaded at run time
  ackee_physics       rapier3d        ackee_audio     kira
  ackee_terrain       heightmapped terrain tiles, splat layers and ground queries
  ackee_asset         glTF, images, animation clips, meshlets, cooked models, textures, skies,
@@ -68,7 +71,10 @@ A frame runs the stages of the app's schedule, then renders:
    when something needs them, then the forward pass (meshes, skinned meshes, terrain and
    foliage, decals, sky, sprites, particles, rain or snow) into an HDR target, then TAA, subsurface
    scattering, motion blur and depth of field, then bloom, exposure, tonemapping, grading and
-   FXAA, then the UI. Passes whose feature is off are not in the frame at all.
+   FXAA, then the UI. Passes whose feature is off are not in the frame at all. With an
+   [upscaler](../upscaling.md), everything up to motion blur and depth of field is drawn below
+   the window's size, the upscale takes TAA's place, and bloom onwards runs at the window's size;
+   in a window with frame generation on, a generated frame is presented before each real one.
 
 Engine code and games can add their own systems to any stage, and order them around the engine's
 by label. Systems that declare what they touch run beside each other on the engine's worker

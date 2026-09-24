@@ -53,6 +53,7 @@ members = [
     "samples/seasons_rust",
     "samples/import_gallery_rust",
     "samples/breachline_rust",
+    "samples/fogbound_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
 ]

@@ -13,6 +13,7 @@
 
 #include <d3d12.h>
 
+#include <cctype>
 #include <cfloat>
 #include <cstdarg>
 #include <cstdio>
@@ -40,10 +41,42 @@
 
 namespace {
 
-// Ackee's NGX project id. NGX asks engines without an NVIDIA application id for a GUID-like
-// project id and the CUSTOM engine type; this one was generated once for Ackee and never
-// changes, so NGX's per-application settings and logs stay attached to the engine.
-constexpr const char *kProjectId = "8fed85d0-008c-47a2-8c9e-02e298d5ed5e";
+// NGX asks engines without an NVIDIA application id for a GUID-like project id and the CUSTOM
+// engine type, and the driver keys its per-application settings on it, so each game names its
+// own (ackee_ngx_set_project_id, from `[project] dlss_project_id`). This one was generated once
+// for Ackee and is used until a game does.
+constexpr const char *kDefaultProjectId = "8fed85d0-008c-47a2-8c9e-02e298d5ed5e";
+
+// A project id's text: 8-4-4-4-12 hexadecimal digits and a NUL.
+struct ProjectId {
+    char text[37];
+};
+
+SRWLOCK g_project_lock = SRWLOCK_INIT;
+ProjectId g_project_id = {};
+
+// The project id NGX is initialised with next: the game's, or Ackee's until it names one.
+ProjectId current_project_id() {
+    ProjectId id = {};
+    AcquireSRWLockShared(&g_project_lock);
+    std::memcpy(id.text, g_project_id.text[0] != 0 ? g_project_id.text : kDefaultProjectId,
+                sizeof id.text);
+    ReleaseSRWLockShared(&g_project_lock);
+    id.text[sizeof id.text - 1] = 0;
+    return id;
+}
+
+// Whether `text` is GUID-like as NGX checks it: 8-4-4-4-12 hexadecimal digits.
+bool is_project_id(const char *text) {
+    for (size_t i = 0; i < 36; ++i) {
+        const char c = text[i];
+        const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? c != '-' : !std::isxdigit(static_cast<unsigned char>(c))) {
+            return false;
+        }
+    }
+    return text[36] == 0;
+}
 
 // How many command allocators the D3D12 context rotates through. An allocator is reused only
 // once the GPU has finished the list recorded from it, so this bounds evaluations in flight.
@@ -450,13 +483,15 @@ struct VulkanContext : Context {
     VkDevice device = nullptr;
 };
 
+// `project` must outlive the returned info's use.
 NVSDK_NGX_FeatureDiscoveryInfo discovery_info(const wchar_t *data_path,
-                                              NVSDK_NGX_Feature feature) {
+                                              NVSDK_NGX_Feature feature,
+                                              const ProjectId &project) {
     NVSDK_NGX_FeatureDiscoveryInfo info = {};
     info.SDKVersion = NVSDK_NGX_Version_API;
     info.FeatureID = feature;
     info.Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
-    info.Identifier.v.ProjectDesc.ProjectId = kProjectId;
+    info.Identifier.v.ProjectDesc.ProjectId = project.text;
     info.Identifier.v.ProjectDesc.EngineType = NVSDK_NGX_ENGINE_TYPE_CUSTOM;
     info.Identifier.v.ProjectDesc.EngineVersion = "0";
     info.ApplicationDataPath = data_path;
@@ -751,6 +786,23 @@ extern "C" {
 
 uint32_t ackee_ngx_impl_version(void) { return ACKEE_NGX_INTERFACE_VERSION; }
 
+AckeeNgxStatus ackee_ngx_impl_set_project_id(const char *project_id, char *err, size_t err_len) {
+    if (project_id == nullptr) {
+        write_error(err, err_len, "a null project id");
+        return ACKEE_NGX_INVALID;
+    }
+    if (!is_project_id(project_id)) {
+        write_error(err, err_len,
+                    "'%.64s' is not a project id (8-4-4-4-12 hexadecimal digits, like %s)",
+                    project_id, kDefaultProjectId);
+        return ACKEE_NGX_INVALID;
+    }
+    AcquireSRWLockExclusive(&g_project_lock);
+    std::memcpy(g_project_id.text, project_id, sizeof g_project_id.text);
+    ReleaseSRWLockExclusive(&g_project_lock);
+    return ACKEE_NGX_OK;
+}
+
 AckeeNgxStatus ackee_ngx_impl_optimal_settings(void *context, uint32_t output_width,
                                                uint32_t output_height, int32_t quality,
                                                AckeeNgxOptimalSettings *out, char *err,
@@ -803,8 +855,9 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_create_context(void *device, void *queue,
                 write_error(err, err_len, "NGX is already initialised on %u devices", kMaxDevices);
                 return ACKEE_NGX_FAILED;
             }
+            const ProjectId project = current_project_id();
             NVSDK_NGX_Result result = NVSDK_NGX_D3D12_Init_with_ProjectID(
-                kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, engine_version, data_path, d3d_device,
+                project.text, NVSDK_NGX_ENGINE_TYPE_CUSTOM, engine_version, data_path, d3d_device,
                 &common_info().info, NVSDK_NGX_Version_API);
             if (NVSDK_NGX_FAILED(result)) {
                 write_error(err, err_len, "NVSDK_NGX_D3D12_Init_with_ProjectID failed: %s",
@@ -965,11 +1018,13 @@ AckeeNgxStatus ackee_ngx_impl_vulkan_instance_extensions(char *out, size_t out_l
     // NGX may reuse its answer's storage for the next query, so each list is copied before the
     // next is asked for. Super Resolution's must be there; the later features' lists are added
     // when NGX has them.
+    const ProjectId project = current_project_id();
     ExtensionCopy *copies[kVulkanFeatureCount] = {};
     unsigned copied = 0;
     AckeeNgxStatus status = ACKEE_NGX_OK;
     for (NVSDK_NGX_Feature feature : kVulkanFeatures) {
-        NVSDK_NGX_FeatureDiscoveryInfo info = discovery_info(common_info().directory, feature);
+        NVSDK_NGX_FeatureDiscoveryInfo info =
+            discovery_info(common_info().directory, feature, project);
         uint32_t count = 0;
         VkExtensionProperties *extensions = nullptr;
         NVSDK_NGX_Result result =
@@ -1003,11 +1058,13 @@ AckeeNgxStatus ackee_ngx_impl_vulkan_device_extensions(void *instance, void *phy
         write_error(err, err_len, "a null instance or physical device");
         return ACKEE_NGX_INVALID;
     }
+    const ProjectId project = current_project_id();
     ExtensionCopy *copies[kVulkanFeatureCount] = {};
     unsigned copied = 0;
     AckeeNgxStatus status = ACKEE_NGX_OK;
     for (NVSDK_NGX_Feature feature : kVulkanFeatures) {
-        NVSDK_NGX_FeatureDiscoveryInfo info = discovery_info(common_info().directory, feature);
+        NVSDK_NGX_FeatureDiscoveryInfo info =
+            discovery_info(common_info().directory, feature, project);
         uint32_t count = 0;
         VkExtensionProperties *extensions = nullptr;
         NVSDK_NGX_Result result = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(
@@ -1056,8 +1113,9 @@ AckeeNgxStatus ackee_ngx_impl_vulkan_create_context(void *instance, void *physic
                 write_error(err, err_len, "NGX is already initialised on %u devices", kMaxDevices);
                 return ACKEE_NGX_FAILED;
             }
+            const ProjectId project = current_project_id();
             NVSDK_NGX_Result result = NVSDK_NGX_VULKAN_Init_with_ProjectID(
-                kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, engine_version, data_path,
+                project.text, NVSDK_NGX_ENGINE_TYPE_CUSTOM, engine_version, data_path,
                 static_cast<VkInstance>(instance), static_cast<VkPhysicalDevice>(physical_device),
                 static_cast<VkDevice>(device),
                 reinterpret_cast<PFN_vkGetInstanceProcAddr>(get_instance_proc_addr),

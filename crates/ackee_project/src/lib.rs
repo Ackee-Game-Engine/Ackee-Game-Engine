@@ -4,6 +4,8 @@
 //! [project]
 //! name = "demo_rust"
 //! language = "rust"
+//! # The id this game gives NVIDIA's driver for DLSS; `ackee new` writes a fresh one.
+//! dlss_project_id = "3b1f9a52-7c4e-4d0b-9e8a-5f2c6d1e0a47"
 //!
 //! [game]
 //! scene = "../demo_assets/level.ron"
@@ -295,6 +297,58 @@ pub struct ProjectSection {
     /// Module name; component types are addressed as `name.Type`.
     pub name: String,
     pub language: Language,
+    /// The id the game gives NVIDIA's driver when it upscales with DLSS: GUID-like, 8-4-4-4-12
+    /// hexadecimal digits (see [`is_dlss_project_id`]). The driver keeps its per-application
+    /// DLSS settings under it, so each game has its own; `ackee new` writes one, and
+    /// [`new_dlss_project_id`] makes one for an older project. Without it the game uses the id
+    /// Ackee was built with, the same for every game that has none.
+    #[serde(default)]
+    pub dlss_project_id: Option<String>,
+}
+
+/// Whether `text` is an NGX project id as NVIDIA's driver checks it: 8-4-4-4-12 hexadecimal
+/// digits, like `a0f57b54-1daf-4934-90ae-c4035c19df04`.
+pub fn is_dlss_project_id(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, byte)| match i {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+/// A new random project id for `[project] dlss_project_id`, in the form of a version-4 UUID.
+///
+/// The bits come from the standard library's hasher keys, which it seeds from the operating
+/// system's random number generator, mixed with the time: an identifier, not a secret, so this
+/// avoids a dependency for it.
+pub fn new_dlss_project_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let half = |salt: u64| {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(now);
+        hasher.write_u64(salt);
+        hasher.write_u32(std::process::id());
+        hasher.finish()
+    };
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&half(0).to_le_bytes());
+    bytes[8..].copy_from_slice(&half(1).to_le_bytes());
+    // Version 4, RFC 4122 variant.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
 
 /// Phase 2 stand-in for scenes: components the player attaches to its demo cube.
@@ -602,6 +656,15 @@ impl Manifest {
         if manifest.window.width == 0 || manifest.window.height == 0 {
             return Err("window width and height must be positive".into());
         }
+        if let Some(id) = &manifest.project.dlss_project_id
+            && !is_dlss_project_id(id)
+        {
+            return Err(format!(
+                "`project.dlss_project_id` is `{id}`, which is not 8-4-4-4-12 hexadecimal \
+                 digits; a new one would be `{}`",
+                new_dlss_project_id()
+            ));
+        }
         manifest.net.validate()?;
         if manifest.project.language == Language::Graph {
             if manifest.graphs.is_empty() {
@@ -877,6 +940,46 @@ mod tests {
         let saved = update_settings(&saved, &manifest).unwrap();
         assert!(saved.contains("frame_generation = false"), "{saved}");
         assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
+    }
+
+    /// `[project] dlss_project_id`: optional, GUID-like when present, and every id
+    /// [`new_dlss_project_id`] makes is one, different each time.
+    #[test]
+    fn dlss_project_id_parses_and_is_checked() {
+        let base = "[project]\nname = \"g\"\nlanguage = \"rust\"\n";
+        assert_eq!(Manifest::parse(base).unwrap().project.dlss_project_id, None);
+
+        let id = "a0f57b54-1daf-4934-90ae-c4035c19df04";
+        let named =
+            format!("[project]\nname = \"g\"\nlanguage = \"rust\"\ndlss_project_id = \"{id}\"\n");
+        assert_eq!(
+            Manifest::parse(&named)
+                .unwrap()
+                .project
+                .dlss_project_id
+                .as_deref(),
+            Some(id)
+        );
+
+        for bad in [
+            "",
+            "a0f57b54",
+            "a0f57b54-1daf-4934-90ae-c4035c19df0g",
+            "{a0f57b54-1daf-4934-90ae-c4035c19df04}",
+        ] {
+            let text = format!(
+                "[project]\nname = \"g\"\nlanguage = \"rust\"\ndlss_project_id = \"{bad}\"\n"
+            );
+            let error = Manifest::parse(&text).unwrap_err();
+            assert!(error.contains("dlss_project_id"), "{bad}: {error}");
+        }
+
+        let first = new_dlss_project_id();
+        let second = new_dlss_project_id();
+        assert!(is_dlss_project_id(&first), "{first}");
+        assert!(is_dlss_project_id(&second), "{second}");
+        assert_ne!(first, second);
+        assert_eq!(&first[14..15], "4", "a version-4 UUID: {first}");
     }
 
     /// `[window] dynamic_resolution` (Phase 22h): off in files that never mention it, `true`

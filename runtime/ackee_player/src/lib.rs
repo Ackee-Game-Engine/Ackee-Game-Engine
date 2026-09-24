@@ -13,7 +13,8 @@
 //!              [--threads N]           (engine worker threads; 1 runs single-threaded)
 //!              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
-//!              [--project ackee.toml]  (project settings: collision layers, worker threads)
+//!              [--project ackee.toml]  (project settings: collision layers, worker threads,
+//!                                       the DLSS project id)
 //!              [--physics-debug]       (draw collider shapes and joints; F3 toggles)
 //!              [--connect host:port]   (join a server started with ackee_server or --listen)
 //!              [--listen addr:port]    (host the game: a listen server with a local player)
@@ -116,6 +117,9 @@ struct Args {
     net: ackee_engine::net::NetConfig,
     /// Whether `net` came from `--project`.
     net_given: bool,
+    /// The id the game gives NVIDIA's driver for DLSS: `[project] dlss_project_id` from
+    /// `--project`, or `game.toml`'s `dlss_project_id`.
+    dlss_project_id: Option<String>,
     /// Join this server.
     connect: Option<String>,
     /// Host a listen server here.
@@ -222,6 +226,7 @@ fn parse_args() -> Result<Args, String> {
                 args.physics_layers = manifest.physics.layers;
                 args.net = net_config(&manifest.net);
                 args.net_given = true;
+                args.dlss_project_id = manifest.project.dlss_project_id;
                 if args.threads.is_none() {
                     args.threads = manifest.engine.threads;
                 }
@@ -283,6 +288,10 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     }
     if !args.net_given {
         args.net = net_config(&config.net);
+    }
+    if args.dlss_project_id.is_none() {
+        args.dlss_project_id
+            .clone_from(&config.game.dlss_project_id);
     }
     if args.modules.is_empty() && args.graphs.is_empty() {
         args.modules = config.game.modules.iter().map(|m| base.join(m)).collect();
@@ -893,6 +902,15 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // is made for it. Screenshots and captures above are made as every headless
             // renderer is, the same with or without the DLSS libraries beside the player.
             ackee_engine::render::allow_dlss(true);
+            // NVIDIA's driver keeps its DLSS settings per game under this id, so a game names
+            // its own; one without keeps the id Ackee was built with, shared by every such game.
+            match &args.dlss_project_id {
+                Some(id) => ackee_engine::render::set_dlss_project_id(id)
+                    .map_err(|e| format!("invalid DLSS project id: {e}"))?,
+                None => ackee_engine::core::log::info!(
+                    "no [project] dlss_project_id: DLSS, where it runs, uses Ackee's shared id"
+                ),
+            }
             // A run with a frame limit is a measurement or a smoke test: say what reached the
             // screen.
             if args.frames.is_some() {

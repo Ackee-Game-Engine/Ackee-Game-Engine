@@ -1,5 +1,6 @@
 //! A C shim over NVIDIA NGX (DLSS Super Resolution, DLAA and, from interface version 2, Ray
-//! Reconstruction, and from interface version 3, Frame Generation), loaded at run time by
+//! Reconstruction, from interface version 3, Frame Generation, and from interface version 4,
+//! the game's own NGX project id), loaded at run time by
 //! `ackee_upscale::dlss` (Phase 22).
 //!
 //! The work is in `src/shim.cpp`, which `build.rs` compiles against NVIDIA's DLSS SDK when
@@ -74,9 +75,9 @@ macro_rules! shim {
     };
 }
 
-/// The shim's interface version: 3 when built with the DLSS SDK, 0 without. Version 2 adds Ray
-/// Reconstruction to version 1 and version 3 adds Frame Generation, each changing nothing of the
-/// versions before it.
+/// The shim's interface version: 4 when built with the DLSS SDK, 0 without. Version 2 adds Ray
+/// Reconstruction to version 1, version 3 adds Frame Generation and version 4 the game's own
+/// project id, each changing nothing of the versions before it.
 #[unsafe(no_mangle)]
 pub extern "C" fn ackee_ngx_version() -> u32 {
     #[cfg(ackee_ngx_sdk)]
@@ -94,6 +95,13 @@ pub extern "C" fn ackee_ngx_version() -> u32 {
 }
 
 shim! {
+    /// Names the game's NGX project id (interface 4).
+    fn ackee_ngx_set_project_id => ackee_ngx_impl_set_project_id(
+        project_id: *const c_char,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
     /// NGX's optimal render size for a quality mode at an output size.
     fn ackee_ngx_optimal_settings => ackee_ngx_impl_optimal_settings(
         context: *mut c_void,

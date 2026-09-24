@@ -1,6 +1,8 @@
 [project]
 name = "breachline_rust"
 language = "rust"
+# Breachline's own id for NVIDIA's driver when it upscales with DLSS.
+dlss_project_id = "6f0c2e8a-4b17-4d3e-9a5c-2e7b81d4f960"
 
 [game]
 scene = "../breachline_assets/level.ron"

@@ -8,6 +8,10 @@ Every project has one at its root.
 [project]
 name = "blaster_rust"      # letters, digits and _; component types are addressed as name.Type
 language = "rust"          # "cpp", "rust", or "graph" (graphs only: no module library)
+dlss_project_id = "3b1f9a52-7c4e-4d0b-9e8a-5f2c6d1e0a47"  # this game's id for NVIDIA's
+                           # driver when it upscales with DLSS; `ackee new` writes a fresh one.
+                           # Optional: without it the game uses the id every such Ackee game
+                           # shares. See the upscaling chapter.
 
 [game]                     # a scene-based game
 scene = "../blaster_assets/level.ron"   # relative to this file
@@ -107,6 +111,7 @@ linked = ["blaster_rust"]             # with --static instead: modules linked in
 pack = "blaster_rust.ackpak"          # optional; relative to game.toml
 scene = "level.ron"                   # a name in the pack (or a file, without a pack)
 input = "input.ron"
+dlss_project_id = "3b1f9a52-7c4e-4d0b-9e8a-5f2c6d1e0a47"  # the project's, when it has one
 
 [window]
 title = "Ackee Blaster (Rust)"

@@ -8,6 +8,7 @@
 //! pack = "blaster_rust.ackpak"
 //! scene = "level.ron"
 //! input = "input.ron"
+//! dlss_project_id = "3b1f9a52-7c4e-4d0b-9e8a-5f2c6d1e0a47"   # when the project has one
 //!
 //! [window]
 //! title = "Ackee Blaster"
@@ -101,6 +102,10 @@ pub struct LauncherGame {
     pub scene: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
+    /// The project's `[project] dlss_project_id`: the id the game gives NVIDIA's driver when it
+    /// upscales with DLSS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlss_project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,6 +158,13 @@ impl LauncherConfig {
             return Err("`game.modules` lists no gameplay modules".into());
         }
         crate::validate_graph_modules(&config.game.graphs, None)?;
+        if let Some(id) = &config.game.dlss_project_id
+            && !crate::is_dlss_project_id(id)
+        {
+            return Err(format!(
+                "`game.dlss_project_id` is `{id}`, which is not 8-4-4-4-12 hexadecimal digits"
+            ));
+        }
         if config.window.width == 0 || config.window.height == 0 {
             return Err("window width and height must be positive".into());
         }
@@ -243,6 +255,7 @@ mod tests {
                 pack: Some("blaster.ackpak".into()),
                 scene: "level.ron".into(),
                 input: None,
+                dlss_project_id: None,
             },
             window: LauncherWindow {
                 title: "Ackee \"Blaster\"".into(),
@@ -269,6 +282,17 @@ mod tests {
         assert!(text.contains("[physics.layers]"), "{text}");
         assert_eq!(LauncherConfig::parse(&text).unwrap(), layered);
         assert_eq!(config.title(), "Ackee \"Blaster\"");
+        assert!(!config.to_toml().contains("dlss_project_id"));
+
+        let mut named = config.clone();
+        named.game.dlss_project_id = Some("a0f57b54-1daf-4934-90ae-c4035c19df04".into());
+        let text = named.to_toml();
+        assert!(text.contains("dlss_project_id"), "{text}");
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), named);
+        assert!(
+            LauncherConfig::parse(&text.replace("c19df04", "c19df0")).is_err(),
+            "the project id is checked"
+        );
 
         let mut server = config.clone();
         server.net.tick_rate = 30;

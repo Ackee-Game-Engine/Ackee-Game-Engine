@@ -147,10 +147,58 @@ pub enum Preset {
     Sprite,
     Camera2d,
     Particles,
+    RectLight,
+    DiscLight,
+    SkyAtmosphere,
+    FogVolume,
+    Decal,
+    RenderVolume,
+    LightProbes,
+    ReflectionProbe,
+    WindZone,
+    TriggerBox,
+    TriggerSphere,
+    BlockingVolume,
+}
+
+/// The groups the Place Actors panel shows presets in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PresetCategory {
+    Basic,
+    Lights,
+    Cameras,
+    VisualEffects,
+    Volumes,
+    Physics,
+    TwoD,
+}
+
+impl PresetCategory {
+    pub const ALL: [Self; 7] = [
+        Self::Basic,
+        Self::Lights,
+        Self::Cameras,
+        Self::VisualEffects,
+        Self::Volumes,
+        Self::Physics,
+        Self::TwoD,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Basic => "Basic",
+            Self::Lights => "Lights",
+            Self::Cameras => "Cameras",
+            Self::VisualEffects => "Visual Effects",
+            Self::Volumes => "Volumes",
+            Self::Physics => "Physics",
+            Self::TwoD => "2D",
+        }
+    }
 }
 
 impl Preset {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 25] = [
         Self::Empty,
         Self::Cube,
         Self::Sphere,
@@ -160,11 +208,83 @@ impl Preset {
         Self::DirectionalLight,
         Self::PointLight,
         Self::SpotLight,
+        Self::RectLight,
+        Self::DiscLight,
         Self::Camera,
         Self::Sprite,
         Self::Camera2d,
         Self::Particles,
+        Self::SkyAtmosphere,
+        Self::FogVolume,
+        Self::Decal,
+        Self::RenderVolume,
+        Self::LightProbes,
+        Self::ReflectionProbe,
+        Self::WindZone,
+        Self::TriggerBox,
+        Self::TriggerSphere,
+        Self::BlockingVolume,
     ];
+
+    /// The Place Actors panel's group for it.
+    pub fn category(self) -> PresetCategory {
+        match self {
+            Self::Empty | Self::Cube | Self::Sphere | Self::Plane | Self::Capsule => {
+                PresetCategory::Basic
+            }
+            Self::DirectionalLight
+            | Self::PointLight
+            | Self::SpotLight
+            | Self::RectLight
+            | Self::DiscLight => PresetCategory::Lights,
+            Self::Camera => PresetCategory::Cameras,
+            Self::Particles | Self::SkyAtmosphere | Self::FogVolume | Self::Decal => {
+                PresetCategory::VisualEffects
+            }
+            Self::RenderVolume
+            | Self::LightProbes
+            | Self::ReflectionProbe
+            | Self::WindZone
+            | Self::TriggerBox
+            | Self::TriggerSphere
+            | Self::BlockingVolume => PresetCategory::Volumes,
+            Self::PhysicsCube => PresetCategory::Physics,
+            Self::Sprite | Self::Camera2d => PresetCategory::TwoD,
+        }
+    }
+
+    /// What it is for, in a line (the Place Actors panel's tooltip).
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Empty => "An entity with only a transform: a parent, a marker, a group",
+            Self::Cube | Self::Sphere | Self::Plane | Self::Capsule => {
+                "A primitive mesh with the default material"
+            }
+            Self::PhysicsCube => "A cube with a dynamic rigid body and a box collider",
+            Self::DirectionalLight => "The sun: parallel light that casts cascaded shadows",
+            Self::PointLight => "Light in every direction from a point",
+            Self::SpotLight => "A cone of light",
+            Self::RectLight => "An area light: a glowing rectangle, like a window or a panel",
+            Self::DiscLight => "An area light: a glowing disc",
+            Self::Camera => "A game camera: the first active one is what the player sees",
+            Self::Sprite => "A 2D image",
+            Self::Camera2d => "An orthographic camera for 2D games",
+            Self::Particles => "A particle emitter",
+            Self::SkyAtmosphere => "A physically based sky and aerial perspective",
+            Self::FogVolume => "Height fog and volumetric fog",
+            Self::Decal => "An image projected onto the surfaces inside a box",
+            Self::RenderVolume => {
+                "A post-process volume: exposure, grading, bloom and more inside a box, or \
+                 everywhere"
+            }
+            Self::LightProbes => "A grid of light probes for baked indirect light",
+            Self::ReflectionProbe => "A captured cube map for reflections inside a box",
+            Self::WindZone => "Wind for foliage, cloth, hair and particles",
+            Self::TriggerBox => "A box that reports what enters and leaves it, and blocks nothing",
+            Self::TriggerSphere => "A sphere that reports what enters and leaves it",
+            Self::BlockingVolume => "An invisible box that stops bodies and characters",
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -181,6 +301,18 @@ impl Preset {
             Self::Sprite => "Sprite",
             Self::Camera2d => "2D Camera",
             Self::Particles => "Particle Emitter",
+            Self::RectLight => "Rect Light",
+            Self::DiscLight => "Disc Light",
+            Self::SkyAtmosphere => "Sky Atmosphere",
+            Self::FogVolume => "Fog Volume",
+            Self::Decal => "Decal",
+            Self::RenderVolume => "Post Process Volume",
+            Self::LightProbes => "Light Probe Volume",
+            Self::ReflectionProbe => "Reflection Probe",
+            Self::WindZone => "Wind Zone",
+            Self::TriggerBox => "Trigger Box",
+            Self::TriggerSphere => "Trigger Sphere",
+            Self::BlockingVolume => "Blocking Volume",
         }
     }
 
@@ -281,6 +413,97 @@ impl Preset {
                 particles: Some(ackee_engine::scene::format::ParticlesDesc::default()),
                 ..named("Particles")
             },
+            Self::RectLight => EntityDesc {
+                transform: TransformDesc {
+                    translation: [0.0, 3.0, 0.0],
+                    rotation: [-90.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                rect_light: Some(ackee_engine::scene::format::RectLightDesc::default()),
+                ..named("Rect Light")
+            },
+            Self::DiscLight => EntityDesc {
+                transform: TransformDesc {
+                    translation: [0.0, 3.0, 0.0],
+                    rotation: [-90.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                disc_light: Some(ackee_engine::scene::format::DiscLightDesc::default()),
+                ..named("Disc Light")
+            },
+            Self::SkyAtmosphere => EntityDesc {
+                sky_atmosphere: Some(ackee_engine::scene::format::AtmosphereDesc::default()),
+                ..named("Sky Atmosphere")
+            },
+            Self::FogVolume => EntityDesc {
+                fog_volume: Some(ackee_engine::scene::format::FogVolumeDesc::default()),
+                ..named("Fog Volume")
+            },
+            Self::Decal => EntityDesc {
+                transform: TransformDesc {
+                    rotation: [-90.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                decal: Some(ackee_engine::scene::format::DecalDesc::default()),
+                ..named("Decal")
+            },
+            Self::RenderVolume => EntityDesc {
+                render_volume: Some(ackee_engine::scene::volume::RenderVolumeDesc::default()),
+                ..named("Post Process Volume")
+            },
+            Self::LightProbes => EntityDesc {
+                light_probes: Some(ackee_engine::scene::format::LightProbesDesc::default()),
+                ..named("Light Probes")
+            },
+            Self::ReflectionProbe => EntityDesc {
+                transform: TransformDesc {
+                    translation: [0.0, 2.0, 0.0],
+                    ..Default::default()
+                },
+                reflection_probe: Some(ackee_engine::scene::format::ReflectionProbeDesc::default()),
+                ..named("Reflection Probe")
+            },
+            Self::WindZone => EntityDesc {
+                wind_zone: Some(ackee_engine::scene::format::WindZoneDesc::default()),
+                ..named("Wind Zone")
+            },
+            Self::TriggerBox | Self::TriggerSphere | Self::BlockingVolume => {
+                let (name, shape, sensor) = match self {
+                    Self::TriggerBox => (
+                        "Trigger Box",
+                        ShapeDesc::Cuboid {
+                            half_extents: [1.0; 3],
+                        },
+                        true,
+                    ),
+                    Self::TriggerSphere => {
+                        ("Trigger Sphere", ShapeDesc::Ball { radius: 1.0 }, true)
+                    }
+                    _ => (
+                        "Blocking Volume",
+                        ShapeDesc::Cuboid {
+                            half_extents: [1.0; 3],
+                        },
+                        false,
+                    ),
+                };
+                EntityDesc {
+                    transform: TransformDesc {
+                        translation: [0.0, 1.0, 0.0],
+                        ..Default::default()
+                    },
+                    rigid_body: Some(RigidBodyDesc {
+                        kind: BodyKind::Fixed,
+                        ..Default::default()
+                    }),
+                    collider: Some(ColliderDesc {
+                        shape,
+                        sensor,
+                        ..Default::default()
+                    }),
+                    ..named(name)
+                }
+            }
         }
     }
 }
@@ -383,7 +606,7 @@ pub struct Editor {
     /// Selected entities, in the order they were selected; the last is the primary one.
     selection: Vec<Entity>,
     state: PlayState,
-    bounds: MeshBounds,
+    pub(crate) bounds: MeshBounds,
     audio: bool,
     input_map: Option<PathBuf>,
     /// Play mode: the gameplay systems (rebuilt when play starts).
@@ -409,6 +632,12 @@ pub struct Editor {
     pub(crate) terrain_stroke: Option<crate::terrain::TerrainStroke>,
     /// The model the inspector is previewing, on an entity of its own or on a scene one.
     pub(crate) preview: Option<crate::model_inspector::ModelPreview>,
+    /// What the scene view hides and locks in the open scene (see `crate::level_tools`).
+    pub(crate) view_state: crate::level_tools::SceneViewState,
+    /// Meshes' triangles, for surface and vertex snapping and wireframes.
+    pub(crate) geometry: crate::geometry::GeometryCache,
+    /// The sources imported models came from, watched for changes (see `crate::import`).
+    pub(crate) sources: crate::import::SourceWatch,
 }
 
 impl std::fmt::Debug for Editor {
@@ -507,6 +736,9 @@ impl Editor {
             terrains: HashMap::new(),
             terrain_stroke: None,
             preview: None,
+            view_state: Default::default(),
+            geometry: Default::default(),
+            sources: Default::default(),
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -886,7 +1118,7 @@ impl Editor {
 
     /// The document paths of `entities`, sorted, leaving out entities whose ancestor is
     /// among them (moving or deleting the ancestor takes them along).
-    fn topmost_paths(&self, entities: &[Entity]) -> Result<Vec<EntityPath>, String> {
+    pub(crate) fn topmost_paths(&self, entities: &[Entity]) -> Result<Vec<EntityPath>, String> {
         let mut paths = entities
             .iter()
             .map(|&e| self.authored_path(e))
@@ -898,7 +1130,7 @@ impl Editor {
         Ok(paths)
     }
 
-    fn authored_path(&self, entity: Entity) -> Result<EntityPath, String> {
+    pub(crate) fn authored_path(&self, entity: Entity) -> Result<EntityPath, String> {
         self.require_editing()?;
         match self.locations.get(&entity) {
             None => Err("the entity is not part of the scene".into()),
@@ -942,6 +1174,15 @@ impl Editor {
         Ok(())
     }
 
+    /// Replaces the document (keeping its file) with contents that count as unsaved.
+    pub(crate) fn replace_document_unsaved(&mut self, scene: SceneFile) {
+        self.stop();
+        self.document = scene;
+        self.after_document_replaced();
+        // Nothing the history holds is the saved state now.
+        self.saved_state = u64::MAX;
+    }
+
     fn after_document_replaced(&mut self) {
         // Every authored entity gets an id, so properties can refer to it. Older scenes
         // gain them on their next save.
@@ -953,6 +1194,8 @@ impl Editor {
         self.saved_state = self.history.state_id();
         self.selection.clear();
         self.bounds.clear();
+        self.geometry.clear();
+        self.load_view_state();
         self.install_game_resources();
         self.rebuild();
         self.frame_all();
@@ -1197,6 +1440,8 @@ impl Editor {
         self.document.save(&path).map_err(|e| e.to_string())?;
         self.path = Some(path.clone());
         self.saved_state = self.history.state_id();
+        // Hidden and locked entities follow the scene to its new name.
+        self.save_view_state();
         self.install_game_resources();
         Ok(path)
     }
@@ -1299,7 +1544,7 @@ impl Editor {
 
     /// Applies an edit to the document and the world. Batches apply edit by edit, and a
     /// failure undoes what the batch already applied.
-    fn apply_edit(&mut self, edit: &Edit) -> Result<(), String> {
+    pub(crate) fn apply_edit(&mut self, edit: &Edit) -> Result<(), String> {
         if let Edit::Batch(edits) = edit {
             for (done, part) in edits.iter().enumerate() {
                 if let Err(error) = self.apply_edit(part) {
@@ -1327,6 +1572,9 @@ impl Editor {
         } = edit
         {
             return self.apply_terrain_patch(terrain, *tile, *rect, after);
+        }
+        if let Edit::Import { record, present } = edit {
+            return self.apply_import(record, *present);
         }
         if let Edit::File { path, after, .. } = edit {
             let full = self.asset_root.join(path);
@@ -1397,6 +1645,7 @@ impl Editor {
             }
             Edit::Batch(_) => unreachable!("batches are applied edit by edit"),
             Edit::File { .. }
+            | Edit::Import { .. }
             | Edit::Graph { .. }
             | Edit::Recipe { .. }
             | Edit::TerrainPatch { .. } => {
@@ -1532,7 +1781,7 @@ impl Editor {
     }
 
     /// Applies `edit` as one step of a larger change. On failure, undoes the steps so far.
-    fn apply_step(&mut self, steps: &mut Vec<Edit>, edit: Edit) -> Result<(), String> {
+    pub(crate) fn apply_step(&mut self, steps: &mut Vec<Edit>, edit: Edit) -> Result<(), String> {
         if edit.is_noop() {
             return Ok(());
         }
@@ -1548,7 +1797,7 @@ impl Editor {
     }
 
     /// Records steps applied with [`Self::apply_step`] as one undo step.
-    fn commit(&mut self, mut steps: Vec<Edit>, label: &str) {
+    pub(crate) fn commit(&mut self, mut steps: Vec<Edit>, label: &str) {
         match steps.len() {
             0 => {}
             1 => self
@@ -1751,6 +2000,11 @@ impl Editor {
             // A model marked virtual is placed as virtual geometry: that is what the mark is
             // for, and placing it the ordinary way would put millions of triangles on the
             // vertex path.
+            //
+            // The colliders its settings file lists come with it, one child entity each: a
+            // scene describes one shape per entity, and a child collider joins the body of the
+            // nearest ancestor that has one (or stands fixed without), so a rock dragged in is
+            // solid, and stays solid when someone gives it a rigid body later.
             kind @ (crate::assets::AssetKind::Model | crate::assets::AssetKind::VirtualMesh) => {
                 EntityDesc {
                     name: Some(stem),
@@ -1759,6 +2013,7 @@ impl Editor {
                         false => MeshDesc::Gltf(relative),
                     }),
                     transform,
+                    children: collider_children(asset),
                     ..Default::default()
                 }
             }
@@ -1822,7 +2077,7 @@ impl Editor {
 
     /// Gives an entity tree about to be added new authored ids, moving references between
     /// its entities along (so a copied door still points at its copied switch).
-    fn give_fresh_ids(&self, desc: &mut EntityDesc) {
+    pub(crate) fn give_fresh_ids(&self, desc: &mut EntityDesc) {
         let mut next = self.document.next_authored_id();
         let mut renamed = HashMap::new();
         desc.visit_mut(&mut |e| {
@@ -1853,16 +2108,16 @@ impl Editor {
 
     /// Deletes an entity with its children.
     pub fn delete(&mut self, entity: Entity) -> Result<(), String> {
-        self.delete_all(&[entity])
+        self.delete_all(&[entity], "Delete")
     }
 
     /// Deletes the selected entities (with their children) as one undo step.
     pub fn delete_selection(&mut self) -> Result<(), String> {
         let selected = self.selected();
-        self.delete_all(&selected)
+        self.delete_all(&selected, "Delete")
     }
 
-    fn delete_all(&mut self, entities: &[Entity]) -> Result<(), String> {
+    pub(crate) fn delete_all(&mut self, entities: &[Entity], label: &str) -> Result<(), String> {
         let paths = self.topmost_paths(entities)?;
         let mut steps = Vec::new();
         for path in paths.into_iter().rev() {
@@ -1871,7 +2126,7 @@ impl Editor {
                 .clone();
             self.apply_step(&mut steps, Edit::Remove { path, entity })?;
         }
-        self.commit(steps, "Delete");
+        self.commit(steps, label);
         self.selection.retain(|e| self.world.is_alive(*e));
         Ok(())
     }
@@ -2268,6 +2523,25 @@ impl Editor {
                 })
                 .map_err(|e| e.to_string());
         }
+        let literal = self.property_literal(component, property, &value)?;
+        self.modify(entity, &format!("Set {property}"), merge_key, |desc| {
+            if let Some(c) = desc
+                .components
+                .iter_mut()
+                .find(|c| c.type_name == component)
+            {
+                c.properties.insert(property.to_owned(), literal);
+            }
+        })
+    }
+
+    /// How a property's value is written in the scene (entity references become scene ids).
+    pub(crate) fn property_literal(
+        &self,
+        component: &str,
+        property: &str,
+        value: &PropertyValue,
+    ) -> Result<PropertyLiteral, String> {
         let host = self
             .world
             .resource::<ScriptHost>()
@@ -2280,7 +2554,7 @@ impl Editor {
             .map(|f| f.ty)
             .ok_or_else(|| format!("`{component}` has no property `{property}`"))?;
         let world = &self.world;
-        let literal = PropertyLiteral::from_value_resolving(&value, &ty, &|bits| {
+        PropertyLiteral::from_value_resolving(value, &ty, &|bits| {
             let target = Entity::from_bits(bits);
             world
                 .is_alive(target)
@@ -2294,15 +2568,6 @@ impl Editor {
                 format!("`{property}` can only refer to entities saved in this scene")
             } else {
                 format!("`{property}` can't be stored in a scene")
-            }
-        })?;
-        self.modify(entity, &format!("Set {property}"), merge_key, |desc| {
-            if let Some(c) = desc
-                .components
-                .iter_mut()
-                .find(|c| c.type_name == component)
-            {
-                c.properties.insert(property.to_owned(), literal);
             }
         })
     }
@@ -2449,9 +2714,15 @@ impl Editor {
         self.bounds.shapes(&desc, &transform, &self.asset_root)
     }
 
-    /// The closest entity under a ray from the scene view.
+    /// The closest entity under a ray from the scene view. Hidden and locked entities can't
+    /// be picked.
     pub fn pick(&mut self, ray: &Ray) -> Option<Entity> {
-        let candidates: Vec<Entity> = self.hierarchy().iter().map(|r| r.entity).collect();
+        let candidates: Vec<Entity> = self
+            .hierarchy()
+            .iter()
+            .map(|r| r.entity)
+            .filter(|&e| !self.is_hidden(e) && !self.is_locked(e))
+            .collect();
         let shapes: Vec<_> = candidates
             .into_iter()
             .map(|e| (e, self.shapes(e)))
@@ -2785,9 +3056,9 @@ impl Editor {
             return;
         }
         if let Some(project) = &self.project {
-            let file = crate::graph_debug::UserFile {
-                graph_breakpoints: self.graph_debug.breakpoints.iter().cloned().collect(),
-            };
+            // The file holds more than breakpoints: read it rather than replace it.
+            let mut file = crate::graph_debug::UserFile::load(&project.dir);
+            file.graph_breakpoints = self.graph_debug.breakpoints.iter().cloned().collect();
             if let Err(error) = file.save(&project.dir) {
                 ackee_engine::core::log::error!(%error, "cannot save graph breakpoints");
             }
@@ -3158,6 +3429,8 @@ fn row(
     } else if desc.directional_light.is_some()
         || desc.point_light.is_some()
         || desc.spot_light.is_some()
+        || desc.rect_light.is_some()
+        || desc.disc_light.is_some()
     {
         EntityKind::Light
     } else if desc.mesh.is_some() {
@@ -3242,4 +3515,45 @@ pub fn transform_desc(previous: &TransformDesc, transform: &Transform) -> Transf
         desc.look_at = None;
     }
     desc
+}
+
+/// The child entities that give a placed model the colliders its `<model>.model.ron` lists
+/// ([`ackee_engine::scene::format::ModelSettings::colliders`]), each at its place in the
+/// model's frame. None for a model without a settings file or without colliders.
+pub fn collider_children(model: &Path) -> Vec<EntityDesc> {
+    use ackee_engine::scene::format::{ColliderDesc, ModelSettings, ShapeDesc};
+    let path = ModelSettings::path_for(model);
+    let Some(settings) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| ModelSettings::parse(&text, &path).ok())
+    else {
+        return Vec::new();
+    };
+    settings
+        .colliders
+        .into_iter()
+        .map(|collider| {
+            let name = match &collider.shape {
+                ShapeDesc::ConvexHull { .. } => "Convex Collider",
+                ShapeDesc::TriMesh { .. } => "Mesh Collider",
+                ShapeDesc::Cuboid { .. } | ShapeDesc::RoundCuboid { .. } => "Box Collider",
+                ShapeDesc::Ball { .. } => "Sphere Collider",
+                _ => "Collider",
+            };
+            let placement = Transform {
+                translation: Vec3::from(collider.translation),
+                rotation: Quat::from_array(collider.rotation).normalize(),
+                scale: Vec3::ONE,
+            };
+            EntityDesc {
+                name: Some(name.to_owned()),
+                transform: TransformDesc::from_transform(&placement),
+                collider: Some(ColliderDesc {
+                    shape: collider.shape,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+        })
+        .collect()
 }

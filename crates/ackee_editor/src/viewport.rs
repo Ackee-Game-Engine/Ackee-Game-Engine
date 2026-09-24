@@ -20,6 +20,197 @@ use crate::theme;
 #[derive(Debug, Clone)]
 pub struct AssetPayload(pub PathBuf);
 
+/// What the scene view draws over the scene (the Show menu).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ShowFlags {
+    pub grid: bool,
+    /// Metres between grid lines; every tenth is brighter.
+    pub grid_size: f32,
+    /// Camera, light and particle markers.
+    pub icons: bool,
+    /// Boxes around the selected entities.
+    pub bounds: bool,
+    /// Light ranges, volumes, colliders, joints and skeletons of the selection.
+    pub gizmos: bool,
+    /// Frame rate, draws and counts in a corner of the view.
+    pub stats: bool,
+    /// Which way the world's axes point, in a corner of the view.
+    pub axes: bool,
+    /// The scene as the game draws it, with none of the above (G).
+    pub game_view: bool,
+}
+
+impl Default for ShowFlags {
+    fn default() -> Self {
+        Self {
+            grid: true,
+            grid_size: 1.0,
+            icons: true,
+            bounds: true,
+            gizmos: true,
+            stats: false,
+            axes: true,
+            game_view: false,
+        }
+    }
+}
+
+impl ShowFlags {
+    pub const GRID_SIZES: [f32; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
+}
+
+/// How the scene view is split: one view, two side by side, or four (Unreal's 4-up). The
+/// first is the rendered scene view; the others are wireframe views with cameras of their own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ViewLayout {
+    #[default]
+    One,
+    Two,
+    Four,
+}
+
+impl ViewLayout {
+    pub const ALL: [Self; 3] = [Self::One, Self::Two, Self::Four];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::One => "One View",
+            Self::Two => "Two Views",
+            Self::Four => "Four Views",
+        }
+    }
+
+    /// The panes' rectangles, the scene view's first.
+    pub fn rects(self, area: Rect) -> Vec<Rect> {
+        const GAP: f32 = 2.0;
+        let half_w = (area.width() - GAP) * 0.5;
+        let half_h = (area.height() - GAP) * 0.5;
+        match self {
+            Self::One => vec![area],
+            Self::Two => vec![
+                Rect::from_min_size(area.min, egui::vec2(half_w, area.height())),
+                Rect::from_min_size(
+                    area.min + egui::vec2(half_w + GAP, 0.0),
+                    egui::vec2(half_w, area.height()),
+                ),
+            ],
+            Self::Four => [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+                .map(|(x, y)| {
+                    Rect::from_min_size(
+                        area.min + egui::vec2(x * (half_w + GAP), y * (half_h + GAP)),
+                        egui::vec2(half_w, half_h),
+                    )
+                })
+                .to_vec(),
+        }
+    }
+}
+
+/// An extra view of a split layout: its camera, and the tools' state while it has them.
+#[derive(Default)]
+pub struct Pane {
+    pub camera: EditorCamera,
+    pub gizmo: transform_gizmo_egui::Gizmo,
+    pub navigation: Option<Navigation>,
+    pub marquee: Option<Pos2>,
+    pub gizmo_dragging: bool,
+    /// Set up (its camera placed) since the layout was chosen.
+    pub ready: bool,
+    /// Where its view was drawn last, in points (below its strip).
+    pub view_rect: Option<Rect>,
+}
+
+impl std::fmt::Debug for Pane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pane")
+            .field("angle", &self.camera.view_angle())
+            .field("ready", &self.ready)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Pane {
+    /// Where the extra views look from at first: Unreal's Top, Front and Side.
+    pub const DEFAULT_ANGLES: [ackee_editor_core::ViewAngle; 3] = [
+        ackee_editor_core::ViewAngle::Top,
+        ackee_editor_core::ViewAngle::Front,
+        ackee_editor_core::ViewAngle::Right,
+    ];
+
+    /// A pane looking along `angle` at what the scene view is looking at.
+    pub fn looking(scene: &EditorCamera, angle: ackee_editor_core::ViewAngle) -> Self {
+        let mut camera = *scene;
+        camera.set_view_angle(angle);
+        Self {
+            camera,
+            ready: true,
+            ..Default::default()
+        }
+    }
+
+    /// Exchanges the pane's camera and tool state with the scene view's.
+    fn swap(&mut self, editor: &mut Editor, state: &mut UiState) {
+        std::mem::swap(&mut self.camera, &mut editor.camera);
+        std::mem::swap(&mut self.gizmo, &mut state.gizmo);
+        std::mem::swap(&mut self.navigation, &mut state.navigation);
+        std::mem::swap(&mut self.marquee, &mut state.marquee);
+        std::mem::swap(&mut self.gizmo_dragging, &mut state.gizmo_dragging);
+    }
+}
+
+/// The strip above an extra view: where it looks from, and framing the selection in it. Runs
+/// with the pane's camera swapped in.
+fn pane_header(ui: &mut egui::Ui, editor: &mut Editor, strip: Rect, slot: usize) {
+    use ackee_editor_core::ViewAngle;
+    ui.painter().rect_filled(strip, 0.0, theme::PANEL);
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(strip.shrink2(egui::vec2(6.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let angle = editor.camera.view_angle();
+    egui::ComboBox::from_id_salt(("pane angle", slot))
+        .width(92.0)
+        .selected_text(angle.label())
+        .show_ui(&mut ui, |ui| {
+            for option in ViewAngle::ALL {
+                if ui
+                    .selectable_label(option == angle, option.label())
+                    .clicked()
+                {
+                    editor.camera.set_view_angle(option);
+                }
+            }
+        });
+    ui.label(
+        egui::RichText::new("Wireframe")
+            .size(11.0)
+            .color(theme::TEXT_TERTIARY),
+    );
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if crate::widgets::icon_button(ui, crate::icons::Icon::Search, "Frame the selection here")
+            .clicked()
+        {
+            if editor.selection().is_some() {
+                editor.frame_selection();
+            } else {
+                editor.frame_all();
+            }
+        }
+    });
+}
+
+/// The measuring tool: whether it is on, and the two ends of what it measured (the end moves
+/// while the button is held).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Measure {
+    pub on: bool,
+    pub start: Option<Vec3>,
+    pub end: Option<Vec3>,
+    pub dragging: bool,
+}
+
 /// A camera navigation drag in progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Navigation {
@@ -30,7 +221,7 @@ pub enum Navigation {
 
 /// The strip above the view: which camera it shows, how it is shaded, and what is drawn
 /// over it. These belong to the view, so they live on it rather than in the toolbar.
-fn header(ui: &mut egui::Ui, state: &mut UiState, strip: Rect) {
+fn header(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, strip: Rect) {
     use crate::icons::Icon;
     use crate::widgets;
     ui.painter().rect_filled(strip, 0.0, theme::PANEL);
@@ -39,6 +230,14 @@ fn header(ui: &mut egui::Ui, state: &mut UiState, strip: Rect) {
         strip.bottom() - 0.5,
         Stroke::new(1.0, theme::LINE_DARK),
     );
+    // Left: where the view looks from, what it shows, and the camera.
+    let mut left = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(strip.shrink2(egui::vec2(8.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    view_controls(&mut left, editor, state);
+
     let mut ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(strip.shrink2(egui::vec2(8.0, 0.0)))
@@ -57,18 +256,50 @@ fn header(ui: &mut egui::Ui, state: &mut UiState, strip: Rect) {
         Icon::Physics,
         "Draw collider shapes, joints and contacts",
     );
+    use ackee_engine::render::DebugView;
+    let shown = match (state.wireframe, state.debug_view) {
+        (true, _) => "Wireframe",
+        (false, DebugView::Albedo) => "Unlit",
+        (false, view) => view.label(),
+    };
     egui::ComboBox::from_id_salt("debug_view")
-        .selected_text(state.debug_view.label())
+        .selected_text(shown)
         .show_ui(ui, |ui| {
-            for view in ackee_engine::render::DebugView::ALL {
-                ui.selectable_value(&mut state.debug_view, view, view.label());
+            let mut pick = |ui: &mut egui::Ui, wireframe: bool, view: DebugView, label: &str| {
+                let on = state.wireframe == wireframe && (wireframe || state.debug_view == view);
+                if ui.selectable_label(on, label).clicked() {
+                    state.wireframe = wireframe;
+                    state.debug_view = view;
+                }
+            };
+            pick(ui, false, DebugView::None, "Lit");
+            pick(ui, false, DebugView::Albedo, "Unlit");
+            pick(ui, true, DebugView::None, "Wireframe");
+            pick(ui, false, DebugView::LightingOnly, "Lighting Only");
+            pick(ui, false, DebugView::DetailLighting, "Detail Lighting");
+            ui.separator();
+            ui.label(
+                egui::RichText::new("Buffers and optimization")
+                    .size(11.0)
+                    .color(theme::TEXT_TERTIARY),
+            );
+            for view in DebugView::ALL {
+                if !matches!(
+                    view,
+                    DebugView::None
+                        | DebugView::Albedo
+                        | DebugView::LightingOnly
+                        | DebugView::DetailLighting
+                ) {
+                    pick(ui, false, view, view.label());
+                }
             }
         })
         .response
         .on_hover_text(
-            "Albedo, normals, how many lights shade each cluster, shadow cascades, overdraw, \
-             the voxel clipmap, the dynamic probes, the traced reflections and how far their \
-             rays went, the meshlets the GPU draws, or what the depth pyramid culled",
+            "Lit, unlit, wireframe, only the light, or a buffer: normals, how many lights \
+             shade each cluster, shadow cascades, overdraw, the voxel clipmap, the dynamic \
+             probes, the traced reflections, the meshlets the GPU draws, or what was culled",
         );
     // Right to left: Game is laid out first so Scene reads first.
     widgets::segmented(
@@ -78,25 +309,267 @@ fn header(ui: &mut egui::Ui, state: &mut UiState, strip: Rect) {
     );
 }
 
+/// The view angle, the Show menu and the Camera menu, on the left of the view's strip.
+fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    use ackee_editor_core::ViewAngle;
+    let layout_button = ui.menu_button(
+        egui::RichText::new(match state.layout {
+            ViewLayout::One => "1",
+            ViewLayout::Two => "2",
+            ViewLayout::Four => "4",
+        }),
+        |ui| {
+            for layout in ViewLayout::ALL {
+                if ui.radio(state.layout == layout, layout.label()).clicked() {
+                    state.layout = layout;
+                    for pane in &mut state.panes {
+                        pane.ready = false;
+                    }
+                    ui.close();
+                }
+            }
+        },
+    );
+    layout_button.response.on_hover_text(
+        "Split the scene view: the others are wireframe views, Top, Front and Side at first",
+    );
+    let angle = editor.camera.view_angle();
+    egui::ComboBox::from_id_salt("view_angle")
+        .width(92.0)
+        .selected_text(angle.label())
+        .show_ui(ui, |ui| {
+            for option in ViewAngle::ALL {
+                if ui
+                    .selectable_label(option == angle, option.label())
+                    .clicked()
+                {
+                    editor.camera.set_view_angle(option);
+                }
+            }
+        })
+        .response
+        .on_hover_text(
+            "Perspective, or straight down an axis without perspective. Turning the view \
+             (Alt+drag) goes back to perspective.",
+        );
+
+    ui.menu_button("Show", |ui| {
+        let show = &mut state.show;
+        ui.checkbox(&mut show.game_view, "Game View (G)")
+            .on_hover_text("The scene as the game draws it: nothing of the editor's over it");
+        ui.separator();
+        ui.add_enabled_ui(!show.game_view, |ui| {
+            ui.checkbox(&mut show.grid, "Grid");
+            ui.horizontal(|ui| {
+                ui.add_space(20.0);
+                ui.label("Spacing");
+                egui::ComboBox::from_id_salt("grid_size")
+                    .width(64.0)
+                    .selected_text(format!("{} m", show.grid_size))
+                    .show_ui(ui, |ui| {
+                        for size in ShowFlags::GRID_SIZES {
+                            ui.selectable_value(&mut show.grid_size, size, format!("{size} m"));
+                        }
+                    });
+            });
+            ui.checkbox(&mut show.icons, "Camera and Light Icons");
+            ui.checkbox(&mut show.bounds, "Selection Bounds");
+            ui.checkbox(&mut show.gizmos, "Selection Gizmos")
+                .on_hover_text("Light ranges, volumes, colliders, joints and skeletons");
+            ui.checkbox(&mut state.physics_debug, "Physics Shapes");
+            ui.checkbox(&mut show.axes, "World Axes");
+        });
+        ui.separator();
+        ui.checkbox(&mut show.stats, "Stats")
+            .on_hover_text("Frame rate, draws, lights and entities in the corner of the view");
+    });
+
+    ui.menu_button("Camera", |ui| {
+        ui.label(egui::RichText::new("Fly speed").color(theme::TEXT_SECONDARY));
+        ui.add(
+            egui::Slider::new(&mut editor.camera.speed, 0.05..=16.0)
+                .logarithmic(true)
+                .suffix("×"),
+        )
+        .on_hover_text("Also the mouse wheel while flying (right button held)");
+        ui.label(egui::RichText::new("Field of view").color(theme::TEXT_SECONDARY));
+        ui.add(egui::Slider::new(&mut editor.camera.fov_y_degrees, 20.0..=120.0).suffix("°"));
+        ui.separator();
+        let bookmarks = editor.bookmarks();
+        ui.menu_button("Go to Bookmark", |ui| {
+            if bookmarks.is_empty() {
+                ui.label("Ctrl+1 to Ctrl+9 save the view");
+            }
+            for slot in &bookmarks {
+                if ui
+                    .add(
+                        egui::Button::new(format!("Bookmark {slot}"))
+                            .shortcut_text(slot.to_string()),
+                    )
+                    .clicked()
+                {
+                    editor.recall_bookmark(*slot);
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Save Bookmark", |ui| {
+            for slot in 1..=9u8 {
+                let taken = bookmarks.contains(&slot);
+                let label = if taken {
+                    format!("Bookmark {slot} (replace)")
+                } else {
+                    format!("Bookmark {slot}")
+                };
+                if ui
+                    .add(egui::Button::new(label).shortcut_text(format!("Ctrl+{slot}")))
+                    .clicked()
+                {
+                    editor.set_bookmark(slot);
+                    ui.close();
+                }
+            }
+        });
+        ui.add_enabled_ui(!bookmarks.is_empty(), |ui| {
+            ui.menu_button("Clear Bookmark", |ui| {
+                for slot in &bookmarks {
+                    if ui.button(format!("Bookmark {slot}")).clicked() {
+                        editor.clear_bookmark(*slot);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        ui.separator();
+        let selection = editor.selection();
+        let editing = editor.is_editing();
+        let piloting = state.pilot.is_some();
+        if ui
+            .add_enabled(
+                piloting || (editing && selection.is_some()),
+                egui::Button::new(if piloting {
+                    "Stop Piloting"
+                } else {
+                    "Pilot Selection"
+                })
+                .shortcut_text("Ctrl+Shift+P"),
+            )
+            .on_hover_text("Look through the selected entity; moving the view moves it")
+            .clicked()
+        {
+            match state.pilot.take() {
+                Some(_) => {}
+                None => {
+                    if let Some(entity) = selection {
+                        editor.view_from_entity(entity);
+                        state.pilot = Some(entity);
+                    }
+                }
+            }
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                selection.is_some(),
+                egui::Button::new("Snap View to Selection"),
+            )
+            .on_hover_text("Look from where the selected entity is, the way it faces")
+            .clicked()
+        {
+            if let Some(entity) = selection {
+                editor.view_from_entity(entity);
+            }
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                editing && selection.is_some(),
+                egui::Button::new("Snap Selection to View"),
+            )
+            .on_hover_text("Move the selected entity to the view, facing the way it looks")
+            .clicked()
+        {
+            if let Some(entity) = selection {
+                let result = editor.move_entity_to_view(entity, None);
+                state.report(result);
+            }
+            ui.close();
+        }
+    });
+}
+
 pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let full = ui.available_rect_before_wrap();
     ui.allocate_rect(full, egui::Sense::hover());
     let strip = Rect::from_min_size(full.min, egui::vec2(full.width(), theme::STRIP));
-    header(ui, state, strip);
-    let rect = Rect::from_min_max(egui::pos2(full.left(), strip.bottom()), full.max);
+    header(ui, editor, state, strip);
+    let area = Rect::from_min_max(egui::pos2(full.left(), strip.bottom()), full.max);
+    let game = state.view == ViewCamera::Game;
+    let panes = if game {
+        vec![area]
+    } else {
+        state.layout.rects(area)
+    };
+    scene_pane(ui, editor, state, panes[0], None);
+    for (index, &rect) in panes.iter().enumerate().skip(1) {
+        let slot = index - 1;
+        if !state.panes[slot].ready {
+            state.panes[slot] = Pane::looking(&editor.camera, Pane::DEFAULT_ANGLES[slot]);
+        }
+        // The pane borrows the scene view's tools for a moment: its own camera, gizmo and
+        // drags go where the scene view keeps them, and the same code serves both.
+        let mut pane = std::mem::take(&mut state.panes[slot]);
+        pane.view_rect = Some(Rect::from_min_max(
+            rect.min + egui::vec2(0.0, 24.0),
+            rect.max,
+        ));
+        pane.swap(editor, state);
+        scene_pane(ui, editor, state, rect, Some(slot));
+        pane.swap(editor, state);
+        state.panes[slot] = pane;
+    }
+}
+
+/// One view of the scene: the scene view itself (`extra` is `None`), rendered by the GPU, or
+/// one of the extra views of a split layout, drawn as a wireframe.
+fn scene_pane(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    rect: Rect,
+    extra: Option<usize>,
+) {
+    let main = extra.is_none();
+    let rect = match extra {
+        Some(slot) => {
+            let strip = Rect::from_min_size(rect.min, egui::vec2(rect.width(), 24.0));
+            pane_header(ui, editor, strip, slot);
+            Rect::from_min_max(egui::pos2(rect.left(), strip.bottom()), rect.max)
+        }
+        None => rect,
+    };
     let pixels_per_point = ui.ctx().pixels_per_point();
-    state.viewport_pixels = Some([
-        (rect.width() * pixels_per_point).round().max(1.0) as u32,
-        (rect.height() * pixels_per_point).round().max(1.0) as u32,
-    ]);
-    state.viewport_rect = Some([
-        rect.left() * pixels_per_point,
-        rect.top() * pixels_per_point,
-        rect.width() * pixels_per_point,
-        rect.height() * pixels_per_point,
-    ]);
+    if main && crate::import::files_hovering(ui.ctx()) {
+        crate::import::drop_highlight(ui, rect, "Drop to import and place here");
+    }
+    if main {
+        state.viewport_pixels = Some([
+            (rect.width() * pixels_per_point).round().max(1.0) as u32,
+            (rect.height() * pixels_per_point).round().max(1.0) as u32,
+        ]);
+        state.viewport_rect = Some([
+            rect.left() * pixels_per_point,
+            rect.top() * pixels_per_point,
+            rect.width() * pixels_per_point,
+            rect.height() * pixels_per_point,
+        ]);
+    }
     let painter = ui.painter_at(rect);
     match state.viewport_texture {
+        _ if !main || (state.wireframe && !(state.view == ViewCamera::Game)) => {
+            painter.rect_filled(rect, 0.0, theme::WIREFRAME_BACKGROUND);
+            draw_wireframe(&painter, editor, rect);
+        }
         Some(texture) => {
             painter.image(
                 texture,
@@ -120,7 +593,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         );
     }
 
-    let game_view = state.view == ViewCamera::Game;
+    let game_view = main && state.view == ViewCamera::Game;
     let hovered = ui.rect_contains_pointer(rect);
     let aspect = rect.width() / rect.height().max(1.0);
 
@@ -146,13 +619,36 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     }
 
     navigate(ui, editor, state, rect, hovered);
-    draw_grid(&painter, &editor.camera, rect);
-    draw_day_arc(&painter, editor, state, rect);
-    draw_markers(&painter, editor, rect);
-    for entity in editor.selected() {
-        draw_selection(&painter, editor, entity, rect);
-        draw_light_gizmos(&painter, editor, entity, rect);
-        draw_character_gizmos(&painter, editor, state, entity, rect);
+    if main {
+        pilot(ui, editor, state, &painter, rect);
+    }
+    let show = state.show;
+    let overlays = !show.game_view;
+    if overlays && show.grid {
+        draw_grid(&painter, &editor.camera, rect, show.grid_size);
+    }
+    if overlays {
+        draw_day_arc(&painter, editor, state, rect);
+    }
+    if overlays && show.icons {
+        draw_markers(&painter, editor, rect);
+    }
+    if overlays {
+        for entity in editor.selected() {
+            if show.bounds {
+                draw_selection(&painter, editor, entity, rect);
+            }
+            if show.gizmos {
+                draw_light_gizmos(&painter, editor, entity, rect);
+                draw_character_gizmos(&painter, editor, state, entity, rect);
+            }
+        }
+    }
+    if overlays && show.axes {
+        draw_axes(&painter, &editor.camera, rect);
+    }
+    if main && show.stats {
+        draw_stats(&painter, editor, state, rect);
     }
     if let Some(preview) = &state.ragdoll_preview {
         let stroke = Stroke::new(1.5, theme::gizmo::PREVIEW);
@@ -163,8 +659,14 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         }
     }
 
-    // Terrain brushes take the primary button over the terrain they edit.
-    let brushing = crate::terrain::viewport(ui, editor, state, &painter, rect, hovered);
+    // The measuring tool and terrain brushes take the primary button.
+    let measuring = state.measure.on;
+    if measuring {
+        measure(ui, editor, state, &painter, rect, hovered);
+    }
+    let brushing =
+        measuring || crate::terrain::viewport(ui, editor, state, &painter, rect, hovered);
+    let over_gizmo = state.gizmo.is_focused() && editor.selection().is_some();
     let gizmo_used = !brushing && gizmo(ui, editor, state, rect);
 
     if hovered
@@ -178,19 +680,436 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         let picked = editor.pick(&ray);
         match picked {
             Some(entity) if ui.input(|i| i.modifiers.command) => editor.toggle_selected(entity),
+            // Shift+click adds without taking away.
+            Some(entity) if ui.input(|i| i.modifiers.shift) => {
+                let mut selection = editor.selected();
+                selection.push(entity);
+                editor.set_selection(selection);
+            }
             _ => editor.select(picked),
         }
         if editor.state() == PlayState::Playing {
             state.game_has_focus = false;
         }
     }
+    marquee(
+        ui,
+        editor,
+        state,
+        rect,
+        hovered && !brushing && !gizmo_used && !over_gizmo,
+    );
+    context_menu(ui, editor, state, rect, extra);
 
     handle_drop(ui, editor, state, rect, hovered, aspect);
-    overlay_text(
-        &painter,
-        rect,
-        "RMB fly    MMB pan    Alt+LMB orbit    Wheel zoom    F frame",
+    if overlays && main && rect.width() > 620.0 {
+        overlay_text(
+            &painter,
+            rect,
+            "RMB fly    MMB pan    Alt+LMB orbit    Wheel zoom    F frame    Drag to select",
+        );
+    }
+    if hovered && !main {
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.5)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// Piloting: the entity follows the view, one undo step per stretch of movement, and the
+/// view says what it is piloting.
+fn pilot(
+    ui: &egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    painter: &egui::Painter,
+    rect: Rect,
+) {
+    let Some(entity) = state.pilot else {
+        return;
+    };
+    if !editor.is_editing() || editor.path_of(entity).is_none() {
+        state.pilot = None;
+        return;
+    }
+    if state.navigation.is_some() {
+        let result = editor.move_entity_to_view(entity, Some("pilot".into()));
+        state.report(result);
+    } else if ui.input(|i| i.pointer.any_released()) {
+        editor.end_interaction();
+    }
+    let name = editor
+        .description(entity)
+        .and_then(|d| d.name)
+        .unwrap_or_else(|| "entity".into());
+    let text = format!("Piloting {name}    Ctrl+Shift+P stops");
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), theme::TEXT);
+    let pill = Rect::from_center_size(
+        egui::pos2(rect.center().x, rect.top() + 22.0),
+        galley.size() + egui::vec2(20.0, 10.0),
     );
+    painter.rect_filled(pill, 5.0, theme::STOP.gamma_multiply(0.85));
+    painter.galley(pill.min + egui::vec2(10.0, 5.0), galley, theme::TEXT);
+}
+
+/// Most edges the wireframe draws in a frame; past it, entities are drawn by their bounds.
+const WIREFRAME_BUDGET: usize = 250_000;
+
+/// Every entity that isn't hidden as its edges (its bounds when it has no mesh, or when the
+/// frame's budget of lines is spent), the selection in the accent color.
+pub(crate) fn draw_wireframe(painter: &egui::Painter, editor: &mut Editor, rect: Rect) {
+    let rows: Vec<(ackee_engine::ecs::Entity, EntityKind)> = editor
+        .hierarchy()
+        .into_iter()
+        .map(|row| (row.entity, row.kind))
+        .filter(|(e, _)| !editor.is_hidden(*e))
+        .collect();
+    let mut drawn = 0;
+    for (entity, kind) in rows {
+        // Markers stand for cameras, lights and emitters; a box around them says nothing.
+        if editor.mesh_geometry(entity).is_none()
+            && matches!(
+                kind,
+                EntityKind::Camera | EntityKind::Light | EntityKind::Particles | EntityKind::Empty
+            )
+        {
+            continue;
+        }
+        let color = if editor.is_selected(entity) {
+            theme::ACCENT
+        } else {
+            match kind {
+                EntityKind::Physics => theme::gizmo::COLLIDER.gamma_multiply(0.8),
+                _ => theme::WIREFRAME,
+            }
+        };
+        let stroke = Stroke::new(1.0, color);
+        let edges = if drawn > WIREFRAME_BUDGET {
+            Vec::new()
+        } else {
+            editor.wire_edges(entity)
+        };
+        drawn += edges.len();
+        for (a, b) in edges {
+            if let Some((p, q)) = project_segment(&editor.camera, rect, a, b) {
+                painter.line_segment([p, q], stroke);
+            }
+        }
+    }
+}
+
+/// The world's axes as the view sees them, in the bottom-right corner.
+fn draw_axes(painter: &egui::Painter, camera: &EditorCamera, rect: Rect) {
+    let centre = egui::pos2(rect.right() - 34.0, rect.bottom() - 34.0);
+    let view = camera.view();
+    let mut axes = [
+        (Vec3::X, theme::AXIS_X, "X"),
+        (Vec3::Y, theme::AXIS_Y, "Y"),
+        (Vec3::Z, theme::AXIS_Z, "Z"),
+    ]
+    .map(|(axis, color, label)| (view.transform_vector3(axis), color, label));
+    // The farthest first, so the nearest draws on top.
+    axes.sort_by(|a, b| a.0.z.total_cmp(&b.0.z));
+    painter.circle_filled(centre, 28.0, theme::WINDOW.gamma_multiply(0.55));
+    for (direction, color, label) in axes {
+        let tip = centre + egui::vec2(direction.x, -direction.y) * 20.0;
+        painter.line_segment([centre, tip], Stroke::new(2.0, color));
+        painter.text(
+            centre + egui::vec2(direction.x, -direction.y) * 25.0,
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::monospace(10.0),
+            color,
+        );
+    }
+}
+
+/// Frame rate, draw counts and entity counts in the top-left corner (Show > Stats).
+fn draw_stats(painter: &egui::Painter, editor: &Editor, state: &UiState, rect: Rect) {
+    let seconds = state.frame_time.as_secs_f32();
+    let mut lines = vec![format!(
+        "{:.0} fps    {:.2} ms",
+        if seconds > 0.0 { 1.0 / seconds } else { 0.0 },
+        seconds * 1000.0
+    )];
+    if let Some(stats) = editor
+        .world()
+        .resource::<ackee_engine::render::Renderer>()
+        .map(ackee_engine::render::Renderer::stats)
+    {
+        lines.push(format!(
+            "{} meshes drawn, {} culled    {} draws    {} shadow draws",
+            stats.visible, stats.culled, stats.forward_draws, stats.shadow_draws
+        ));
+        lines.push(format!(
+            "{} local lights    {} particles{}",
+            stats.local_lights,
+            stats.particles,
+            if stats.gpu_driven {
+                format!("    {} meshlets", stats.meshlets)
+            } else {
+                String::new()
+            }
+        ));
+    }
+    let rows = editor.hierarchy().len();
+    lines.push(format!(
+        "{rows} entities    {} selected    {} hidden",
+        editor.selected().len(),
+        editor.hidden_count()
+    ));
+    let text = lines.join("\n");
+    let galley = painter.layout_no_wrap(text, egui::FontId::monospace(11.0), theme::TEXT);
+    let panel = Rect::from_min_size(
+        rect.left_top() + egui::vec2(10.0, 10.0),
+        galley.size() + egui::vec2(16.0, 10.0),
+    );
+    painter.rect_filled(panel, 5.0, theme::WINDOW.gamma_multiply(0.78));
+    painter.galley(panel.min + egui::vec2(8.0, 5.0), galley, theme::TEXT);
+}
+
+/// The point of the scene under `pos`: the nearest vertex with V held, else the surface.
+fn snapped_point(ui: &egui::Ui, editor: &mut Editor, rect: Rect, pos: Pos2) -> Option<Vec3> {
+    let camera = editor.camera;
+    let aspect = rect.width() / rect.height().max(1.0);
+    if ui.input(|i| i.key_down(egui::Key::V)) {
+        let uv = Vec2::new(
+            (pos.x - rect.left()) / rect.width().max(1.0),
+            (pos.y - rect.top()) / rect.height().max(1.0),
+        );
+        if let Some(vertex) = editor.nearest_vertex(&camera, aspect, uv, 0.03, &[]) {
+            return Some(vertex);
+        }
+    }
+    let ray = viewport_ray(&camera, rect, pos);
+    Some(
+        editor
+            .raycast_surface(&ray, &[])
+            .map_or_else(|| editor.point_under(&ray), |hit| hit.point),
+    )
+}
+
+/// The measuring tool: press on one point, drag to another. The distance stays up until the
+/// next measurement or the tool is put away.
+fn measure(
+    ui: &egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    painter: &egui::Painter,
+    rect: Rect,
+    hovered: bool,
+) {
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    if hovered
+        && ui.input(|i| i.pointer.primary_pressed() && !i.modifiers.alt)
+        && let Some(pos) = pointer
+    {
+        let point = snapped_point(ui, editor, rect, pos);
+        state.measure.start = point;
+        state.measure.end = point;
+        state.measure.dragging = true;
+    }
+    if state.measure.dragging {
+        if let Some(pos) = pointer {
+            state.measure.end = snapped_point(ui, editor, rect, pos).or(state.measure.end);
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            state.measure.dragging = false;
+        }
+    }
+    // Where V would snap to, under the cursor.
+    if hovered
+        && ui.input(|i| i.key_down(egui::Key::V))
+        && let Some(pos) = pointer
+        && let Some(point) = snapped_point(ui, editor, rect, pos)
+        && let Some(at) = to_screen(&editor.camera, rect, point)
+    {
+        painter.circle_stroke(at, 5.0, Stroke::new(1.5, theme::ACCENT));
+    }
+    let (Some(start), Some(end)) = (state.measure.start, state.measure.end) else {
+        overlay_text(
+            painter,
+            rect,
+            "Measure: drag between two points    V snaps to vertices    Esc puts it away",
+        );
+        return;
+    };
+    let stroke = Stroke::new(2.0, theme::ACCENT);
+    if let Some((p, q)) = project_segment(&editor.camera, rect, start, end) {
+        painter.line_segment([p, q], stroke);
+        painter.circle_filled(p, 3.5, theme::ACCENT);
+        painter.circle_filled(q, 3.5, theme::ACCENT);
+        let delta = end - start;
+        let text = format!(
+            "{:.3} m\nX {:.2}   Y {:.2}   Z {:.2}",
+            delta.length(),
+            delta.x,
+            delta.y,
+            delta.z
+        );
+        let galley = painter.layout_no_wrap(text, egui::FontId::monospace(11.5), theme::TEXT);
+        let middle = p + (q - p) * 0.5 + egui::vec2(10.0, -10.0);
+        let pill = Rect::from_min_size(middle, galley.size() + egui::vec2(12.0, 8.0));
+        painter.rect_filled(pill, 4.0, theme::WINDOW.gamma_multiply(0.85));
+        painter.galley(pill.min + egui::vec2(6.0, 4.0), galley, theme::TEXT);
+    }
+}
+
+/// Where a point of the scene is in the view, if it is in front of the camera.
+fn to_screen(camera: &EditorCamera, rect: Rect, point: Vec3) -> Option<Pos2> {
+    let uv = camera.project(point, rect.width() / rect.height().max(1.0))?;
+    Some(Pos2::new(
+        rect.left() + uv.x * rect.width(),
+        rect.top() + uv.y * rect.height(),
+    ))
+}
+
+/// Selecting by dragging a rectangle over empty space: what is inside replaces the
+/// selection, or joins it with Shift or Ctrl held.
+fn marquee(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect, can_start: bool) {
+    if can_start
+        && state.marquee.is_none()
+        && state.navigation.is_none()
+        && ui.input(|i| i.pointer.primary_pressed() && !i.modifiers.alt)
+    {
+        state.marquee = ui.input(|i| i.pointer.press_origin());
+    }
+    let Some(start) = state.marquee else {
+        return;
+    };
+    let current = ui
+        .input(|i| i.pointer.interact_pos())
+        .unwrap_or(start)
+        .clamp(rect.min, rect.max);
+    let dragged = (current - start).length() > 4.0;
+    if ui.input(|i| i.pointer.primary_down()) {
+        if dragged {
+            let area = Rect::from_two_pos(start, current);
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(area, 0.0, theme::ACCENT.gamma_multiply(0.12));
+            painter.rect_stroke(
+                area,
+                0.0,
+                Stroke::new(1.0, theme::ACCENT),
+                egui::StrokeKind::Inside,
+            );
+        }
+        return;
+    }
+    state.marquee = None;
+    if !dragged {
+        return;
+    }
+    let to_uv = |p: Pos2| {
+        Vec2::new(
+            (p.x - rect.left()) / rect.width().max(1.0),
+            (p.y - rect.top()) / rect.height().max(1.0),
+        )
+    };
+    let aspect = rect.width() / rect.height().max(1.0);
+    let found = editor.entities_in_rect(aspect, to_uv(start), to_uv(current));
+    let modifiers = ui.input(|i| i.modifiers);
+    if modifiers.shift || modifiers.command {
+        let mut selection = editor.selected();
+        selection.extend(found);
+        editor.set_selection(selection);
+    } else {
+        editor.set_selection(found);
+    }
+}
+
+/// Right-clicking the scene (without turning the view) opens a menu for the selection and
+/// for the point under the cursor: create or paste there, the clipboard, hiding and locking,
+/// snapping to the floor.
+fn context_menu(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    rect: Rect,
+    pane: Option<usize>,
+) {
+    let response = ui.interact(
+        rect,
+        ui.id().with(("scene_context", pane)),
+        egui::Sense::click(),
+    );
+    if response.secondary_clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let ray = viewport_ray(&editor.camera, rect, pos);
+        state.context_point = Some(editor.point_under(&ray));
+        // The entity under the cursor is what the menu is about, as it is in the hierarchy.
+        if let Some(entity) = editor.pick(&ray)
+            && !editor.is_selected(entity)
+        {
+            editor.select(Some(entity));
+        }
+    }
+    response.context_menu(|ui| {
+        let editing = editor.is_editing();
+        let here = state.context_point;
+        ui.add_enabled_ui(editing, |ui| {
+            ui.menu_button("Create Here", |ui| {
+                for category in ackee_editor_core::PresetCategory::ALL {
+                    ui.menu_button(category.label(), |ui| {
+                        for preset in ackee_editor_core::Preset::ALL {
+                            if preset.category() == category && ui.button(preset.label()).clicked()
+                            {
+                                let point = here.unwrap_or_else(|| editor.placement_point());
+                                crate::place::create_at(editor, state, preset, point);
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        ui.separator();
+        crate::level::clipboard_items(ui, editor, state, here);
+        let selected = editor.selection().is_some();
+        if ui
+            .add_enabled(
+                editing && selected,
+                egui::Button::new("Duplicate").shortcut_text("Ctrl+D"),
+            )
+            .clicked()
+        {
+            let result = editor.duplicate_selection();
+            state.report(result);
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                editing && selected,
+                egui::Button::new("Delete").shortcut_text("Del"),
+            )
+            .clicked()
+        {
+            let result = editor.delete_selection();
+            state.report(result);
+            ui.close();
+        }
+        if let Some(here) = here
+            && ui
+                .add_enabled(
+                    editor.selection().is_some(),
+                    egui::Button::new("Set Pivot Here"),
+                )
+                .on_hover_text("Turn and scale the selection around this point")
+                .clicked()
+        {
+            state.pivot_here = Some((editor.selected(), here));
+            ui.close();
+        }
+        ui.separator();
+        ui.menu_button("Select", |ui| {
+            crate::level::select_menu(ui, editor, &state.prefs.keys.clone())
+        });
+        crate::level::entity_menu(ui, editor, state);
+    });
 }
 
 fn overlay_text(painter: &egui::Painter, rect: Rect, text: &str) {
@@ -233,7 +1152,11 @@ fn navigate(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect,
             Some(Navigation::Look)
         } else if pointer.button_pressed(PointerButton::Middle) {
             Some(Navigation::Pan)
-        } else if pointer.button_pressed(PointerButton::Primary) && input.modifiers.alt {
+        } else if pointer.button_pressed(PointerButton::Primary)
+            && input.modifiers.alt
+            // Alt-dragging a gizmo handle copies the selection instead.
+            && !(state.gizmo.is_focused() && editor.selection().is_some())
+        {
             Some(Navigation::Orbit)
         } else {
             None
@@ -242,9 +1165,14 @@ fn navigate(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect,
     let delta = pointer.delta();
     let delta = Vec2::new(delta.x, delta.y);
     match state.navigation {
+        // An axis view has nothing to turn: the right button slides it instead.
+        Some(Navigation::Look) if pointer.secondary_down() && editor.camera.orthographic => {
+            editor.camera.pan(delta, rect.height());
+        }
         Some(Navigation::Look) if pointer.secondary_down() => {
             editor.camera.look(delta);
             let speed = editor.camera.distance.clamp(2.0, 60.0)
+                * editor.camera.speed
                 * if input.modifiers.shift { 3.0 } else { 1.0 }
                 * input.stable_dt.min(0.1);
             let axis = |positive: egui::Key, negative: egui::Key| {
@@ -269,7 +1197,13 @@ fn navigate(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect,
     if hovered {
         let scroll = input.smooth_scroll_delta.y;
         if scroll != 0.0 {
-            editor.camera.zoom(scroll / 60.0);
+            // While flying the wheel sets the speed, as it does in Unreal.
+            if state.navigation == Some(Navigation::Look) && !editor.camera.orthographic {
+                editor.camera.speed =
+                    (editor.camera.speed * 1.25f32.powf(scroll / 50.0)).clamp(0.05, 16.0);
+            } else {
+                editor.camera.zoom(scroll / 60.0);
+            }
         }
     }
 }
@@ -279,22 +1213,32 @@ fn to_dmat4(matrix: Mat4) -> DMat4 {
 }
 
 /// Shows the transform gizmo on the selection. Returns whether the pointer is using it.
+///
+/// The gizmo sits on the primary entity and moves every selected entity that isn't locked,
+/// as a group around it. Alt-dragging copies the selection first and moves the copies.
 fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) -> bool {
+    if !ui.input(|i| i.pointer.primary_down()) {
+        state.gizmo_dragging = false;
+    }
     let (Some(entity), true) = (editor.selection(), state.navigation.is_none()) else {
         return false;
     };
-    let Some(transform) = editor.world_transform(entity) else {
+    if editor.is_locked(entity) {
+        return false;
+    }
+    let Some(primary) = editor.world_transform(entity) else {
         return false;
     };
+    // The gizmo sits on the pivot, turned and scaled like the primary entity.
+    let transform = Transform {
+        translation: crate::level::pivot_point(editor, state).unwrap_or(primary.translation),
+        ..primary
+    };
+    let on_primary = transform.translation.abs_diff_eq(primary.translation, 1e-6);
     let camera = editor.camera;
     let aspect = rect.width() / rect.height().max(1.0);
     // The gizmo expects an OpenGL-style depth range; screen positions are the same.
-    let projection = ackee_engine::core::math::camera::rh::proj::opengl::perspective(
-        camera.fov_y_degrees.to_radians(),
-        aspect,
-        camera.near,
-        camera.far,
-    );
+    let projection = camera.projection_gl(aspect);
     let snapping = state.snapping || ui.input(|i| i.modifiers.command);
     state.gizmo.update_config(GizmoConfig {
         view_matrix: to_dmat4(camera.view()).into(),
@@ -311,9 +1255,9 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
             GizmoOrientation::Global
         },
         snapping,
-        snap_distance: 0.5,
-        snap_angle: 15f32.to_radians(),
-        snap_scale: 0.1,
+        snap_distance: state.snap.translate,
+        snap_angle: state.snap.rotate.to_radians(),
+        snap_scale: state.snap.scale,
         visuals: GizmoVisuals {
             gizmo_size: 90.0,
             stroke_width: 3.0,
@@ -337,6 +1281,15 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
     if let Some((_, updated)) = state.gizmo.interact(ui, &[target])
         && let Some(updated) = updated.first()
     {
+        let starting = !state.gizmo_dragging;
+        state.gizmo_dragging = true;
+        if starting && !collider_handles && editor.is_editing() && ui.input(|i| i.modifiers.alt) {
+            // The copies take the selection and are what the rest of the drag moves.
+            if let Err(error) = editor.duplicate_selection() {
+                state.error(error);
+                return true;
+            }
+        }
         let scale = DVec3::from(updated.scale);
         if collider_handles {
             let ratio = Vec3::new(
@@ -368,11 +1321,66 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
             ),
             scale: Vec3::new(scale.x as f32, scale.y as f32, scale.z as f32),
         };
-        let result = editor.set_world_transform(entity, moved, Some("gizmo".into()));
+        let mut moved = moved;
+        if state.gizmo_kind == GizmoKind::Translate
+            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+        {
+            snap_move(ui, editor, state, rect, pos, &transform, &mut moved);
+        }
+        let result = if editor.movable_selection().len() > 1 || !on_primary {
+            editor.transform_selection(&transform, &moved, Some("gizmo".into()))
+        } else {
+            let primary = editor.selection().unwrap_or(entity);
+            editor.set_world_transform(primary, moved, Some("gizmo".into()))
+        };
         state.report(result);
         return true;
     }
     state.gizmo.is_focused()
+}
+
+/// Moving onto what is under the cursor: with V held, the pivot goes to the nearest vertex of
+/// another entity; with surface snapping on, the selection goes onto the surface there (its
+/// bottom resting on it) and, with aligning on, turns to stand on it.
+fn snap_move(
+    ui: &egui::Ui,
+    editor: &mut Editor,
+    state: &UiState,
+    rect: Rect,
+    pos: Pos2,
+    from: &Transform,
+    moved: &mut Transform,
+) {
+    let moving = editor.movable_selection();
+    let camera = editor.camera;
+    let aspect = rect.width() / rect.height().max(1.0);
+    if ui.input(|i| i.key_down(egui::Key::V)) {
+        let uv = Vec2::new(
+            (pos.x - rect.left()) / rect.width().max(1.0),
+            (pos.y - rect.top()) / rect.height().max(1.0),
+        );
+        if let Some(vertex) = editor.nearest_vertex(&camera, aspect, uv, 0.03, &moving) {
+            moved.translation = vertex;
+        }
+        return;
+    }
+    if !state.surface_snap {
+        return;
+    }
+    let ray = viewport_ray(&camera, rect, pos);
+    let Some(hit) = editor.raycast_surface(&ray, &moving) else {
+        return;
+    };
+    // How far the pivot is above the selection's bottom, kept above the surface.
+    let lift = editor
+        .selection_bounds()
+        .map_or(0.0, |bounds| (from.translation.y - bounds.min.y).max(0.0));
+    moved.translation = hit.point + hit.normal * lift;
+    if state.align_to_surface {
+        let up = (from.rotation * Vec3::Y).normalize_or(Vec3::Y);
+        moved.rotation =
+            ackee_engine::core::math::Quat::from_rotation_arc(up, hit.normal) * from.rotation;
+    }
 }
 
 /// Projects a world-space segment into the viewport, clipped against the near plane.
@@ -384,7 +1392,7 @@ pub(crate) fn project_segment(
 ) -> Option<(Pos2, Pos2)> {
     let view = camera.view();
     let (mut a, mut b) = (view.transform_point3(a), view.transform_point3(b));
-    let near = -camera.near * 1.01;
+    let near = camera.clip_depth();
     if a.z > near && b.z > near {
         return None;
     }
@@ -404,42 +1412,62 @@ pub(crate) fn project_segment(
     Some((to_screen(a), to_screen(b)))
 }
 
-fn draw_grid(painter: &egui::Painter, camera: &EditorCamera, rect: Rect) {
-    let extent = 50;
-    for i in -extent..=extent {
-        let major = i % 10 == 0;
-        let alpha = if i == 0 {
-            0
-        } else if major {
-            60
+/// The grid on the ground (or, in the Front, Back and Side views, on the plane facing the
+/// view), `size` metres between lines and every tenth brighter, around where the camera looks.
+/// Seen from far enough away the lines thin out by tens.
+fn draw_grid(painter: &egui::Painter, camera: &EditorCamera, rect: Rect, size: f32) {
+    use ackee_editor_core::ViewAngle;
+    const LINES: i64 = 50;
+    let (u, v) = match camera.view_angle() {
+        ViewAngle::Front | ViewAngle::Back => (Vec3::X, Vec3::Y),
+        ViewAngle::Left | ViewAngle::Right => (Vec3::Z, Vec3::Y),
+        _ => (Vec3::X, Vec3::Z),
+    };
+    let mut step = size.max(0.01);
+    while camera.distance / step > 150.0 {
+        step *= 10.0;
+    }
+    let cell = |axis: Vec3| (camera.focus.dot(axis) / step).round() as i64;
+    let (cu, cv) = (cell(u), cell(v));
+    let extent = LINES as f32 * step;
+    let colour = |axis: Vec3| {
+        if axis == Vec3::X {
+            theme::AXIS_X
+        } else if axis == Vec3::Y {
+            theme::AXIS_Y
         } else {
-            22
-        };
-        if alpha == 0 {
-            continue;
+            theme::AXIS_Z
         }
-        let stroke = Stroke::new(1.0, Color32::from_white_alpha(alpha));
-        let (f, e) = (i as f32, extent as f32);
-        for (a, b) in [
-            (Vec3::new(f, 0.0, -e), Vec3::new(f, 0.0, e)),
-            (Vec3::new(-e, 0.0, f), Vec3::new(e, 0.0, f)),
-        ] {
+    };
+    // Lines along `along`, spread out along `across` around cell `centre`.
+    let lines = |along: Vec3, across: Vec3, centre: i64, middle: i64| {
+        let mid = middle as f32 * step;
+        for k in centre - LINES..=centre + LINES {
+            let offset = across * (k as f32 * step);
+            let a = offset + along * (mid - extent);
+            let b = offset + along * (mid + extent);
+            let stroke = if k == 0 {
+                Stroke::new(1.5, colour(along).gamma_multiply(0.8))
+            } else if k % 10 == 0 {
+                Stroke::new(1.0, Color32::from_white_alpha(60))
+            } else {
+                Stroke::new(1.0, Color32::from_white_alpha(22))
+            };
             if let Some((p, q)) = project_segment(camera, rect, a, b) {
                 painter.line_segment([p, q], stroke);
             }
         }
-    }
-    let e = extent as f32;
-    for (axis, color) in [(Vec3::X, theme::AXIS_X), (Vec3::Z, theme::AXIS_Z)] {
-        if let Some((p, q)) = project_segment(camera, rect, -axis * e, axis * e) {
-            painter.line_segment([p, q], Stroke::new(1.5, color.gamma_multiply(0.8)));
-        }
-    }
+    };
+    lines(u, v, cv, cu);
+    lines(v, u, cu, cv);
 }
 
 fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {
     let aspect = rect.width() / rect.height().max(1.0);
     for (entity, transform, kind) in editor.markers() {
+        if editor.is_hidden(entity) {
+            continue;
+        }
         let Some(uv) = editor.camera.project(transform.translation, aspect) else {
             continue;
         };
@@ -639,17 +1667,16 @@ fn handle_drop(
     _aspect: f32,
 ) {
     let ctx = ui.ctx();
-    if !hovered || !egui::DragAndDrop::has_payload_of_type::<AssetPayload>(ctx) {
+    let preset = egui::DragAndDrop::has_payload_of_type::<crate::place::PresetPayload>(ctx);
+    if !hovered || !(preset || egui::DragAndDrop::has_payload_of_type::<AssetPayload>(ctx)) {
         return;
     }
     let Some(pos) = ui.input(|i| i.pointer.hover_pos()) else {
         return;
     };
+    // On whatever is under the cursor: an entity, a terrain, or the ground plane.
     let ray = viewport_ray(&editor.camera, rect, pos);
-    let point = ray
-        .intersect_plane_y(0.0)
-        .filter(|p| p.distance(ray.origin) < 500.0)
-        .unwrap_or(ray.origin + ray.direction * 10.0);
+    let point = editor.point_under(&ray);
     if let Some(uv) = editor
         .camera
         .project(point, rect.width() / rect.height().max(1.0))
@@ -661,10 +1688,12 @@ fn handle_drop(
         ui.painter_at(rect)
             .circle_stroke(at, 12.0, Stroke::new(2.0, theme::gizmo::DROP));
     }
-    if ui.input(|i| i.pointer.any_released())
-        && let Some(payload) = egui::DragAndDrop::take_payload::<AssetPayload>(ctx)
-    {
-        let result = editor.instantiate(&payload.0, point);
-        state.report(result);
+    if ui.input(|i| i.pointer.any_released()) {
+        if let Some(payload) = egui::DragAndDrop::take_payload::<crate::place::PresetPayload>(ctx) {
+            crate::place::create_at(editor, state, payload.0, point);
+        } else if let Some(payload) = egui::DragAndDrop::take_payload::<AssetPayload>(ctx) {
+            let result = editor.instantiate(&payload.0, point);
+            state.report(result);
+        }
     }
 }

@@ -12,8 +12,9 @@ either language.
 
 The window reads from the top down: the menu bar, with the project and the open scene in the
 middle of it (and a dot while there are unsaved changes); the toolbar, with the move, rotate
-and scale tools, world or local axes, snapping and **Simulate** on the left, **Play**, pause
-and step in the middle, and **Build** on the right; the docked panels; and the status bar.
+and scale tools, world or local axes, snapping and the three snap sizes (metres, degrees and
+scale steps), and **Simulate** on the left, **Play**, pause and step in the middle, and
+**Build** on the right; the docked panels; and the status bar.
 While the game runs, the window wears a Rust-orange line along its top, the scene's name
 becomes `PLAYING`, and the view is framed in the same color, so a running game is never
 mistaken for the scene.
@@ -47,20 +48,56 @@ as it is everywhere else.
 ## Panels
 
 - **Viewport:** the scene camera, or the game camera while playing. Right-drag to look (with
-  WASD/QE to fly), middle-drag to pan, Alt+left-drag to orbit, the wheel to zoom, **F** to
-  frame the selection. Click to select, Ctrl+click to add to the selection. **W / E / R**
-  switch between the move, rotate and scale gizmos, with local/world space and snapping in the
-  toolbar; the gizmo works in world space, also on children. The strip above the view holds what
-  belongs to the view: the **Scene / Game** camera switch, the shading menu, and the
-  **Physics** and **Collider** overlays. Drag prefabs and models from the
-  content browser into the view to place them.
+  WASD/QE to fly, and the wheel to set how fast), middle-drag to pan, Alt+left-drag to orbit,
+  the wheel to zoom, **F** to frame the selection and **Home** everything. Click to select,
+  Ctrl+click to add or take away, Shift+click to add, and drag a rectangle over empty space to
+  select what is inside it. **W / E / R** (or **Space**, which goes round them) switch between
+  the move, rotate and scale gizmos, with local/world space and snapping in the toolbar; the
+  gizmo works in world space, also on children, and moves the whole selection around the
+  primary entity. Alt-drag a gizmo handle to copy the selection and move the copies. Drag
+  prefabs and models from the content browser into the view to place them on whatever is under
+  the cursor. Right-click the scene for a menu about the selection and the point under the
+  cursor: **Create Here**, cut, copy, **Paste Here**, duplicate, delete, select, hide, lock,
+  **Snap to Floor** and framing.
+  - The strip above the view holds what belongs to the view. On its left: the view angle —
+    **Perspective**, or **Top**, **Bottom**, **Front**, **Back**, **Left** and **Right**, which
+    look straight down an axis without perspective (the grid stands up to face the front and
+    side views; turning the view goes back to perspective, and the right button pans an axis
+    view); the **Show** menu — **Game View (G)**, which hides everything the editor draws over
+    the scene, the grid and its spacing, camera and light icons, selection bounds and gizmos,
+    physics shapes, the world axes in the corner, and **Stats** (frame rate, meshes drawn and
+    culled, draw calls, lights, particles and entity counts); and the **Camera** menu — fly
+    speed, field of view, bookmarks, piloting and snapping. On its right: the **Scene / Game**
+    camera switch, the shading menu, and the **Physics** and **Collider** overlays.
+  - **Split views:** the number at the strip's left splits the scene view in two, or in four
+    as Unreal's 4-up. The first view is the rendered scene; the others are wireframe views,
+    Top, Front and Side at first, each with its own camera, a view angle menu and a button to
+    frame the selection in it. Everything works in them: selecting, rectangles, the gizmo, the
+    context menu, snapping and measuring.
+  - **Snapping to surfaces and vertices:** with **Surface** on in the toolbar, moving with the
+    gizmo puts the selection on the surface under the cursor, its bottom resting there (and
+    with **Align** on, turned to stand on it). Holding **V** while moving puts the pivot on the
+    nearest vertex of another entity instead.
+  - **Pivots:** Entity > Pivot puts the gizmo on the primary entity, the middle of the
+    selection or the middle of its bottom, and right-click > **Set Pivot Here** on the point
+    clicked; the selection turns and scales around it.
+  - **Measure** (M, or the ruler in the toolbar): drag between two points to measure them,
+    vertex to vertex with V held; the distance and its X, Y and Z stay up until the next
+    measurement or Esc.
+  - **Bookmarks:** Ctrl+1 to Ctrl+9 save the view, 1 to 9 go back to it.
+  - **Piloting** (Camera > Pilot Selection, or Ctrl+Shift+P) looks through the selected
+    entity, a camera or a light, and moving the view moves it; **Snap View to Selection** and
+    **Snap Selection to View** do either once.
   - A selected point light shows how far it reaches, a spot light its cone (and the brighter
     inner cone), and a light probe volume its box with a dot for every probe.
-  - The view's shading menu shows the scene **Lit** or as a debug view: **Albedo** (material
-    colors), **Normals**, **Light clusters** (how many point and spot lights reach each part of
-    the view: blue for none, green, red at 16, white beyond), **Shadow cascades** (red, green,
-    blue and yellow bands for the sun's shadow cascades) and **Overdraw** (brighter where
-    surfaces are drawn over each other).
+  - The view's shading menu has Unreal's view modes first: **Lit**; **Unlit** (material
+    colors); **Wireframe** (every entity's edges over a dark background, colliders in green, the
+    selection in the accent color); **Lighting Only** (every surface a plain grey, lit as usual,
+    with the mesh's own normals) and **Detail Lighting** (the same with the normal maps). Below
+    them are the buffer and optimization views: **Normals**, **Light clusters** (how many point
+    and spot lights reach each part of the view: blue for none, green, red at 16, white beyond),
+    **Shadow cascades** (red, green, blue and yellow bands for the sun's shadow cascades),
+    **Overdraw** (brighter where surfaces are drawn over each other) and the rest.
   - The view's **Physics** toggle outlines every collider, joint and contact, while editing
     (colliders where the scene puts them) and in play mode (where the simulation has them).
   - The selection's own collider is outlined in green and its joint drawn in orange: the
@@ -81,12 +118,22 @@ as it is everywhere else.
     outlined in the scene view (magenta) with their swing cones and twist ranges, and
     **Preview** simulates the ragdoll loose in a copy of the scene for three seconds and draws
     where its bones go (cyan) without changing anything.
+- **Place Actors** (a tab beside the hierarchy): every preset by category — Basic, Lights,
+  Cameras, Visual Effects, Volumes, Physics and 2D — with a search and the ones placed lately at
+  the top. Click one to place it in front of the camera, or drag it into the scene view to put
+  it on the surface under the cursor. Besides the primitives, lights and cameras there are rect
+  and disc lights, a sky atmosphere, a fog volume, a decal, a post process volume, light probe
+  and reflection probe volumes, a wind zone, trigger boxes and spheres and a blocking volume.
 - **Hierarchy:** the scene as a tree, with a filter and an icon for what each entity is
   (light, camera, mesh, physics body, script, sprite, particles). Create entities from presets (Empty, Cube,
   Sphere, Plane, Capsule, Physics Cube, Directional Light, Point Light, Spot Light, Camera,
-  Sprite, 2D Camera, Particle Emitter), at the top level or as children (right-click > Create Child); rename, duplicate
+  Sprite, 2D Camera, Particle Emitter), at the top level or as children (right-click > Create Child); rename (double-click or **F2**), duplicate
   (Ctrl+D) and delete them. Ctrl+click adds to the selection and Shift+click selects a range;
-  duplicate, delete and dragging act on the whole selection as one undo step.
+  duplicate, delete and dragging act on the whole selection as one undo step. Selecting in the
+  scene view opens the entity's parents and scrolls it into sight.
+  - The eye and the lock at the end of a row (shown when the row is hovered, and always once
+    they are on) hide the entity in the scene view and lock it; on a selected row they change
+    the whole selection. Hidden entities fade in the list, with their children.
   - Drag entities onto another entity to make them its children, or onto the top or bottom
     edge of a row to place them before or after it. Dropping below the last row moves them to
     the top level (so does right-click > Unparent). Entities keep their place in the world.
@@ -94,9 +141,10 @@ as it is everywhere else.
     prefab, so they can't be edited, moved or deleted on their own; children you add to an
     instance are saved on the instance.
 - **Inspector:** edits every engine component (transform, mesh, material, camera, directional,
-  point and spot light, light probes, terrain, streaming source, rigid body, collider, joint,
-  character controller, replicated, sprite, 2D camera, particles, wind zone, animator, ragdoll,
-  character, socket) and gameplay
+  point, spot, rect and disc light, light probes, reflection probe, sky atmosphere, fog volume,
+  decal, terrain, streaming source, rigid body, collider, joint, character controller,
+  replicated, sprite, 2D camera, particles, wind zone, animator, ragdoll, character, socket) and
+  gameplay
   component properties. Each component is a card that folds away, with its icon, a language
   tag on gameplay components (Rust in the mark's orange, C++ in its blue) and a menu at its
   right end that removes it; a component that comes from a prefab is tagged **PREFAB** and
@@ -104,26 +152,63 @@ as it is everywhere else.
   component among a dozen. On a prefab instance, a property the instance overrides is marked
   with a dot in the accent color; the arrow at the end of its row, or a right-click on its
   label, puts it back to what the prefab says. **Add component** adds any of them except a
-  joint.
+  joint. A card's menu also **copies** its values, **pastes** them into the same kind of
+  component on any entity, and **resets** them to the defaults.
+  - With several entities selected the inspector shows the primary one and says the others
+    follow: a change is made to every selected entity that has the component, field by field
+    (setting the X of three positions leaves their Y and Z alone), as one undo step. Adding or
+    removing a component does so on all of them, and a gameplay property is set on every
+    selected entity with that component.
   - Engine components are drawn from their reflected fields (ranges become sliders, colors
     color pickers, asset paths drop targets).
   - To set an entity property, drag an entity from the hierarchy onto the field. Copies made with
     Duplicate point at each other's copies.
-- **Scene Settings:** the environment (sky and sky intensity, exposure, bloom, anti-aliasing,
-  ambient occlusion, gravity), the weather and the time of day (see [Weather](#weather) below)
-  and globals.
+- **Scene Settings:** the environment (sky and sky intensity, exposure, bloom, ambient
+  occlusion, gravity), the weather and the time of day (see [Weather](#weather) below), the
+  anti-aliasing and upscaler (see [Upscaling](#upscaling) below) and globals.
 - **Content:** the asset directory: its folders as a tree down the left, and the open folder
   as tiles colored by kind, with the path above them and chips that narrow the folder to
   models, textures, materials, prefabs, scenes, graphs or sounds (folders always show). A
-  texture's tile is the texture itself; thumbnails are made off the UI thread and remade when
-  the file changes. Open scenes, place prefabs and models, and drag textures onto
-  material or sprite texture fields.
+  texture's tile is the texture itself, and a model's or a material's is a drawing of it,
+  rendered offscreen one at a time and kept in `<project>/.ackee/thumbnails` under a hash of
+  the file, so it is drawn once and again only when the file changes. Click a tile to show the
+  asset in the inspector (see [Importing assets](#importing-assets) below). Open scenes, place
+  prefabs and models, and drag textures onto material or sprite texture fields. Drop files
+  from Explorer on the panel to import them into the folder it shows.
+  - **Search assets** looks through every folder under the open one, by name.
+  - Right-click a tile to open it, show it in the file manager, copy its path, **Find
+    References** (every file, and every entity of the open scene, that names it), **Rename**
+    (every scene, prefab and asset that refers to it is rewritten; the open scene in memory, as
+    an undo step, so its unsaved edits stay), **Duplicate**, or **Delete**, which says what
+    still uses it and moves it into `<project>/.ackee/trash` rather than deleting it.
+    Right-click between the tiles for **Import Files Here...**, **New Folder** or **New
+    Material**; a material or a texture's menu also has **Assign to Selection**, and an
+    imported model's has **Reimport** and **Open Source File**.
+- **Preview:** the asset clicked in the content browser on its own (the inspector's
+  **Preview** opens it beside the inspector). A model is orbited (drag, and the wheel to come
+  closer) over the scene's sky or any `.hdr` in the project, **Lit**, **Unlit**, as a
+  **Wireframe**, as its **Normals** or as its **UV** layout, with a slider through its levels
+  of detail and their triangle counts; a texture is shown a channel at a time (**RGBA**, **R**,
+  **G**, **B**, **A**), which is how a packed occlusion-roughness-metallic map is read; a
+  material is shown on a sphere.
+- **Library:** Poly Haven and ambientCG, searched and imported from without leaving the
+  editor; see [The asset library](#the-asset-library) below. Off until **Online asset
+  library** is turned on.
+- **Material:** double-click a material file to edit it here: the material on a sphere, a cube
+  or a plane in a preview of its own (lit by the scene's sky and a sun; drag it to turn it),
+  and every property below. The preview changes as you edit; **Save** writes the file as an
+  undo step and the scene's entities that use it update, **Revert** goes back to the file, and
+  **Assign to Selection** puts it on the selected entities.
 - **Console:** the engine log and build output. Each severity (info, warnings, errors, build
   output) has a switch with its count, **Collapse** folds a run of the same line into one with
   a count, and the filter narrows by text.
 - **Problems:** what is wrong, in a list that stays: the compile errors and warnings of every
   open graph (a graph is compiled when it is saved, and **Compile open graphs** does them
-  all), each a link to its node, and the latest errors the log has seen.
+  all), each a link to its node; imported models whose source has changed, each with
+  **Reimport** and **Dismiss**; the warnings of this session's imports and what a walk of the
+  asset directory finds — an imported model no `LICENSES.md` names, a texture too large for a
+  tier or not a multiple of four, a material naming a map that is not there — each a link to
+  its asset; and the latest errors the log has seen.
 - **History:** the scene's undo steps, newest first, with undone steps above the current one.
   Click a step to undo or redo as far as it. Steps an attached
   [assistant](assistants.md) made carry its mark, and the menu bar shows when one is
@@ -141,6 +226,217 @@ as it is everywhere else.
   [Visual scripting](visual-scripting.md#the-graph-editor). An animation graph
   (`*.animgraph.ron`) opens in the same editor, with pose pins and state machines; see
   [Animation graphs](animation-graphs.md).
+
+## Working in the scene
+
+The menus follow Unreal's: **Edit** holds undo, the clipboard, duplicate, delete and the
+editor's preferences; **Select** and **Entity** hold what the table below does; right-clicking
+the scene view or a hierarchy row shows the same commands for what was clicked. Every one is in
+the command palette too.
+
+| Keys | What they do |
+|---|---|
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut and paste entities (with their children). The clipboard is text, so entities paste into another scene or another editor. Pasted copies get fresh names and ids and land where the originals were; **Paste Here** puts them under the cursor. |
+| Ctrl+A, Ctrl+I, Esc | Select everything, the inverse, nothing. **Select > Select Children**, **Select All Descendants** and **Select Parent** walk the tree; **Select Matching** picks every entity of the same kind, prefab, mesh or material as the primary one. |
+| H, Shift+H, Ctrl+H | Hide the selection in the scene view, show only the selection, show everything again. Hidden entities aren't drawn, picked or selected by Ctrl+A; the game still has them. |
+| Ctrl+L | Lock the selection, or unlock it: the scene view won't pick a locked entity and the gizmo won't move it, though the hierarchy still selects it. |
+| End | Snap the selection to the floor: each entity drops until the bottom of its bounds rests on what is under it (another entity or a terrain). |
+| Ctrl+G, Ctrl+Shift+G | Group the selection under a new entity, "Group", at the bottom of their bounds; take groups apart again. Each is one undo step. |
+| M, V | Measure; hold V to snap a move or a measure to a vertex. |
+| G | Game view: hide everything the editor draws over the scene. |
+| F2 | Rename the selected entity. |
+
+Every command's shortcut can be changed: **Edit > Editor Preferences > Keyboard** lists them
+all; click one and press the keys, clear it, or reset them all. A key given to one command is
+taken from any other that had it, and the menus and the palette show the shortcuts as bound.
+
+What is hidden and locked, and the camera bookmarks, are the editor's and not the scene's: they
+are kept per scene in `<project>/.ackee/user.ron`, beside the graph breakpoints, so they last
+between sessions without showing up in the scene file.
+
+## Preferences, recent scenes and autosave
+
+**Edit > Editor Preferences** sets how often the scene is autosaved, the snap sizes, the
+camera's speed and field of view, the grid's spacing and what the scene view shows, whether
+imported models are reimported as soon as their sources change (**Auto reimport**), whether the
+Library tab may use the network (**Online asset library**, off until you turn it on), whether the
+editor listens for Blender (**Live link**), and, on its Keyboard page, every shortcut. They are kept per project in `<project>/.ackee/editor.ron`, and the
+toolbar's and the view's settings are saved there when the editor closes, so it opens the way
+it was left.
+
+**File > Open Recent** lists the last ten scenes. While the open scene has unsaved edits it is
+autosaved every five minutes (or as often as the preferences say; 0 turns it off) to
+`<project>/.ackee/autosave/`. If the editor closes without saving them, the next time the
+scene opens the editor says so, and **File > Recover Autosave** brings the edits back as
+unsaved changes of that scene; saving keeps them.
+
+## Importing assets
+
+Models and images come into the project through the import dialog. Drag files from Explorer
+onto the Content panel to import them into the folder it shows, or onto the scene view to
+import them into that folder and place each model where it lands (several side by side);
+either one lights up while files are dragged over the window. **File > Import...** (or
+**Import Files** in the command palette, or **Import Files Here...** on a folder) opens the
+same dialog on an empty batch, to which files are added by path or through the small browser
+beside the field — there is no system file dialog.
+
+![The import dialog](images/editor_import_dialog.png)
+
+The dialog lists the batch down the left: each file with its format and what reading it found
+(read on a worker thread, so a large FBX never stalls the window). The selected file shows:
+
+- **What it holds:** primitives, triangles, vertices, materials, images, joints and clips for a
+  model, the size for an image, and the importer's warnings. A glTF that needs nothing changed
+  is copied as it is, with every buffer and image it names.
+- **Name** and **Overwrite:** the name it arrives as, and whether it may write over a file of
+  that name that another source made.
+- **Settings**, for a model: scale (on top of the source's own units, which become metres),
+  up axis, merging meshes, keeping or regenerating tangents, the collider (none, by Unreal's
+  `UCX_`/`UBX_`/`USP_` names, a box, a convex hull or the triangles) and generated levels of
+  detail. **Apply to all** gives every model in the batch the same.
+- **Licence:** author, an SPDX licence (`CC0-1.0`, `CC-BY-4.0`, ...) and the source URL. They
+  write the file's line in the nearest `LICENSES.md` above the destination (a new one at the
+  asset root when there is none), which is the file `ackee import` reads to tell whether a
+  model is credited. **Apply to all** fills every file's.
+
+**Into** is the destination folder under the asset directory (a folder that does not exist yet
+is made). **Import** brings the batch in as **one undo step**: Ctrl+Z takes away every file it
+wrote, the `LICENSES.md` lines and the entities placed from it, and puts back anything it wrote
+over; Ctrl+Y imports again from the same sources. A file that fails does not stop the others:
+it stays in the dialog with the reason, and the rest are in. Every import warning goes to the
+Problems panel.
+
+Each model imported this way records where it came from and how in the `import` section of its
+`<model>.model.ron`. The editor watches those sources, inside the project or outside it, every
+couple of seconds; when one changes the bell says so and the Problems panel offers
+**Reimport**. With **Auto reimport** on (**Edit > Editor Preferences**) it reimports at once.
+A reimport writes the same files at the same paths, so every entity that draws the model keeps
+its place, its material overrides and its references, and the scene view picks the new model up
+by itself. **Reimport Changed Sources** in the command palette does them all.
+
+A model whose import gave it colliders — from Unreal's `UCX_`, `UBX_` and `USP_` names, or the
+box, convex hull or triangles the **Collider** setting asks for — is solid wherever it is
+placed: dropped on the scene view, dragged from the Content panel, placed from the library or
+the live link. Each collider its `<model>.model.ron` lists becomes a child entity of the placed
+model with a `collider` component, at its place in the model's frame (a hull or a triangle mesh
+names the file written beside the model, `<model>_UCX0.glb` or `<model>_collision.glb`). The
+scene describes one shape per entity, and a child's collider joins the body of the nearest
+ancestor that has one, so giving the model a rigid body later makes the whole compound move;
+without one it stands fixed. The children belong to the placement's undo step. A level placed
+before the model had colliders is not changed by a reimport: the colliders come with a
+placement, and nothing at run time reads the settings file.
+
+`SOCKET_` nodes on a static model are listed in its Model Settings, by name and position, for
+gameplay to read from the settings file. They are not attached to anything: a scene's `socket`
+component rides on a joint of the parent's skeleton (or a socket its character names), and a
+static model has no skeleton. On a skinned model a `SOCKET_` node below a bone is a joint, and
+a `socket` component can name it.
+
+### The asset inspector
+
+Click an asset in the Content panel and the inspector shows it, until an entity is selected
+again (or its close button is pressed). **Reimport**, **Open Source File** (in the program the
+system gives its kind) or **Open**, **References** and **Preview** sit at the top.
+
+![A model in the inspector](images/editor_asset_model.png)
+
+For a model:
+
+- **Model Settings:** its `<model>.model.ron` as a form — virtual geometry, the crossover
+  between levels, each level's screen size and the import settings — with the colliders a
+  placement gives it and the sockets it names. **Apply** saves the file as an undo step and,
+  when the import settings changed, reimports the model with them in the same step; **Revert**
+  goes back to the file.
+- **Cost:** triangles and vertices per level of detail, the cooked size as `ackee cook` writes
+  it, and the model's textures with their block format and memory on each tier: the Full tier
+  block-compressed (BC7, or BC5 for a normal map, and RGBA8 for a size that is not a multiple
+  of four), and the Downlevel tier at no more than 2048 on a side and decoded to RGBA8, as a
+  WebGL2-class GPU takes it.
+- **Import Report:** the same report the entity's Model section and `ackee import` show:
+  joints, primitives, materials and clips, whether a `LICENSES.md` credits it, and its
+  warnings.
+
+A texture shows its size, its format, its size on disk, what its name says it is used as (a
+colour, normal or data map, by the suffixes texture sets use) and the same per-tier table, as
+its settings file makes it. Under it is **Texture Settings**, its `<texture>.texture.ron` as a
+form:
+
+![A texture's settings in the inspector](images/editor_texture_settings.png)
+
+- **Largest on Full** and **Largest on Downlevel:** the most either side may be on each tier. A
+  larger texture loses its top mip levels until it fits, so it is halved, never resampled;
+  Downlevel is never more than 2048 whatever this says.
+- **Colour space:** as the material slot using it says (sRGB for base colour and emissive,
+  linear for the rest), or sRGB or linear whatever the slot.
+- **Compression:** Auto (BC5 for a normal map, BC6H for an opaque HDR picture, BC7 for the
+  rest), or BC7, BC5, BC6H or none.
+- **Mip filter:** Box averages, Nearest keeps the top-left texel, for masks and pixel art.
+- **DirectX normal map:** turns green over, for maps Unreal's and Substance's DirectX presets
+  write.
+- **Channels:** where each of red, green, blue and alpha comes from (a channel, one minus a
+  channel, 0 or 1), for a map packed in another order than glTF's occlusion, roughness and
+  metallic: a Unity mask map, say.
+
+While the form differs from the file, the cost it would have is shown under it; a combination
+the cook would refuse (BC5 as sRGB, Downlevel larger than Full) says why and cannot be applied.
+**Apply** saves the file as one undo step, **Revert** goes back to it and **Remove** deletes it,
+also as an undo step. A texture without one has **Create Settings**, which writes an empty file
+to fill in. The table above, the Preview tab's channel viewer and the scene view all follow the
+saved file: the preview shows the channels moved and green turned over, and a loose run applies
+the settings as the cook does.
+
+### The asset library
+
+The **Library** tab (**Window > Library**, or *Library* in the command palette; it opens beside
+the Content panel) searches two free libraries, **Poly Haven** and **ambientCG**, for models,
+texture sets and HDRIs. Everything on both is CC0, and neither needs an account.
+
+![The Library tab](images/editor_library.png)
+
+It is off until **Online asset library** is turned on in the preferences, or with the button the
+tab shows until then; before that nothing in the editor reaches the network. Once it is on:
+
+- The toggle at the top picks the library, by name, and the chips the kind: **Models**,
+  **Textures** or **HDRIs**. The tab lists the most popular at first; type words and press
+  Enter to search.
+- Each result is a tile with its thumbnail and the library it comes from. Thumbnails are fetched
+  one after another on a worker thread and kept in the per-user cache, under `thumbs/`, so a
+  second look costs nothing.
+- Click a tile for its name, its authors, its page (a link), its licence and the resolutions
+  it comes in, from 1K up.
+- **Download and Import** downloads it at the resolution picked into the per-user cache
+  (`%LOCALAPPDATA%\Ackee\library` on Windows, shared by every project), and imports it into
+  the folder the Content panel shows: a model through the same pipeline as the import dialog,
+  a texture set as a `*.material.ron` with its maps, an HDRI copied as its `.hdr`. **Place in
+  front of the camera** places a model as it arrives, and **Use as the scene's sky** makes an
+  HDRI the environment's sky; afterwards **Place in Scene** and **Use as Sky** do the same for
+  the last one imported.
+
+The search, the thumbnails and the download each run on a worker thread; only the import runs
+on the editor's, between frames. The import, its `LICENSES.md` line (the asset's authors,
+`CC0-1.0` and its page), the placed model or the new sky are **one undo step**: Ctrl+Z takes it
+all back, and Ctrl+Y imports it again from the cache. Downloading the same asset again at
+another resolution writes over the first, and undoing that puts the first back.
+
+### The live link
+
+With **Live link** on in the preferences, or for one session with `ackee edit --live-link`, the
+editor listens on a port of `127.0.0.1` for Blender's Ackee add-on (`tools/blender/`) and
+writes where it listens, and a token, into `<project>/.ackee/livelink.json`, which is removed
+when it stops. The status bar says so, with the port. The add-on's **Export to Ackee** sends the
+selection as a `.glb` with its side-car files; the editor keeps what arrived under
+`<project>/.ackee/livelink/<name>/` and imports it into the folder the add-on names
+(`live_link` unless it says otherwise), as one undo step:
+
+- The first send of a name imports `<folder>/<name>.glb`, copies the side-cars beside it, and,
+  when the add-on asks, places it in front of the camera.
+- Every later send of the same name is a reimport with the settings its `<name>.glb.model.ron`
+  holds then: the entities that draw it keep their place and overrides, and the scene view
+  shows the new mesh at once.
+
+The live link needs a project, since the add-on finds it through the project's folder. The
+protocol, which the add-on and the editor are each written from, is in
+[Live link protocol](reference/live-link.md).
 
 ## Weather
 
@@ -176,6 +472,32 @@ is below the horizon, which is the half of the day that body is down.
 **Wind zones** are an entity section (**Add component > Wind Zone**): a box or a sphere of
 local wind, written in the entity's own frame, that adds to the weather's wind or replaces it
 inside its edge falloff — a fan, a vent, or the shelter of a barn.
+
+## Upscaling
+
+The **Upscaling** card in Scene Settings is the scene's `anti_aliasing`, `upscaler_quality` and
+`sharpness`, drawn together because they only mean something together: the quality lists each
+mode with the render scale it gives ("Balanced · 59%"), and it and the sharpness grey out while
+no upscaler is chosen. Each change is one undo step, saved with the scene.
+
+**This machine** says, in the player, which paths would run here and why not, one line each:
+FSR (FSR 3.1, or TAA with FSR 1 on a device without compute), DLSS, Ray Reconstruction and frame
+generation, and whether the project has frame generation on. The editor never runs DLSS itself
+— its viewport draws a `Dlss` scene with FSR — so these answers come from the GPU and the files
+beside the editor, and the player checks the driver when it starts.
+
+**In the viewport**, and tagged `live` while playing: the upscaler drawing, the render and
+output sizes, the mip bias and the jitter cycle. The viewport's shading menu has **Motion
+vectors**, **Reactive mask** and **Guide buffers** for looking at what an upscaler is given (the
+last is black in the viewport, which never runs Ray Reconstruction). See
+[Upscaling and frame generation](upscaling.md#in-the-editor).
+
+The card's last line, **Dynamic resolution**, says how the player would time the frames on this
+GPU: by the GPU's own timestamps, or by the CPU's frame interval where it has none, in which case
+a budget with vsync on wants to sit a little above the display's refresh. The setting itself is a
+`[window]` one, in **Project Settings**: a switch, and while it is on the GPU budget in
+milliseconds and the lowest and highest render scale, which keep the lower no higher than the
+upper as either is dragged. See [Dynamic resolution](upscaling.md#dynamic-resolution).
 
 ## Characters
 
@@ -268,14 +590,17 @@ See [Networking](networking.md) for what the worlds exchange.
 ## Undo, saving and building
 
 - **Ctrl+Z / Ctrl+Y** undo and redo every edit; drags merge into a single step.
-- **Ctrl+S** saves the scene; **Ctrl+Shift+S** saves it under a new name.
+- **Ctrl+S** saves the scene; **Ctrl+Shift+S** saves it under a new name. Unsaved edits are
+  autosaved too (see [Preferences, recent scenes and autosave](#preferences-recent-scenes-and-autosave)).
 - **Build** (toolbar, or Project > Build Gameplay Module) runs `ackee build`, and the editor
   hot-reloads the module when it finishes.
 - **Project > Bake Lighting** bakes the scene's light probe volumes as the scene is now, saved
   or not, and shows the result right away ([Baked lighting](rendering.md#baked-lighting)).
 - **Project > Package Game** runs `ackee package`
   ([Cooking and packaging](packaging.md)).
-- **Project > Project Settings** edits `ackee.toml`'s startup scene, input map, window and
+- **Project > Project Settings** edits `ackee.toml`'s startup scene, input map, window
+  (title, size, v-sync, [frame generation](upscaling.md#frame-generation) and
+  [dynamic resolution](upscaling.md#dynamic-resolution)) and
   collision layers (names and a matrix of which pairs collide), keeping the file's comments.
   Layer changes apply to the open scene right away.
 

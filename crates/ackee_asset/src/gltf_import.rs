@@ -47,11 +47,55 @@ pub fn load_gltf(path: impl AsRef<Path>) -> Result<ModelData, AssetError> {
                     }
                 });
             }
-            gltf::import_slice(&bytes).map_err(gltf_error)?
+            gltf::import_slice(&bytes).map_err(|e| {
+                refused_extensions(path, Some(&bytes), &e).unwrap_or_else(|| gltf_error(e))
+            })?
         }
-        None => gltf::import(path).map_err(gltf_error)?,
+        None => gltf::import(path)
+            .map_err(|e| refused_extensions(path, None, &e).unwrap_or_else(|| gltf_error(e)))?,
     };
     import_document(path, &document, &buffers, images)
+}
+
+/// A glTF refused for requiring an extension the loader does not read — meshopt, Draco,
+/// quantization, KTX2 — is not a broken file but a compressed one, and `ackee import`
+/// decodes it into a plain `.glb`. The error names the extensions and the fix rather than
+/// a line of the validator's.
+fn refused_extensions(
+    path: &Path,
+    bytes: Option<&[u8]>,
+    error: &gltf::Error,
+) -> Option<AssetError> {
+    let gltf::Error::Validation(errors) = error else {
+        return None;
+    };
+    if !errors
+        .iter()
+        .any(|(at, _)| at.as_str().starts_with("extensionsRequired"))
+    {
+        return None;
+    }
+    let read;
+    let bytes = match bytes {
+        Some(bytes) => bytes,
+        None => {
+            read = std::fs::read(path).ok()?;
+            &read
+        }
+    };
+    let document = gltf::Gltf::from_slice_without_validation(bytes).ok()?;
+    let refused: Vec<&str> = document
+        .extensions_required()
+        .filter(|name| !gltf::json::extensions::ENABLED_EXTENSIONS.contains(name))
+        .collect();
+    Some(AssetError::Unsupported {
+        path: path.to_owned(),
+        reason: format!(
+            "the file requires {}, which the engine does not load directly; \
+             `ackee import` decodes it into a plain .glb",
+            refused.join(", ")
+        ),
+    })
 }
 
 /// Imports a glTF held in memory (`.glb`, or a `.gltf` whose buffers are embedded); `path`
@@ -749,6 +793,7 @@ fn convert_material(material: gltf::Material<'_>) -> MaterialData {
                 scale: t.scale(),
             })
             .unwrap_or_default(),
+        unlit: material.unlit(),
     }
 }
 

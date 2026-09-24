@@ -72,8 +72,9 @@ fn depth_copy_format(packed: bool) -> wgpu::TextureFormat {
 }
 /// How much of the history each TAA frame keeps.
 const TAA_FEEDBACK: f32 = 0.9;
-/// Jitter positions per cycle.
-const JITTER_PHASES: u32 = 8;
+/// Jitter positions per cycle for TAA. An upscaler cycles through more
+/// ([`ackee_upscale::jitter_phases`]).
+pub(crate) const JITTER_PHASES: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -258,6 +259,10 @@ pub(crate) struct ScreenSpace {
     taa_layout: wgpu::BindGroupLayout,
     /// `[opaque, masked]` × [`MotionPath`].
     motion: [[wgpu::RenderPipeline; 5]; 2],
+    /// The same, built with `RR_GUIDES` into the three targets more DLSS Ray Reconstruction's
+    /// guides need ([`crate::ray_reconstruction`]). Made the first time a frame asks for them
+    /// ([`ScreenSpace::ensure_guide_pipelines`]) and dropped with the others on a rebuild.
+    guide_motion: Option<[[wgpu::RenderPipeline; 5]; 2]>,
     ao: wgpu::RenderPipeline,
     contact: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
@@ -541,6 +546,7 @@ impl ScreenSpace {
             ssr_layout,
             taa_layout,
             motion: pipelines.motion,
+            guide_motion: None,
             ao: pipelines.ao,
             contact: pipelines.contact,
             blur: pipelines.blur,
@@ -599,6 +605,8 @@ impl ScreenSpace {
             cache,
         );
         self.motion = pipelines.motion;
+        // Built from the old shaders; the next frame that wants them builds them from these.
+        self.guide_motion = None;
         self.ao = pipelines.ao;
         self.blur = pipelines.blur;
         self.taa = pipelines.taa;
@@ -612,9 +620,31 @@ impl ScreenSpace {
     }
 
     pub fn jitter(&self, width: u32, height: u32) -> Vec2 {
-        let index = self.frame % JITTER_PHASES + 1;
+        self.jitter_in(width, height, JITTER_PHASES)
+    }
+
+    /// The same, from a Halton sequence `phases` long: an upscaler drawing below the output
+    /// needs more positions than TAA's eight to cover each output pixel.
+    pub fn jitter_in(&self, width: u32, height: u32, phases: u32) -> Vec2 {
+        let index = self.frame % phases.max(1) + 1;
         let offset = Vec2::new(halton(index, 2), halton(index, 3)) - Vec2::splat(0.5);
         offset * Vec2::new(2.0 / width as f32, 2.0 / height as f32)
+    }
+
+    /// After an upscaled frame: the jitter advances, and TAA's own history is left as it was,
+    /// since TAA did not run.
+    pub fn advance_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+    }
+
+    /// The motion vectors as a texture, for the upscaler.
+    pub fn velocity_texture(&self) -> &wgpu::Texture {
+        self.velocity_view().texture()
+    }
+
+    /// The pre-pass depth as a texture, for the upscaler.
+    pub fn depth_texture(&self) -> &wgpu::Texture {
+        self.depth_view().texture()
     }
 
     /// Forgets the history (after a cut, a tier change or turning TAA on).
@@ -659,19 +689,20 @@ impl ScreenSpace {
             DEPTH_FORMAT,
             U::RENDER_ATTACHMENT,
         );
+        // Both are copied into the upscaler's pool while dynamic resolution runs.
         let depth = texture(
             "ackee scene depth",
             width,
             height,
             depth_copy_format(self.packed_depth),
-            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC,
         );
         let velocity = texture(
             "ackee motion vectors",
             width,
             height,
             VELOCITY_FORMAT,
-            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC,
         );
         let normal = texture(
             "ackee normals and roughness",
@@ -1027,6 +1058,59 @@ impl ScreenSpace {
 
     pub fn motion_pipeline(&self, masked: bool, path: MotionPath) -> &wgpu::RenderPipeline {
         &self.motion[usize::from(masked)][path as usize]
+    }
+
+    /// Builds the pre-pass pipelines that also write DLSS Ray Reconstruction's guides, unless
+    /// they are built. `source` is `motion.wgsl` preprocessed with `RR_GUIDES` beside the
+    /// tier's defines.
+    pub fn ensure_guide_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        source: &str,
+        material_layout: &wgpu::BindGroupLayout,
+        vertex: &MotionVertexLayouts<'_>,
+        cache: Option<&wgpu::PipelineCache>,
+    ) {
+        if self.guide_motion.is_some() {
+            return;
+        }
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee motion shader with ray reconstruction guides"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+        });
+        let targets = guide_motion_targets(self.packed_depth);
+        self.guide_motion = Some(motion_pipelines(
+            device,
+            &module,
+            [
+                &self.view_layout,
+                material_layout,
+                &self.object_layout,
+                &self.skin_layout,
+            ],
+            &self.morph_layouts,
+            vertex,
+            &targets,
+            cache,
+        ));
+    }
+
+    /// The pre-pass pipeline that also writes Ray Reconstruction's guides, once
+    /// [`ScreenSpace::ensure_guide_pipelines`] has built it.
+    pub fn guide_motion_pipeline(
+        &self,
+        masked: bool,
+        path: MotionPath,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.guide_motion
+            .as_ref()
+            .map(|pipelines| &pipelines[usize::from(masked)][path as usize])
+    }
+
+    /// Whether the guide pipelines exist, for the test that nothing of Ray Reconstruction is
+    /// made in a frame without it.
+    pub fn has_guide_pipelines(&self) -> bool {
+        self.guide_motion.is_some()
     }
 
     /// Uploads the frame's pre-pass data: the view, last frame's model matrices (indexed like
@@ -1464,106 +1548,19 @@ impl Pipelines {
             })
         };
         let motion_shader = module("ackee motion shader", shaders.motion);
+        let motion = motion_pipelines(
+            device,
+            &motion_shader,
+            [view, material, object, skin],
+            morph,
+            vertex,
+            &motion_targets(shaders.packed_depth),
+            cache,
+        );
         let ao_shader = module("ackee ao shader", shaders.ao);
         let contact_shader = module("ackee contact shadow shader", shaders.contact_shadows);
         let ssr_shader = module("ackee reflections shader", shaders.ssr);
         let taa_shader = module("ackee taa shader", shaders.taa);
-        let attributes = [
-            vertex.position,
-            vertex.normal,
-            vertex.uv,
-            vertex.tangent,
-            vertex.uv1,
-        ];
-        // A posed copy reads last frame's positions from the copy the skinning pass did not
-        // write this frame, as a second vertex buffer: an ordinary unskinned draw's previous
-        // position is its model matrix times the same vertex, and a character's is not.
-        let previous_position = [wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x3,
-            offset: 0,
-            shader_location: 9,
-        }];
-        let motion_pipeline = |masked: bool, path: MotionPath| {
-            let skinned = matches!(path, MotionPath::Skinned | MotionPath::MorphSkinned);
-            let morphing = matches!(path, MotionPath::Morphed | MotionPath::MorphSkinned);
-            // A morphing draw's group is the wider one: the delta texture has nowhere else to
-            // go on a device with four bind groups, so it rides with the palettes.
-            let group_three = match morphing {
-                true => Some(&morph[usize::from(skinned)]),
-                false => skinned.then_some(skin),
-            };
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("ackee motion layout"),
-                // The material is bound for every draw now, not only masked ones: the normal
-                // and roughness target reads its normal and metallic-roughness maps.
-                bind_group_layouts: &[Some(view), Some(material), Some(object), group_three],
-                immediate_size: 0,
-            });
-            let rows = crate::morphs::row_vertex_layout();
-            let buffers = [
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: vertex.vertex_stride,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &attributes,
-                }),
-                Some(match path {
-                    MotionPath::Posed => wgpu::VertexBufferLayout {
-                        array_stride: crate::skinning::POSITION_STRIDE,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &previous_position,
-                    },
-                    MotionPath::Morphed => rows.clone(),
-                    _ => vertex.skin.clone(),
-                }),
-                Some(rows),
-            ];
-            let buffer_count = match path {
-                MotionPath::Static => 1,
-                MotionPath::MorphSkinned => 3,
-                _ => 2,
-            };
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("ackee motion pipeline"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &motion_shader,
-                    entry_point: Some(match path {
-                        MotionPath::Static => "vs_motion",
-                        MotionPath::Skinned => "vs_motion_skinned",
-                        MotionPath::Posed => "vs_motion_posed",
-                        MotionPath::Morphed => "vs_motion_morphed",
-                        MotionPath::MorphSkinned => "vs_motion_skinned_morphed",
-                    }),
-                    compilation_options: Default::default(),
-                    buffers: &buffers[..buffer_count],
-                },
-                // Double-sided surfaces must reach the depth buffer from both sides.
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &motion_shader,
-                    entry_point: Some(if masked {
-                        "fs_motion_masked"
-                    } else {
-                        "fs_motion"
-                    }),
-                    compilation_options: Default::default(),
-                    targets: &motion_targets(shaders.packed_depth),
-                }),
-                multiview_mask: None,
-                cache,
-            })
-        };
         let fullscreen_pipeline =
             |label, shader: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, entry, format| {
                 let pipeline_layout =
@@ -1599,22 +1596,7 @@ impl Pipelines {
                 })
             };
         Self {
-            motion: [
-                [
-                    motion_pipeline(false, MotionPath::Static),
-                    motion_pipeline(false, MotionPath::Skinned),
-                    motion_pipeline(false, MotionPath::Posed),
-                    motion_pipeline(false, MotionPath::Morphed),
-                    motion_pipeline(false, MotionPath::MorphSkinned),
-                ],
-                [
-                    motion_pipeline(true, MotionPath::Static),
-                    motion_pipeline(true, MotionPath::Skinned),
-                    motion_pipeline(true, MotionPath::Posed),
-                    motion_pipeline(true, MotionPath::Morphed),
-                    motion_pipeline(true, MotionPath::MorphSkinned),
-                ],
-            ],
+            motion,
             ao: fullscreen_pipeline("ackee ao", &ao_shader, ao_layout, "fs_ao", AO_FORMAT),
             contact: fullscreen_pipeline(
                 "ackee contact shadows",
@@ -1646,6 +1628,137 @@ impl Pipelines {
             ),
         }
     }
+}
+
+/// The pre-pass's pipelines, `[opaque, masked]` × [`MotionPath`], from `module` (`motion.wgsl`
+/// built for the tier, or with `RR_GUIDES` as well) into the colour `targets` it writes.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the layouts, vertex formats and targets the pre-pass is built against"
+)]
+fn motion_pipelines(
+    device: &wgpu::Device,
+    motion_shader: &wgpu::ShaderModule,
+    [view, material, object, skin]: [&wgpu::BindGroupLayout; 4],
+    morph: &[wgpu::BindGroupLayout; 2],
+    vertex: &MotionVertexLayouts<'_>,
+    targets: &[Option<wgpu::ColorTargetState>],
+    cache: Option<&wgpu::PipelineCache>,
+) -> [[wgpu::RenderPipeline; 5]; 2] {
+    let attributes = [
+        vertex.position,
+        vertex.normal,
+        vertex.uv,
+        vertex.tangent,
+        vertex.uv1,
+    ];
+    // A posed copy reads last frame's positions from the copy the skinning pass did not
+    // write this frame, as a second vertex buffer: an ordinary unskinned draw's previous
+    // position is its model matrix times the same vertex, and a character's is not.
+    let previous_position = [wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x3,
+        offset: 0,
+        shader_location: 9,
+    }];
+    let motion_pipeline = |masked: bool, path: MotionPath| {
+        let skinned = matches!(path, MotionPath::Skinned | MotionPath::MorphSkinned);
+        let morphing = matches!(path, MotionPath::Morphed | MotionPath::MorphSkinned);
+        // A morphing draw's group is the wider one: the delta texture has nowhere else to
+        // go on a device with four bind groups, so it rides with the palettes.
+        let group_three = match morphing {
+            true => Some(&morph[usize::from(skinned)]),
+            false => skinned.then_some(skin),
+        };
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee motion layout"),
+            // The material is bound for every draw now, not only masked ones: the normal
+            // and roughness target reads its normal and metallic-roughness maps.
+            bind_group_layouts: &[Some(view), Some(material), Some(object), group_three],
+            immediate_size: 0,
+        });
+        let rows = crate::morphs::row_vertex_layout();
+        let buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: vertex.vertex_stride,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &attributes,
+            }),
+            Some(match path {
+                MotionPath::Posed => wgpu::VertexBufferLayout {
+                    array_stride: crate::skinning::POSITION_STRIDE,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &previous_position,
+                },
+                MotionPath::Morphed => rows.clone(),
+                _ => vertex.skin.clone(),
+            }),
+            Some(rows),
+        ];
+        let buffer_count = match path {
+            MotionPath::Static => 1,
+            MotionPath::MorphSkinned => 3,
+            _ => 2,
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee motion pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: motion_shader,
+                entry_point: Some(match path {
+                    MotionPath::Static => "vs_motion",
+                    MotionPath::Skinned => "vs_motion_skinned",
+                    MotionPath::Posed => "vs_motion_posed",
+                    MotionPath::Morphed => "vs_motion_morphed",
+                    MotionPath::MorphSkinned => "vs_motion_skinned_morphed",
+                }),
+                compilation_options: Default::default(),
+                buffers: &buffers[..buffer_count],
+            },
+            // Double-sided surfaces must reach the depth buffer from both sides.
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: motion_shader,
+                entry_point: Some(if masked {
+                    "fs_motion_masked"
+                } else {
+                    "fs_motion"
+                }),
+                compilation_options: Default::default(),
+                targets,
+            }),
+            multiview_mask: None,
+            cache,
+        })
+    };
+    [false, true].map(|masked| {
+        [
+            MotionPath::Static,
+            MotionPath::Skinned,
+            MotionPath::Posed,
+            MotionPath::Morphed,
+            MotionPath::MorphSkinned,
+        ]
+        .map(|path| motion_pipeline(masked, path))
+    })
+}
+
+/// The pre-pass's seven colour targets where it also writes DLSS Ray Reconstruction's guides:
+/// its usual four, then [`crate::ray_reconstruction::guide_targets`].
+pub(crate) fn guide_motion_targets(packed_depth: bool) -> Vec<Option<wgpu::ColorTargetState>> {
+    let mut targets = motion_targets(packed_depth).to_vec();
+    targets.extend(crate::ray_reconstruction::guide_targets());
+    targets
 }
 
 /// The pre-pass's four colour targets, in the order `motion.wgsl` writes them.

@@ -30,6 +30,13 @@ pub enum Tab {
     Network,
     /// Terrain creation, brushes and heightmaps.
     Terrain,
+    /// Presets by category, to click or drag into the scene.
+    Place,
+    /// A material file with a preview.
+    Material,
+    /// The asset selected in the content browser on its own: a model orbited, a texture a
+    /// channel at a time, a material on a sphere.
+    Preview,
     /// The character creator: the pack's sliders, skin, eyes, hair and outfits.
     Character,
     /// The scene's undo steps, the assistant's among them.
@@ -38,6 +45,8 @@ pub enum Tab {
     Debugger,
     /// Compile problems in the open graphs, and the errors the log has seen.
     Problems,
+    /// Poly Haven and ambientCG, searched and imported from (Phase 24i).
+    Library,
     /// A client world's view in networked play (opened by Play, closed by Stop).
     Client(u8),
     /// A graph open in the graph editor, by its id in `UiState::graphs`.
@@ -46,11 +55,15 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 17] = [
         Self::Viewport,
         Self::Hierarchy,
+        Self::Place,
+        Self::Material,
+        Self::Preview,
         Self::Inspector,
         Self::Content,
+        Self::Library,
         Self::Console,
         Self::Scene,
         Self::Profiler,
@@ -73,10 +86,14 @@ impl Tab {
             Self::Profiler => "Profiler",
             Self::Network => "Network",
             Self::Terrain => "Terrain",
+            Self::Place => "Place Actors",
+            Self::Material => "Material",
+            Self::Preview => "Preview",
             Self::Character => "Character",
             Self::History => "History",
             Self::Debugger => "Debugger",
             Self::Problems => "Problems",
+            Self::Library => "Library",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
         }
@@ -88,7 +105,8 @@ impl Tab {
 pub fn default_layout() -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::Viewport]);
     let surface = dock.main_surface_mut();
-    let [center, left] = surface.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy]);
+    let [center, left] =
+        surface.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy, Tab::Place]);
     let [_hierarchy, _history] = surface.split_below(left, 0.72, vec![Tab::History]);
     // The Character tab goes last in its group so the Inspector is still the focused one.
     // CI's parity step screenshots the editor on both demo projects (`ackee edit ...
@@ -134,6 +152,8 @@ pub enum ViewCamera {
 pub enum PendingAction {
     NewScene,
     OpenScene(PathBuf),
+    /// Replace the open scene's contents with its autosave, as unsaved changes.
+    RecoverAutosave(PathBuf),
     /// Open a graph file in the graph editor.
     OpenGraph(PathBuf),
     Exit,
@@ -154,6 +174,10 @@ pub enum PendingAction {
     OpenCreator(Option<PathBuf>),
     /// Show a model or a `*.character.ron` in the inspector's Model view, with a preview.
     OpenModel(PathBuf),
+    /// Open a material file in the Material tab.
+    OpenMaterial(PathBuf),
+    /// Show an asset: its folder in the content browser, and itself in the inspector.
+    ShowAsset(PathBuf),
     /// Bring a panel forward, opening it if it was closed.
     ShowTab(Tab),
     /// Show a node (or just a section) of a graph that is open in a tab.
@@ -174,7 +198,10 @@ pub enum PendingAction {
 impl PendingAction {
     /// Whether the action throws away the document, so unsaved changes are asked about.
     fn discards_document(&self) -> bool {
-        matches!(self, Self::NewScene | Self::OpenScene(_) | Self::Exit)
+        matches!(
+            self,
+            Self::NewScene | Self::OpenScene(_) | Self::RecoverAutosave(_) | Self::Exit
+        )
     }
 }
 
@@ -197,7 +224,26 @@ pub enum Dialog {
     /// Closing a graph tab with unsaved changes.
     CloseGraph(u32),
     ProjectSettings,
+    /// The editor's own preferences.
+    Preferences,
     About,
+    /// Renaming an asset in the content browser: which, and the name being typed.
+    RenameAsset {
+        path: PathBuf,
+        name: String,
+    },
+    /// Deleting an asset: which, and what refers to it (files, and entities of the open scene).
+    DeleteAsset {
+        path: PathBuf,
+        files: Vec<PathBuf>,
+        in_scene: usize,
+    },
+    /// What refers to an asset.
+    AssetReferences {
+        path: PathBuf,
+        files: Vec<PathBuf>,
+        in_scene: usize,
+    },
 }
 
 /// Where a client world's view is drawn, measured while drawing the UI, and its texture.
@@ -227,9 +273,53 @@ pub struct UiState {
     pub gizmo_kind: GizmoKind,
     pub gizmo_local: bool,
     pub snapping: bool,
+    /// How far the transform tools step while snapping.
+    pub snap: crate::level::SnapSettings,
+    /// Moving with the gizmo puts the selection on the surface under the cursor (and turns
+    /// it to the surface's normal with `align_to_surface`).
+    pub surface_snap: bool,
+    pub align_to_surface: bool,
+    /// The measuring tool: on, and what it last measured.
+    pub measure: crate::viewport::Measure,
+    /// Where the gizmo sits for a selection.
+    pub pivot: crate::level::PivotMode,
+    /// A pivot set with "Set Pivot Here", for the selection it was set for.
+    pub pivot_here: Option<(Vec<Entity>, ackee_engine::core::math::Vec3)>,
+    /// The Material tab's file, its edits and its preview.
+    pub material: crate::material::MaterialPanel,
+    /// The Place Actors panel's search, and the presets placed lately.
+    pub place_search: String,
+    pub recent_presets: Vec<ackee_editor_core::Preset>,
+    /// What the scene view draws over the scene.
+    pub show: crate::viewport::ShowFlags,
+    /// The project's editor preferences (`.ackee/editor.ron`), and whether their window
+    /// shows the keyboard page.
+    pub prefs: crate::prefs::Preferences,
+    pub prefs_keyboard: bool,
+    /// When the scene was last autosaved (or the editor opened).
+    pub last_autosave: Instant,
+    /// The entity the scene view is piloting: it moves with the view.
+    pub pilot: Option<Entity>,
+    /// A gizmo drag is in progress (it started this frame or earlier).
+    pub gizmo_dragging: bool,
+    /// Where a rectangle selection in the scene view started, in points.
+    pub marquee: Option<egui::Pos2>,
+    /// Where the scene view's context menu was opened: the point in the scene under the
+    /// cursor, for Paste Here and creating entities there.
+    pub context_point: Option<ackee_engine::core::math::Vec3>,
+    /// The last entities copied or cut, for the menus' Paste (the keyboard pastes what the
+    /// system clipboard holds).
+    pub clipboard: Option<String>,
+    /// Text for the system clipboard, written at the start of the next frame.
+    pub to_system_clipboard: Option<String>,
     pub view: ViewCamera,
     /// What the view shows: the lit scene or a renderer debug view.
     pub debug_view: ackee_engine::render::DebugView,
+    /// The scene view draws the scene's edges instead of rendering it.
+    pub wireframe: bool,
+    /// How the scene view is split, and its extra views.
+    pub layout: crate::viewport::ViewLayout,
+    pub panes: [crate::viewport::Pane; 3],
     /// Draw collider shapes, joints and contacts over the view.
     pub physics_debug: bool,
     /// The scale tool resizes the selection's collider shape instead of the entity.
@@ -268,9 +358,31 @@ pub struct UiState {
     pub content_listing: Option<(PathBuf, Instant, Vec<AssetEntry>)>,
     /// The asset directory's folders, for the content browser's tree: depth, path and name.
     pub content_tree: Option<(Instant, Vec<crate::content::Folder>)>,
-    /// Thumbnails of the textures the content browser has shown.
+    /// Thumbnails of the textures, models and materials the content browser has shown.
     pub thumbnails: crate::thumbnails::Thumbnails,
+    /// Where the content browser was drawn last frame, for files dropped on it.
+    pub content_rect: Option<egui::Rect>,
+    /// The import dialog, while it is open.
+    pub import: Option<crate::import::ImportDialog>,
+    /// Files dropped on the window, waiting to learn where.
+    pub pending_drop: Option<crate::import::PendingDrop>,
+    /// The warnings of the imports made this session, with the asset each is about, for the
+    /// Problems panel.
+    pub import_warnings: Vec<(PathBuf, String)>,
+    /// The asset clicked in the content browser, which the inspector shows while the entity
+    /// selection stays what it was then.
+    pub asset_selection: Option<(PathBuf, Option<Entity>)>,
+    /// The asset inspector's and the Preview tab's state.
+    pub asset: crate::asset::AssetPanel,
+    /// The Library tab's searches, results and downloads.
+    pub library: crate::library::LibraryPanel,
     pub hierarchy_filter: String,
+    /// The primary selection the hierarchy last scrolled to: when the selection changes
+    /// (a click in the scene view), the hierarchy opens the entity's parents and shows it.
+    pub hierarchy_follow: Option<Entity>,
+    /// A row the hierarchy is scrolling into sight, and how many more frames it tries (the
+    /// list's height is only known once it has been laid out).
+    pub hierarchy_scroll: Option<(Entity, u8)>,
     pub renaming: Option<(Entity, String)>,
     /// Hierarchy rows whose children are hidden.
     pub collapsed: std::collections::HashSet<Entity>,
@@ -285,6 +397,10 @@ pub struct UiState {
     pub console_collapse: bool,
     /// The content browser lists only this kind of asset (and folders).
     pub content_kind: Option<ackee_editor_core::assets::AssetKind>,
+    /// The content browser's search: what was typed, and the last results (for the query
+    /// and the folder they were found in, and when).
+    pub content_search: String,
+    pub content_results: Option<(String, PathBuf, Instant, Vec<AssetEntry>)>,
     /// The command palette, while it is open.
     pub palette: Option<crate::palette::Palette>,
     /// A graph was stopped at a breakpoint last frame (so the debugger comes forward once).
@@ -420,6 +536,10 @@ pub struct EditorApp {
     pub ui: UiState,
     /// Set by `ackee edit --mcp`: a socket an assistant can attach to.
     assistant: Option<Assistant>,
+    /// The Blender live link, while it listens.
+    live_link: Option<ackee_editor_core::live_link::LiveLink>,
+    /// `ackee edit --live-link` asked for it, whatever the preference says.
+    live_link_forced: bool,
 }
 
 impl EditorApp {
@@ -427,14 +547,38 @@ impl EditorApp {
         let mut app = Self {
             editor: EditorSlot(Some(editor)),
             assistant: None,
+            live_link: None,
+            live_link_forced: false,
             dock: default_layout(),
             ui: UiState {
                 gizmo: transform_gizmo_egui::Gizmo::default(),
                 gizmo_kind: GizmoKind::Translate,
                 gizmo_local: false,
                 snapping: false,
+                snap: Default::default(),
+                pivot: Default::default(),
+                pivot_here: None,
+                surface_snap: false,
+                align_to_surface: false,
+                measure: Default::default(),
+                material: Default::default(),
+                place_search: String::new(),
+                recent_presets: Vec::new(),
+                show: Default::default(),
+                prefs: Default::default(),
+                prefs_keyboard: false,
+                last_autosave: Instant::now(),
+                pilot: None,
+                gizmo_dragging: false,
+                marquee: None,
+                context_point: None,
+                clipboard: None,
+                to_system_clipboard: None,
                 view: ViewCamera::Scene,
                 debug_view: ackee_engine::render::DebugView::None,
+                wireframe: false,
+                layout: Default::default(),
+                panes: Default::default(),
                 physics_debug: false,
                 collider_handles: false,
                 ragdoll_preview: None,
@@ -454,7 +598,16 @@ impl EditorApp {
                 content_listing: None,
                 content_tree: None,
                 thumbnails: Default::default(),
+                content_rect: None,
+                import: None,
+                pending_drop: None,
+                import_warnings: Vec::new(),
+                asset_selection: None,
+                asset: Default::default(),
+                library: Default::default(),
                 hierarchy_filter: String::new(),
+                hierarchy_follow: None,
+                hierarchy_scroll: None,
                 renaming: None,
                 collapsed: Default::default(),
                 name_buffer: None,
@@ -463,6 +616,8 @@ impl EditorApp {
                 console_levels: [true; 4],
                 console_collapse: true,
                 content_kind: None,
+                content_search: String::new(),
+                content_results: None,
                 palette: None,
                 graph_was_paused: false,
                 assistant_edits: Vec::new(),
@@ -480,7 +635,148 @@ impl EditorApp {
             },
         };
         app.load_layout();
+        app.load_preferences();
+        if let Some(autosave) = app.editor.newer_autosave() {
+            app.ui.notify(format!(
+                "{} has edits that were never saved: File > Recover Autosave brings them back",
+                autosave.display()
+            ));
+        }
         app
+    }
+
+    /// Reads the project's editor preferences and puts them to use.
+    fn load_preferences(&mut self) {
+        if let Some(project) = self.editor.project() {
+            self.ui.prefs = crate::prefs::Preferences::load(&project.dir);
+        }
+        if let Some(scene) = self.editor.scene_path().map(std::path::Path::to_path_buf) {
+            self.ui.prefs.opened(&scene);
+        }
+        self.apply_preferences();
+    }
+
+    /// Makes the preferences the snapping, the scene view and the camera's.
+    pub fn apply_preferences(&mut self) {
+        let prefs = &self.ui.prefs;
+        self.ui.snap = prefs.snap;
+        self.ui.snapping = prefs.snapping;
+        self.ui.show = prefs.show;
+        self.ui.layout = prefs.layout;
+        self.editor.camera.speed = prefs.camera_speed;
+        self.editor.camera.fov_y_degrees = prefs.camera_fov;
+        self.sync_live_link();
+    }
+
+    /// Turns the live link on for this session, as `ackee edit --live-link` does, whatever
+    /// the preference says. Returns the port it listens on.
+    pub fn force_live_link(&mut self) -> Result<u16, String> {
+        self.live_link_forced = true;
+        self.sync_live_link();
+        self.live_link_port()
+            .ok_or_else(|| "the live link could not start; see the log".to_owned())
+    }
+
+    /// The port the live link listens on, while it does.
+    pub fn live_link_port(&self) -> Option<u16> {
+        self.live_link.as_ref().map(|link| link.port())
+    }
+
+    /// Starts or stops the live link to match the preference (or the command line). It needs
+    /// a project, since the add-on finds it through the project's `.ackee/livelink.json`.
+    fn sync_live_link(&mut self) {
+        let wanted = self.ui.prefs.live_link || self.live_link_forced;
+        match (wanted, self.live_link.is_some()) {
+            (true, false) => {
+                let Some(project) = self.editor.project().map(|p| p.dir.clone()) else {
+                    if self.live_link_forced {
+                        self.ui
+                            .error("the live link needs a project: open the editor on one");
+                    }
+                    return;
+                };
+                match ackee_editor_core::live_link::LiveLink::start(&project) {
+                    Ok(link) => self.live_link = Some(link),
+                    Err(error) => self
+                        .ui
+                        .error(format!("cannot start the live link: {error}")),
+                }
+            }
+            (false, true) => self.live_link = None,
+            _ => {}
+        }
+    }
+
+    /// Imports whatever the live link has received, between frames.
+    fn poll_live_link(&mut self) {
+        let Some(link) = self.live_link.as_mut() else {
+            return;
+        };
+        for received in link.poll(&mut self.editor) {
+            match received.result {
+                Ok(done) => {
+                    let verb = if done.reimported {
+                        "Updated"
+                    } else {
+                        "Imported"
+                    };
+                    self.ui
+                        .notify(format!("Live link: {verb} {}", done.model_reference));
+                    for warning in done.warnings {
+                        self.ui.import_warnings.push((done.model.clone(), warning));
+                    }
+                    self.ui.content_listing = None;
+                    self.ui.content_tree = None;
+                    if let Some(preview) = &mut self.ui.asset.preview {
+                        preview.reload();
+                    }
+                }
+                Err(error) => self
+                    .ui
+                    .error(format!("Live link: {} was refused: {error}", received.name)),
+            }
+        }
+    }
+
+    /// Takes what the toolbar and the view were last set to into the preferences and saves
+    /// them with the project.
+    pub fn save_preferences(&mut self) {
+        let prefs = &mut self.ui.prefs;
+        prefs.snap = self.ui.snap;
+        prefs.snapping = self.ui.snapping;
+        prefs.show = crate::viewport::ShowFlags {
+            // Game view is a moment's look, not a way to start the editor.
+            game_view: false,
+            ..self.ui.show
+        };
+        prefs.camera_speed = self.editor.camera.speed;
+        prefs.camera_fov = self.editor.camera.fov_y_degrees;
+        prefs.layout = self.ui.layout;
+        let Some(project) = self.editor.project() else {
+            return;
+        };
+        if let Err(error) = prefs.save(&project.dir) {
+            ackee_engine::core::log::warn!(%error, "cannot save the editor preferences");
+        }
+    }
+
+    /// Writes an autosave when the preferences' interval has passed and there is something
+    /// unsaved.
+    fn autosave(&mut self) {
+        let minutes = self.ui.prefs.autosave_minutes;
+        if minutes == 0
+            || self.ui.last_autosave.elapsed() < Duration::from_secs(u64::from(minutes) * 60)
+        {
+            return;
+        }
+        self.ui.last_autosave = Instant::now();
+        match self.editor.write_autosave() {
+            Ok(Some(path)) => {
+                ackee_engine::core::log::info!(path = %path.display(), "autosaved the scene");
+            }
+            Ok(None) => {}
+            Err(error) => self.ui.error(format!("autosave failed: {error}")),
+        }
     }
 
     /// The window title for the current scene.
@@ -736,8 +1032,14 @@ impl EditorApp {
     /// Advances the editor (gameplay while playing) and collects build output.
     pub fn update(&mut self, delta: Duration) {
         self.poll_mcp();
+        self.poll_live_link();
+        crate::library::finish_download(&mut self.editor, &mut self.ui);
+        self.autosave();
         self.ui.frame_time = delta;
         self.editor.update(delta.min(Duration::from_millis(100)));
+        // The sources imported models came from, a couple of times a second at most.
+        let changes = self.editor.poll_source_changes();
+        crate::asset::sources_changed(&mut self.editor, &mut self.ui, changes);
         self.poll_bake();
         if let Some(job) = &mut self.ui.build {
             for event in job.poll() {
@@ -806,9 +1108,13 @@ impl EditorApp {
     /// Draws the whole editor UI.
     pub fn ui(&mut self, ui: &mut egui::Ui, painter_texture: Option<egui::TextureId>) {
         self.ui.viewport_texture = painter_texture;
+        if let Some(text) = self.ui.to_system_clipboard.take() {
+            ui.ctx().copy_text(text);
+        }
         self.sync_client_tabs();
         self.follow_graph_pause();
         self.shortcuts(ui.ctx());
+        crate::import::handle_drops(ui.ctx(), &mut self.editor, &mut self.ui);
 
         let window = ui.max_rect();
         let bar = |fill: egui::Color32, vertical: i8| {
@@ -859,7 +1165,12 @@ impl EditorApp {
                 );
         }
 
-        if let Some(action) = crate::palette::show(ui.ctx(), &mut self.ui.palette, &self.editor) {
+        if let Some(action) = crate::palette::show(
+            ui.ctx(),
+            &mut self.ui.palette,
+            &self.editor,
+            &self.ui.prefs.keys,
+        ) {
             self.run_palette(action);
         }
 
@@ -872,6 +1183,7 @@ impl EditorApp {
         }
         self.advance_ragdoll_preview();
         self.dialogs(ui.ctx());
+        crate::import::show(ui.ctx(), &mut self.editor, &mut self.ui);
 
         if !ui.ctx().input(|i| i.pointer.any_down()) {
             self.editor.end_interaction();
@@ -881,8 +1193,25 @@ impl EditorApp {
     /// Renders the scene into the renderer's target at the viewport's size.
     pub fn render_scene(&mut self) {
         let _scope = ackee_engine::core::profile::scope("render scene");
+        // The material editor's preview, while its tab is open.
+        if self.dock.find_tab(&Tab::Material).is_some() {
+            let result = self.ui.material.render();
+            if let Err(error) = result {
+                self.ui
+                    .error(format!("the material preview failed: {error}"));
+            }
+        }
+        // The Preview tab's picture, while the tab is open.
+        if self.dock.find_tab(&Tab::Preview).is_some()
+            && let Err(error) = self.ui.asset.render_preview()
+        {
+            self.ui.error(format!("the asset preview failed: {error}"));
+        }
+        // One model or material thumbnail at a time, after the scene.
+        self.ui.thumbnails.render_next(&self.editor);
         let game_view = self.ui.view == ViewCamera::Game && self.editor.has_game_camera();
         let scene_camera = (self.editor.camera.transform(), self.editor.camera.camera());
+        let orthographic = self.editor.camera.render_orthographic();
         let editing = self.editor.is_editing();
         let physics_debug = self.ui.physics_debug;
         let world = self.editor.world_mut();
@@ -921,10 +1250,23 @@ impl EditorApp {
         }
         let pixels = self.ui.viewport_pixels;
         let debug_view = self.ui.debug_view;
+        // A wireframe scene view is drawn by the editor, not rendered.
+        if self.ui.wireframe && !game_view && self.editor.play_clients() == 0 {
+            return;
+        }
+        // What the scene view hides stays hidden while editing; the game draws everything.
+        let hidden = if editing {
+            self.editor.hidden_entities()
+        } else {
+            Default::default()
+        };
+        let world = self.editor.world_mut();
         let result = world.resource_scope::<Renderer, _>(|world, renderer| {
             if let Some([width, height]) = pixels {
                 renderer.resize(width, height);
             }
+            renderer.set_hidden(hidden);
+            renderer.set_orthographic(if game_view { None } else { orthographic });
             renderer.set_debug_view(debug_view);
             if game_view {
                 renderer.render_world(world)
@@ -972,6 +1314,20 @@ impl EditorApp {
                 view.texture = texture;
             }
         }
+        self.ui.asset.preview_texture = self
+            .ui
+            .asset
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.renderer())
+            .and_then(|renderer| painter.asset_texture(renderer));
+        self.ui.material.texture = self
+            .ui
+            .material
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.renderer())
+            .and_then(|renderer| painter.material_texture(renderer));
         let renderer = self.editor.world().resource::<Renderer>()?;
         painter.viewport_texture(renderer)
     }
@@ -1008,11 +1364,26 @@ impl EditorApp {
                 let result = self.editor.open_scene(&path);
                 if self.ui.report(result).is_some() {
                     self.ui.content_dir = None;
+                    self.ui.prefs.opened(&path);
+                    self.save_preferences();
                     self.ui.notify(format!("Opened {}", path.display()));
+                    if self.editor.newer_autosave().is_some() {
+                        self.ui.notify(
+                            "This scene has an autosave with unsaved edits: File > Recover \
+                             Autosave",
+                        );
+                    }
+                }
+            }
+            PendingAction::RecoverAutosave(path) => {
+                let result = self.editor.recover_autosave(&path);
+                if self.ui.report(result).is_some() {
+                    self.ui.notify("Recovered the autosave: save to keep it");
                 }
             }
             PendingAction::Exit => {
                 self.save_layout();
+                self.save_preferences();
                 self.ui.exit = true;
             }
             PendingAction::OpenGraph(path) => {
@@ -1081,6 +1452,24 @@ impl EditorApp {
             PendingAction::OpenCreator(path) => {
                 self.ui.character.open(&self.editor, path.as_deref());
                 self.focus(Tab::Character);
+            }
+            PendingAction::OpenMaterial(path) => {
+                if self.ui.material.is_dirty() {
+                    self.ui
+                        .notify("The open material has unsaved changes: save or revert it first");
+                } else {
+                    let result = self.ui.material.open(&self.editor, &path);
+                    if self.ui.report(result).is_some() {
+                        self.show_tab(Tab::Material);
+                    }
+                }
+            }
+            PendingAction::ShowAsset(path) => {
+                self.ui.content_dir = path.parent().map(std::path::Path::to_path_buf);
+                self.ui.content_listing = None;
+                crate::asset::select(&self.editor, &mut self.ui, path);
+                self.focus(Tab::Content);
+                self.focus(Tab::Inspector);
             }
             PendingAction::OpenModel(path) => {
                 let relative = path
@@ -1191,6 +1580,10 @@ impl EditorApp {
         let command_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
         let pressed = |shortcut: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&shortcut));
 
+        // A key being given to a command in the preferences goes there, not here.
+        if crate::prefs::capturing(ctx) {
+            return;
+        }
         // The palette opens from anywhere, a graph tab included.
         if pressed(command(Key::K)) {
             self.toggle_palette();
@@ -1216,27 +1609,24 @@ impl EditorApp {
             return;
         }
 
-        if pressed(command_shift(Key::S)) {
-            self.ui.dialog = Some(Dialog::SaveAs(self.default_save_name()));
-        }
-        if pressed(command(Key::S)) {
-            self.save();
-        }
-        if pressed(command_shift(Key::Z)) || pressed(command(Key::Y)) {
+        // The keymap: the user's shortcuts over the defaults, more modifiers first.
+        let bindings = crate::keymap::bindings(&self.ui.prefs.keys);
+        let fire = |binding: crate::keymap::Binding| {
+            ctx.input_mut(|i| i.consume_key(binding.modifiers(), binding.key))
+        };
+        // Ctrl+Shift+Z redoes as well as the Redo shortcut, as it does everywhere.
+        if pressed(command_shift(Key::Z)) {
             let result = self.editor.redo();
             self.ui.report(result);
         }
-        if pressed(command(Key::Z)) {
-            let result = self.editor.undo();
-            self.ui.report(result);
-        }
-        if pressed(command(Key::P)) {
-            self.toggle_play();
-        }
-        if pressed(command(Key::N)) {
-            self.guarded(PendingAction::NewScene);
+        for &(command, binding) in &bindings {
+            if crate::keymap::works_while_typing(command) && fire(binding) {
+                self.run_palette(crate::palette::Action::Run(command));
+            }
         }
 
+        // Esc gives the keyboard back from the game first; only then does it deselect.
+        let game_had_focus = self.game_wants_input();
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.ui.game_has_focus = false;
         }
@@ -1246,27 +1636,107 @@ impl EditorApp {
         {
             return;
         }
-        if pressed(command(Key::D)) && self.editor.selection().is_some() {
-            let result = self.editor.duplicate_selection();
-            self.ui.report(result);
+        // The clipboard: egui turns Ctrl+C, Ctrl+X and Ctrl+V into events of their own, so
+        // while those are the shortcuts the events are what count.
+        use crate::palette::Command;
+        let keys = &self.ui.prefs.keys;
+        let default = |command: Command, text: &str| {
+            crate::keymap::binding(keys, command) == crate::keymap::Binding::parse(text)
+        };
+        let clipboard_events = [
+            default(Command::Copy, "Ctrl+C"),
+            default(Command::Cut, "Ctrl+X"),
+            default(Command::Paste, "Ctrl+V"),
+        ];
+        let (copied, cut, pasted) = ctx.input(|i| {
+            (
+                i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                i.events.iter().any(|e| matches!(e, egui::Event::Cut)),
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Paste(text) => Some(text.clone()),
+                    _ => None,
+                }),
+            )
+        });
+        if clipboard_events[0] && copied {
+            crate::level::copy(&self.editor, &mut self.ui);
+        }
+        if clipboard_events[1] && cut {
+            crate::level::cut(&mut self.editor, &mut self.ui);
+        }
+        if clipboard_events[2]
+            && let Some(text) = pasted
+        {
+            crate::level::paste(&mut self.editor, &mut self.ui, Some(text), None);
+        }
+        for &(command, binding) in &bindings {
+            let by_event = match command {
+                Command::Copy => clipboard_events[0],
+                Command::Cut => clipboard_events[1],
+                Command::Paste => clipboard_events[2],
+                _ => false,
+            };
+            // Esc has its own work to do first (below).
+            if crate::keymap::works_while_typing(command) || by_event || binding.key == Key::Escape
+            {
+                continue;
+            }
+            if fire(binding) {
+                self.run_palette(crate::palette::Action::Run(command));
+            }
         }
         let key = |k| ctx.input(|i| i.key_pressed(k) && i.modifiers.is_none());
-        if key(Key::Delete) && self.editor.selection().is_some() {
-            let result = self.editor.delete_selection();
-            self.ui.report(result);
+        if key(Key::Escape) && !game_had_focus {
+            if self.ui.measure.on {
+                self.ui.measure = Default::default();
+            } else {
+                self.editor.select(None);
+            }
         }
-        if key(Key::F) {
-            self.editor.frame_selection();
+        // Number keys go to saved views; with Ctrl they save the view.
+        for (slot, number) in [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let slot = slot as u8 + 1;
+            if pressed(command(number)) {
+                self.editor.set_bookmark(slot);
+                self.ui.notify(format!("Saved the view as bookmark {slot}"));
+            } else if key(number) && !self.editor.recall_bookmark(slot) {
+                self.ui
+                    .notify(format!("No view saved as {slot}: Ctrl+{slot} saves one"));
+            }
         }
-        if key(Key::W) {
-            self.ui.gizmo_kind = GizmoKind::Translate;
+    }
+
+    /// Starts piloting the selected entity (the scene view becomes its point of view and
+    /// moving the view moves it), or stops.
+    pub fn toggle_pilot(&mut self) {
+        if self.ui.pilot.take().is_some() {
+            return;
         }
-        if key(Key::E) {
-            self.ui.gizmo_kind = GizmoKind::Rotate;
+        let Some(entity) = self.editor.selection() else {
+            self.ui.notify("Select an entity to pilot");
+            return;
+        };
+        if !self.editor.is_editing() || self.editor.path_of(entity).is_none() {
+            self.ui
+                .notify("Only an entity of the scene can be piloted, while editing");
+            return;
         }
-        if key(Key::R) {
-            self.ui.gizmo_kind = GizmoKind::Scale;
-        }
+        self.editor.view_from_entity(entity);
+        self.ui.view = ViewCamera::Scene;
+        self.ui.pilot = Some(entity);
     }
 
     fn default_save_name(&self) -> String {
@@ -1319,6 +1789,53 @@ impl EditorApp {
                     }
                 }
             });
+            let recent: Vec<PathBuf> = self
+                .ui
+                .prefs
+                .recent_scenes
+                .iter()
+                .filter(|p| p.is_file() && Some(p.as_path()) != self.editor.scene_path())
+                .cloned()
+                .collect();
+            ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                ui.menu_button("Open Recent", |ui| {
+                    for scene in recent {
+                        let name = scene
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        if ui
+                            .button(name)
+                            .on_hover_text(scene.display().to_string())
+                            .clicked()
+                        {
+                            self.guarded(PendingAction::OpenScene(scene));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            let autosave = self.editor.newer_autosave();
+            if ui
+                .add_enabled(
+                    editing && autosave.is_some(),
+                    egui::Button::new("Recover Autosave"),
+                )
+                .on_hover_text("Bring back edits the editor autosaved but that were never saved")
+                .clicked()
+                && let Some(autosave) = autosave
+            {
+                self.guarded(PendingAction::RecoverAutosave(autosave));
+            }
+            ui.separator();
+            if ui
+                .button("Import...")
+                .on_hover_text("Bring models (glTF, FBX, OBJ) and images into the asset directory")
+                .clicked()
+            {
+                self.open_import(Vec::new(), None, None);
+                ui.close();
+            }
             ui.separator();
             if ui
                 .add_enabled(editing, egui::Button::new("Save").shortcut_text("Ctrl+S"))
@@ -1374,6 +1891,8 @@ impl EditorApp {
                 self.ui.report(result);
             }
             ui.separator();
+            crate::level::clipboard_items(ui, &mut self.editor, &mut self.ui, None);
+            ui.separator();
             let selection = self.editor.selection();
             if ui
                 .add_enabled(
@@ -1404,6 +1923,16 @@ impl EditorApp {
             {
                 self.editor.frame_selection();
             }
+            ui.separator();
+            if ui.button("Editor Preferences...").clicked() {
+                self.ui.dialog = Some(Dialog::Preferences);
+            }
+        });
+        ui.menu_button("Select", |ui| {
+            crate::level::select_menu(ui, &mut self.editor, &self.ui.prefs.keys);
+        });
+        ui.menu_button("Entity", |ui| {
+            crate::level::entity_menu(ui, &mut self.editor, &mut self.ui);
         });
         ui.menu_button("Create", |ui| {
             for preset in ackee_editor_core::Preset::ALL {
@@ -1480,7 +2009,9 @@ impl EditorApp {
                     .add_enabled(!open, egui::Button::new(tab.title()))
                     .clicked()
                 {
-                    self.dock.push_to_focused_leaf(tab);
+                    // Where the palette would open it: the library beside the content browser,
+                    // an editor of one thing beside the inspector, the rest where the focus is.
+                    self.show_tab(tab);
                 }
             }
             ui.separator();
@@ -1514,19 +2045,41 @@ impl EditorApp {
 
     /// Creates a preset entity where the camera is looking.
     pub fn create_preset(&mut self, preset: ackee_editor_core::Preset) {
-        let mut desc = preset.entity();
-        if !matches!(
-            preset,
-            ackee_editor_core::Preset::DirectionalLight | ackee_editor_core::Preset::Camera
-        ) {
-            // Presets like lights sit above the point they're placed at.
-            let offset = ackee_engine::prelude::Vec3::from(desc.transform.translation);
-            desc.transform.translation = (self.editor.placement_point() + offset).to_array();
+        let point = self.editor.placement_point();
+        crate::place::create_at(&mut self.editor, &mut self.ui, preset, point);
+    }
+
+    /// Opens the import dialog on `files`, importing into `into` (the content browser's
+    /// folder without one) and placing the models at `place_at` when given. With the dialog
+    /// already open, the files join its batch.
+    pub fn open_import(
+        &mut self,
+        files: Vec<PathBuf>,
+        into: Option<PathBuf>,
+        place_at: Option<ackee_engine::core::math::Vec3>,
+    ) {
+        match &mut self.ui.import {
+            Some(dialog) => dialog.add(files, None),
+            None => {
+                let into =
+                    into.unwrap_or_else(|| crate::import::content_folder(&self.editor, &self.ui));
+                self.ui.import = Some(crate::import::ImportDialog::new(
+                    &self.editor,
+                    files,
+                    &into,
+                    place_at,
+                    None,
+                ));
+            }
         }
-        let result = self
-            .editor
-            .create(desc, &format!("Create {}", preset.label()));
-        self.ui.report(result);
+    }
+
+    /// Shows an asset in the inspector (and the Preview tab), reading it at once rather than
+    /// on a worker: what a click on its tile does, for scripts and screenshots.
+    pub fn select_asset(&mut self, path: PathBuf) {
+        let path = ackee_project::normalize(&path).unwrap_or(path);
+        self.ui.asset.load_now(&self.editor, &path);
+        crate::asset::select(&self.editor, &mut self.ui, path);
     }
 
     /// Opens the command palette, or closes it.
@@ -1540,6 +2093,20 @@ impl EditorApp {
     /// Brings a panel to the front, opening it if it was closed.
     pub fn show_tab(&mut self, tab: Tab) {
         if self.dock.find_tab(&tab).is_none() {
+            // An editor of one thing opens beside the inspector, where there is height for it.
+            if matches!(tab, Tab::Material | Tab::Preview)
+                && let Some(inspector) = self.dock.find_tab(&Tab::Inspector)
+            {
+                self.dock
+                    .set_focused_node_and_surface(inspector.node_path());
+            }
+            // The library is another place assets come from, so it sits with the content
+            // browser it imports into.
+            if tab == Tab::Library
+                && let Some(content) = self.dock.find_tab(&Tab::Content)
+            {
+                self.dock.set_focused_node_and_surface(content.node_path());
+            }
             self.dock.push_to_focused_leaf(tab);
         }
         if let Some(found) = self.dock.find_tab(&tab) {
@@ -1563,6 +2130,12 @@ impl EditorApp {
                     | Command::Redo
                     | Command::Duplicate
                     | Command::Delete
+                    | Command::Cut
+                    | Command::Paste
+                    | Command::SnapToFloor
+                    | Command::Group
+                    | Command::Ungroup
+                    | Command::ReimportChanged
             ),
             _ => false,
         };
@@ -1604,6 +2177,54 @@ impl EditorApp {
                     self.ui.report(result);
                 }
                 Command::FrameSelection => self.editor.frame_selection(),
+                Command::FrameAll => self.editor.frame_all(),
+                Command::Copy => crate::level::copy(&self.editor, &mut self.ui),
+                Command::Cut => crate::level::cut(&mut self.editor, &mut self.ui),
+                Command::Paste => crate::level::paste(&mut self.editor, &mut self.ui, None, None),
+                Command::SelectAll => self.editor.select_all(),
+                Command::DeselectAll => self.editor.select(None),
+                Command::InvertSelection => self.editor.invert_selection(),
+                Command::SelectChildren => self.editor.select_children(false),
+                Command::SelectDescendants => self.editor.select_children(true),
+                Command::SelectParent => self.editor.select_parents(),
+                Command::SelectMatching(rule) => self.editor.select_matching(rule),
+                Command::HideSelection => self.editor.hide_selection(),
+                Command::IsolateSelection => self.editor.isolate_selection(),
+                Command::ShowAll => self.editor.show_all(),
+                Command::ToggleLock => self.editor.toggle_lock_selection(),
+                Command::UnlockAll => self.editor.unlock_all(),
+                Command::SnapToFloor => crate::level::snap_to_floor(&mut self.editor, &mut self.ui),
+                Command::Group => crate::level::group(&mut self.editor, &mut self.ui),
+                Command::ToggleSurfaceSnap => self.ui.surface_snap = !self.ui.surface_snap,
+                Command::ToggleGameView => self.ui.show.game_view = !self.ui.show.game_view,
+                Command::NextTool => {
+                    self.ui.gizmo_kind = match self.ui.gizmo_kind {
+                        GizmoKind::Translate => GizmoKind::Rotate,
+                        GizmoKind::Rotate => GizmoKind::Scale,
+                        GizmoKind::Scale => GizmoKind::Translate,
+                    };
+                }
+                Command::Rename => {
+                    if let Some(entity) = self.editor.selection()
+                        && self.editor.is_editing()
+                        && self.editor.path_of(entity).is_some()
+                    {
+                        let name = self
+                            .editor
+                            .description(entity)
+                            .and_then(|d| d.name)
+                            .unwrap_or_default();
+                        self.ui.renaming = Some((entity, name));
+                        self.show_tab(Tab::Hierarchy);
+                    }
+                }
+                Command::Pilot => self.toggle_pilot(),
+                Command::Measure => self.ui.measure.on = !self.ui.measure.on,
+                Command::Ungroup => crate::level::ungroup(&mut self.editor, &mut self.ui),
+                Command::Pivot(mode) => {
+                    self.ui.pivot = mode;
+                    self.ui.pivot_here = None;
+                }
                 Command::PlayOrStop => self.toggle_play(),
                 Command::PauseOrResume => match self.editor.state() {
                     PlayState::Playing => self.editor.pause(),
@@ -1628,7 +2249,17 @@ impl EditorApp {
                 Command::BakeLighting => self.bake_lighting(),
                 Command::BakeFromDynamicGi => self.bake_from_dynamic_gi(),
                 Command::ProjectSettings => self.ui.dialog = Some(Dialog::ProjectSettings),
+                Command::EditorPreferences => self.ui.dialog = Some(Dialog::Preferences),
                 Command::ResetLayout => self.dock = default_layout(),
+                Command::Import => self.open_import(Vec::new(), None, None),
+                Command::ReimportChanged => {
+                    self.editor.check_source_changes();
+                    if self.editor.pending_source_changes().is_empty() {
+                        self.ui.notify("No imported model's source has changed");
+                    } else {
+                        crate::asset::reimport_all(&mut self.editor, &mut self.ui);
+                    }
+                }
                 Command::About => self.ui.dialog = Some(Dialog::About),
             },
         }
@@ -1926,15 +2557,50 @@ impl EditorApp {
                     "Snap",
                     if snapping { ButtonKind::On } else { ButtonKind::Normal },
                 )
-                .on_hover_text("Snap to 0.5 m, 15 degrees and 0.1 scale steps (or hold Ctrl)")
+                .on_hover_text("Snap moves, turns and scales to the steps beside this (or hold Ctrl)")
                 .clicked()
                 {
                     self.ui.snapping = !snapping;
                 }
+                crate::level::snap_sizes(ui, &mut self.ui.snap);
+                // The rest are icons: the toolbar has to leave the middle to Play.
+                if widgets::tool_button(
+                    ui,
+                    self.ui.surface_snap,
+                    Icon::Surface,
+                    "Surface snapping: moving puts the selection on the surface under the \
+                     cursor. Hold V while moving to snap to the nearest vertex instead.",
+                )
+                .clicked()
+                {
+                    self.ui.surface_snap = !self.ui.surface_snap;
+                }
+                if self.ui.surface_snap
+                    && widgets::tool_button(
+                        ui,
+                        self.ui.align_to_surface,
+                        Icon::Axes,
+                        "Align to the surface: also turn the selection to stand on it",
+                    )
+                    .clicked()
+                {
+                    self.ui.align_to_surface = !self.ui.align_to_surface;
+                }
+                if widgets::tool_button(
+                    ui,
+                    self.ui.measure.on,
+                    Icon::Ruler,
+                    "Measure (M): drag in the scene view to measure between two points. Hold \
+                     V to measure from vertex to vertex.",
+                )
+                .clicked()
+                {
+                    self.ui.measure.on = !self.ui.measure.on;
+                }
                 let can_simulate = self.editor.is_editing() && self.editor.selection().is_some();
                 if ui
                     .add_enabled_ui(can_simulate, |ui| {
-                        widgets::button(ui, Some(Icon::Physics), "Simulate", ButtonKind::Quiet)
+                        widgets::tool_button(ui, false, Icon::Physics, "Simulate")
                     })
                     .inner
                     .on_hover_text("Run two seconds of physics on the selected bodies (everything else stays put) and keep where they land; undo restores them")
@@ -2093,6 +2759,13 @@ impl EditorApp {
                             "This GPU has no ray queries: reflections stay screen-space"
                         });
                 }
+                if let Some(port) = self.live_link_port() {
+                    ui.label(RichText::new(format!("Live link · {port}")).color(theme::OK))
+                        .on_hover_text(
+                            "Listening for Blender's Ackee add-on on this machine; \
+                             Edit > Preferences > Live link turns it off",
+                        );
+                }
                 if self.game_wants_input() {
                     ui.label(
                         RichText::new("Game has keyboard focus (Esc to release)")
@@ -2192,6 +2865,37 @@ impl EditorApp {
                     });
                 });
             }
+            Dialog::Preferences => {
+                let mut open = true;
+                let mut changed = false;
+                egui::Window::new("Editor Preferences")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .pivot(egui::Align2::CENTER_CENTER)
+                    .default_pos(ctx.content_rect().center())
+                    .show(ctx, |ui| {
+                        changed = crate::prefs::preferences_ui(
+                            ui,
+                            &mut self.ui.prefs,
+                            &mut self.ui.prefs_keyboard,
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(match self.editor.project() {
+                                Some(_) => "Kept with the project in .ackee/editor.ron",
+                                None => "Without a project these last until the editor closes",
+                            })
+                            .size(11.0)
+                            .color(theme::TEXT_TERTIARY),
+                        );
+                    });
+                if changed {
+                    self.apply_preferences();
+                    self.save_preferences();
+                }
+                close = !open;
+            }
             Dialog::ProjectSettings => {
                 let mut open = true;
                 egui::Window::new("Project Settings")
@@ -2202,6 +2906,11 @@ impl EditorApp {
                         crate::settings::project_settings(ui, &mut self.editor, &mut self.ui)
                     });
                 close = !open;
+            }
+            dialog @ (Dialog::RenameAsset { .. }
+            | Dialog::DeleteAsset { .. }
+            | Dialog::AssetReferences { .. }) => {
+                close = crate::content::dialog(ctx, &mut self.editor, &mut self.ui, dialog);
             }
             Dialog::About => {
                 egui::Modal::new(egui::Id::new("ackee_about")).show(ctx, |ui| {
@@ -2269,6 +2978,9 @@ impl TabViewer for Panels<'_> {
         match tab {
             Tab::Viewport => crate::viewport::show(ui, self.editor, self.ui),
             Tab::Hierarchy => crate::hierarchy::show(ui, self.editor, self.ui),
+            Tab::Place => crate::place::show(ui, self.editor, self.ui),
+            Tab::Material => crate::material::show(ui, self.editor, self.ui),
+            Tab::Preview => crate::asset::preview_tab(ui, self.editor, self.ui),
             Tab::Inspector => crate::inspector::show(ui, self.editor, self.ui),
             Tab::Content => crate::content::show(ui, self.editor, self.ui),
             Tab::Console => crate::console::show(ui, self.ui),
@@ -2280,6 +2992,7 @@ impl TabViewer for Panels<'_> {
             Tab::History => crate::history::show(ui, self.editor, self.ui),
             Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),
             Tab::Problems => crate::problems::show(ui, self.editor, self.ui),
+            Tab::Library => crate::library::show(ui, self.editor, self.ui),
             Tab::Client(index) => {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }
@@ -2332,6 +3045,8 @@ impl TabViewer for Panels<'_> {
             | Tab::Console
             | Tab::History
             | Tab::Debugger
+            | Tab::Preview
+            | Tab::Library
             | Tab::Problems => [false, false],
             _ => [true, true],
         }

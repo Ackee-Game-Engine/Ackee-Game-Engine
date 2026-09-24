@@ -10,6 +10,10 @@ pub struct UiPainter {
     viewport_texture: Option<(egui::TextureId, u64)>,
     /// The client viewports' textures in networked play, by client.
     client_textures: Vec<Option<(egui::TextureId, u64)>>,
+    /// The material editor's preview.
+    material_texture: Option<(egui::TextureId, u64)>,
+    /// The Preview tab's picture of the selected asset.
+    asset_texture: Option<(egui::TextureId, u64)>,
 }
 
 impl std::fmt::Debug for UiPainter {
@@ -32,6 +36,8 @@ impl UiPainter {
             queue: scene.queue().clone(),
             viewport_texture: None,
             client_textures: Vec::new(),
+            material_texture: None,
+            asset_texture: None,
         }
     }
 
@@ -49,6 +55,22 @@ impl UiPainter {
         let mut slot = self.viewport_texture;
         let id = self.sync_texture(&mut slot, scene);
         self.viewport_texture = slot;
+        id
+    }
+
+    /// The egui texture showing the material editor's preview.
+    pub fn material_texture(&mut self, preview: &Renderer) -> Option<egui::TextureId> {
+        let mut slot = self.material_texture;
+        let id = self.sync_texture(&mut slot, preview);
+        self.material_texture = slot;
+        id
+    }
+
+    /// The egui texture showing the Preview tab's picture.
+    pub fn asset_texture(&mut self, preview: &Renderer) -> Option<egui::TextureId> {
+        let mut slot = self.asset_texture;
+        let id = self.sync_texture(&mut slot, preview);
+        self.asset_texture = slot;
         id
     }
 

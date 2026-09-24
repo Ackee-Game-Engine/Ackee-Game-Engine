@@ -1,0 +1,8 @@
+// Input map shared by import_gallery_rust and import_gallery_cpp. The gallery drives itself --
+// the camera sweeps, the knot and the vase turn and the ball drops, all from the elapsed time
+// and the physics -- so a replay of it needs no input at all and the map is here only so the
+// project has one.
+(
+    actions: {},
+    axes: {},
+)

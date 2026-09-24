@@ -1,0 +1,198 @@
+// The import gallery, shared by samples/import_gallery_rust and samples/import_gallery_cpp.
+// Asset paths are relative to this directory.
+//
+// Three plinths in a small room, each with something on it that came in through a different
+// door, and a floor that came in through a fourth:
+//
+//   * The plinths are an FBX, written in centimetres with Z up the way 3ds Max and Blender
+//     write one, and they stand a metre and six high and upright here because the import
+//     converted both. The file names a `_LOD1` without the mouldings, which the plinths
+//     further from the camera are drawn with, and a `UCX_` hull, which is the collider each
+//     of them carries below.
+//   * The gold knot on the left is an OBJ with an MTL, whose `Pm` and `Pr` made it a metal. It
+//     named no levels of detail, so the import made two with the simplifier.
+//   * The glazed vase in the middle is a glTF compressed with `EXT_meshopt_compression` and
+//     `KHR_mesh_quantization`, which the engine's loader refuses on its own and the import
+//     decoded into a plain `.glb`.
+//   * The floor, and the ball dropped on the right-hand plinth, wear a folder of Poly Haven
+//     maps made into one material: its roughness and occlusion packed into one texture, its
+//     DirectX normal map turned the right way up by a side-car, its height map walked by
+//     parallax.
+//
+// `source/` holds what came from the other tools and `models/` and `textures/` what the import
+// wrote; this file names only the second. `make_import_gallery_assets` wrote both.
+(
+    environment: (
+        exposure: 1.0,
+        bloom_threshold: 1.6,
+        bloom_intensity: 0.12,
+        ambient_occlusion: Some((radius: 0.45, intensity: 1.0)),
+        // No contact shadows. With them on, the march from the back wall towards the room
+        // light -- which casts no shadows of its own -- left the screen at the top of the frame
+        // and darkened the whole wall below a ragged strip there; the spots' shadow maps are
+        // all a room this size needs.
+        shadows: (soft: true, contact: false),
+        grading: (tonemapper: AgX, contrast: 1.1, saturation: 1.05),
+        anti_aliasing: Taa,
+        seed: 24,
+    ),
+    globals: { "orbit": 0.0, "turn": 0.0 },
+    entities: [
+        // ----- The camera --------------------------------------------------------------------
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 1.6, 2.9), look_at: Some((0.0, 1.15, -0.8))),
+            camera: Some((fov_degrees: 42.0, near: 0.05, far: 60.0, clear_color: (0.02, 0.022, 0.026, 1.0))),
+            // A slow sweep round the three plinths and back, so the lights move across the
+            // gold and the glaze and every side of the room is seen.
+            components: [(type: "Orbit", properties: {
+                "centre_x": 0.0,
+                "centre_z": -0.8,
+                "radius": 3.7,
+                "height": 1.6,
+                "target_height": 1.15,
+                "sweep_degrees": 30.0,
+                "period": 24.0,
+            })],
+        ),
+
+        // ----- Light -------------------------------------------------------------------------
+        // Lit as a gallery is: almost nothing for the room, a tight spot straight down on each
+        // exhibit, and washers scalloping the wall behind. The spots sit a little in front of
+        // the plinths so their light runs down the front of each shaft and throws the plinth's
+        // shadow back across the floor.
+        (
+            name: Some("Room light"),
+            transform: (rotation: (-62.0, 18.0, 0.0)),
+            directional_light: Some((
+                color: (1.0, 0.97, 0.93),
+                intensity: 0.08,
+                ambient: (0.018, 0.019, 0.022),
+                shadows: false,
+            )),
+        ),
+        (
+            name: Some("Spot left"),
+            transform: (translation: (-1.7, 3.7, -0.2), look_at: Some((-1.7, 1.1, -0.8))),
+            spot_light: Some((color: (1.0, 0.93, 0.84), intensity: 3000.0, range: 9.0, inner_degrees: 9.0, outer_degrees: 18.0, shadows: true)),
+        ),
+        (
+            name: Some("Spot middle"),
+            transform: (translation: (0.0, 3.7, -0.2), look_at: Some((0.0, 1.1, -0.8))),
+            spot_light: Some((color: (1.0, 0.93, 0.84), intensity: 3000.0, range: 9.0, inner_degrees: 9.0, outer_degrees: 18.0, shadows: true)),
+        ),
+        (
+            name: Some("Spot right"),
+            transform: (translation: (1.7, 3.7, -0.2), look_at: Some((1.7, 1.1, -0.8))),
+            spot_light: Some((color: (1.0, 0.93, 0.84), intensity: 3000.0, range: 9.0, inner_degrees: 9.0, outer_degrees: 18.0, shadows: true)),
+        ),
+
+        // Three washers high on the back wall, one behind each plinth, which is what puts the
+        // scallops of light up the wall that a gallery hangs its pictures in.
+        (
+            name: Some("Wash left"),
+            transform: (translation: (-1.7, 4.3, -2.6), look_at: Some((-1.7, 0.6, -3.2))),
+            spot_light: Some((color: (1.0, 0.9, 0.78), intensity: 900.0, range: 7.0, inner_degrees: 14.0, outer_degrees: 34.0)),
+        ),
+        (
+            name: Some("Wash middle"),
+            transform: (translation: (0.0, 4.3, -2.6), look_at: Some((0.0, 0.6, -3.2))),
+            spot_light: Some((color: (1.0, 0.9, 0.78), intensity: 900.0, range: 7.0, inner_degrees: 14.0, outer_degrees: 34.0)),
+        ),
+        (
+            name: Some("Wash right"),
+            transform: (translation: (1.7, 4.3, -2.6), look_at: Some((1.7, 0.6, -3.2))),
+            spot_light: Some((color: (1.0, 0.9, 0.78), intensity: 900.0, range: 7.0, inner_degrees: 14.0, outer_degrees: 34.0)),
+        ),
+        // What the gold and the glaze see of the room.
+        (
+            name: Some("Room reflections"),
+            transform: (translation: (0.0, 2.2, 0.0)),
+            reflection_probe: Some((size: (10.0, 4.4, 12.0), blend: 0.5)),
+        ),
+
+        // ----- The room ----------------------------------------------------------------------
+        (
+            name: Some("Floor"),
+            // Twelve metres square with the maps every two, which makes a tile half a metre.
+            transform: (scale: (12.0, 1.0, 12.0)),
+            mesh: Some(Plane(uv_repeat: 6.0)),
+            material: Some((asset: Some("textures/gallery_tiles.material.ron"))),
+            collider: Some((shape: Cuboid(half_extents: (6.0, 0.05, 6.0)))),
+        ),
+        (
+            name: Some("Back wall"),
+            transform: (translation: (0.0, 2.2, -3.4), scale: (12.0, 4.4, 0.4)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.07, 0.08, 0.095, 1.0), roughness: 0.9)),
+        ),
+        (
+            name: Some("Left wall"),
+            transform: (translation: (-5.2, 2.2, 0.0), scale: (0.4, 4.4, 12.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.07, 0.08, 0.095, 1.0), roughness: 0.9)),
+        ),
+        (
+            name: Some("Right wall"),
+            transform: (translation: (5.2, 2.2, 0.0), scale: (0.4, 4.4, 12.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.07, 0.08, 0.095, 1.0), roughness: 0.9)),
+        ),
+
+        // ----- The plinths -------------------------------------------------------------------
+        // The same imported model three times. Each carries the collider its settings file
+        // lists (`models/plinth.glb.model.ron`), as the editor places it: one child per entry,
+        // at the entry's translation and rotation, which for this hull are none -- the import
+        // wrote its triangles in the model's own frame.
+        (
+            name: Some("Plinth left"),
+            transform: (translation: (-1.7, 0.0, -0.8)),
+            mesh: Some(Gltf("models/plinth.glb")),
+            children: [
+                (name: Some("Plinth left collider"), collider: Some((shape: ConvexHull(mesh: "models/plinth_UCX0.glb")))),
+            ],
+        ),
+        (
+            name: Some("Plinth middle"),
+            transform: (translation: (0.0, 0.0, -0.8)),
+            mesh: Some(Gltf("models/plinth.glb")),
+            children: [
+                (name: Some("Plinth middle collider"), collider: Some((shape: ConvexHull(mesh: "models/plinth_UCX0.glb")))),
+            ],
+        ),
+        (
+            name: Some("Plinth right"),
+            transform: (translation: (1.7, 0.0, -0.8)),
+            mesh: Some(Gltf("models/plinth.glb")),
+            children: [
+                (name: Some("Plinth right collider"), collider: Some((shape: ConvexHull(mesh: "models/plinth_UCX0.glb")))),
+            ],
+        ),
+
+        // ----- The exhibits ------------------------------------------------------------------
+        (
+            name: Some("Knot"),
+            // A hand's breadth clear of the plinth's top, 1.06 m up, turning.
+            transform: (translation: (-1.7, 1.1, -0.8)),
+            mesh: Some(Gltf("models/knot.glb")),
+            components: [(type: "Turntable", properties: { "turns_per_second": 0.05 })],
+        ),
+        (
+            name: Some("Vase"),
+            transform: (translation: (0.0, 1.06, -0.8)),
+            mesh: Some(Gltf("models/vase.glb")),
+            components: [(type: "Turntable", properties: { "turns_per_second": -0.03 })],
+        ),
+        (
+            name: Some("Material ball"),
+            // Dropped from half a metre above the plinth on the first frame: it lands on the
+            // hull the FBX named and rests on the plinth's top, which is how the report can
+            // tell the collider is the plinth's shape and in the plinth's place.
+            transform: (translation: (1.7, 1.76, -0.8), scale: (0.4, 0.4, 0.4)),
+            mesh: Some(Sphere),
+            material: Some((asset: Some("textures/gallery_tiles.material.ron"))),
+            rigid_body: Some((kind: Dynamic, angular_damping: 2.0)),
+            collider: Some((shape: Ball(radius: 0.2), restitution: 0.2)),
+        ),
+    ],
+)

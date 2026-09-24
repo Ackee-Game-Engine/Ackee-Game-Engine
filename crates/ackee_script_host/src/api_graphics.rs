@@ -22,7 +22,7 @@ use crate::api_gameplay::text;
 
 /// The settings that are laid over the render-volume blend rather than written to the renderer
 /// (see [`GraphicsOverrides`]).
-const BLENDED: [&str; 9] = [
+const BLENDED: [&str; 12] = [
     "dynamic_gi",
     "reflections",
     "ray_traced_reflections",
@@ -31,6 +31,9 @@ const BLENDED: [&str; 9] = [
     "bloom",
     "tonemapping",
     "anti_aliasing",
+    "upscaler_quality",
+    "sharpness",
+    "ray_reconstruction",
     "exposure",
 ];
 
@@ -66,7 +69,24 @@ fn get(world: &World, name: &str) -> f32 {
             ackee_render::AntiAliasing::None => 0.0,
             ackee_render::AntiAliasing::Fxaa => 1.0,
             ackee_render::AntiAliasing::Taa => 2.0,
+            ackee_render::AntiAliasing::Fsr => 3.0,
+            ackee_render::AntiAliasing::Dlss => 4.0,
         },
+        "upscaler_quality" => post.upscaler_quality.index() as f32,
+        "sharpness" => post.sharpness,
+        // Whether each upscaler runs as itself on this machine, rather than falling back.
+        "upscaler_available_fsr" => {
+            f32::from(renderer.upscaler_available(ackee_render::AntiAliasing::Fsr))
+        }
+        "upscaler_available_dlss" => {
+            f32::from(renderer.upscaler_available(ackee_render::AntiAliasing::Dlss))
+        }
+        // Whether DLSS denoises traced reflections with Ray Reconstruction where it can, and
+        // whether it can on this machine (DLSS, ray queries and the library all there).
+        "ray_reconstruction" => f32::from(post.ray_reconstruction),
+        "upscaler_available_ray_reconstruction" => {
+            f32::from(renderer.ray_reconstruction_available())
+        }
         // The multiplier of a manual exposure. A physical or a metered one has no single
         // number to give, and reads 0.
         "exposure" => match post.exposure {
@@ -75,6 +95,18 @@ fn get(world: &World, name: &str) -> f32 {
         },
         "virtual_geometry_error" => renderer.virtual_geometry_settings().error,
         "render_scale" => renderer.render_scale(),
+        // Whether a generated frame is presented between every two rendered ones, as set;
+        // only a window acts on it. And whether this renderer can: a window, on the Full tier.
+        "frame_generation" => f32::from(renderer.frame_generation()),
+        "frame_generation_available" => f32::from(renderer.frame_generation_available()),
+        // Dynamic resolution, as set: whether it is on, the GPU budget in milliseconds and
+        // the render scales it moves between. Only a window acts on it. And the scale in use,
+        // which is the fixed scale wherever it does not run.
+        "dynamic_resolution" => f32::from(renderer.dynamic_resolution()),
+        "dynamic_resolution_budget" => renderer.dynamic_resolution_settings().budget_ms,
+        "dynamic_resolution_min" => renderer.dynamic_resolution_settings().min,
+        "dynamic_resolution_max" => renderer.dynamic_resolution_settings().max,
+        "dynamic_resolution_scale" => renderer.dynamic_resolution_scale(),
         _ => 0.0,
     }
 }
@@ -114,7 +146,58 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         "dynamic_gi" if !full_tier => return false,
         "reflections" | "reflection_resolution" if !full_tier => return false,
         "ray_traced_reflections" if !full_tier || (on && !traces) => return false,
-        "anti_aliasing" if !(0.0..3.0).contains(&value) => return false,
+        // 0 none, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. An upscaler this GPU cannot run is still
+        // accepted: it falls back (DLSS to FSR, and below the Full tier either to TAA with
+        // FSR 1), which is what `upscaler_available_*` is there to tell a menu beforehand.
+        "anti_aliasing" if !(0.0..5.0).contains(&value) => return false,
+        // 0 Native, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance.
+        "upscaler_quality" if !(0.0..5.0).contains(&value) => return false,
+        "sharpness" if !(0.0..=1.0).contains(&value) => return false,
+        // Read-only: what the machine can do is not a setting.
+        "upscaler_available_fsr"
+        | "upscaler_available_dlss"
+        | "upscaler_available_ray_reconstruction"
+        | "frame_generation_available"
+        | "dynamic_resolution_scale" => return false,
+        // Written straight to the renderer, like the render scale: no scene or volume sets it.
+        // Stored everywhere and acted on only by a window, so a game's options menu reads back
+        // what it wrote on any machine; `frame_generation_available` says whether it will show.
+        "frame_generation" => {
+            renderer.set_frame_generation(on);
+            return true;
+        }
+        // Written straight to the renderer and acted on only by a window outside a replay, like
+        // frame generation. The budget is in milliseconds (1 to 1000) and the bounds are render
+        // scales (0.25 to 2); a bound set past the other one moves the other with it.
+        "dynamic_resolution" => {
+            renderer.set_dynamic_resolution(on);
+            return true;
+        }
+        "dynamic_resolution_budget" | "dynamic_resolution_min" | "dynamic_resolution_max" => {
+            let mut settings = renderer.dynamic_resolution_settings();
+            let valid = match name {
+                "dynamic_resolution_budget" => {
+                    ackee_render::DynamicResolution::BUDGETS.contains(&value)
+                }
+                _ => ackee_render::DynamicResolution::SCALES.contains(&value),
+            };
+            if !valid {
+                return false;
+            }
+            match name {
+                "dynamic_resolution_budget" => settings.budget_ms = value,
+                "dynamic_resolution_min" => {
+                    settings.min = value;
+                    settings.max = settings.max.max(value);
+                }
+                _ => {
+                    settings.max = value;
+                    settings.min = settings.min.min(value);
+                }
+            }
+            renderer.set_dynamic_resolution_settings(settings);
+            return true;
+        }
         "virtual_geometry_error" => {
             let mut settings = renderer.virtual_geometry_settings();
             settings.error = value.max(0.0);
@@ -354,6 +437,247 @@ pub(crate) unsafe extern "C" fn scene_load(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ackee_render::{AntiAliasing, UpscalerQuality};
+
+    /// A world with a headless renderer, a scene environment and a camera to be inside of,
+    /// which is what the render-volume blend needs to lay gameplay's settings over. `None`
+    /// (with a message) where there is no GPU, unless `ACKEE_REQUIRE_GPU=1`.
+    fn world_with_renderer() -> Option<World> {
+        let renderer = match pollster::block_on(Renderer::headless(192, 128)) {
+            Ok(renderer) => renderer,
+            Err(ackee_render::RenderError::NoAdapter(e))
+                if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() =>
+            {
+                eprintln!("skipping GPU test: no adapter available ({e})");
+                return None;
+            }
+            Err(e) => panic!("failed to create headless renderer: {e}"),
+        };
+        let mut world = World::new();
+        world.insert_resource(renderer);
+        world.insert_resource(ackee_engine::game::SceneEnvironment(Default::default()));
+        world.spawn_bundle((
+            ackee_scene::Transform::default(),
+            ackee_render::Camera::default(),
+        ));
+        Some(world)
+    }
+
+    fn apply(world: &mut World) {
+        ackee_engine::render_volumes::update_render_volumes(world);
+    }
+
+    /// Phase 22's names: the two upscalers are more values of `anti_aliasing`, their quality and
+    /// sharpness are blended settings like it, and what the machine can run is read-only.
+    #[test]
+    fn the_upscalers_are_settings_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        // FSR runs everywhere (FSR 1 below the Full tier); DLSS where the renderer can drive it.
+        let dlss = world.resource::<Renderer>().unwrap().dlss();
+        assert_eq!(get(&world, "upscaler_available_fsr"), 1.0);
+        assert_eq!(
+            get(&world, "upscaler_available_dlss"),
+            f32::from(u8::from(dlss))
+        );
+        world
+            .resource_mut::<Renderer>()
+            .unwrap()
+            .set_dlss(false)
+            .unwrap();
+        assert_eq!(
+            get(&world, "upscaler_available_dlss"),
+            0.0,
+            "DLSS turned off"
+        );
+        assert!(!set(&mut world, "upscaler_available_fsr", 1.0));
+        assert!(!set(&mut world, "upscaler_available_dlss", 0.0));
+
+        assert!(set(&mut world, "anti_aliasing", 4.0));
+        assert_eq!(get(&world, "anti_aliasing"), 4.0);
+        assert!(set(&mut world, "anti_aliasing", 3.0));
+        assert!(!set(&mut world, "anti_aliasing", 5.0));
+        assert!(!set(&mut world, "anti_aliasing", -1.0));
+        assert_eq!(
+            get(&world, "anti_aliasing"),
+            3.0,
+            "a refused value changes nothing"
+        );
+        assert!(set(&mut world, "upscaler_quality", 3.0));
+        assert!(!set(&mut world, "upscaler_quality", 5.0));
+        assert!(set(&mut world, "sharpness", 0.25));
+        assert!(!set(&mut world, "sharpness", 1.5));
+        assert_eq!(get(&world, "upscaler_quality"), 3.0);
+        assert_eq!(get(&world, "sharpness"), 0.25);
+
+        // The blend picks them up in the next update, and the quality sets the render size.
+        apply(&mut world);
+        let renderer = world.resource::<Renderer>().unwrap();
+        let post = renderer.post_settings();
+        assert_eq!(post.anti_aliasing, AntiAliasing::Fsr);
+        assert_eq!(post.upscaler_quality, UpscalerQuality::Performance);
+        assert_eq!(post.sharpness, 0.25);
+        // On either tier: below the Full tier FSR draws with TAA at the size the quality asks
+        // for, and FSR 1 takes it to the window's.
+        assert_eq!(renderer.render_size(), (96, 64));
+
+        // A render scale by name after the quality has the last word, held to 1...
+        assert!(set(&mut world, "render_scale", 0.75));
+        assert_eq!(get(&world, "render_scale"), 0.75);
+        assert_eq!(
+            world.resource::<Renderer>().unwrap().render_size(),
+            (144, 96)
+        );
+        assert!(set(&mut world, "render_scale", 2.0));
+        assert_eq!(get(&world, "render_scale"), 1.0);
+        // ...until the quality is chosen again.
+        assert!(set(&mut world, "upscaler_quality", 1.0));
+        apply(&mut world);
+        assert_eq!(
+            world.resource::<Renderer>().unwrap().render_size(),
+            (128, 85)
+        );
+        // Back to TAA, at the scale the game had before the upscaler.
+        assert!(set(&mut world, "anti_aliasing", 2.0));
+        apply(&mut world);
+        let renderer = world.resource::<Renderer>().unwrap();
+        assert_eq!(renderer.render_size(), (192, 128));
+        assert_eq!(get(&world, "render_scale"), 1.0);
+    }
+
+    /// Phase 22g: frame generation is written to the renderer and read back as written on
+    /// any renderer, and whether this one can generate is read-only. A headless renderer never
+    /// can, so it stays off in fact whatever is set.
+    #[test]
+    fn frame_generation_is_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "frame_generation"), 0.0, "off by default");
+        let available = world
+            .resource::<Renderer>()
+            .unwrap()
+            .frame_generation_available();
+        assert!(!available, "an offscreen renderer never generates");
+        assert_eq!(
+            get(&world, "frame_generation_available"),
+            f32::from(available)
+        );
+        assert!(!set(&mut world, "frame_generation_available", 1.0));
+        assert_eq!(get(&world, "frame_generation_available"), 0.0);
+
+        assert!(set(&mut world, "frame_generation", 1.0));
+        assert_eq!(get(&world, "frame_generation"), 1.0);
+        assert!(world.resource::<Renderer>().unwrap().frame_generation());
+        // The blend leaves it alone: it is not one of the blended settings.
+        apply(&mut world);
+        assert_eq!(get(&world, "frame_generation"), 1.0);
+        assert!(set(&mut world, "frame_generation", 0.0));
+        assert_eq!(get(&world, "frame_generation"), 0.0);
+        assert!(!world.resource::<Renderer>().unwrap().frame_generation());
+    }
+
+    /// Phase 22h: dynamic resolution is written to the renderer and read back as written on
+    /// any renderer, with its budget and bounds; the scale in use is read-only, and on a
+    /// renderer that does not present it is the fixed scale whatever is set.
+    #[test]
+    fn dynamic_resolution_is_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "dynamic_resolution"), 0.0, "off by default");
+        assert_eq!(get(&world, "dynamic_resolution_budget"), 16.6);
+        assert_eq!(get(&world, "dynamic_resolution_min"), 0.5);
+        assert_eq!(get(&world, "dynamic_resolution_max"), 1.0);
+        assert_eq!(get(&world, "dynamic_resolution_scale"), 1.0);
+
+        assert!(set(&mut world, "dynamic_resolution", 1.0));
+        assert!(set(&mut world, "dynamic_resolution_budget", 8.3));
+        assert!(set(&mut world, "dynamic_resolution_max", 0.9));
+        assert!(set(&mut world, "dynamic_resolution_min", 0.6));
+        assert_eq!(get(&world, "dynamic_resolution"), 1.0);
+        assert_eq!(get(&world, "dynamic_resolution_budget"), 8.3);
+        assert_eq!(get(&world, "dynamic_resolution_min"), 0.6);
+        assert_eq!(get(&world, "dynamic_resolution_max"), 0.9);
+        let renderer = world.resource::<Renderer>().unwrap();
+        assert!(renderer.dynamic_resolution());
+        assert_eq!(renderer.dynamic_resolution_settings().budget_ms, 8.3);
+        // Out of range, and read-only, is refused and changes nothing.
+        assert!(!set(&mut world, "dynamic_resolution_budget", 0.0));
+        assert!(!set(&mut world, "dynamic_resolution_min", 0.1));
+        assert!(!set(&mut world, "dynamic_resolution_max", 3.0));
+        assert!(!set(&mut world, "dynamic_resolution_scale", 0.5));
+        assert_eq!(get(&world, "dynamic_resolution_budget"), 8.3);
+        // A bound past the other moves it.
+        assert!(set(&mut world, "dynamic_resolution_min", 0.95));
+        assert_eq!(get(&world, "dynamic_resolution_max"), 0.95);
+        assert!(set(&mut world, "dynamic_resolution_max", 0.7));
+        assert_eq!(get(&world, "dynamic_resolution_min"), 0.7);
+
+        // An offscreen renderer draws at the fixed scale whatever is set, frames and all.
+        world
+            .resource_mut::<Renderer>()
+            .unwrap()
+            .render_world(&World::new())
+            .unwrap();
+        let renderer = world.resource::<Renderer>().unwrap();
+        assert!(!renderer.dynamic_resolution_running());
+        assert_eq!(get(&world, "dynamic_resolution_scale"), 1.0);
+        assert_eq!(renderer.render_size(), renderer.size());
+
+        // The blend leaves it alone, and it turns off again.
+        apply(&mut world);
+        assert_eq!(get(&world, "dynamic_resolution"), 1.0);
+        assert!(set(&mut world, "dynamic_resolution", 0.0));
+        assert_eq!(get(&world, "dynamic_resolution"), 0.0);
+        // The numbers are kept while it is off.
+        assert_eq!(get(&world, "dynamic_resolution_budget"), 8.3);
+    }
+
+    /// Phase 22f: Ray Reconstruction is a blended switch, on by default, and whether this
+    /// machine can run it is read-only and says what the renderer says.
+    #[test]
+    fn ray_reconstruction_is_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        let renderer = world.resource::<Renderer>().unwrap();
+        let available = renderer.ray_reconstruction_available();
+        assert_eq!(
+            get(&world, "upscaler_available_ray_reconstruction"),
+            f32::from(available)
+        );
+        if !renderer.caps().dlss {
+            // A renderer made without DLSS asked for has nothing to reconstruct with.
+            assert!(!available && !renderer.caps().ray_reconstruction);
+        }
+        assert!(!set(
+            &mut world,
+            "upscaler_available_ray_reconstruction",
+            f32::from(!available)
+        ));
+        assert_eq!(get(&world, "ray_reconstruction"), 1.0, "on by default");
+        assert!(set(&mut world, "ray_reconstruction", 0.0));
+        assert_eq!(get(&world, "ray_reconstruction"), 0.0);
+        apply(&mut world);
+        assert!(
+            !world
+                .resource::<Renderer>()
+                .unwrap()
+                .post_settings()
+                .ray_reconstruction
+        );
+        assert!(set(&mut world, "ray_reconstruction", 1.0));
+        apply(&mut world);
+        assert!(
+            world
+                .resource::<Renderer>()
+                .unwrap()
+                .post_settings()
+                .ray_reconstruction
+        );
+    }
 
     #[test]
     fn nan_hands_a_blended_setting_back_and_nothing_else() {

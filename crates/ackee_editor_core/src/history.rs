@@ -78,6 +78,14 @@ pub enum Edit {
         before: crate::terrain::TerrainPatchData,
         after: crate::terrain::TerrainPatchData,
     },
+    /// Files an import brought into the asset directory (`crate::import`). With `present`
+    /// the files are there: applying it imports again from the recorded sources. Without, it
+    /// takes them away, putting back whatever the import wrote over. The scene itself doesn't
+    /// change; an entity placed from the import is an [`Edit::Insert`] beside this one.
+    Import {
+        record: std::sync::Arc<crate::import::ImportRecord>,
+        present: bool,
+    },
     /// Several edits applied in order, undone as one step.
     Batch(Vec<Edit>),
 }
@@ -189,6 +197,10 @@ impl Edit {
                 before: after,
                 after: before,
             },
+            Self::Import { record, present } => Self::Import {
+                record,
+                present: !present,
+            },
             Self::Batch(edits) => Self::Batch(edits.iter().rev().map(Self::inverse).collect()),
         }
     }
@@ -240,6 +252,7 @@ impl Edit {
             // recipe edits belong to their own documents, and terrain patches to the
             // editor's terrains.
             Self::File { .. }
+            | Self::Import { .. }
             | Self::Graph { .. }
             | Self::Recipe { .. }
             | Self::TerrainPatch { .. } => {}
@@ -271,7 +284,7 @@ impl Edit {
             Self::Graph { before, after, .. } => before == after,
             Self::Recipe { before, after, .. } => before == after,
             Self::TerrainPatch { before, after, .. } => before == after,
-            Self::Insert { .. } | Self::Remove { .. } => false,
+            Self::Insert { .. } | Self::Remove { .. } | Self::Import { .. } => false,
             Self::Batch(edits) => edits.iter().all(Self::is_noop),
         }
     }
@@ -354,6 +367,31 @@ impl History {
                     top_after.clone_from(after);
                     true
                 }
+                // Several entities moved together (one gizmo drag over a multiple
+                // selection): the same entities in the same order.
+                (Edit::Batch(top_edits), Edit::Batch(edits))
+                    if top_edits.len() == edits.len()
+                        && top_edits.iter().zip(edits).all(|pair| {
+                            matches!(
+                                pair,
+                                (Edit::Entity { path: a, .. }, Edit::Entity { path: b, .. })
+                                    if a == b
+                            )
+                        }) =>
+                {
+                    for (top, edit) in top_edits.iter_mut().zip(edits) {
+                        if let (
+                            Edit::Entity {
+                                after: top_after, ..
+                            },
+                            Edit::Entity { after, .. },
+                        ) = (top, edit)
+                        {
+                            top_after.clone_from(after);
+                        }
+                    }
+                    true
+                }
                 _ => false,
             };
             if merged {
@@ -369,6 +407,41 @@ impl History {
         });
         if self.undo.len() > self.limit {
             self.undo.remove(0);
+        }
+    }
+
+    /// Joins the last `count` undo steps into one called `label` (for an operation made of
+    /// smaller ones). Does nothing unless there are that many.
+    pub fn combine_last(&mut self, count: usize, label: impl Into<String>) {
+        if count < 2 || self.undo.len() < count {
+            return;
+        }
+        let entries = self.undo.split_off(self.undo.len() - count);
+        let id = entries.last().map_or(self.next_id, |e| e.id);
+        let edits = entries.into_iter().map(|e| e.edit).collect();
+        self.undo.push(Entry {
+            edit: Edit::Batch(edits),
+            label: label.into(),
+            merge_key: None,
+            id,
+        });
+    }
+
+    /// Renames the last undo step if it has the label `from`. Returns whether it did.
+    pub fn relabel_last_if(&mut self, from: &str, to: impl Into<String>) -> bool {
+        match self.undo.last_mut() {
+            Some(top) if top.label == from => {
+                top.label = to.into();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Renames the last undo step (for an operation built from a smaller one).
+    pub fn relabel_last(&mut self, label: impl Into<String>) {
+        if let Some(top) = self.undo.last_mut() {
+            top.label = label.into();
         }
     }
 

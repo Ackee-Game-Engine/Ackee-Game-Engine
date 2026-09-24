@@ -94,6 +94,11 @@ impl Ray {
         (far >= 0.0).then_some(near.max(0.0))
     }
 
+    /// The point `distance` along the ray.
+    pub fn at(&self, distance: f32) -> Vec3 {
+        self.origin + self.direction * distance
+    }
+
     /// Where the ray crosses the horizontal plane at `height`, if it does in front of the origin.
     pub fn intersect_plane_y(&self, height: f32) -> Option<Vec3> {
         if self.direction.y.abs() < 1e-6 {

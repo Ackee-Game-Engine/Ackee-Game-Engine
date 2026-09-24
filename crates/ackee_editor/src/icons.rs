@@ -81,6 +81,17 @@ icons! {
     Bell => "M 6 16 V 11 a 6 6 0 0 1 12 0 v 5 l 2 2 H 4 z M 10 21 h 4",
     Cloud => "M 7 18 a 4 4 0 0 1 0 -8 a 5 5 0 0 1 9.6 -1.4 A 3.6 3.6 0 0 1 17.5 18 z M 8 21 l -1 2 M 12 21 l -1 2 M 16 21 l -1 2",
     Wind => "M 3 8 h 10 a 3 3 0 1 0 -3 -3 M 3 12 h 14 a 3 3 0 1 1 -3 3 M 3 16 h 7 a 2.5 2.5 0 1 1 -2.5 2.5",
+    EyeOff => "M 2 12 c 3 -5 7 -7 10 -7 c 3 0 7 2 10 7 c -3 5 -7 7 -10 7 c -3 0 -7 -2 -10 -7 z M 4 4 L 20 20",
+    Lock => "M 6 11 h 12 v 10 H 6 z M 8 11 V 8 a 4 4 0 0 1 8 0 v 3",
+    Unlock => "M 6 11 h 12 v 10 H 6 z M 8 11 V 8 a 4 4 0 0 1 7.5 -2",
+    Copy => "M 8 8 h 12 v 12 H 8 z M 16 8 V 4 H 4 v 12 h 4",
+    Paste => "M 8 3 h 8 v 3 H 8 z M 7 4.5 H 5 V 21 h 14 V 4.5 h -2",
+    Floor => "M 12 3 v 12 M 8 11 l 4 4 l 4 -4 M 4 20 h 16",
+    Bookmark => "M 6 3 h 12 v 18 l -6 -5 l -6 5 z",
+    Speed => "M 4 18 a 9 9 0 1 1 16 0 M 12 14 l 4 -5",
+    Ruler => "M 3 17 L 17 3 L 21 7 L 7 21 z M 7 13 l 2 2 M 10 10 l 2 2 M 13 7 l 2 2",
+    Surface => "M 3 19 h 18 M 12 4 v 10 M 8 10 l 4 4 l 4 -4",
+    Views => "M 3 4 h 18 v 16 H 3 z M 12 4 v 16 M 3 12 h 18",
     Kebab => "",
 }
 

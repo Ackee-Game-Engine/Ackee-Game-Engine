@@ -8,6 +8,7 @@
 //! `ackee edit <project>`.
 
 mod app;
+mod asset;
 mod character;
 mod console;
 mod content;
@@ -17,10 +18,17 @@ mod graph;
 mod hierarchy;
 mod history;
 pub mod icons;
+mod import;
 mod inspector;
+mod keymap;
+mod level;
+mod library;
+mod material;
 mod model;
 mod network;
 mod palette;
+mod place;
+mod prefs;
 mod problems;
 mod profiler;
 mod settings;
@@ -33,10 +41,12 @@ mod window;
 
 use std::time::Duration;
 
-pub use app::{ClientView, EditorApp, GizmoKind, PendingAction, Tab, ViewCamera};
+pub use app::{ClientView, Dialog, EditorApp, GizmoKind, PendingAction, Tab, ViewCamera};
 pub use graph::{GraphTab, GraphTabs, View as GraphView};
+pub use library::{LibraryPanel, SharedFetch};
 pub use palette::{Action as PaletteAction, Command, Palette};
-pub use window::{run, run_with_mcp};
+pub use viewport::ViewLayout;
+pub use window::{Launch, run, run_with_launch, run_with_mcp};
 
 use ackee_editor_core::{Editor, EditorOptions};
 use ackee_engine::asset::ImageData;
@@ -85,6 +95,9 @@ pub fn screenshot(
     let mut app = EditorApp::new(editor, log);
     // A picture for the docs shows the editor as it ships, not as its last user left it.
     app.dock = app::default_layout();
+    // And the default preferences, so a project's own don't change the picture.
+    app.ui.prefs = prefs::Preferences::default();
+    app.apply_preferences();
     setup(&mut app);
 
     let context = egui::Context::default();

@@ -167,6 +167,7 @@ pub fn simulate_scene_with_layers(
         scene,
         input_map,
         physics_layers,
+        &Default::default(),
         recording,
         frames,
         save_dir,
@@ -192,10 +193,40 @@ pub fn simulate_watching(
         &assets.join("level.ron"),
         Some(&assets.join("input.ron")),
         Default::default(),
+        &Default::default(),
         recording,
         frames,
         save_dir,
         true,
+    )
+}
+
+/// [`simulate_scene_with_layers`] with graphics settings by name in force from the first
+/// frame, as a parity row's `graphics` are: gameplay's overrides, set before it runs. Without
+/// a GPU there is no renderer for `render_scale` to reach, so it is left out.
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_scene_with_graphics(
+    module: Option<&Path>,
+    graphs: &[(String, PathBuf)],
+    scene: &Path,
+    input_map: Option<&Path>,
+    physics_layers: ackee_engine::physics::CollisionLayers,
+    graphics: &std::collections::BTreeMap<String, f32>,
+    recording: InputRecording,
+    frames: u64,
+    save_dir: &Path,
+) -> GameReport {
+    simulate_full(
+        module,
+        graphs,
+        scene,
+        input_map,
+        physics_layers,
+        graphics,
+        recording,
+        frames,
+        save_dir,
+        false,
     )
 }
 
@@ -206,12 +237,22 @@ fn simulate_full(
     scene: &Path,
     input_map: Option<&Path>,
     physics_layers: ackee_engine::physics::CollisionLayers,
+    graphics: &std::collections::BTreeMap<String, f32>,
     recording: InputRecording,
     frames: u64,
     save_dir: &Path,
     hot_reload: bool,
 ) -> GameReport {
     let mut app = App::new();
+    if !graphics.is_empty() {
+        let overrides = graphics
+            .iter()
+            .filter(|(name, _)| name.as_str() != "render_scale")
+            .map(|(name, value)| (name.clone(), *value))
+            .collect();
+        app.world_mut()
+            .insert_resource(ackee_engine::scene::GraphicsOverrides(overrides));
+    }
     if let Some(module) = module {
         app.load_module(module).unwrap_or_else(|e| panic!("{e}"));
     }

@@ -16,6 +16,7 @@ path = "src/main.rs"
 ackee_anim.workspace = true
 ackee_bake.workspace = true
 ackee_engine.workspace = true
+ackee_import.workspace = true
 ackee_mcp.workspace = true
 ackee_project.workspace = true
 serde = { version = "1.0", features = ["derive"] }

@@ -102,7 +102,11 @@ struct VolumeUniform {
 pub(crate) struct FogFrame<'a> {
     pub settings: FogSettings,
     pub volumes: &'a [PlacedFogVolume],
+    /// The view-projection the frame is drawn with, the temporal filter's jitter and all.
     pub view_proj: Mat4,
+    /// The same without the jitter, which is what [`FogFrame::previous_view_proj`] is.
+    pub camera_view_proj: Mat4,
+    /// Last frame's unjittered view-projection, where there was a last frame.
     pub previous_view_proj: Option<Mat4>,
     pub camera: Vec3,
     /// The frame counter, which the jitter is a function of: a replay of the same frames gives
@@ -453,7 +457,10 @@ impl FogGpu {
             counts: [
                 frame.volumes.len().min(MAX_FOG_VOLUMES) as u32,
                 u32::from(self.history),
-                0,
+                // A camera that has not moved since last frame: each froxel's history is the
+                // texel it already has, read as it is (`fog.wgsl` says why this is not left to
+                // the reprojection).
+                u32::from(frame.previous_view_proj == Some(frame.camera_view_proj)),
                 0,
             ],
         };

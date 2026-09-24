@@ -57,12 +57,21 @@ scene).
 
 ```text
 ackee edit [project-dir] [--scene level.ron] [--mute] [--frames N]
+           [--mcp [--allow list]] [--live-link]
            [--screenshot out.png [--size WxH] [--select Name] [--play frames] [--graph file.graph.ron]]
 ```
 
 Builds, then opens the project in the editor. With `--screenshot`, it renders the editor
 headless and exits (`--graph` opens a graph file in a graph tab first); `--frames` quits after
 N frames.
+
+`--mcp` has the editor listen for an assistant, which `ackee mcp --attach` connects to (see
+[`ackee mcp`](#ackee-mcp)). `--live-link` has it listen for Blender's Ackee add-on for this
+session, as the **Live link** preference does for every session: it listens on a port of
+`127.0.0.1`, writes the port and a token into `<project>/.ackee/livelink.json` (removed when the
+editor closes) and imports each model the add-on sends as one undo step. See
+[The live link](../editor.md#the-live-link) and the
+[Live link protocol](live-link.md).
 
 ## `ackee import`
 
@@ -92,6 +101,36 @@ the command still succeeds:
 | No `LICENSES.md` above the model mentions it | Every asset the engine ships has to be listed with its licence |
 
 `--json` prints the same thing as a JSON array of reports, one per model.
+
+### Bringing a model in
+
+```text
+ackee import <model.fbx|.obj|.gltf|.glb> --into <dir> [--name N] [--preset P] [--scale S]
+             [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--json]
+ackee import --reimport <model> [--json]
+ackee import --batch <dir> --into <dir> [--preset P] [--overwrite] [--json]
+```
+
+With `--into`, the command reads a model another tool wrote — FBX, OBJ, a compressed glTF, or a
+plain glTF — writes the glTF the engine loads into `<dir>` (a glTF with nothing to decode and
+settings that change nothing is copied as it is, with the files it names), records the source and
+the settings in `<model>.model.ron`, and prints the model's report. See
+[Importing assets](../importing.md).
+
+| Option | |
+|---|---|
+| `--name N` | The model's file name without its extension (default: the source's) |
+| `--preset P` | Start from an import preset: the engine's (`maya_fbx`, `max_fbx`, `blender_fbx`, `blender_gltf`, `houdini`, `zbrush`, `substance_gltf`, `substance_unreal`, `marmoset`) or the project's own in `import_presets/`. The other options apply on top. |
+| `--scale S` | A multiplier on the file's own units |
+| `--up y\|z` | Which way is up in a file that says the wrong thing, or nothing |
+| `--merge` | Merge rigid primitives that share a material |
+| `--regenerate-tangents` | Rebuild tangents with MikkTSpace instead of keeping the file's |
+| `--overwrite` | Replace a model at the destination that was not imported from this source |
+
+`--reimport` imports a model again from what its settings file records. `--batch` imports every
+model under a folder into `--into`, keeping its subfolders, in sorted order: a file that fails
+does not stop the rest, and the command exits non-zero if any did. With `--json` it prints one
+entry per file, with the model written or the error.
 
 ## `ackee facecap`
 
@@ -219,7 +258,8 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--pack game.ackpak] [--component <Type|module.Type>]...
              [--replay r.ron] [--record r.ron] [--report r.json] [--save-dir dir]
              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
-             [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
+             [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
+             [--frame-generation | --no-frame-generation]   (the window only)
              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
              [--capture dir [--capture-samples N]]
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
@@ -248,6 +288,11 @@ pack.
 for windows only, so a packaged game's configured size doesn't change what a screenshot run
 renders. `--frame-times WARMUP` also times each of those frames, waiting for the GPU before it
 does, and prints a summary — how `docs/perf.md` measures whole samples.
+
+`--frame-generation` and `--no-frame-generation` override `[window] frame_generation` for one
+run. Only a window generates frames; a `--screenshot` or `--simulate` run keeps the setting and
+never generates one ([Frame generation](../upscaling.md#frame-generation)). With `--frames N` a
+windowed run prints how many images it presented, how many were generated and at what rates.
 
 `--capture dir` writes every frame as a PNG while the game runs, accumulating `--capture-samples` sub-frames into each one; it is `ackee render`'s loop in the player, for capturing a replay at the window's own size.
 

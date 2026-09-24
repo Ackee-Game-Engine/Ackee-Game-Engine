@@ -329,6 +329,70 @@ fn the_weather_is_read_and_set_through_the_scene() {
     assert_eq!(undone["weather"], false, "undone back to no weather");
 }
 
+/// Phase 22's settings are environment fields like the rest: an assistant turns the upscaler
+/// on, picks a quality and a sharpness, is told the names it got wrong, and undoes it all.
+#[test]
+fn the_upscaler_is_set_through_the_environment() {
+    let (_dir, _session, mut harness) = harness("upscaler");
+    let before = ok(&harness.call("scene.set_environment", json!({}))).clone();
+    assert!(
+        before.get("anti_aliasing").is_none(),
+        "a field at its default is left out: {before}"
+    );
+
+    let result = harness.call(
+        "scene.set_environment",
+        json!({ "environment": {
+            "anti_aliasing": "Fsr",
+            "upscaler_quality": "Performance",
+            "sharpness": 0.25,
+        } }),
+    );
+    let after = ok(&result);
+    assert_eq!(after["anti_aliasing"], "Fsr");
+    assert_eq!(after["upscaler_quality"], "Performance");
+    assert_eq!(after["sharpness"], 0.25);
+    // The other upscaler, the quality it already has kept.
+    let result = harness.call(
+        "scene.set_environment",
+        json!({ "environment": { "anti_aliasing": "Dlss" } }),
+    );
+    let after = ok(&result);
+    assert_eq!(after["anti_aliasing"], "Dlss");
+    assert_eq!(after["upscaler_quality"], "Performance");
+
+    let message = failed(&harness.call(
+        "scene.set_environment",
+        json!({ "environment": { "anti_aliasing": "Xess" } }),
+    ));
+    assert!(message.contains("invalid environment"), "{message}");
+    let message = failed(&harness.call(
+        "scene.set_environment",
+        json!({ "environment": { "upscaler_quality": "Ultra" } }),
+    ));
+    assert!(message.contains("invalid environment"), "{message}");
+    let message = failed(&harness.call(
+        "scene.set_environment",
+        json!({ "environment": { "sharpness": 1.5 } }),
+    ));
+    assert!(message.contains("sharpness is 0 to 1"), "{message}");
+    let message = failed(&harness.call(
+        "scene.set_environment",
+        json!({ "environment": { "upscaler": "Fsr" } }),
+    ));
+    assert!(
+        message.contains("has no `upscaler`") && message.contains("upscaler_quality"),
+        "the names it does have are listed: {message}"
+    );
+
+    // Two edits, two undo steps, and the scene is as it was.
+    for _ in 0..2 {
+        ok(&harness.call("scene.undo", json!({})));
+    }
+    let undone = ok(&harness.call("scene.set_environment", json!({}))).clone();
+    assert_eq!(undone, before);
+}
+
 #[test]
 fn the_scenes_environment_and_globals_are_changed_in_place() {
     let (_dir, _session, mut harness) = harness("environment");

@@ -9,8 +9,8 @@
 //!    tiers);
 //! 2. every remaining instance is tested against the view frustum and the cull distance and
 //!    sorted into its level of detail:
-//!    - on the Full tier by a compute pass (`foliage_cull.wgsl`) that fills each level's block
-//!      of instances and its indirect draw's count;
+//!    - on the Full tier by compute passes (`foliage_cull.wgsl`) that fill each level's block
+//!      of instances, in the order the candidates came in, and its indirect draw's count;
 //!    - on the Downlevel tier by the same test on the CPU, with ordinary instanced draws;
 //! 3. layers with shadows are also selected on the CPU for each cascade.
 //!
@@ -125,6 +125,9 @@ struct LayerGpu {
     /// Full tier: the levels' indirect draws.
     draws: Option<wgpu::Buffer>,
     cull: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// Full tier: a word a candidate and [`MAX_FOLIAGE_LODS`] a culling workgroup, which is
+    /// how the passes put the visible instances in order (`foliage_cull.wgsl`).
+    ranks: Option<(wgpu::Buffer, wgpu::Buffer)>,
     shadow: wgpu::Buffer,
     shadow_capacity: u64,
 }
@@ -238,8 +241,15 @@ pub(crate) struct FoliageFrame {
 pub(crate) struct FoliageGpu {
     wind_layout: wgpu::BindGroupLayout,
     cull_layout: Option<wgpu::BindGroupLayout>,
-    cull_pipeline: Option<wgpu::ComputePipeline>,
+    cull_pipeline: Option<FoliageCull>,
     pipelines: Option<FoliagePipelines>,
+}
+
+/// The Full tier's culling passes, in the order they run (`foliage_cull.wgsl`).
+pub(crate) struct FoliageCull {
+    cull: wgpu::ComputePipeline,
+    scan: wgpu::ComputePipeline,
+    scatter: wgpu::ComputePipeline,
 }
 
 pub(crate) struct FoliagePipelines {
@@ -334,6 +344,8 @@ impl FoliageGpu {
                     storage(1, true),
                     storage(2, false),
                     storage(3, false),
+                    storage(4, false),
+                    storage(5, false),
                 ],
             })
         });
@@ -349,10 +361,7 @@ impl FoliageGpu {
         self.cull_layout.is_some()
     }
 
-    pub fn set_pipelines(
-        &mut self,
-        (pipelines, cull): (FoliagePipelines, Option<wgpu::ComputePipeline>),
-    ) {
+    pub fn set_pipelines(&mut self, (pipelines, cull): (FoliagePipelines, Option<FoliageCull>)) {
         self.pipelines = Some(pipelines);
         self.cull_pipeline = cull;
     }
@@ -362,7 +371,7 @@ impl FoliageGpu {
         &self,
         device: &wgpu::Device,
         inputs: &FoliagePipelineInputs<'_>,
-    ) -> (FoliagePipelines, Option<wgpu::ComputePipeline>) {
+    ) -> (FoliagePipelines, Option<FoliageCull>) {
         let module = |label, source: &str| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
@@ -504,14 +513,21 @@ impl FoliageGpu {
                 bind_group_layouts: &[Some(cull_layout)],
                 immediate_size: 0,
             });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("ackee foliage cull pipeline"),
-                layout: Some(&layout),
-                module: &cull_shader,
-                entry_point: Some("cs_foliage_cull"),
-                compilation_options: Default::default(),
-                cache: inputs.cache,
-            })
+            let pipeline = |entry: &str| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("ackee foliage cull pipeline"),
+                    layout: Some(&layout),
+                    module: &cull_shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: inputs.cache,
+                })
+            };
+            FoliageCull {
+                cull: pipeline("cs_foliage_cull"),
+                scan: pipeline("cs_foliage_scan"),
+                scatter: pipeline("cs_foliage_scatter"),
+            }
         });
         (pipelines, cull)
     }
@@ -566,6 +582,7 @@ impl FoliageGpu {
                     visible: create_buffer(device, "ackee foliage instances", INSTANCE_SIZE, false),
                     draws: None,
                     cull: None,
+                    ranks: None,
                     shadow: create_buffer(
                         device,
                         "ackee foliage shadow instances",
@@ -635,6 +652,18 @@ impl FoliageGpu {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            let ranks = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee foliage ranks"),
+                size: capacity * 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            let groups = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee foliage workgroup counts"),
+                size: capacity.div_ceil(u64::from(CULL_WORKGROUP)) * MAX_FOLIAGE_LODS as u64 * 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ackee foliage cull"),
                 layout: cull_layout,
@@ -655,11 +684,20 @@ impl FoliageGpu {
                         binding: 3,
                         resource: draws.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: ranks.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: groups.as_entire_binding(),
+                    },
                 ],
             });
             layer.candidates = Some(candidates);
             layer.draws = Some(draws);
             layer.cull = Some((uniform, group));
+            layer.ranks = Some((ranks, groups));
         }
     }
 
@@ -770,7 +808,7 @@ impl FoliageGpu {
                     &layer.draws,
                     &layer.cull,
                 ) {
-                    // Full: the compute pass sorts candidates into levels.
+                    // Full: the compute passes sort candidates into levels.
                     queue.write_buffer(candidate_buffer, 0, bytemuck::cast_slice(&candidates));
                     let mut args = Vec::with_capacity(lods * 20);
                     for lod in &layer_desc.lods[..lods] {
@@ -809,17 +847,22 @@ impl FoliageGpu {
                                 label: Some("ackee foliage culling"),
                             })
                         });
-                        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                            label: Some("ackee foliage culling"),
-                            timestamp_writes: None,
-                        });
-                        pass.set_pipeline(pipeline);
-                        pass.set_bind_group(0, group, &[]);
-                        pass.dispatch_workgroups(
-                            (candidates.len() as u32).div_ceil(CULL_WORKGROUP),
-                            1,
-                            1,
-                        );
+                        let workgroups = (candidates.len() as u32).div_ceil(CULL_WORKGROUP);
+                        // A pass each, so each reads what the one before it wrote.
+                        for (compute, groups) in [
+                            (&pipeline.cull, workgroups),
+                            (&pipeline.scan, 1),
+                            (&pipeline.scatter, workgroups),
+                        ] {
+                            let mut pass =
+                                encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                    label: Some("ackee foliage culling"),
+                                    timestamp_writes: None,
+                                });
+                            pass.set_pipeline(compute);
+                            pass.set_bind_group(0, group, &[]);
+                            pass.dispatch_workgroups(groups, 1, 1);
+                        }
                     }
                     frame.drawn += candidates.len() as u32;
                     for lod in 0..lods {

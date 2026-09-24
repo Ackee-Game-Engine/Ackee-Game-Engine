@@ -916,6 +916,11 @@ impl Behaviour for Game {
             self.window_height = height;
             self.settings.apply_render_target(ctx);
         }
+        // Once more, a frame after the graphics were applied: see `render_target_due`.
+        if self.settings.render_target_due {
+            self.settings.render_target_due = false;
+            self.settings.apply_render_target(ctx);
+        }
 
         if self.screen == Screen::Play {
             self.play(ctx, dt);

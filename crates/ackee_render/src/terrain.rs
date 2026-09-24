@@ -1250,6 +1250,10 @@ impl LayerArray {
             (TextureEncoding::Bc7, TextureKind::Albedo) => F::Bc7RgbaUnormSrgb,
             (TextureEncoding::Bc7, _) => F::Bc7RgbaUnorm,
             (TextureEncoding::Bc5, _) => F::Bc5RgUnorm,
+            // An array is built in its kind's own encoding or RGBA8, so these never occur;
+            // they are here because a cooked texture can have them.
+            (TextureEncoding::Bc6h, _) => F::Bc6hRgbUfloat,
+            (TextureEncoding::Rgba16f, _) => F::Rgba16Float,
         }
     }
 

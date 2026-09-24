@@ -101,9 +101,13 @@ allow = ["read", "edit", "code", "build", "run"]
 | `build` | Running the compiler, the cooker, the packager and the baker |
 | `run` | Running the game headless and taking screenshots |
 | `live` | Driving an editor or player that is already running |
+| `network` | Reaching the internet: searching and downloading from Poly Haven and ambientCG |
 
-The default is everything but `live`, so a server never takes hold of a window unless you
-say it may. `ackee mcp --allow read` (or `--allow read,edit`) replaces the list for one run.
+The default is everything but `live` and `network`, so a server never takes hold of a
+window or contacts anything outside the machine unless you say it may. `network` adds to the
+others rather than standing alone: `assets.library_search` needs it with `read`, and
+`assets.library_download` with `edit`. `ackee mcp --allow read` (or `--allow read,edit`)
+replaces the list for one run.
 A tool the server is not allowed is not listed at all, and calling it anyway comes back with
 the permission it would have needed.
 
@@ -175,7 +179,8 @@ hot-reloads the result into the open session, the way the editor's Build button 
 - **`cannot read .ackee/mcp.json`** — nothing is serving that project. Start `ackee edit
   --mcp` (or drop `--attach` to work on the files instead).
 - **`another client is already attached`** — one assistant at a time. Close the other one.
-- **`... needs the `live` permission`** — add it to `[mcp] allow`, or pass `--allow`.
+- **`... needs the `live` permission`** — add it to `[mcp] allow`, or pass `--allow`. The
+  same goes for `network`, which only you can give: an assistant cannot turn it on.
 - **`the answer is N bytes, over this server's budget`** — ask for less: `limit`, `offset`,
   `max_bytes`, or a smaller `size`.
 - **A tool you expected is missing from `tools/list`** — it needs a permission this server

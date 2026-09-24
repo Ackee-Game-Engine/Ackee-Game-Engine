@@ -840,17 +840,42 @@ protected:
     ///
     /// `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion` and
     /// `tonemapping` read back 0 or 1; `reflection_resolution` is 0 half, 1 full; `bloom`,
-    /// `exposure` and `virtual_geometry_error` read their value; `anti_aliasing` is 0 off,
-    /// 1 FXAA, 2 TAA; `render_scale` is the scene's size over the window's (0.25 to 2), which
-    /// the composite scales up while the UI stays at the window's size. An unknown name reads 0.
+    /// `exposure` and `virtual_geometry_error` read their value.
+    ///
+    /// `anti_aliasing` is 0 off, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. On the Full tier FSR is the FSR 3.1
+    /// port, and DLSS runs where it can (an NVIDIA GPU, the `ackee_ngx` shim beside the
+    /// executable, and only in the windowed player) and falls back to FSR 3 elsewhere. Below the
+    /// Full tier both draw at the quality mode's scale with TAA and upscale with FSR 1.
+    /// `upscaler_quality` is 0 Native (DLAA), 1 Quality (1.5x per axis), 2 Balanced (1.7x),
+    /// 3 Performance (2x), 4 Ultra Performance (3x); DLSS draws at NGX's recommended size for the
+    /// mode. `sharpness` is FSR's sharpening, 0 (off) to 1, 0.8 by default; DLSS ignores it.
+    /// `render_scale` is the scene's size over the window's (0.25 to 2; the UI stays at the
+    /// window's); while FSR or DLSS is chosen it is the upscaler's scale, and setting it overrides
+    /// the quality mode's, up to 1.
+    ///
+    /// `ray_reconstruction` (0 or 1, on by default) lets DLSS denoise traced reflections with Ray
+    /// Reconstruction where it can. `frame_generation` (0 or 1, off by default) presents a
+    /// generated frame between every two rendered ones; it is stored everywhere and only the
+    /// windowed player generates. `dynamic_resolution` (0 or 1, off by default) moves the render
+    /// scale between `dynamic_resolution_min` and `dynamic_resolution_max` (0.25 to 2; 0.5 and 1
+    /// by default) to hold a GPU frame time of `dynamic_resolution_budget` milliseconds (1 to
+    /// 1000; 16.6 by default); only the windowed player runs it, and not while it replays a
+    /// recording. While it runs, `render_scale` reads the scale it chose.
+    ///
+    /// `upscaler_available_fsr` (always 1), `upscaler_available_dlss`,
+    /// `upscaler_available_ray_reconstruction` and `frame_generation_available` read 1 where that
+    /// feature runs as itself here, and `dynamic_resolution_scale` reads the render scale in use
+    /// (the fixed one wherever the controller does not run); none of them can be written. An
+    /// unknown name reads 0.
     [[nodiscard]] float graphics(std::string_view name) const {
         return api().graphics_get(context().host, name.data(), name.size());
     }
     /// Sets a named graphics setting, in force from this frame on and over whatever the scene
-    /// or a render volume says. False for a name the engine does not know, or a setting this
-    /// GPU cannot do - ray tracing without ray queries, or anything but the Full tier for
-    /// global illumination and reflections. A NaN hands the setting back: the override is
-    /// removed and the scene, its volumes and the weather's presets decide it again.
+    /// or a render volume says. False for a name the engine does not know or a read-only one,
+    /// a value out of range, or a setting this GPU cannot do - ray tracing without ray queries,
+    /// or anything but the Full tier for global illumination and reflections. A NaN hands the
+    /// setting back: the override is removed and the scene, its volumes and the weather's
+    /// presets decide it again.
     bool set_graphics(std::string_view name, float value) {
         return api().graphics_set(context().host, name.data(), name.size(), value);
     }

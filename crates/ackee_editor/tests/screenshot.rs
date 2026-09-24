@@ -229,6 +229,63 @@ fn the_weather_card_draws_with_the_days_arc() {
     assert!(panel > 4, "the weather card drew ({panel} colors)");
 }
 
+/// Scene Settings with the Upscaling card, the scene set to FSR at Balanced: the card draws,
+/// and the viewport previews the upscaler -- it draws the scene below its own size.
+#[test]
+fn the_upscaling_card_draws_and_the_viewport_upscales() {
+    use ackee_editor::Tab;
+    use ackee_engine::render::Renderer;
+    use ackee_engine::scene::format::{AntiAliasingDesc, UpscalerQualityDesc};
+
+    let mut sizes = None;
+    // As tall as the weather card's picture, and for the same reason: the environment's rows
+    // come first in the panel.
+    let Some(image) = render_sized(
+        [1280, 1600],
+        |app| {
+            let mut environment = app.editor.environment();
+            environment.anti_aliasing = AntiAliasingDesc::Fsr;
+            environment.upscaler_quality = UpscalerQualityDesc::Balanced;
+            environment.sharpness = 0.5;
+            app.editor.set_environment(environment, None).unwrap();
+            let scene = app
+                .dock
+                .find_tab(&Tab::Scene)
+                .expect("Scene Settings is docked");
+            let _ = app.dock.set_active_tab(scene);
+        },
+        4,
+    ) else {
+        return;
+    };
+    save(&image, "editor_upscaling.png");
+    let panel = distinct_colors(&image, 960..1270, 700..1400);
+    assert!(panel > 4, "the upscaling card drew ({panel} colors)");
+
+    // The same editor again, to read its renderer after a few frames of FSR.
+    let Some(_) = render_sized(
+        [1280, 720],
+        |app| {
+            let mut environment = app.editor.environment();
+            environment.anti_aliasing = AntiAliasingDesc::Fsr;
+            environment.upscaler_quality = UpscalerQualityDesc::Performance;
+            app.editor.set_environment(environment, None).unwrap();
+            app.render_scene();
+            let renderer = app.editor.world().resource::<Renderer>().unwrap();
+            sizes = Some((renderer.render_size(), renderer.size()));
+        },
+        1,
+    ) else {
+        return;
+    };
+    let (render, output) = sizes.expect("the setup ran");
+    assert_eq!(
+        (render.0 * 2, render.1 * 2),
+        output,
+        "Performance draws the viewport at half its size on each axis"
+    );
+}
+
 /// The command palette draws over the editor, and its rows do what they say.
 #[test]
 fn the_command_palette_runs_what_it_lists() {
@@ -389,5 +446,231 @@ fn networked_play_shows_a_view_per_client() {
     assert!(
         view > 60,
         "the client's view shows the level ({view} colors)"
+    );
+}
+
+/// The scene view looking straight down (the Top view, orthographic) with its stats in the
+/// corner, a crate selected and the north wall hidden.
+#[test]
+fn the_scene_view_looks_down_an_axis_with_its_stats() {
+    let Some(image) = render(
+        |app| {
+            let find = |app: &EditorApp, name: &str| {
+                app.editor
+                    .hierarchy()
+                    .into_iter()
+                    .find(|row| row.label == name)
+                    .map(|row| row.entity)
+                    .unwrap()
+            };
+            let wall = find(app, "WallNorth");
+            app.editor.set_hidden(&[wall], true);
+            let crate1 = find(app, "Crate1");
+            app.editor.select(Some(crate1));
+            app.editor
+                .camera
+                .set_view_angle(ackee_editor_core::ViewAngle::Top);
+            app.editor.camera.focus = ackee_engine::core::math::Vec3::ZERO;
+            app.editor.camera.distance = 40.0;
+            app.ui.show.stats = true;
+        },
+        4,
+    ) else {
+        return;
+    };
+    save(&image, "editor_top_view.png");
+    let viewport = distinct_colors(&image, 360..920, 160..460);
+    assert!(viewport > 20, "the level from above ({viewport} colors)");
+}
+
+/// Hiding everything leaves the scene view with the sky and the grid: the renderer skips
+/// hidden entities rather than only the editor's overlays doing so.
+#[test]
+fn hidden_entities_are_not_drawn() {
+    let shown = render(|_| {}, 4);
+    let Some(shown) = shown else {
+        return;
+    };
+    let hidden = render(
+        |app| {
+            app.editor.select_all();
+            app.editor.hide_selection();
+            app.ui.show.grid = false;
+        },
+        4,
+    )
+    .expect("rendered once already");
+    save(&hidden, "editor_all_hidden.png");
+    let (before, after) = (
+        distinct_colors(&shown, 360..920, 160..460),
+        distinct_colors(&hidden, 360..920, 160..460),
+    );
+    assert!(
+        after * 4 < before,
+        "hiding everything empties the view: {before} colors before, {after} after"
+    );
+}
+
+/// Three crates selected: the inspector says its edits go to all of them.
+#[test]
+fn the_inspector_shows_a_multiple_selection() {
+    let Some(image) = render(
+        |app| {
+            let crates: Vec<_> = app
+                .editor
+                .hierarchy()
+                .into_iter()
+                .filter(|row| row.label.starts_with("Crate"))
+                .map(|row| row.entity)
+                .collect();
+            assert_eq!(crates.len(), 4);
+            app.editor.set_selection(crates);
+        },
+        4,
+    ) else {
+        return;
+    };
+    save(&image, "editor_multi_select.png");
+    let inspector = distinct_colors(&image, 1010..1270, 100..400);
+    assert!(inspector > 4, "the inspector draws ({inspector} colors)");
+}
+
+/// The content browser searching every folder, under the Editor Preferences window.
+#[test]
+fn the_content_browser_searches_and_preferences_open() {
+    let Some(image) = render(
+        |app| {
+            app.ui.content_search = "crate".into();
+            app.ui.dialog = Some(ackee_editor::Dialog::Preferences);
+        },
+        // Long enough for the window to have faded in.
+        20,
+    ) else {
+        return;
+    };
+    save(&image, "editor_search_preferences.png");
+    let content = distinct_colors(&image, 400..1000, 560..700);
+    assert!(content > 4, "the search found something ({content} colors)");
+}
+
+/// The Place Actors panel in front of the hierarchy, a preset placed from it.
+#[test]
+fn the_place_actors_panel_lists_presets() {
+    let Some(image) = render(
+        |app| {
+            app.show_tab(ackee_editor::Tab::Place);
+            app.create_preset(ackee_editor_core::Preset::RectLight);
+        },
+        6,
+    ) else {
+        return;
+    };
+    save(&image, "editor_place.png");
+    let panel = distinct_colors(&image, 10..220, 100..500);
+    assert!(panel > 4, "the panel lists presets ({panel} colors)");
+}
+
+/// The view modes Unreal's viewport has beside Lit: only the light on grey surfaces, and the
+/// scene's edges.
+#[test]
+fn lighting_only_and_wireframe_views() {
+    let Some(lighting) = render(
+        |app| app.ui.debug_view = ackee_engine::render::DebugView::LightingOnly,
+        4,
+    ) else {
+        return;
+    };
+    save(&lighting, "editor_lighting_only.png");
+    let wireframe = render(|app| app.ui.wireframe = true, 4).expect("rendered once already");
+    save(&wireframe, "editor_wireframe.png");
+    let lit = render(|_| {}, 4).expect("rendered once already");
+    // Grey surfaces: the lit view's colored floor and crates are gone, so the view is nearer
+    // to grey than the lit one.
+    let saturation = |image: &ImageData| {
+        let mut total = 0u32;
+        for y in (160..460).step_by(9) {
+            for x in (360..920).step_by(9) {
+                let p = image.pixel(x, y);
+                let (max, min) = (p[..3].iter().max().unwrap(), p[..3].iter().min().unwrap());
+                total += u32::from(max - min);
+            }
+        }
+        total
+    };
+    assert!(
+        saturation(&lighting) * 2 < saturation(&lit),
+        "lighting only is grey: {} against {}",
+        saturation(&lighting),
+        saturation(&lit)
+    );
+    let lines = distinct_colors(&wireframe, 360..920, 160..460);
+    assert!(lines > 3, "edges over the background ({lines} colors)");
+}
+
+/// Four views, as Unreal's 4-up: the rendered scene view and Top, Front and Side wireframes.
+#[test]
+fn four_views_split_the_scene_view() {
+    let Some(image) = render(
+        |app| {
+            app.ui.layout = ackee_editor::ViewLayout::Four;
+            let crate1 = app
+                .editor
+                .hierarchy()
+                .into_iter()
+                .find(|row| row.label == "Crate1")
+                .unwrap()
+                .entity;
+            app.editor.select(Some(crate1));
+        },
+        4,
+    ) else {
+        return;
+    };
+    save(&image, "editor_four_views.png");
+    // The top-right pane is a wireframe: dark, with lines on it.
+    let pane = distinct_colors(&image, 640..990, 150..300);
+    assert!(pane > 3, "a wireframe view ({pane} colors)");
+}
+
+/// The preferences' keyboard page: every command with its shortcut, one of them changed.
+#[test]
+fn the_keyboard_preferences_list_every_command() {
+    let Some(image) = render_sized(
+        [1280, 900],
+        |app| {
+            app.ui
+                .prefs
+                .keys
+                .insert("Measure Tool".into(), "Ctrl+Shift+M".into());
+            app.ui.prefs_keyboard = true;
+            app.ui.dialog = Some(ackee_editor::Dialog::Preferences);
+        },
+        20,
+    ) else {
+        return;
+    };
+    save(&image, "editor_keyboard.png");
+}
+
+/// The Material tab: the demo's gold on a sphere, and its properties.
+#[test]
+fn the_material_editor_previews_a_material() {
+    let Some(image) = render(
+        |app| {
+            let gold = demo_scene()
+                .parent()
+                .unwrap()
+                .join("materials/gold.material.ron");
+            app.ui.material.open(&app.editor, &gold).unwrap();
+            app.show_tab(ackee_editor::Tab::Material);
+        },
+        12,
+    ) else {
+        return;
+    };
+    save(&image, "editor_material.png");
+    assert!(
+        distinct_colors(&image, 1015..1270, 150..420) > 20,
+        "the preview shows the material"
     );
 }

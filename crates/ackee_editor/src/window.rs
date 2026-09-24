@@ -35,14 +35,24 @@ struct Shell {
     log: LogBuffer,
     running: Option<Running>,
     error: Option<String>,
-    /// Set when `ackee edit --mcp` asked for a socket; the inner list replaces the
-    /// project's `[mcp] allow`.
-    mcp: Option<Option<Vec<ackee_mcp::Permission>>>,
+    /// What the command line asked for beside the window.
+    launch: Launch,
+}
+
+/// What the command line can ask of the editor beyond the scene: the sockets it serves.
+#[derive(Debug, Clone, Default)]
+pub struct Launch {
+    /// Set when `ackee edit --mcp` asked for a socket; the inner list replaces the project's
+    /// `[mcp] allow`.
+    pub mcp: Option<Option<Vec<ackee_mcp::Permission>>>,
+    /// `ackee edit --live-link`: listen for the Blender add-on this session, whatever the
+    /// preference says.
+    pub live_link: bool,
 }
 
 /// Opens the editor window and runs until it is closed (or for `frame_limit` frames).
 pub fn run(options: EditorOptions, log: LogBuffer, frame_limit: Option<u64>) -> Result<(), String> {
-    run_with_mcp(options, log, frame_limit, None)
+    run_with_launch(options, log, frame_limit, Launch::default())
 }
 
 /// The same, with a socket an assistant can attach to (`ackee edit --mcp`).
@@ -52,6 +62,24 @@ pub fn run_with_mcp(
     frame_limit: Option<u64>,
     mcp: Option<Option<Vec<ackee_mcp::Permission>>>,
 ) -> Result<(), String> {
+    run_with_launch(
+        options,
+        log,
+        frame_limit,
+        Launch {
+            mcp,
+            ..Default::default()
+        },
+    )
+}
+
+/// The same, with whatever sockets `launch` asks for.
+pub fn run_with_launch(
+    options: EditorOptions,
+    log: LogBuffer,
+    frame_limit: Option<u64>,
+    launch: Launch,
+) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     let mut shell = Shell {
         options: Some(options),
@@ -60,7 +88,7 @@ pub fn run_with_mcp(
         log,
         running: None,
         error: None,
-        mcp,
+        launch,
     };
     event_loop.run_app(&mut shell).map_err(|e| e.to_string())?;
     shell.error.map_or(Ok(()), Err)
@@ -131,10 +159,16 @@ impl Shell {
             painter,
             app: {
                 let mut app = EditorApp::new(editor, self.log.clone());
-                if let Some(allow) = self.mcp.clone() {
+                if let Some(allow) = self.launch.mcp.clone() {
                     match app.serve_mcp(allow) {
                         Ok(port) => println!("mcp: attach with `ackee mcp --attach` (port {port})"),
                         Err(error) => eprintln!("error: cannot serve MCP: {error}"),
+                    }
+                }
+                if self.launch.live_link {
+                    match app.force_live_link() {
+                        Ok(port) => println!("live link: listening on port {port}"),
+                        Err(error) => eprintln!("error: cannot start the live link: {error}"),
                     }
                 }
                 app

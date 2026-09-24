@@ -1719,6 +1719,10 @@ GTAO, WebGL2-class GPUs a cheaper SSAO; both run at half resolution.
 - `Taa` moves the camera by a fraction of a pixel every frame and blends each frame with the
   previous ones, following moving objects, animated characters and the camera. It smooths edges
   and shimmering best; very fast motion can look soft for a few frames.
+- `Fsr` and `Dlss` do what TAA does from a frame drawn *below* the window's size, and
+  reconstruct the window's size from it: AMD's FSR on any GPU, NVIDIA's DLSS on an RTX GPU
+  where its libraries are installed. With `upscaler_quality: Native` they draw at the window's
+  size and are anti-aliasing alone. See [Upscaling and frame generation](upscaling.md).
 
 ## Post-processing
 
@@ -1938,6 +1942,14 @@ INFO ackee_render::renderer: ray tracing is off; reflections take the screen-spa
 Vulkan needs none of this. The engine asks the adapter rather than checking a list of backends,
 so nothing here is a special case.
 
+### DLSS
+
+NVIDIA's DLSS is one more capability of the same kind: the Full tier, an NVIDIA RTX GPU on D3D12
+or Vulkan, and NVIDIA's libraries beside the executable. Without it, a scene that asks for DLSS
+draws with FSR. [Setting up DLSS](upscaling.md#setting-up-dlss) is the DXC story again with
+other files, and [Ray Reconstruction](upscaling.md#ray-reconstruction) is where it and ray
+tracing meet.
+
 ## Editing engine shaders
 
 When you run a debug build from an Ackee source checkout with hot reload on (`ackee run`, the
@@ -1973,6 +1985,8 @@ Why the renderer is built the way it is, including what was tried and did not wo
   has that order, and why eight optional layers are uniform flags rather than 256 pipelines.
 - [ADR 0040](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0040-atmosphere-and-volumetrics.md) — why the sky is computed on both
   tiers, and the sampler wrap that quietly halved the midday light.
+- [ADR 0047](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0047-temporal-upscalers.md) — why the frame changes size at one pass,
+  and what runs on each side of it.
 - [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md) — what the samples measure.
 - [The samples](samples.md) — `villa_rust` and `villa_cpp` are the scene most of this chapter
   describes.

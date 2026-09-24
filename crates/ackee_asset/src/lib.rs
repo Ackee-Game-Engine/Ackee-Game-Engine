@@ -20,6 +20,7 @@ mod mesh;
 pub mod meshlets;
 pub mod probes;
 pub mod sky_exposure;
+mod source_image;
 mod tangents;
 pub mod test_human;
 mod texture;
@@ -30,10 +31,14 @@ pub use extensions::{MaterialExtensions, TextureTransform};
 pub use gltf_export::export_glb;
 pub use gltf_import::{load_gltf, load_gltf_slice};
 pub use loader::{AssetLoader, Decode, LoadState};
+pub use source_image::{SourceImage, SourceTexels};
 pub use tangents::generate_tangents;
-pub use texture::{ColorSpace, mip_level_count};
+pub use texture::{
+    ChannelSource, ColorSpace, MipFilter, TEXTURE_EXTENSIONS, TextureCompression,
+    TextureProcessing, is_texture_file, mip_level_count,
+};
 
-/// Loads a PNG or JPEG file as sRGB RGBA8.
+/// Loads an image file (any of the [`TEXTURE_EXTENSIONS`]) as sRGB RGBA8.
 pub fn load_image(path: impl AsRef<std::path::Path>) -> Result<ImageData, AssetError> {
     let path = path.as_ref();
     let bytes = ackee_vfs::read(path).map_err(|source| AssetError::Io {
@@ -97,7 +102,18 @@ pub fn load_environment(
     ))
 }
 
-/// Loads a texture: a cooked texture from a pack as it is, or a PNG or JPEG file decoded.
+/// Loads an image file at the precision it was stored in, for a cook or a loose load that
+/// builds its own mip chain (see [`SourceImage`]).
+pub fn load_source_image(path: impl AsRef<std::path::Path>) -> Result<SourceImage, AssetError> {
+    let path = path.as_ref();
+    let bytes = ackee_vfs::read(path).map_err(|source| AssetError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    SourceImage::decode(path, &bytes)
+}
+
+/// Loads a texture: a cooked texture from a pack as it is, or an image file decoded.
 pub fn load_texture(path: impl AsRef<std::path::Path>) -> Result<TextureData, AssetError> {
     let path = path.as_ref();
     let bytes = ackee_vfs::read(path).map_err(|source| AssetError::Io {
@@ -107,7 +123,7 @@ pub fn load_texture(path: impl AsRef<std::path::Path>) -> Result<TextureData, As
     decode_texture(path, &bytes)
 }
 
-/// Decodes cooked texture, PNG or JPEG bytes; `path` names them in errors.
+/// Decodes cooked texture or image bytes; `path` names them in errors.
 pub fn decode_texture(path: &std::path::Path, bytes: &[u8]) -> Result<TextureData, AssetError> {
     if cooked::is_cooked_texture(bytes) {
         return cooked::decode_texture(bytes)
@@ -120,23 +136,16 @@ pub fn decode_texture(path: &std::path::Path, bytes: &[u8]) -> Result<TextureDat
     decode_image(path, bytes).map(TextureData::Image)
 }
 
-/// Decodes PNG or JPEG bytes as sRGB RGBA8 (or the first level of a cooked texture); `path`
-/// names them in errors.
+/// Decodes image bytes as sRGB RGBA8 (or the first level of a cooked texture); `path` names
+/// them in errors, and its extension says what they are when the bytes do not.
+///
+/// A 16-bit image is rounded to eight bits, and a floating-point one (EXR) is linear light
+/// and so is encoded as sRGB, clamped to one.
 pub fn decode_image(path: &std::path::Path, bytes: &[u8]) -> Result<ImageData, AssetError> {
     if cooked::is_cooked_texture(bytes) {
         return decode_texture(path, bytes).map(|texture| texture.image().into_owned());
     }
-    let image = image::load_from_memory(bytes)
-        .map_err(|e| AssetError::Unsupported {
-            path: path.to_owned(),
-            reason: e.to_string(),
-        })?
-        .to_rgba8();
-    Ok(ImageData {
-        width: image.width(),
-        height: image.height(),
-        rgba8: image.into_raw(),
-    })
+    SourceImage::decode(path, bytes).map(|image| image.into_rgba8(ColorSpace::Srgb))
 }
 pub use mesh::{
     AlphaMode, ImageData, MaterialData, MeshData, ModelData, MorphTarget, Primitive, TextureRef,

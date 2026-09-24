@@ -127,6 +127,13 @@ struct MotionTargets {
     @location(2) normal: vec4<f32>,
     // The root of the albedo a scattering surface was shaded with, for the subsurface blur.
     @location(3) scatter: vec4<f32>,
+#ifdef RR_GUIDES
+    // DLSS Ray Reconstruction's three, as `motion.wgsl` writes them: the diffuse albedo, the
+    // reflectance at normal incidence and the depth again.
+    @location(4) diffuse_albedo: vec4<f32>,
+    @location(5) specular_f0: vec4<f32>,
+    @location(6) guide_depth: vec4<f32>,
+#endif
 };
 
 // The shading normal, with the material's normal map applied the way the forward shader does.
@@ -164,6 +171,18 @@ fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
         material_subsurface_code_at(in.uv),
     );
     out.scatter = vec4<f32>(material_scatter_albedo(in.uv, in.uv1), 1.0);
+#ifdef RR_GUIDES
+    // As `motion.wgsl` does it: the surface before decals and the weather.
+    let base = material_albedo(in.uv, in.uv1).rgb;
+    var metallic = material.params.x
+        * material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, in.uv, in.uv1).b;
+    if surface_kind() != SURFACE_STANDARD {
+        metallic = 0.0;
+    }
+    out.diffuse_albedo = vec4<f32>(base * (1.0 - metallic), 1.0);
+    out.specular_f0 = vec4<f32>(material_f0(base, metallic), 1.0);
+    out.guide_depth = out.depth;
+#endif
     return out;
 }
 
@@ -186,13 +205,11 @@ var<workgroup> motion_mesh_out: MotionMeshOutput;
 @mesh(motion_mesh_out) @workgroup_size(64)
 fn ms_meshlet_motion(
     @builtin(workgroup_id) group: vec3<u32>,
-    // The lane is the invocation's index, taken as the X of its id: the two are the same number
-    // in a workgroup that is 64 by 1 by 1. Asking for `local_invocation_index` itself breaks
-    // D3D12, where naga's mesh-shader wrapper declares an SV_GroupIndex parameter of its own
-    // beside the entry point's and DXC refuses the pair as a redefinition.
-    @builtin(local_invocation_id) lane_id: vec3<u32>,
+    // `local_invocation_id.x` rather than `local_invocation_index`, which naga 30 declares
+    // twice in the HLSL it gives DXC: see `ms_meshlet` in `meshlet_mesh.wgsl`.
+    @builtin(local_invocation_id) local_id: vec3<u32>,
 ) {
-    let lane = lane_id.x;
+    let lane = local_id.x;
     let pair = meshlet_visible[meshlet_draw.base.x + group.x];
     let instance = meshlet_instances[pair.x];
     let meshlet = meshlet_table[instance.data.z + pair.y];

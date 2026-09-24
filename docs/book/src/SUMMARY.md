@@ -17,6 +17,7 @@
 - [Physics](physics.md)
 - [Audio](audio.md)
 - [3D rendering](rendering.md)
+- [Upscaling and frame generation](upscaling.md)
 - [GPU-driven rendering](gpu-driven.md)
 - [Virtual geometry](virtual-geometry.md)
 - [2D games and sprites](sprites.md)
@@ -38,6 +39,7 @@
 # Tools
 
 - [The editor](editor.md)
+- [Importing assets](importing.md)
 - [Hot reload](hot-reload.md)
 - [Profiling](profiling.md)
 - [Threads](threads.md)
@@ -51,5 +53,6 @@
 - [Project files](reference/project-files.md)
 - [Character side-car files](reference/character-sidecars.md)
 - [Face capture files](reference/face-capture.md)
+- [Live link protocol](reference/live-link.md)
 - [The C ABI and versioning](reference/abi.md)
 - [Architecture](reference/architecture.md)

@@ -38,6 +38,13 @@
 // buffer, and `clouds.rs` answers that by not marching at all when the tick and the camera
 // have not moved -- the target from last time is already the right answer, and reusing it is
 // both exactly repeatable and free.
+//
+// Nor is the history reprojected when only the tick has moved: with the camera where it was,
+// a pixel's history is the texel under it, read as it is. Reprojecting would be the identity
+// worked out the long way, unprojecting through the jittered matrix and projecting through
+// last frame's, and the long way does not come back bit for bit the same from one run to the
+// next on every GPU -- which a history blended in half floats every frame keeps and spreads.
+// `fog.wgsl` does the same, for the same reason.
 
 #include "common/clouds.wgsl"
 
@@ -56,7 +63,8 @@ struct CloudUniform {
     detail: vec4<f32>,
     // xyz: where a lightning flash is, w: how hard it is flashing (0: none)
     flash: vec4<f32>,
-    // xyz: the direction towards the sun
+    // xyz: the direction towards the sun, w: 1 when the camera has not moved since last frame,
+    // so the history is read in place
     sun: vec4<f32>,
     // rgb: the sun's colour times its intensity
     sun_colour: vec4<f32>,
@@ -302,6 +310,14 @@ fn reproject(current: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
     return mix(current, previous, clouds.resolution.w);
 }
 
+// The same for a camera that has not moved: the history is the texel under the pixel.
+fn keep(current: vec4<f32>, pixel: vec2<i32>) -> vec4<f32> {
+    if clouds.resolution.z <= 0.0 {
+        return current;
+    }
+    return mix(current, textureLoad(history, pixel, 0), clouds.resolution.w);
+}
+
 @fragment
 fn fs_march(in: FullscreenOut) -> @location(0) vec4<f32> {
     let f = field();
@@ -377,7 +393,10 @@ fn fs_march(in: FullscreenOut) -> @location(0) vec4<f32> {
     // The deck fades out into the sky over the last few degrees above the horizon.
     let horizon = smoothstep(0.0, HORIZON_FADE, direction.y);
     let current = vec4<f32>(luminance * horizon, mix(1.0, clamp(transmittance, 0.0, 1.0), horizon));
-    let blended = reproject(current, reprojection_uv(origin, direction, hit));
+    var blended = keep(current, pixel);
+    if clouds.sun.w <= 0.0 {
+        blended = reproject(current, reprojection_uv(origin, direction, hit));
+    }
     // And what is left of the sky behind it, rescaled so that the march's own cut-off is an
     // exact zero rather than a fiftieth.
     //

@@ -1,6 +1,7 @@
 //! The hierarchy: the scene's entities as a tree, for selecting (Ctrl+click adds and
-//! removes, Shift+click selects a range), renaming, duplicating and deleting, and dragging
-//! entities onto other entities to reparent them or between them to reorder them.
+//! removes, Shift+click selects a range), renaming (double-click or F2), duplicating and
+//! deleting, hiding and locking (the eye and lock at the end of a row), and dragging entities
+//! onto other entities to reparent them or between them to reorder them.
 
 use ackee_editor_core::{DropTarget, Editor, EntityKind, HierarchyRow, Preset};
 use ackee_engine::ecs::Entity;
@@ -76,6 +77,18 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
 
     let filter = state.hierarchy_filter.to_lowercase();
     let rows = editor.hierarchy();
+    // A new primary selection (from the scene view, say) opens its parents so it shows.
+    let primary = editor.selection();
+    let follow = primary.filter(|&p| state.hierarchy_follow != Some(p));
+    state.hierarchy_follow = primary;
+    if let Some(entity) = follow {
+        let mut parent = editor.parent_of(entity);
+        while let Some(p) = parent {
+            state.collapsed.remove(&p);
+            parent = editor.parent_of(p);
+        }
+        state.hierarchy_scroll = Some((entity, 10));
+    }
     let mut dropped = None;
     let mut shown = 0;
     egui::ScrollArea::vertical()
@@ -98,8 +111,28 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 }
                 let depth = if filter.is_empty() { row.depth } else { 0 };
                 shown += 1;
+                let top = ui.cursor().top();
                 if let Some(drop) = show_row(ui, editor, state, row, depth, editing) {
                     dropped = Some(drop);
+                }
+                // Scroll a newly selected row into sight, only as far as that takes.
+                if let Some((entity, tries)) = state.hierarchy_scroll
+                    && entity == row.entity
+                {
+                    let rect = egui::Rect::from_x_y_ranges(
+                        ui.max_rect().x_range(),
+                        top..=ui.cursor().top(),
+                    );
+                    state.hierarchy_scroll = if ui.clip_rect().contains_rect(rect) || tries == 0 {
+                        None
+                    } else {
+                        ui.scroll_to_rect_animation(
+                            rect,
+                            None,
+                            egui::style::ScrollAnimation::none(),
+                        );
+                        Some((entity, tries - 1))
+                    };
                 }
             }
             if shown == 0 {
@@ -212,6 +245,7 @@ fn show_row(
         let (icon, tint) = kind_icon(row.kind);
         // Children a prefab defines are part of their instance: shown, not editable alone.
         let inherited = editing && row.path.is_none();
+        let hidden = editing && editor.is_hidden(row.entity);
         let label_color = if selected {
             theme::TEXT
         } else if row.prefab.is_some() {
@@ -220,6 +254,12 @@ fn show_row(
             theme::TEXT_TERTIARY
         } else {
             Color32::from_rgb(0xD9, 0xD1, 0xC3)
+        };
+        // Hidden entities fade, and so do their children.
+        let (label_color, tint) = if hidden {
+            (label_color.gamma_multiply(0.45), tint.gamma_multiply(0.45))
+        } else {
+            (label_color, tint)
         };
         let movable = editing && !inherited;
         let (rect, response) = ui.allocate_exact_size(
@@ -239,13 +279,18 @@ fn show_row(
             icon,
             if selected { theme::ACCENT } else { tint },
         );
-        ui.painter().with_clip_rect(rect).text(
+        // The label stops short of the eye and the lock.
+        let label_clip = rect.with_max_x(rect.right() - if editing { 44.0 } else { 0.0 });
+        ui.painter().with_clip_rect(label_clip).text(
             egui::pos2(rect.left() + 22.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             &row.label,
             egui::FontId::proportional(12.5),
             label_color,
         );
+        if editing {
+            visibility_toggles(ui, editor, row.entity, rect);
+        }
         let response = response.on_hover_text(match (&row.prefab, inherited) {
             (Some(prefab), _) => format!("Instance of {prefab}"),
             (None, true) => "Defined by the parent's prefab".to_owned(),
@@ -343,13 +388,80 @@ fn show_row(
                 ui.close();
             }
             ui.separator();
-            if ui.button("Frame in View").clicked() {
-                editor.frame_selection();
-                ui.close();
-            }
+            crate::level::clipboard_items(ui, editor, state, None);
+            ui.separator();
+            ui.menu_button("Select", |ui| {
+                crate::level::select_menu(ui, editor, &state.prefs.keys.clone())
+            });
+            crate::level::entity_menu(ui, editor, state);
         });
     });
     dropped
+}
+
+/// The eye and the lock at the end of a row: shown while the row is hovered, and always
+/// when the entity is hidden or locked. On a selected row they change the whole selection.
+fn visibility_toggles(ui: &mut egui::Ui, editor: &mut Editor, entity: Entity, row: egui::Rect) {
+    let hovered = ui.rect_contains_pointer(row);
+    let hidden = editor.is_hidden_itself(entity);
+    let locked = editor.is_locked_itself(entity);
+    let targets = if editor.is_selected(entity) {
+        editor.selected()
+    } else {
+        vec![entity]
+    };
+    let eye = egui::Rect::from_center_size(
+        egui::pos2(row.right() - 12.0, row.center().y),
+        egui::Vec2::splat(14.0),
+    );
+    let lock = eye.translate(egui::vec2(-20.0, 0.0));
+    let toggle = |at: egui::Rect, on: bool, faces: (Icon, Icon), tip: &str, salt: &str| {
+        if !(hovered || on) {
+            return false;
+        }
+        let response = ui
+            .interact(
+                at.expand(3.0),
+                ui.id().with((salt, entity)),
+                egui::Sense::click(),
+            )
+            .on_hover_text(tip);
+        let color = if response.hovered() {
+            theme::TEXT
+        } else if on {
+            theme::ACCENT
+        } else {
+            theme::TEXT_TERTIARY
+        };
+        icons::paint(ui.painter(), at, if on { faces.1 } else { faces.0 }, color);
+        response.clicked()
+    };
+    if toggle(
+        eye,
+        hidden,
+        (Icon::Eye, Icon::EyeOff),
+        if hidden {
+            "Show in the scene view"
+        } else {
+            "Hide in the scene view (H)"
+        },
+        "eye",
+    ) {
+        editor.set_hidden(&targets, !hidden);
+    }
+    if toggle(
+        lock,
+        locked,
+        (Icon::Unlock, Icon::Lock),
+        if locked {
+            "Unlock: let the scene view pick and move it"
+        } else {
+            "Lock: the scene view won't pick or move it (Ctrl+L)"
+        },
+        "lock",
+    ) {
+        editor.set_locked(&targets, !locked);
+    }
 }
 
 /// A triangle pointing right (collapsed) or down (expanded).

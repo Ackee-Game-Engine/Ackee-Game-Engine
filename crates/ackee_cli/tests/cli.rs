@@ -406,6 +406,124 @@ fn packages_carry_the_d3d12_shader_compiler() {
     );
 }
 
+/// A packaged game carries DLSS when this installation has it: the `ackee_ngx.dll` shim,
+/// NVIDIA's `nvngx_dlss.dll`, whichever of the Ray Reconstruction and Frame Generation
+/// libraries are beside them, and the SDK's licence. Both of the pair or neither: the shim
+/// without NVIDIA's library has no model to run, and the library without the shim has nothing
+/// in the engine to call it.
+#[test]
+#[cfg(windows)]
+fn packages_carry_dlss_when_it_is_beside_the_tools() {
+    let dir = scratch("package-dlss");
+    let out_dir = dir.join("blaster");
+    let dlss_dir = dir.join("dlss");
+    std::fs::create_dir_all(&dlss_dir).unwrap();
+
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    let real_player = bin_dir.join(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    let player = if real_player.is_file() {
+        real_player
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_ackee"))
+    };
+    let dlss_files = [
+        "ackee_ngx.dll",
+        "nvngx_dlss.dll",
+        "nvngx_dlssd.dll",
+        "nvngx_dlssg.dll",
+        "DLSS-LICENSE.txt",
+    ];
+    let package = || {
+        Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args([
+                "package",
+                "samples/blaster_rust",
+                "--out",
+                out_dir.to_str().unwrap(),
+            ])
+            .current_dir(repo())
+            // The same sample as the DXC test, so the same release build of its module.
+            .env(
+                "CARGO_TARGET_DIR",
+                repo().join("target/ackee-test-modules/cli-dxc"),
+            )
+            .env("ACKEE_PLAYER", &player)
+            .env("ACKEE_DLSS_DIR", &dlss_dir)
+            .output()
+            .unwrap()
+    };
+
+    // An installation without DLSS packages a game without it, which upscales with FSR.
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in dlss_files {
+        assert!(!out_dir.join(file).exists(), "{file} came from nowhere");
+    }
+
+    // Half of the pair is no DLSS: the shim alone has no model to run, so nothing travels —
+    // not the shim, the extras or the licence.
+    std::fs::write(dlss_dir.join("ackee_ngx.dll"), b"stub").unwrap();
+    std::fs::write(dlss_dir.join("nvngx_dlssd.dll"), b"stub").unwrap();
+    std::fs::write(dlss_dir.join("DLSS-LICENSE.txt"), b"terms").unwrap();
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in dlss_files {
+        assert!(
+            !out_dir.join(file).exists(),
+            "{file} was packaged without nvngx_dlss.dll"
+        );
+    }
+    assert!(!text(&out).contains("DLSS"), "{}", text(&out));
+
+    // With the pair, it travels with the extras that are there and the licence; the Frame
+    // Generation library is not there, so it is not in the package either.
+    std::fs::write(dlss_dir.join("nvngx_dlss.dll"), b"stub").unwrap();
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in [
+        "ackee_ngx.dll",
+        "nvngx_dlss.dll",
+        "nvngx_dlssd.dll",
+        "DLSS-LICENSE.txt",
+    ] {
+        assert!(out_dir.join(file).is_file(), "missing {file}");
+    }
+    assert!(
+        !out_dir.join("nvngx_dlssg.dll").exists(),
+        "nvngx_dlssg.dll came from nowhere"
+    );
+    // The line names what travelled: the pair, Ray Reconstruction's library and the licence,
+    // and not Frame Generation's.
+    assert!(
+        text(&out).contains(
+            "with DLSS (ackee_ngx.dll, nvngx_dlss.dll, nvngx_dlssd.dll (Ray Reconstruction), \
+             DLSS-LICENSE.txt)"
+        ),
+        "the package did not say what it carried: {}",
+        text(&out)
+    );
+    assert!(!text(&out).contains("nvngx_dlssg.dll"), "{}", text(&out));
+
+    // With Frame Generation's library there too, everything travels, and the line says so.
+    std::fs::write(dlss_dir.join("nvngx_dlssg.dll"), b"stub").unwrap();
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in dlss_files {
+        assert!(out_dir.join(file).is_file(), "missing {file}");
+    }
+    assert!(
+        text(&out).contains(
+            "with DLSS (ackee_ngx.dll, nvngx_dlss.dll, nvngx_dlssd.dll (Ray Reconstruction), \
+             nvngx_dlssg.dll (Frame Generation), DLSS-LICENSE.txt)"
+        ),
+        "the package did not say what it carried: {}",
+        text(&out)
+    );
+}
+
 #[test]
 fn package_assembles_a_runnable_game() {
     let dir = scratch("package");
@@ -1157,6 +1275,102 @@ fn import_reports_what_a_character_is_made_of() {
         !report.contains("warning:"),
         "nothing left to report: {report}"
     );
+}
+
+/// `ackee import --into` brings a model in and records how; `--preset` starts from a named
+/// preset; `--batch` does a folder, keeping its shape; `--reimport` does it again.
+#[test]
+fn import_into_a_project_with_presets_batches_and_reimport() {
+    use ackee_engine::asset::test_human::{TestHumanOptions, test_human_glb};
+
+    let dir = scratch("import_into");
+    let art = dir.join("art");
+    std::fs::create_dir_all(art.join("props")).unwrap();
+    let human = test_human_glb(TestHumanOptions {
+        joints: 20,
+        segments: 3,
+    });
+    std::fs::write(art.join("hero.glb"), &human).unwrap();
+    std::fs::write(art.join("props/crate.glb"), &human).unwrap();
+    std::fs::write(art.join("notes.txt"), "not a model").unwrap();
+
+    // One model, with a preset and a flag on top of it.
+    let out = ackee(
+        &[
+            "import",
+            "art/hero.glb",
+            "--into",
+            "assets/characters",
+            "--preset",
+            "houdini",
+            "--scale",
+            "0.5",
+        ],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("written"), "{}", text(&out));
+    let settings =
+        std::fs::read_to_string(dir.join("assets/characters/hero.glb.model.ron")).unwrap();
+    assert!(settings.contains("preset: Some(\"houdini\")"), "{settings}");
+    assert!(settings.contains("scale: 0.5"), "{settings}");
+    assert!(settings.contains("merge_meshes: true"), "{settings}");
+    let first = ackee(&["import", "assets/characters/hero.glb", "--json"], &dir);
+    let first: serde_json::Value = serde_json::from_slice(&first.stdout).expect("valid JSON");
+    let first_vertices = first[0]["primitives"][0]["vertices"].clone();
+
+    // An unknown preset names the ones there are.
+    let out = ackee(
+        &["import", "art/hero.glb", "--into", "x", "--preset", "nope"],
+        &dir,
+    );
+    assert!(!out.status.success());
+    assert!(text(&out).contains("maya_fbx"), "{}", text(&out));
+
+    // A folder: every model, in its own subfolder, and nothing else.
+    let out = ackee(
+        &[
+            "import",
+            "--batch",
+            "art",
+            "--into",
+            "assets/batch",
+            "--json",
+        ],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    assert_eq!(json.as_array().unwrap().len(), 2);
+    assert!(dir.join("assets/batch/props/crate.glb").is_file());
+    assert!(dir.join("assets/batch/hero.glb").is_file());
+
+    // The source changes and the model follows it.
+    std::fs::write(
+        art.join("hero.glb"),
+        test_human_glb(TestHumanOptions {
+            joints: 20,
+            segments: 6,
+        }),
+    )
+    .unwrap();
+    let out = ackee(
+        &[
+            "import",
+            "--reimport",
+            "assets/characters/hero.glb",
+            "--json",
+        ],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    // The reimported model has the new source's skeleton.
+    let source = ackee(&["import", "art/hero.glb", "--json"], &dir);
+    let source: serde_json::Value = serde_json::from_slice(&source.stdout).expect("valid JSON");
+    let vertices = &json[0]["primitives"][0]["vertices"];
+    assert_eq!(vertices, &source[0]["primitives"][0]["vertices"]);
+    assert_ne!(vertices, &first_vertices);
 }
 
 /// A skeleton over the limit is an import error, and the message says how many joints it has.

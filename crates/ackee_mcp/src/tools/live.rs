@@ -56,7 +56,10 @@ pub const TOOLS: &[ToolDesc] = &[
         permission: Permission::Read,
         params: &[],
         result: "the play state, the selected entities, the scene camera, whether the \
-                 session has a renderer, and the play-in-editor settings and statistics.",
+                 session has a renderer and, with one, what it draws the view with \
+                 (`upscaling`: the anti-aliasing, the upscaler, the render and output sizes, \
+                 the mip bias and the jitter cycle), and the play-in-editor settings and \
+                 statistics.",
         read_only: true,
         long_running: false,
     },
@@ -613,6 +616,28 @@ fn camera_json(camera: &ackee_editor_core::EditorCamera) -> Value {
     })
 }
 
+/// What the renderer is drawing the view with, as the editor's Upscaling card shows it: the
+/// anti-aliasing in force, the upscaler drawing (`fsr3`, `dlss`, or none), the render and
+/// output sizes, the mip bias and the jitter cycle, and whether DLSS could draw here at all.
+/// The editor never asks for DLSS, so `dlssAvailable` is false in it on every machine; the
+/// player is where DLSS runs.
+fn upscaling_json(renderer: &ackee_engine::render::Renderer) -> Value {
+    use ackee_engine::render::AntiAliasing;
+
+    let (render, output) = (renderer.render_size(), renderer.size());
+    json!({
+        "antiAliasing": format!("{:?}", renderer.post_settings().anti_aliasing),
+        "quality": renderer.post_settings().upscaler_quality.label(),
+        "upscaler": maybe(renderer.active_upscaler()),
+        "fsr1": renderer.spatial_upscaling(),
+        "renderSize": [render.0, render.1],
+        "outputSize": [output.0, output.1],
+        "mipBias": renderer.texture_mip_bias(),
+        "jitterPhases": renderer.jitter_phases(),
+        "dlssAvailable": renderer.upscaler_available(AntiAliasing::Dlss),
+    })
+}
+
 fn state(session: &Session) -> Value {
     let editor = session.editor();
     let selected: Vec<Value> = editor
@@ -647,6 +672,13 @@ fn state(session: &Session) -> Value {
                     .resource::<ackee_engine::render::Renderer>()
                     .is_some()
             ),
+        ),
+        (
+            "upscaling",
+            editor
+                .world()
+                .resource::<ackee_engine::render::Renderer>()
+                .map_or(Value::Null, upscaling_json),
         ),
         ("playClients", json!(editor.play_clients())),
         (

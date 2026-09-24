@@ -43,6 +43,7 @@ pub mod surface;
 pub mod terrain_foliage;
 pub mod terrain_physics;
 pub mod terrain_streaming;
+pub mod texture_settings;
 pub mod weather;
 pub mod wind;
 

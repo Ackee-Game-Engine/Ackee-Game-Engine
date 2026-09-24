@@ -1,5 +1,8 @@
 //! The problems panel: what is wrong, in one durable list. Every open graph's compile
-//! errors and warnings, each a link to its node, and the errors the log has seen, which the
+//! errors and warnings, each a link to its node; imported models whose source has changed,
+//! with a button to reimport them; the warnings of this session's imports and what a walk of
+//! the asset directory finds (no licence, a texture too large for a tier or not a multiple of
+//! four, a missing map), each a link to its asset; and the errors the log has seen, which the
 //! status bar shows for six seconds and the console scrolls away.
 
 use ackee_editor_core::Editor;
@@ -60,12 +63,17 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         .take(LOG_ERRORS)
         .collect();
 
-    if rows.is_empty() && log_errors.is_empty() {
+    let root = editor.asset_root().to_path_buf();
+    state.asset.scan_problems(ui.ctx(), &root);
+    let asset_rows = !editor.pending_source_changes().is_empty()
+        || !state.import_warnings.is_empty()
+        || !state.asset.problems.is_empty();
+    if rows.is_empty() && log_errors.is_empty() && !asset_rows {
         widgets::empty_state(
             ui,
             Icon::Check,
             "No problems",
-            "Compile errors and warnings from open graphs list here and jump to their node, and so do the errors the log has seen.",
+            "Compile errors and warnings from open graphs list here and jump to their node, and so do import problems, changed sources and the errors the log has seen.",
         );
         return;
     }
@@ -82,6 +90,12 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 if row(ui, color, message, &place).clicked() {
                     go_to = Some(index);
                 }
+            }
+            if asset_rows {
+                if !rows.is_empty() {
+                    ui.add_space(6.0);
+                }
+                crate::asset::problems(ui, editor, state);
             }
             if !log_errors.is_empty() {
                 ui.add_space(6.0);
@@ -109,7 +123,12 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
 }
 
 /// One problem: its severity's dot, what it says, and where it is.
-fn row(ui: &mut egui::Ui, color: egui::Color32, message: &str, place: &str) -> egui::Response {
+pub(crate) fn row(
+    ui: &mut egui::Ui,
+    color: egui::Color32,
+    message: &str,
+    place: &str,
+) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW), Sense::click());
     if response.hovered() {

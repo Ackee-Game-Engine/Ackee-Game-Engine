@@ -9,6 +9,7 @@ pub mod format;
 pub mod hierarchy;
 pub mod ids;
 pub mod reflected;
+pub mod texture_settings;
 pub mod ui;
 pub mod volume;
 pub mod weather;

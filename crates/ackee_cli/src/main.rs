@@ -8,7 +8,7 @@
 //!           [--frame-times WARMUP]] [--no-hot-reload]
 //!           [--server | --listen addr:port | --connect host:port]
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
-//!            [--mcp [--allow <list>]]
+//!            [--mcp [--allow <list>]] [--live-link]
 //! ackee import <model.glb | file.character.ron> [--json]
 //! ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
 //! ackee lipsync <audio.wav> [--rhubarb path] [--cues file.tsv] [--blend 0.06]
@@ -17,7 +17,7 @@
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server]
 //! ackee parity [name...] [--samples dir] [--out dir]
-//! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+//! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network]
 //! ackee mcp --attach [project-dir]
 //! ```
 
@@ -59,11 +59,14 @@ USAGE:
         Build, then run the project's scene in the dedicated server (no window), on the
         project's [net] port unless --listen says otherwise.
     ackee edit [project-dir] [--scene level.ron] [--mute] [--mcp [--allow list]]
+               [--live-link]
                [--screenshot out.png [--size WxH] [--select Name] [--play frames]]
         Build, then open the project in the Ackee Editor. The editor's Build button
         rebuilds and hot-reloads the gameplay module. With --mcp the editor also listens
         on a localhost socket (written to <project>/.ackee/mcp.json) that
-        `ackee mcp --attach` bridges an assistant to.
+        `ackee mcp --attach` bridges an assistant to. With --live-link it listens for
+        Blender's Ackee add-on (written to <project>/.ackee/livelink.json) for this
+        session, as the Live link preference does for every session.
     ackee render [project-dir] --out <dir> [--replay input.ron] [--frames N]
                  [--size WxH] [--samples N]
         Render a replay offline, one PNG a frame, as fast or as slowly as it takes: no
@@ -74,6 +77,21 @@ USAGE:
         would have shown. Default: 1920x1080, 60 frames, 1 sample, into --out.
         Nothing here reads a clock, so two runs write the same files.
     ackee import <model.glb | character.character.ron> [--json]
+    ackee import <model.fbx|.obj|.gltf|.glb> --into <dir> [--name N] [--scale S]
+                 [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--json]
+    ackee import --reimport <model>
+    ackee import --batch <dir> --into <dir> [--preset P] [--overwrite] [--json]
+        With --into, bring a model in from another tool: read the source, write the plain
+        glTF the engine loads into <dir> (a glTF with nothing to decode and settings that
+        change nothing is copied with its buffers and images), and record the source and
+        the settings in <model>.model.ron. --reimport does it again from what that file
+        records. Both print the model's report. --preset starts from a named import preset
+        (maya_fbx, max_fbx, blender_fbx, blender_gltf, houdini, zbrush, substance_gltf,
+        substance_unreal, marmoset, or the project's own in import_presets/), and the
+        other flags apply on top. --batch imports every model under <dir> into --into,
+        keeping its folders, for a build machine: a file that fails does not stop the
+        rest, and the command exits non-zero if any did.
+        Without --into:
         Import a model and report on it without putting it in a scene: joints, primitives
         with their vertex and triangle counts, materials, variants, morph targets (and how
         many of the 52 ARKit shapes are among them), animations, textures, what it cooks
@@ -114,11 +132,12 @@ USAGE:
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
         with the same input and check that screenshots and reports are identical, for
         dynamic and (where the table says so) packaged builds.
-    ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+    ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network]
         Serve the Model Context Protocol on stdin and stdout, so an assistant (Claude
         Code, Claude Desktop, Cursor) can work on the project: read and edit scenes and
         assets, write gameplay, build it, run replays and read logs. --allow replaces the
-        permissions the server is given (the default is everything but `live`).
+        permissions the server is given (the default is everything but `live`
+        and `network`).
     ackee mcp --attach [project-dir]
         The same, but against the editor already open on the project (`ackee edit --mcp`):
         this passes stdin and stdout to it, so the assistant drives the window someone is
@@ -316,6 +335,21 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     ]);
     if !window.vsync {
         command.arg("--no-vsync");
+    }
+    // The picture settings the player would otherwise only take from a packaged game's
+    // `game.toml`: HDR output, frame generation and dynamic resolution.
+    if window.hdr.wanted() {
+        command.arg("--hdr");
+    }
+    if window.frame_generation {
+        command.arg("--frame-generation");
+    }
+    let dynamic = window.dynamic_resolution;
+    if dynamic.enabled {
+        command.args([
+            "--dynamic-resolution",
+            &format!("{},{},{}", dynamic.budget_ms, dynamic.min, dynamic.max),
+        ]);
     }
     if !window.close_on_escape {
         command.arg("--keep-open-on-escape");
@@ -542,13 +576,30 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
 /// command's error, with the importer's own message; everything else is a warning, and the
 /// command succeeds, because a model with too many joints for one GPU tier is still a model.
 fn cmd_import(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--json"], &[])?;
+    let parsed = parse(
+        args,
+        &[
+            "--json",
+            "--merge",
+            "--regenerate-tangents",
+            "--overwrite",
+            "--reimport",
+            "--batch",
+        ],
+        &["--into", "--name", "--scale", "--up", "--preset"],
+    )?;
     let [file] = parsed.positional.as_slice() else {
         return Err(format!(
             "`ackee import` needs one model or character file\n\n{USAGE}"
         ));
     };
     let file = PathBuf::from(file);
+    if parsed.has("--batch") {
+        return cmd_import_batch(&parsed, &file);
+    }
+    if parsed.has("--reimport") || parsed.value("--into").is_some() {
+        return cmd_import_into(&parsed, &file);
+    }
     let reports = import_reports(&file)?;
     if parsed.has("--json") {
         let json = serde_json::to_string_pretty(&reports).map_err(|e| e.to_string())?;
@@ -563,6 +614,150 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
         0 => println!("imported {} model(s): nothing to report", reports.len()),
         n => println!("imported {} model(s) with {n} warning(s)", reports.len()),
     }
+    Ok(())
+}
+
+/// The settings `ackee import` imports with: the `--preset` named, or the defaults, with the
+/// flags given on top. Presets are looked up in the project that `into` belongs to, then among
+/// the engine's own.
+fn import_settings(parsed: &Parsed, into: &Path) -> Result<ackee_import::ImportSettings, String> {
+    use ackee_import::{ImportSettings, TangentImport, UpAxis};
+    let mut settings = match parsed.value("--preset") {
+        None => ImportSettings::default(),
+        Some(key) => {
+            let project = project_root(&into.join("x"));
+            let found = ackee_import::presets::find(key, project.as_deref(), Some(into))
+                .ok_or_else(|| {
+                    let (all, _) = ackee_import::presets::list(project.as_deref(), Some(into));
+                    let keys: Vec<String> = all.into_iter().map(|p| p.key).collect();
+                    format!("no import preset `{key}`; there are: {}", keys.join(", "))
+                })?;
+            found.preset.import_settings(&found.key)
+        }
+    };
+    if let Some(scale) = parsed.value("--scale") {
+        settings.scale = scale
+            .parse()
+            .ok()
+            .filter(|s: &f32| s.is_finite() && *s > 0.0)
+            .ok_or_else(|| format!("--scale needs a positive number, not `{scale}`"))?;
+    }
+    match parsed.value("--up") {
+        None => {}
+        Some("y" | "Y") => settings.up_axis = UpAxis::Y,
+        Some("z" | "Z") => settings.up_axis = UpAxis::Z,
+        Some(other) => return Err(format!("--up is y or z, not `{other}`")),
+    }
+    if parsed.has("--merge") {
+        settings.merge_meshes = true;
+    }
+    if parsed.has("--regenerate-tangents") {
+        settings.tangents = TangentImport::Regenerate;
+    }
+    Ok(settings)
+}
+
+/// `ackee import --batch <dir> --into <dir>`: every model under a folder, for a build
+/// machine. The folders below the source keep their shape under `--into`, a file that fails
+/// does not stop the rest, and the command exits non-zero when any did.
+fn cmd_import_batch(parsed: &Parsed, dir: &Path) -> Result<(), String> {
+    let into = PathBuf::from(
+        parsed
+            .value("--into")
+            .ok_or("`ackee import --batch` needs --into <dir>")?,
+    );
+    let settings = import_settings(parsed, &into)?;
+    let mut sources = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(folder) = stack.pop() {
+        let entries = std::fs::read_dir(&folder)
+            .map_err(|e| format!("cannot read `{}`: {e}", folder.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if ackee_import::is_importable(&path) {
+                sources.push(path);
+            }
+        }
+    }
+    // Sorted, so two runs import in the same order and print the same report.
+    sources.sort();
+    let slashes = |path: &Path| path.display().to_string().replace('\\', "/");
+    let mut results = Vec::new();
+    let mut failed = 0;
+    for source in &sources {
+        let relative = source.strip_prefix(dir).unwrap_or(source);
+        let target = into.join(relative.parent().unwrap_or(Path::new("")));
+        let mut request = ackee_import::ImportRequest::new(source, target);
+        request.settings = settings.clone();
+        request.overwrite = parsed.has("--overwrite");
+        let result = match ackee_import::import(&request) {
+            Ok(imported) => serde_json::json!({
+                "source": slashes(source),
+                "model": slashes(&imported.model_path),
+                "copied": imported.copied,
+                "warnings": imported.warnings,
+            }),
+            Err(error) => {
+                failed += 1;
+                serde_json::json!({ "source": slashes(source), "error": error.to_string() })
+            }
+        };
+        results.push(result);
+    }
+    if parsed.has("--json") {
+        let json = serde_json::to_string_pretty(&results).map_err(|e| e.to_string())?;
+        println!("{json}");
+    } else {
+        for result in &results {
+            match result.get("error") {
+                Some(error) => println!("FAILED {}: {}", result["source"], error),
+                None => println!("{} -> {}", result["source"], result["model"]),
+            }
+        }
+        println!(
+            "imported {} of {} model(s)",
+            sources.len() - failed,
+            sources.len()
+        );
+    }
+    if failed > 0 {
+        return Err(format!("{failed} model(s) failed to import"));
+    }
+    Ok(())
+}
+
+/// `ackee import --into` and `--reimport`: bring a model in from another tool.
+fn cmd_import_into(parsed: &Parsed, file: &Path) -> Result<(), String> {
+    use ackee_import::ImportRequest;
+    let imported = if parsed.has("--reimport") {
+        ackee_import::reimport(file).map_err(|e| e.to_string())?
+    } else {
+        let into = PathBuf::from(parsed.value("--into").expect("checked by the caller"));
+        let mut request = ImportRequest::new(file, &into);
+        request.settings = import_settings(parsed, &into)?;
+        request.name = parsed.value("--name").map(str::to_owned);
+        request.overwrite = parsed.has("--overwrite");
+        ackee_import::import(&request).map_err(|e| e.to_string())?
+    };
+    let root = project_root(&imported.model_path);
+    let mut report = ImportReport::of(&imported.model_path, root.as_deref())?;
+    report
+        .warnings
+        .splice(0..0, imported.warnings.iter().cloned());
+    if parsed.has("--json") {
+        let json = serde_json::to_string_pretty(&[&report]).map_err(|e| e.to_string())?;
+        println!("{json}");
+        return Ok(());
+    }
+    println!("{}", report.to_text());
+    let how = if imported.copied { "copied" } else { "written" };
+    println!(
+        "{how} {} and {}",
+        imported.model_path.display(),
+        imported.settings_path.display()
+    );
     Ok(())
 }
 
@@ -699,8 +894,16 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         println!("  with the D3D12 shader compiler (dxcompiler.dll, dxil.dll)");
     } else if cfg!(windows) && package::wants_reflections(&project) {
         println!(
-            "note: no dxcompiler.dll/dxil.dll beside this `ackee`, so the game will not trace              rays on D3D12 and its reflections will use the screen-space path.              `scripts/fetch-dxc.ps1` copies them from the Windows SDK."
+            "note: no dxcompiler.dll/dxil.dll beside this `ackee`, so the game will not trace \
+             rays on D3D12 and its reflections will use the screen-space path. \
+             `scripts/fetch-dxc.ps1` copies them from the Windows SDK."
         );
+    }
+    // DLSS is a choice the game makes at run time, and FSR stands in wherever it is missing, so
+    // its absence is not worth a note; its presence is worth a line, since it ships NVIDIA's
+    // files and their licence with the game.
+    if !packaged.dlss.is_empty() {
+        println!("  with DLSS ({})", package::dlss_summary(&packaged.dlss));
     }
     if parsed.has("--server") {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;
@@ -750,7 +953,7 @@ fn cmd_parity(args: &[String]) -> Result<(), String> {
 fn cmd_edit(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--mute", "--mcp"],
+        &["--mute", "--mcp", "--live-link"],
         &[
             "--scene",
             "--screenshot",
@@ -792,6 +995,9 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
             mcp::parse_allow(list)?;
         }
         command.arg("--mcp");
+    }
+    if parsed.has("--live-link") {
+        command.arg("--live-link");
     }
     if parsed.has("--mute") {
         command.arg("--mute");

@@ -10,9 +10,12 @@
 //!   grids the cooked format stores in sixteen bits, which is most of what makes a character
 //!   small; every other mesh is stored bit for bit as it always was.
 //! - Textures the scene's and prefabs' materials use become cooked textures (a mip chain in
-//!   BC7, BC5 or RGBA8; see [`ackee_asset::CookedTexture`]) under the same name. Other
-//!   textures are decoded once to check them and stored as they are; sounds, fonts and other
-//!   data files are copied.
+//!   BC7, BC5, BC6H or RGBA8; see [`ackee_asset::CookedTexture`]) under the same name, from
+//!   any of [`ackee_asset::TEXTURE_EXTENSIONS`]. A texture's settings file
+//!   (`<texture>.texture.ron`) is applied — its Full size limit, colour space, compression,
+//!   mip filter, channel order and normal flip — and stored beside it for the Downlevel size
+//!   limit, which is applied at load. Other textures are decoded once to check them and
+//!   stored as they are; sounds, fonts and other data files are copied.
 //! - Equirectangular sky images (`.hdr`) become cooked environments: the skybox cube map, the
 //!   prefiltered specular mips and the irradiance, so a packaged game doesn't filter them at
 //!   load time (see [`ackee_asset::environment`]).
@@ -49,7 +52,8 @@
 //!   pack with everything else the character names.
 //! - Character meshes are quantized and animation keys reduced as `[cook]` says
 //!   ([`CookOptions::quantize_meshes`] and [`CookOptions::compress_animations`]).
-//! - `saves/`, hidden files, `*.creator.ron` recipes and unknown file types are left out.
+//! - `saves/`, hidden files, `*.creator.ron` recipes, the files models were imported from
+//!   (the `import.source` a `<model>.model.ron` names) and unknown file types are left out.
 //!
 //! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
 //! paths are relative to, and every load reads from it.
@@ -63,6 +67,7 @@ use ackee_scene::character::CharacterAsset;
 use ackee_scene::format::{
     EntityDesc, MaterialDesc, MeshDesc, ModelSettings, PhysicsMaterialDesc, SceneFile, ShapeDesc,
 };
+use ackee_scene::texture_settings::{TEXTURE_SETTINGS_SUFFIX, TextureSettings};
 use ackee_vfs::PackWriter;
 
 /// What to cook.
@@ -74,8 +79,9 @@ pub struct CookOptions {
     pub scene: Option<PathBuf>,
     /// The input map, validated.
     pub input: Option<PathBuf>,
-    /// Block-compress material textures (BC7 and BC5). Off stores their mip chains as RGBA8,
-    /// which renders exactly like the loose files.
+    /// Block-compress material textures (BC7, BC5 and BC6H). Off stores their mip chains as
+    /// RGBA8 (half floats for a high dynamic range source), which renders exactly like the
+    /// loose files.
     pub compress_textures: bool,
     /// Snap character meshes onto the sixteen-bit grids the cooked format stores, which is
     /// most of what makes a character small. On by default: it touches only the meshes with
@@ -125,6 +131,8 @@ pub enum CookKind {
     VirtualGeometryPage,
     ModelSettings,
     Texture,
+    /// A texture's settings file (`<texture>.texture.ron`), checked and stored beside it.
+    TextureSettings,
     Environment,
     LightProbes,
     Sound,
@@ -167,6 +175,7 @@ impl CookKind {
             Self::VirtualGeometryPage => "virtual geometry page",
             Self::ModelSettings => "model settings",
             Self::Texture => "texture",
+            Self::TextureSettings => "texture settings",
             Self::Environment => "environment",
             Self::Lut => "colour lookup table",
             Self::LightProbes => "light probes",
@@ -265,6 +274,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
     collect(root, root, &mut files, &mut report.skipped)
         .map_err(|e| format!("cannot list `{}`: {e}", root.display()))?;
     files.sort();
+    skip_import_sources(&mut files, &mut report.skipped);
 
     let scene_name = options
         .scene
@@ -452,20 +462,33 @@ fn cook_one(
                 true,
             )
         }
-        "png" | "jpg" | "jpeg" => {
-            let image = ackee_asset::load_image(path).map_err(|e| e.to_string())?;
+        extension if ackee_asset::TEXTURE_EXTENSIONS.contains(&extension) => {
+            let source =
+                ackee_asset::SourceImage::decode(path, &bytes).map_err(|e| e.to_string())?;
             match context.usages.get(name).filter(|usage| usage.is_material()) {
                 Some(&usage) => {
-                    let texture =
-                        CookedTexture::cook(&image, usage, context.options.compress_textures);
+                    // A texture with no settings file cooks as textures always have: with the
+                    // default processing and an eight-bit source, `cook_source` is `cook`.
+                    let settings = TextureSettings::load_for(path).map_err(|e| e.to_string())?;
+                    let texture = CookedTexture::cook_source(
+                        &source,
+                        usage,
+                        &crate::texture_settings::processing(&settings),
+                        context.options.compress_textures,
+                    );
                     (
                         CookKind::Texture,
                         ackee_asset::cooked::encode_texture(&texture),
                         true,
                     )
                 }
-                // Already compressed.
-                None => (CookKind::Texture, bytes, false),
+                // Sprites and UI images load their first level as they are. PNG, JPEG and
+                // WebP are already compressed as far as the pack can tell; TGA, TIFF, DDS and
+                // EXR often are not.
+                None => {
+                    let compressed = matches!(extension, "png" | "jpg" | "jpeg" | "webp");
+                    (CookKind::Texture, bytes, !compressed)
+                }
             }
         }
         "hdr" => {
@@ -639,6 +662,23 @@ fn cook_one(
             let text = utf8(name, &bytes)?;
             ackee_scene::character::ClothSidecar::parse(text, path).map_err(|e| e.to_string())?;
             (CookKind::CharacterSidecar, bytes, true)
+        }
+        "ron" if name.ends_with(TEXTURE_SETTINGS_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            TextureSettings::parse(text, path).map_err(|e| e.to_string())?;
+            // Settings for a texture that is not there are settings for nothing, which is
+            // usually a texture renamed without its settings file.
+            let texture = name
+                .strip_suffix(TEXTURE_SETTINGS_SUFFIX)
+                .unwrap_or_default();
+            if !context.names.iter().any(|n| n == texture) {
+                return Err(format!(
+                    "`{name}` holds the settings of `{texture}`, which does not exist"
+                ));
+            }
+            // In the pack beside the texture, because the Downlevel size limit is applied
+            // when the texture is loaded rather than when it is cooked.
+            (CookKind::TextureSettings, bytes, true)
         }
         "ron" if name.ends_with(".material.ron") => {
             let text = utf8(name, &bytes)?;
@@ -1376,8 +1416,9 @@ pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, Str
 
 /// File types that go into a pack; anything else is skipped.
 const PACKED_EXTENSIONS: &[&str] = &[
-    "gltf", "glb", "png", "jpg", "jpeg", "hdr", "cube", "probes", "tile", "wav", "ogg", "flac",
-    "mp3", "ttf", "otf", "ron", "txt", "json", "toml", "csv", "ies", "ackhair",
+    "gltf", "glb", "png", "jpg", "jpeg", "exr", "tga", "tif", "tiff", "webp", "dds", "hdr", "cube",
+    "probes", "tile", "wav", "ogg", "flac", "mp3", "ttf", "otf", "ron", "txt", "json", "toml",
+    "csv", "ies", "ackhair",
 ];
 
 fn collect(
@@ -1428,6 +1469,50 @@ fn collect(
     Ok(())
 }
 
+/// Takes out of `files` every file a model's settings name as the source it was imported from
+/// (`import.source` in a `<model>.model.ron` among them).
+///
+/// A source is what a model was made from, not part of the game, as a character's recipe is:
+/// the model the import wrote is cooked and the source never is. Most sources would be left
+/// out anyway as a type the cook does not know, an FBX or an OBJ, but a glTF compressed with an
+/// extension only the importer decodes is a `.glb` like any other, and cooking it fails -- so a
+/// project that keeps its sources beside its assets, as the import pipeline allows, could not
+/// be packaged without this.
+fn skip_import_sources(
+    files: &mut Vec<(String, PathBuf)>,
+    skipped: &mut Vec<(String, &'static str)>,
+) {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let sources: HashSet<PathBuf> = files
+        .iter()
+        .filter(|(name, _)| name.ends_with(ackee_scene::format::MODEL_SETTINGS_SUFFIX))
+        .filter_map(|(_, path)| {
+            let text = std::fs::read_to_string(path).ok()?;
+            let source = ModelSettings::parse(&text, path).ok()?.import?.source;
+            let source = Path::new(&source);
+            // Relative to the model's own directory, as the importer writes it.
+            let full = match source.is_absolute() {
+                true => source.to_owned(),
+                false => path.parent()?.join(source),
+            };
+            Some(canonical(&full))
+        })
+        .collect();
+    if sources.is_empty() {
+        return;
+    }
+    files.retain(|(name, path)| {
+        let source = sources.contains(&canonical(path));
+        if source {
+            skipped.push((
+                name.clone(),
+                "import sources are what a model was made from",
+            ));
+        }
+        !source
+    });
+}
+
 fn relative_name(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -1464,6 +1549,48 @@ fn utf8<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A source kept beside the assets is left out of the pack and the model made from it is
+    /// not, whatever the source's type -- the compressed glTF the import gallery keeps would
+    /// otherwise fail the cook.
+    #[test]
+    fn the_files_models_were_imported_from_are_left_out() {
+        let root = std::env::temp_dir().join(format!("ackee-cook-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        std::fs::create_dir_all(root.join("source")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("source/vase.glb", "compressed");
+        write("source/loose.glb", "not anybody's source");
+        write("models/vase.glb", "decoded");
+        write(
+            "models/vase.glb.model.ron",
+            "(import: Some((source: \"../source/vase.glb\")))",
+        );
+        let mut files: Vec<(String, PathBuf)> = [
+            "models/vase.glb",
+            "models/vase.glb.model.ron",
+            "source/loose.glb",
+            "source/vase.glb",
+        ]
+        .iter()
+        .map(|name| (name.to_string(), root.join(name)))
+        .collect();
+        let mut skipped = Vec::new();
+        skip_import_sources(&mut files, &mut skipped);
+        let kept: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            kept,
+            [
+                "models/vase.glb",
+                "models/vase.glb.model.ron",
+                "source/loose.glb"
+            ]
+        );
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].0, "source/vase.glb");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn pack_names_must_be_inside_the_root() {

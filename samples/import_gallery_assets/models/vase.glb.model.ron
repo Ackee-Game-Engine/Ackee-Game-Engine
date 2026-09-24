@@ -1,0 +1,8 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../source/vase.glb",
+        source_hash: "008d7a9755419bb8",
+        scale: 1.0,
+    )),
+)

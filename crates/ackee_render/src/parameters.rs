@@ -33,6 +33,32 @@ pub const WIND_PARAMETER: &str = "wind";
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ParametersUniform {
     values: [[f32; 4]; MAX_MATERIAL_PARAMETERS],
+    /// The engine's own slot, after the named ones and never handed out by name: see
+    /// [`EngineParameters`].
+    engine: [f32; 4],
+}
+
+/// What the engine itself puts in the parameter uniform, beside the named slots.
+///
+/// The mip bias lives here rather than in the frame uniform because every pass that samples a
+/// material binds this buffer and not all of them bind the frame: the depth and motion
+/// pre-pass and the terrain read materials with a view group of their own. A named slot would
+/// not do either, since a slot is handed out on first mention and the shaders would have to be
+/// told which one it was.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EngineParameters {
+    /// The texture mip bias, in mip levels: `log2(render / output)` while an upscaler draws
+    /// below the output's size, and zero otherwise.
+    mip_bias: f32,
+}
+
+impl EngineParameters {
+    /// As the shaders read it: x the bias, y `2^bias`, which is what a sampling gradient is
+    /// multiplied by to move the mip by the bias. Exactly one at a bias of zero, and the
+    /// shaders skip the multiply then, so a frame with no upscaler samples what it always did.
+    fn packed(self) -> [f32; 4] {
+        [self.mip_bias, self.mip_bias.exp2(), 0.0, 0.0]
+    }
 }
 
 /// The parameter table and the buffer it is uploaded into.
@@ -40,6 +66,7 @@ pub(crate) struct MaterialParameterTable {
     /// Slot to name. A name keeps its slot for the life of the renderer.
     names: Vec<String>,
     values: [[f32; 4]; MAX_MATERIAL_PARAMETERS],
+    engine: EngineParameters,
     buffer: wgpu::Buffer,
     /// A value changed since the last upload.
     dirty: bool,
@@ -52,6 +79,7 @@ impl MaterialParameterTable {
             // A parameter nobody set is one, not zero: a material that multiplies by an unset
             // parameter is a material that has not changed.
             values: [[1.0; 4]; MAX_MATERIAL_PARAMETERS],
+            engine: EngineParameters { mip_bias: 0.0 },
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee material parameters"),
                 size: size_of::<ParametersUniform>() as u64,
@@ -119,6 +147,20 @@ impl MaterialParameterTable {
             .map(|(slot, name)| (name.as_str(), self.values[slot]))
     }
 
+    /// Sets the texture mip bias every material samples with (see [`EngineParameters`]).
+    pub fn set_mip_bias(&mut self, bias: f32) {
+        let bias = if bias.is_finite() { bias } else { 0.0 };
+        if self.engine.mip_bias != bias {
+            self.engine.mip_bias = bias;
+            self.dirty = true;
+        }
+    }
+
+    /// The texture mip bias in force.
+    pub fn mip_bias(&self) -> f32 {
+        self.engine.mip_bias
+    }
+
     /// Writes the table where a value has changed. Called once a frame, before drawing.
     pub fn upload(&mut self, queue: &wgpu::Queue) {
         if !self.dirty {
@@ -129,6 +171,7 @@ impl MaterialParameterTable {
             0,
             bytemuck::bytes_of(&ParametersUniform {
                 values: self.values,
+                engine: self.engine.packed(),
             }),
         );
         self.dirty = false;

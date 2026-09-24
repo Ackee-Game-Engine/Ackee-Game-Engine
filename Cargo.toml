@@ -7,6 +7,8 @@ members = [
     "crates/ackee_reflect_derive",
     "crates/ackee_platform",
     "crates/ackee_render",
+    "crates/ackee_upscale",
+    "crates/ackee_ngx",
     "crates/ackee_asset",
     "crates/ackee_anim",
     "crates/ackee_character",
@@ -27,6 +29,7 @@ members = [
     "crates/ackee_editor_core",
     "crates/ackee_editor",
     "crates/ackee_mcp",
+    "crates/ackee_import",
     "crates/ackee_cli",
     "sdk/rust/ackee",
     "sdk/rust/ackee_macros",
@@ -48,6 +51,7 @@ members = [
     "samples/villa_rust",
     "samples/portrait_rust",
     "samples/seasons_rust",
+    "samples/import_gallery_rust",
     "samples/breachline_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
@@ -68,6 +72,7 @@ ackee_reflect = { path = "crates/ackee_reflect" }
 ackee_reflect_derive = { path = "crates/ackee_reflect_derive" }
 ackee_platform = { path = "crates/ackee_platform" }
 ackee_render = { path = "crates/ackee_render" }
+ackee_upscale = { path = "crates/ackee_upscale" }
 ackee_asset = { path = "crates/ackee_asset" }
 ackee_anim = { path = "crates/ackee_anim" }
 ackee_character = { path = "crates/ackee_character" }
@@ -86,14 +91,15 @@ ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }
 ackee_project = { path = "crates/ackee_project" }
 ackee_editor_core = { path = "crates/ackee_editor_core" }
+ackee_import = { path = "crates/ackee_import" }
 ackee_mcp = { path = "crates/ackee_mcp" }
 ackee = { path = "sdk/rust/ackee" }
 ackee_macros = { path = "sdk/rust/ackee_macros" }
 
 # Third-party
 bevy_mikktspace = "1.0"
-# CPU BC5 and BC7 encoding (cooking) and decoding (GPUs without BC support).
-block_compression = { version = "0.10", default-features = false, features = ["bc15", "bc7"] }
+# CPU BC5, BC6H and BC7 encoding (cooking) and decoding (GPUs without BC support).
+block_compression = { version = "0.10", default-features = false, features = ["bc15", "bc6h", "bc7"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 glam = { version = "0.33", features = ["bytemuck"] }
 gltf = { version = "1.4", features = [
@@ -102,6 +108,10 @@ gltf = { version = "1.4", features = [
     "extensions",
     # Mesh `extras.targetNames`: what morph targets are called.
     "extras",
+    # Accepted so that files requiring them load: lights are counted and left out (a model
+    # brings no lights), and an unlit material draws with the unlit template.
+    "KHR_lights_punctual",
+    "KHR_materials_unlit",
     "KHR_materials_emissive_strength",
     "KHR_materials_ior",
     "KHR_materials_specular",
@@ -120,7 +130,24 @@ kira = { version = "0.12", default-features = false, features = [
     "vorbis",
 ] }
 libloading = "0.8.9"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
+# Builds ackee_ngx's C++ shim against the DLSS SDK when one is configured.
+cc = "1.4"
+# The raw D3D12 and Vulkan handles behind wgpu's objects, for DLSS (ackee_upscale). These are
+# wgpu-hal 30's own versions, so they add nothing to the build.
+ash = { version = "0.38", default-features = false, features = ["std"] }
+windows-core = "0.62"
+# The source formats textures arrive in. All pure Rust, so the runtime keeps its wasm build;
+# `dds` reads the DXT1 to DXT5 files older tools write, not BC7.
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "hdr",
+    "exr",
+    "tiff",
+    "tga",
+    "webp",
+    "dds",
+] }
 # MakeHuman ships its morph target library gzipped, and the character importer reads it.
 flate2 = "1.1"
 pollster = "1.0"

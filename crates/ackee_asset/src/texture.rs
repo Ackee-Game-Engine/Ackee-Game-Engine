@@ -1,9 +1,10 @@
-//! Texture helpers: color spaces and mip chains.
+//! Texture helpers: color spaces, mip chains and what a texture's settings ask of its cook.
 //!
 //! Mip levels are built on the CPU with a 2×2 box filter, so both render tiers get them and
 //! the result is the same on every platform (the filter uses integer arithmetic only). sRGB
 //! color is averaged in linear light; data textures (normal, metallic-roughness and
-//! occlusion maps) are averaged as stored.
+//! occlusion maps) are averaged as stored. Sources with more than eight bits a channel build
+//! their chains at their own precision instead (see [`crate::SourceImage`]).
 
 use std::sync::OnceLock;
 
@@ -21,6 +22,114 @@ pub enum ColorSpace {
 /// The number of mip levels in a full chain for a texture of this size, down to 1×1.
 pub fn mip_level_count(width: u32, height: u32) -> u32 {
     32 - width.max(height).max(1).leading_zeros()
+}
+
+/// The image file extensions a texture can have, lower case and without the dot: what
+/// [`crate::load_texture`] decodes and what the cook turns into cooked textures. `.hdr` is not
+/// here, because an equirectangular HDR image is a sky and cooks to an environment.
+pub const TEXTURE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "exr", "tga", "tif", "tiff", "webp", "dds",
+];
+
+/// Whether `path` has one of the [`TEXTURE_EXTENSIONS`].
+pub fn is_texture_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| TEXTURE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// What a texture's settings file asks of it, beyond what its use in a material implies.
+///
+/// The default is a texture with no settings at all, which cooks exactly as textures always
+/// have: [`crate::CookedTexture::cook_source`] with the default settings and an eight-bit
+/// source is [`crate::CookedTexture::cook`], byte for byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextureProcessing {
+    /// The largest the top level may be on either side. A larger texture loses its top mip
+    /// levels until it fits, so what is left is exactly the chain it would have had.
+    pub max_size: Option<u32>,
+    /// What the texels are, when that is not what the material slot says.
+    pub color_space: Option<ColorSpace>,
+    pub compression: TextureCompression,
+    pub mip_filter: MipFilter,
+    /// Turns a DirectX normal map (green pointing down the texture) into the OpenGL one the
+    /// engine and glTF read, by inverting green. Applied after `channels`.
+    pub flip_green: bool,
+    /// Where each output channel (red, green, blue, alpha) comes from, for a map packed in
+    /// another order than the one the slot reads.
+    pub channels: Option<[ChannelSource; 4]>,
+}
+
+impl TextureProcessing {
+    /// Whether this is a texture with nothing said about it.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// How a cooked texture is stored, as a settings file asks for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextureCompression {
+    /// What its use implies: BC5 for a normal map, BC6H for a high dynamic range picture, BC7
+    /// for everything else (see [`crate::TextureUsage::encoding`]).
+    #[default]
+    Auto,
+    Bc7,
+    Bc5,
+    Bc6h,
+    /// Every level as it is: RGBA8, or half floats for a high dynamic range source.
+    Uncompressed,
+}
+
+/// How each mip level is made from the one above it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MipFilter {
+    /// The average of the 2×2 texels a texel covers, colour in linear light.
+    #[default]
+    Box,
+    /// The top-left texel of the 2×2, as it is: pixel art, masks and ids, where an average
+    /// is a value nobody painted.
+    Nearest,
+}
+
+/// Where an output channel's value comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChannelSource {
+    Red,
+    Green,
+    Blue,
+    Alpha,
+    /// One minus the channel: roughness from a smoothness map, for one.
+    InvertedRed,
+    InvertedGreen,
+    InvertedBlue,
+    InvertedAlpha,
+    Zero,
+    One,
+}
+
+impl ChannelSource {
+    /// The identity mapping, channel for channel.
+    pub const IDENTITY: [Self; 4] = [Self::Red, Self::Green, Self::Blue, Self::Alpha];
+
+    /// The value for a texel whose channels are `texel`, at a precision where `max` is one.
+    pub(crate) fn pick<T>(self, texel: [T; 4], max: T) -> T
+    where
+        T: Copy + std::ops::Sub<Output = T> + Default,
+    {
+        match self {
+            Self::Red => texel[0],
+            Self::Green => texel[1],
+            Self::Blue => texel[2],
+            Self::Alpha => texel[3],
+            Self::InvertedRed => max - texel[0],
+            Self::InvertedGreen => max - texel[1],
+            Self::InvertedBlue => max - texel[2],
+            Self::InvertedAlpha => max - texel[3],
+            Self::Zero => T::default(),
+            Self::One => max,
+        }
+    }
 }
 
 impl ImageData {
@@ -61,14 +170,39 @@ impl ImageData {
 
     /// This image followed by every smaller mip level, down to 1×1.
     pub fn mip_chain(&self, space: ColorSpace) -> Vec<ImageData> {
+        self.mip_chain_with(space, MipFilter::Box)
+    }
+
+    /// [`ImageData::mip_chain`] with a choice of filter.
+    pub fn mip_chain_with(&self, space: ColorSpace, filter: MipFilter) -> Vec<ImageData> {
         let mut levels = vec![self.clone()];
         while let Some(last) = levels.last()
             && (last.width > 1 || last.height > 1)
         {
-            let next = last.downsample(space);
+            let next = match filter {
+                MipFilter::Box => last.downsample(space),
+                MipFilter::Nearest => last.downsample_nearest(),
+            };
             levels.push(next);
         }
         levels
+    }
+
+    /// The next smaller mip level, each texel the top-left one of the 2×2 it covers.
+    pub fn downsample_nearest(&self) -> ImageData {
+        let (width, height) = ((self.width / 2).max(1), (self.height / 2).max(1));
+        let mut rgba8 = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let (column, row) = ((2 * x).min(self.width - 1), (2 * y).min(self.height - 1));
+                rgba8.extend_from_slice(&self.pixel(column, row));
+            }
+        }
+        ImageData {
+            width,
+            height,
+            rgba8,
+        }
     }
 }
 
@@ -76,16 +210,27 @@ impl ImageData {
 fn srgb_to_linear_table() -> &'static [u16; 256] {
     static TABLE: OnceLock<[u16; 256]> = OnceLock::new();
     TABLE.get_or_init(|| {
-        std::array::from_fn(|byte| {
-            let c = byte as f64 / 255.0;
-            let linear = if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            };
-            (linear * 65535.0).round() as u16
-        })
+        std::array::from_fn(|byte| (srgb_to_linear(byte as f64 / 255.0) * 65535.0).round() as u16)
     })
+}
+
+/// The sRGB transfer function, encoded value (0 to 1) to linear intensity.
+pub(crate) fn srgb_to_linear(c: f64) -> f64 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Its inverse: linear intensity (clamped to 0 to 1) to the encoded value.
+pub(crate) fn linear_to_srgb_value(linear: f64) -> f64 {
+    let linear = linear.clamp(0.0, 1.0);
+    if linear <= 0.0031308 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    }
 }
 
 /// The sRGB byte whose linear value is nearest `linear` (16-bit fixed point).

@@ -1,5 +1,6 @@
-//! The scene view camera: orbits, pans, zooms and flies. It is not an entity, so it is
-//! never saved and never seen by gameplay code.
+//! The scene view camera: orbits, pans, zooms and flies, in perspective or looking straight
+//! along an axis with an orthographic projection (the Top, Front and Side views). It is not
+//! an entity, so it is never saved and never seen by gameplay code.
 
 use ackee_engine::core::math::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use ackee_engine::render::Camera;
@@ -11,6 +12,66 @@ use crate::picking::Ray;
 const ROTATE_SPEED: f32 = 0.006;
 const MIN_DISTANCE: f32 = 0.25;
 const MAX_DISTANCE: f32 = 5000.0;
+/// How far in front of and behind the view's plane an orthographic view sees.
+const ORTHO_DEPTH: f32 = 4000.0;
+
+/// Where the scene view looks from: in perspective, or straight along one of the axes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViewAngle {
+    Perspective,
+    /// Looking down (-Y).
+    Top,
+    /// Looking up (+Y).
+    Bottom,
+    /// Looking along -Z, at the scene's front.
+    Front,
+    /// Looking along +Z.
+    Back,
+    /// Looking along +X, at the scene's left side.
+    Left,
+    /// Looking along -X.
+    Right,
+}
+
+impl ViewAngle {
+    pub const ALL: [Self; 7] = [
+        Self::Perspective,
+        Self::Top,
+        Self::Bottom,
+        Self::Front,
+        Self::Back,
+        Self::Left,
+        Self::Right,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Perspective => "Perspective",
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+            Self::Front => "Front",
+            Self::Back => "Back",
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+
+    /// Yaw and pitch in radians for an axis view.
+    fn angles(self) -> Option<(f32, f32)> {
+        let quarter = std::f32::consts::FRAC_PI_2;
+        // Just short of straight up and down, so yaw still means something.
+        let pole = 89.9f32.to_radians();
+        match self {
+            Self::Perspective => None,
+            Self::Top => Some((0.0, -pole)),
+            Self::Bottom => Some((0.0, pole)),
+            Self::Front => Some((0.0, 0.0)),
+            Self::Back => Some((2.0 * quarter, 0.0)),
+            Self::Left => Some((-quarter, 0.0)),
+            Self::Right => Some((quarter, 0.0)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EditorCamera {
@@ -24,6 +85,11 @@ pub struct EditorCamera {
     pub fov_y_degrees: f32,
     pub near: f32,
     pub far: f32,
+    /// Looking along an axis with an orthographic projection, `distance` setting how much it
+    /// shows: the view is as tall as the perspective view's is at the focus point.
+    pub orthographic: bool,
+    /// Multiplies how fast the camera flies (WASD with the right button held).
+    pub speed: f32,
 }
 
 impl Default for EditorCamera {
@@ -36,6 +102,8 @@ impl Default for EditorCamera {
             fov_y_degrees: 60.0,
             near: 0.05,
             far: 2000.0,
+            orthographic: false,
+            speed: 1.0,
         }
     }
 }
@@ -51,6 +119,50 @@ impl EditorCamera {
             translation: self.focus + rotation * Vec3::new(0.0, 0.0, self.distance),
             rotation,
             scale: Vec3::ONE,
+        }
+    }
+
+    /// Half the height of an orthographic view, in metres.
+    pub fn ortho_half_height(&self) -> f32 {
+        self.distance * (self.fov_y_degrees.to_radians() * 0.5).tan()
+    }
+
+    /// For the renderer: the orthographic view's half height, or `None` in perspective.
+    pub fn render_orthographic(&self) -> Option<f32> {
+        self.orthographic.then(|| self.ortho_half_height())
+    }
+
+    /// Which axis view the camera is in, if it is looking along one orthographically.
+    pub fn view_angle(&self) -> ViewAngle {
+        if !self.orthographic {
+            return ViewAngle::Perspective;
+        }
+        ViewAngle::ALL
+            .into_iter()
+            .skip(1)
+            .find(|angle| {
+                angle.angles().is_some_and(|(yaw, pitch)| {
+                    let turn = std::f32::consts::TAU;
+                    (self.yaw - yaw)
+                        .rem_euclid(turn)
+                        .min((yaw - self.yaw).rem_euclid(turn))
+                        < 1e-3
+                        && (self.pitch - pitch).abs() < 1e-3
+                })
+            })
+            .unwrap_or(ViewAngle::Perspective)
+    }
+
+    /// Looks along an axis orthographically, or goes back to perspective, keeping the focus
+    /// point and how much of the scene is in view.
+    pub fn set_view_angle(&mut self, angle: ViewAngle) {
+        match angle.angles() {
+            Some((yaw, pitch)) => {
+                self.yaw = yaw;
+                self.pitch = pitch;
+                self.orthographic = true;
+            }
+            None => self.orthographic = false,
         }
     }
 
@@ -74,7 +186,19 @@ impl EditorCamera {
 
     /// The projection the renderer uses: right-handed, depth in [0, 1].
     pub fn projection(&self, aspect: f32) -> Mat4 {
-        ackee_engine::core::math::camera::rh::proj::directx::perspective(
+        use ackee_engine::core::math::camera::rh::proj::directx;
+        if self.orthographic {
+            let (half_height, half_width) = self.ortho_extent(aspect);
+            return directx::orthographic(
+                -half_width,
+                half_width,
+                -half_height,
+                half_height,
+                -ORTHO_DEPTH,
+                ORTHO_DEPTH,
+            );
+        }
+        directx::perspective(
             self.fov_y_degrees.to_radians(),
             aspect.max(1e-3),
             self.near,
@@ -82,12 +206,53 @@ impl EditorCamera {
         )
     }
 
+    /// The same projection with OpenGL's depth range, for tools that expect one.
+    pub fn projection_gl(&self, aspect: f32) -> Mat4 {
+        use ackee_engine::core::math::camera::rh::proj::opengl;
+        if self.orthographic {
+            let (half_height, half_width) = self.ortho_extent(aspect);
+            return opengl::orthographic(
+                -half_width,
+                half_width,
+                -half_height,
+                half_height,
+                -ORTHO_DEPTH,
+                ORTHO_DEPTH,
+            );
+        }
+        opengl::perspective(
+            self.fov_y_degrees.to_radians(),
+            aspect.max(1e-3),
+            self.near,
+            self.far,
+        )
+    }
+
+    fn ortho_extent(&self, aspect: f32) -> (f32, f32) {
+        let half_height = self.ortho_half_height().max(1e-3);
+        (half_height, half_height * aspect.max(1e-3))
+    }
+
+    /// The view-space depth (negative Z) lines have to be in front of to be drawn: the near
+    /// plane in perspective; an orthographic view sees behind its plane too.
+    pub fn clip_depth(&self) -> f32 {
+        if self.orthographic {
+            ORTHO_DEPTH
+        } else {
+            -self.near * 1.01
+        }
+    }
+
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         self.projection(aspect) * self.view()
     }
 
-    /// Rotates around the focus point by a mouse movement in pixels.
+    /// Rotates around the focus point by a mouse movement in pixels. Turning an axis view
+    /// takes it back to perspective.
     pub fn orbit(&mut self, delta: Vec2) {
+        if delta != Vec2::ZERO {
+            self.orthographic = false;
+        }
         self.yaw -= delta.x * ROTATE_SPEED;
         self.pitch =
             (self.pitch - delta.y * ROTATE_SPEED).clamp(-89f32.to_radians(), 89f32.to_radians());
@@ -119,6 +284,20 @@ impl EditorCamera {
     pub fn fly(&mut self, local: Vec3) {
         let rotation = self.rotation();
         self.focus += rotation * Vec3::new(local.x, local.y, -local.z);
+    }
+
+    /// Looks from `transform` (its position and the way it faces), keeping the distance to
+    /// the focus point: for flying the view to a camera or a light. Perspective.
+    pub fn look_from(&mut self, transform: &Transform) {
+        let forward = transform.forward().normalize_or(Vec3::NEG_Z);
+        self.yaw = (-forward.x).atan2(-forward.z);
+        self.pitch = forward
+            .y
+            .clamp(-1.0, 1.0)
+            .asin()
+            .clamp(-89f32.to_radians(), 89f32.to_radians());
+        self.orthographic = false;
+        self.focus = transform.translation + self.rotation() * Vec3::new(0.0, 0.0, -self.distance);
     }
 
     /// Centers the view on a sphere so it fills most of the viewport.
@@ -232,5 +411,45 @@ mod tests {
         let before = camera.focus;
         camera.fly(Vec3::new(0.0, 0.0, 1.0));
         assert!(approx(camera.focus - before, camera.transform().forward()));
+    }
+
+    #[test]
+    fn axis_views_are_orthographic() {
+        let mut camera = EditorCamera::default();
+        for angle in ViewAngle::ALL {
+            camera.set_view_angle(angle);
+            assert_eq!(camera.view_angle(), angle);
+            assert_eq!(camera.orthographic, angle != ViewAngle::Perspective);
+        }
+        camera.set_view_angle(ViewAngle::Top);
+        assert!(camera.transform().forward().abs_diff_eq(Vec3::NEG_Y, 1e-2));
+        // Rays are parallel, and a projected point comes back along its ray.
+        let (a, b) = (
+            camera.ray(Vec2::new(0.2, 0.3), 1.5),
+            camera.ray(Vec2::new(0.8, 0.6), 1.5),
+        );
+        assert!(approx(a.direction, b.direction));
+        let point = Vec3::new(3.0, -2.0, 1.0);
+        let uv = camera.project(point, 1.5).unwrap();
+        let ray = camera.ray(uv, 1.5);
+        let t = (point - ray.origin).dot(ray.direction);
+        assert!(approx(ray.origin + ray.direction * t, point));
+        // The view is as tall as the perspective view is at the focus point.
+        let top = camera.project(camera.focus + Vec3::Z * camera.ortho_half_height(), 1.0);
+        assert!((top.unwrap().y - 1.0).abs() < 1e-3, "{top:?}");
+        // Turning it goes back to perspective.
+        camera.orbit(Vec2::new(10.0, 0.0));
+        assert_eq!(camera.view_angle(), ViewAngle::Perspective);
+    }
+
+    #[test]
+    fn looking_from_a_transform() {
+        let mut camera = EditorCamera::default();
+        let from = Transform::from_translation(Vec3::new(1.0, 2.0, 3.0))
+            .looking_at(Vec3::new(4.0, 0.0, -2.0), Vec3::Y);
+        camera.look_from(&from);
+        let view = camera.transform();
+        assert!(approx(view.translation, from.translation));
+        assert!(approx(view.forward(), from.forward()));
     }
 }

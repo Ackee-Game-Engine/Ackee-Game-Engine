@@ -14,6 +14,8 @@ enable wgpu_mesh_shader;
 #endif
 
 #include "common/object.wgsl"
+// A shadow map is not drawn at the render size, so an upscaler's mip bias is not for it.
+#define NO_MIP_BIAS
 #include "common/material.wgsl"
 #include "common/meshlet.wgsl"
 
@@ -106,13 +108,11 @@ var<workgroup> shadow_mesh_out: ShadowMeshOutput;
 @mesh(shadow_mesh_out) @workgroup_size(64)
 fn ms_meshlet_shadow(
     @builtin(workgroup_id) group: vec3<u32>,
-    // The lane is the invocation's index, taken as the X of its id: the two are the same number
-    // in a workgroup that is 64 by 1 by 1. Asking for `local_invocation_index` itself breaks
-    // D3D12, where naga's mesh-shader wrapper declares an SV_GroupIndex parameter of its own
-    // beside the entry point's and DXC refuses the pair as a redefinition.
-    @builtin(local_invocation_id) lane_id: vec3<u32>,
+    // `local_invocation_id.x` rather than `local_invocation_index`, which naga 30 declares
+    // twice in the HLSL it gives DXC: see `ms_meshlet` in `meshlet_mesh.wgsl`.
+    @builtin(local_invocation_id) local_id: vec3<u32>,
 ) {
-    let lane = lane_id.x;
+    let lane = local_id.x;
     let pair = meshlet_visible[meshlet_draw.base.x + group.x];
     let instance = meshlet_instances[pair.x];
     let meshlet = meshlet_table[instance.data.z + pair.y];

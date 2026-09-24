@@ -1,7 +1,8 @@
 //! Every sample in `samples/parity.toml` that has a replay, simulated headless in C++ and
 //! Rust (and graphs, for samples with a graph version) with the same input: the reports must
 //! be identical. `ackee parity` checks the same
-//! samples in the player with screenshots and packaged builds.
+//! samples in the player with screenshots and packaged builds. A row's `graphics` are in force
+//! from the first frame here too, as gameplay's overrides.
 //!
 //! C++ samples are skipped when CMake is unavailable, unless `ACKEE_REQUIRE_CPP=1`.
 
@@ -44,16 +45,18 @@ fn samples_simulate_identically_in_every_language() {
                 .input
                 .as_ref()
                 .map(|input| ackee_project::normalize(&project.dir.join(input)).unwrap());
-            let dir = support::scratch("parity", &name);
+            // The row's name rather than the project's: two rows can share a project.
+            let dir = support::scratch("parity", &format!("{}_{language}", sample.name));
             let layers = &project.manifest.physics.layers;
             let layers =
                 ackee_engine::physics::CollisionLayers::new(&layers.names, &layers.ignore).unwrap();
-            let report = support::simulate_scene_with_layers(
+            let report = support::simulate_scene_with_graphics(
                 module.as_deref(),
                 &project.graph_modules(),
                 &scene,
                 input.as_deref(),
                 layers,
+                &sample.graphics,
                 recording.clone(),
                 frames,
                 &dir,
@@ -74,4 +77,38 @@ fn samples_simulate_identically_in_every_language() {
     if std::env::var_os("ACKEE_REQUIRE_CPP").is_some() {
         assert!(compared >= 2, "compared {compared} samples");
     }
+}
+
+/// The table and the engine agree on how a row's graphics settings travel: one variable name,
+/// the same names, and text the engine reads back as the numbers the table wrote.
+#[test]
+fn parity_graphics_reach_the_engine_as_written() {
+    use ackee_engine::render_volumes::{GRAPHICS_ENV, GRAPHICS_ENV_NAMES, parse_graphics_settings};
+    use ackee_project::parity::GRAPHICS_SETTINGS;
+
+    assert_eq!(ackee_project::parity::GRAPHICS_ENV, GRAPHICS_ENV);
+    let table: Vec<&str> = GRAPHICS_SETTINGS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(table, GRAPHICS_ENV_NAMES);
+
+    let samples = support::root().join("samples");
+    let table = ParityTable::load(&samples.join("parity.toml")).unwrap();
+    let mut rows = 0;
+    for sample in &table.samples {
+        let Some(text) = sample.graphics_env() else {
+            continue;
+        };
+        let parsed = parse_graphics_settings(&text).unwrap();
+        let written: Vec<(String, f32)> = sample
+            .graphics
+            .iter()
+            .map(|(name, value)| (name.clone(), *value))
+            .collect();
+        assert_eq!(parsed, written, "{}", sample.name);
+        rows += 1;
+    }
+    assert!(rows > 0, "the table has rows with graphics settings");
+    // An awkward number survives the trip exactly.
+    let awkward = std::collections::BTreeMap::from([("sharpness".to_owned(), 0.1_f32 + 0.2)]);
+    let text = ackee_project::parity::graphics_env_value(&awkward);
+    assert_eq!(parse_graphics_settings(&text).unwrap()[0].1, 0.1_f32 + 0.2);
 }

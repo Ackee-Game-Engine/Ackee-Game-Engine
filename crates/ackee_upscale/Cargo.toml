@@ -1,0 +1,29 @@
+[package]
+name = "ackee_upscale"
+description = "Temporal and spatial upscalers behind one interface: a WGSL port of FSR 3.1, FSR 1, and DLSS through a run-time loaded shim."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+bytemuck.workspace = true
+tracing.workspace = true
+wgpu.workspace = true
+
+# DLSS: the shim is loaded at run time, and the native handles behind wgpu's objects are read
+# with wgpu-hal's own D3D12 and Vulkan bindings.
+[target.'cfg(windows)'.dependencies]
+ash.workspace = true
+libloading.workspace = true
+windows-core.workspace = true
+
+[dev-dependencies]
+# The FSR 3 shaders are validated with naga in the unit tests, which need no GPU.
+naga.workspace = true
+pollster.workspace = true
+
+[lints]
+workspace = true

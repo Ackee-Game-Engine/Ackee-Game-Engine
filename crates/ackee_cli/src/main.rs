@@ -17,7 +17,7 @@
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server]
 //! ackee parity [name...] [--samples dir] [--out dir]
-//! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network]
+//! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
 //! ackee mcp --attach [project-dir]
 //! ```
 
@@ -133,6 +133,7 @@ USAGE:
         with the same input and check that screenshots and reports are identical, for
         dynamic and (where the table says so) packaged builds.
     ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network]
+              [--module built-module]...
         Serve the Model Context Protocol on stdin and stdout, so an assistant (Claude
         Code, Claude Desktop, Cursor) can work on the project: read and edit scenes and
         assets, write gameplay, build it, run replays and read logs. --allow replaces the
@@ -492,10 +493,10 @@ fn run_server(
 }
 
 fn cmd_mcp(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--attach"], &["--scene", "--allow"])?;
+    let parsed = parse(args, &["--attach"], &["--scene", "--allow", "--module"])?;
     let dir = parsed.project_dir()?;
     if parsed.has("--attach") {
-        for option in ["--scene", "--allow"] {
+        for option in ["--scene", "--allow", "--module"] {
             if parsed.value(option).is_some() {
                 return Err(format!(
                     "{option} belongs to the editor or player, not --attach"
@@ -504,7 +505,16 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
         }
         return mcp::attach(&dir);
     }
-    mcp::run(&dir, parsed.value("--scene"), parsed.value("--allow"))
+    // `--module` (repeatable) loads a built gameplay module into the headless session, so its
+    // components are reflected: `scene.add_component` gets their properties and
+    // `scene.set_property` can write them. Pass a copy when builds may replace the file.
+    let modules: Vec<PathBuf> = parsed
+        .options
+        .iter()
+        .filter(|(name, _)| name == "--module")
+        .filter_map(|(_, value)| value.as_deref().map(PathBuf::from))
+        .collect();
+    mcp::run(&dir, parsed.value("--scene"), parsed.value("--allow"), modules)
 }
 
 /// `ackee render`: the player, headless, keeping every frame.

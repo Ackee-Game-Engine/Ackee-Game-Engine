@@ -845,3 +845,37 @@ fn dlss_and_dlaa_beat_bilinear_on_vulkan() {
     compare(&gpu, Quality::Native, OUTPUT);
     every_mode(&gpu);
 }
+
+/// A game names its own NGX project id: a GUID-like one is taken (in any case), anything else
+/// is refused and changes nothing, and NGX initialises with the game's id on a new device.
+#[test]
+fn a_game_names_its_own_project_id() {
+    let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bad in [
+        "",
+        "not-a-guid",
+        "a0f57b54-1daf-4934-90ae-c4035c19df0",
+        "a0f57b54x1daf-4934-90ae-c4035c19df04",
+    ] {
+        assert!(dlss::set_project_id(bad).is_err(), "`{bad}` was taken");
+    }
+    dlss::set_project_id("A0F57B54-1DAF-4934-90AE-C4035C19DF04").unwrap();
+    assert_eq!(
+        dlss::project_id().as_deref(),
+        Some("a0f57b54-1daf-4934-90ae-c4035c19df04")
+    );
+    assert!(dlss::set_project_id("nope").is_err());
+    assert_eq!(
+        dlss::project_id().as_deref(),
+        Some("a0f57b54-1daf-4934-90ae-c4035c19df04"),
+        "a refused id leaves the last one"
+    );
+
+    let Some(gpu) = d3d12_gpu() else { return };
+    let dlss = Dlss::new(&gpu.device, &gpu.queue).expect("DLSS under the game's project id");
+    drop(dlss);
+    eprintln!(
+        "NGX initialised on {} with the game's project id",
+        gpu.info.name
+    );
+}

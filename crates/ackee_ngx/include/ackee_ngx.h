@@ -20,12 +20,14 @@
  *  - A context is single-threaded: NGX is not thread safe, so calls on one context (and its
  *    features) must not overlap.
  *
- * Interface version 3. Version 1 had DLSS Super Resolution and DLAA; version 2 adds DLSS Ray
+ * Interface version 4. Version 1 had DLSS Super Resolution and DLAA; version 2 adds DLSS Ray
  * Reconstruction (NGX's "DLSSD" feature, nvngx_dlssd.dll); version 3 adds DLSS Frame Generation
- * (NGX's "DLSSG" feature, nvngx_dlssg.dll). Each version changes nothing of the ones before it,
- * so a caller written for version 1 or 2 works unchanged against a version-3 DLL. A caller that
- * wants Ray Reconstruction checks ackee_ngx_version() >= 2, and one that wants Frame Generation
- * checks ackee_ngx_version() >= 3, before looking the newer functions up. ackee_ngx_version()
+ * (NGX's "DLSSG" feature, nvngx_dlssg.dll); version 4 adds ackee_ngx_set_project_id, so each
+ * game identifies itself to NGX. Each version changes nothing of the ones before it, so a caller
+ * written for an earlier version works unchanged against a later DLL. A caller that wants Ray
+ * Reconstruction checks ackee_ngx_version() >= 2, one that wants Frame Generation checks
+ * ackee_ngx_version() >= 3, and one that names its project checks ackee_ngx_version() >= 4,
+ * before looking the newer functions up. ackee_ngx_version()
  * returns 0 when the DLL was built without the SDK, in which case every other function returns
  * ACKEE_NGX_UNAVAILABLE.
  */
@@ -42,7 +44,7 @@ extern "C" {
 #endif
 
 /* The interface version this header describes. */
-#define ACKEE_NGX_INTERFACE_VERSION 3u
+#define ACKEE_NGX_INTERFACE_VERSION 4u
 
 /* What a call returned. */
 typedef int32_t AckeeNgxStatus;
@@ -118,6 +120,13 @@ typedef struct AckeeNgxDlssFrame {
 
 /* The shim's interface version: ACKEE_NGX_INTERFACE_VERSION with the SDK, 0 without. */
 uint32_t ackee_ngx_version(void);
+
+/* Interface 4: the GUID-like project id (8-4-4-4-12 hexadecimal digits, as NGX's
+ * NVSDK_NGX_*_Init_with_ProjectID wants) NGX is initialised with from now on, for the CUSTOM
+ * engine type. NVIDIA's driver keys its per-application settings on it, so each game passes its
+ * own; until one does, the shim uses Ackee's. A device NGX is already initialised on keeps the
+ * id it was initialised with. ACKEE_NGX_INVALID when `project_id` is not such an id. */
+AckeeNgxStatus ackee_ngx_set_project_id(const char *project_id, char *err, size_t err_len);
 
 /* The optimal render size for `quality` at an output size, from the context's NGX. */
 AckeeNgxStatus ackee_ngx_optimal_settings(void *context, uint32_t output_width,

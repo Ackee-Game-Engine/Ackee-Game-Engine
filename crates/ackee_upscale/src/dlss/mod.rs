@@ -143,6 +143,47 @@ pub fn library() -> Result<std::path::PathBuf, UpscaleError> {
     }
 }
 
+/// The game's NGX project id, from [`set_project_id`].
+static PROJECT_ID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Names the NGX project id the game identifies itself to NVIDIA's driver with (`[project]
+/// dlss_project_id` in `ackee.toml`), for every NGX device initialised from now on.
+///
+/// NGX asks an engine without an NVIDIA application id for a GUID-like project id, and the
+/// driver keeps its per-application settings, and NVIDIA any per-application fix or switch,
+/// under it (the DLSS programming guide, section 5.2.1). So each game names its own: one id
+/// shared by every Ackee game would make them all one application to the driver. Until a game
+/// names one, NGX is given the id Ackee was built with. A shim older than interface 4 cannot
+/// take one and keeps Ackee's.
+pub fn set_project_id(id: &str) -> Result<(), UpscaleError> {
+    if !is_project_id(id) {
+        return Err(UpscaleError::Failed(format!(
+            "`{id}` is not an NGX project id (8-4-4-4-12 hexadecimal digits)"
+        )));
+    }
+    *PROJECT_ID
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(id.to_ascii_lowercase());
+    Ok(())
+}
+
+/// The id [`set_project_id`] named, if any.
+pub fn project_id() -> Option<String> {
+    PROJECT_ID
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Whether `text` is GUID-like as NGX checks a project id: 8-4-4-4-12 hexadecimal digits.
+pub fn is_project_id(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, byte)| match i {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
 #[cfg(not(windows))]
 fn not_windows() -> UpscaleError {
     UpscaleError::Unavailable("DLSS is built for Windows only".to_owned())

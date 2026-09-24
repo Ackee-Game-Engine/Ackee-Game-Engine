@@ -21,6 +21,9 @@ pub(crate) const RR_INTERFACE: u32 = 2;
 /// The shim interface that added Frame Generation.
 pub(crate) const FG_INTERFACE: u32 = 3;
 
+/// The shim interface that added the game's own NGX project id.
+const PROJECT_ID_INTERFACE: u32 = 4;
+
 const OK: i32 = 0;
 const UNAVAILABLE: i32 = 1;
 
@@ -243,6 +246,7 @@ pub(crate) struct FgEntryPoints {
 }
 
 type Version = unsafe extern "C" fn() -> u32;
+type SetProjectId = unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> i32;
 type RrAvailable = unsafe extern "C" fn(*mut c_void, *mut c_char, usize) -> i32;
 type D3d12CreateRr =
     unsafe extern "C" fn(*mut c_void, *const RrCreate, *mut *mut c_void, *mut c_char, usize) -> i32;
@@ -389,6 +393,8 @@ pub(crate) struct Shim {
     rr: Option<RrEntryPoints>,
     /// Frame Generation's entry points, when the shim speaks [`FG_INTERFACE`] or later.
     fg: Option<FgEntryPoints>,
+    /// `ackee_ngx_set_project_id`, when the shim speaks [`PROJECT_ID_INTERFACE`] or later.
+    set_project_id: Option<SetProjectId>,
 }
 
 impl std::fmt::Debug for Shim {
@@ -531,6 +537,12 @@ fn open(path: &Path) -> Result<Shim, UpscaleError> {
         } else {
             None
         },
+        // An older shim initialises NGX with the project id Ackee was built with.
+        set_project_id: if version >= PROJECT_ID_INTERFACE {
+            Some(symbol!(b"ackee_ngx_set_project_id\0"))
+        } else {
+            None
+        },
     };
     // The function pointers above stay valid because the library is never unloaded.
     std::mem::forget(library);
@@ -609,6 +621,21 @@ const ENGINE_VERSION: &CStr =
     };
 
 impl Shim {
+    /// Hands the shim the game's project id ([`super::set_project_id`]) before NGX is
+    /// initialised or asked about extensions, so the driver sees the game rather than Ackee.
+    fn name_project(&self) -> Result<(), UpscaleError> {
+        let (Some(set_project_id), Some(id)) = (self.set_project_id, super::project_id()) else {
+            return Ok(());
+        };
+        let id = std::ffi::CString::new(id)
+            .map_err(|_| UpscaleError::Failed("the NGX project id has a NUL in it".to_owned()))?;
+        call("ackee_ngx_set_project_id", |err, len| {
+            // SAFETY: the id is a NUL-terminated string of ours and the error buffer is sized
+            // as the call expects.
+            unsafe { set_project_id(id.as_ptr(), err, len) }
+        })
+    }
+
     /// NGX's optimal settings for a quality index at an output size.
     ///
     /// # Safety
@@ -649,6 +676,7 @@ impl Shim {
         device: *mut c_void,
         queue: *mut c_void,
     ) -> Result<*mut c_void, UpscaleError> {
+        self.name_project()?;
         let path = data_path();
         let mut context = std::ptr::null_mut();
         call("ackee_ngx_d3d12_create_context", |err, len| {
@@ -737,6 +765,7 @@ impl Shim {
 
     /// The Vulkan instance extensions NGX needs.
     pub fn vulkan_instance_extensions(&self) -> Result<Vec<std::ffi::CString>, UpscaleError> {
+        self.name_project()?;
         self.extension_list(
             "ackee_ngx_vulkan_instance_extensions",
             |out, out_len, needed, err, len| {
@@ -757,6 +786,7 @@ impl Shim {
         instance: *mut c_void,
         physical_device: *mut c_void,
     ) -> Result<Vec<std::ffi::CString>, UpscaleError> {
+        self.name_project()?;
         self.extension_list(
             "ackee_ngx_vulkan_device_extensions",
             |out, out_len, needed, err, len| {
@@ -815,6 +845,7 @@ impl Shim {
         get_instance_proc_addr: *mut c_void,
         get_device_proc_addr: *mut c_void,
     ) -> Result<*mut c_void, UpscaleError> {
+        self.name_project()?;
         let path = data_path();
         let mut context = std::ptr::null_mut();
         call("ackee_ngx_vulkan_create_context", |err, len| {

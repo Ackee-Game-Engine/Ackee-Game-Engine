@@ -359,6 +359,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     }
     if !project.manifest.physics.layers.is_empty()
         || project.manifest.net != ackee_project::NetSection::default()
+        || project.manifest.project.dlss_project_id.is_some()
     {
         command.arg("--project").arg(project.manifest_path());
     }
@@ -904,6 +905,22 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     // files and their licence with the game.
     if !packaged.dlss.is_empty() {
         println!("  with DLSS ({})", package::dlss_summary(&packaged.dlss));
+        if project.manifest.project.dlss_project_id.is_none() {
+            println!(
+                "note: `ackee.toml` has no `[project] dlss_project_id`, so this game gives \
+                 NVIDIA's driver the id every such Ackee game shares. Give it its own:\n  \
+                 dlss_project_id = \"{}\"",
+                ackee_project::new_dlss_project_id()
+            );
+        }
+        if !package::has_dlss_notices(&packaged.dlss) {
+            println!(
+                "note: no {} beside this `ackee`, so the game lacks the third-party notices \
+                 NVIDIA's DLSS programming guide (section 4.2.3) asks its public documentation \
+                 to include. Rerun `scripts/fetch-dlss.ps1` to extract them from the SDK.",
+                package::DLSS_NOTICES
+            );
+        }
     }
     if parsed.has("--server") {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;

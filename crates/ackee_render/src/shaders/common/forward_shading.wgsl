@@ -407,6 +407,7 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // decal is a change to the surface, not a layer of paint over the light on it.
     if frame.light_counts.z > 0u {
         let painted = apply_decals(
+            in.clip_position,
             in.world_position,
             geometry_normal,
             tangent,

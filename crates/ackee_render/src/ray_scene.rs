@@ -24,7 +24,7 @@
 //! [`crate::RenderCaps::bindless_materials`] are both on, and nothing is built in a frame that
 //! traces nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ackee_core::math::{Mat4, Vec3};
 use ackee_core::{Handle, Pool};
@@ -34,10 +34,43 @@ use bytemuck::{Pod, Zeroable};
 use crate::geometry::{ARENA_VERTEX_STRIDE, ArenaRange, GeometryArena};
 use crate::renderer::{GpuMesh, GpuTexture, Material, MaterialTexture};
 
-/// Textures the bindless table can hold. A material has five maps, so this is 819 materials
-/// with maps all their own — past what a scene inside the ray distance will hold, and small
-/// enough that a driver reporting a huge array isn't asked for one.
-pub(crate) const MAX_BINDLESS_TEXTURES: u32 = 4096;
+/// Textures the bindless table is laid out for before a scene asks for more. A material has
+/// five maps, so this is 819 materials with maps all their own, which is what every scene the
+/// engine shipped before Phase 25 fitted in.
+///
+/// It is where the table *starts*, not where it stops: past it the array doubles, up to what
+/// the device allows ([`bindless_texture_limit`]). It starts here rather than at the device's
+/// limit because the array's length is part of the scene's bind group layout, and a layout of
+/// a million entries is a million descriptors written into every bind group made from it —
+/// twice a frame, since the group names the TLAS and is made fresh in each pass that traces.
+/// A scene of a few hundred textures has no business paying for that, and one under this
+/// size draws with exactly the layout, pipelines and bytes it always did.
+pub(crate) const INITIAL_BINDLESS_TEXTURES: u32 = 4096;
+
+/// How much of the D3D12 shader-visible descriptor heap one scene bind group may take. wgpu
+/// copies a bind group's descriptors into that one heap, which holds
+/// `max_non_sampler_bindings` of them (a million, as the renderer asks for it), and a binding
+/// array takes its whole length there however few views are bound — each slot past the views
+/// given is written as a null descriptor, every time a group is made. The scene's group is
+/// made once in each pass that traces — two a frame — and lives until the GPU has finished
+/// the frame, with up to three frames in flight; an eighth leaves the other half of the heap
+/// for every other bind group the renderer has. Vulkan has no such heap: a partially bound
+/// array there costs the views it binds, and the device's binding-array limit is the answer.
+const BINDLESS_HEAP_SHARE: u32 = 8;
+
+/// The most textures the bindless table may grow to on a device with `limits` on `backend`:
+/// its binding-array limit, and on D3D12 the share of the descriptor heap above. On the RTX
+/// 4070 that is the whole binding-array limit on Vulkan and 125,000 on D3D12.
+pub(crate) fn bindless_texture_limit(limits: &wgpu::Limits, backend: wgpu::Backend) -> u32 {
+    let heap = match backend {
+        wgpu::Backend::Dx12 => limits.max_non_sampler_bindings / BINDLESS_HEAP_SHARE,
+        _ => u32::MAX,
+    };
+    limits
+        .max_binding_array_elements_per_shader_stage
+        .min(heap)
+        .max(1)
+}
 
 /// A material as a traced hit reads it. Must match `RayMaterial` in `common/ray_scene.wgsl`.
 #[repr(C)]
@@ -128,13 +161,30 @@ impl RayMaterial {
 
 /// Every material's parameters in one buffer and every texture in one array, so a hit can read
 /// the surface it landed on without a bind group of its own.
+///
+/// The array is indexed by the texture handle's slot, so its length is one past the highest
+/// live slot, and it grows by doubling from [`INITIAL_BINDLESS_TEXTURES`] to the device's
+/// limit as a scene's textures pass each size. Growing it changes the scene's bind group
+/// layout, which [`RayScene::prepare`] reports so that the pipelines built against the old
+/// one are rebuilt before the frame traces.
+///
+/// A material with a map past the limit loses *every* map in traced hits, not just that one:
+/// it shades as its factors, the way a material with no maps at all does, rather than as a
+/// half-textured surface that looks like a bug in the art. Each such material is warned about
+/// once and listed ([`Self::dropped`]) for the editor's Problems panel.
 #[derive(Debug)]
 pub(crate) struct MaterialTable {
     buffer: wgpu::Buffer,
     /// Entries the buffer holds.
     capacity: u32,
-    /// Textures the array can hold on this device.
+    /// The array's length in the scene layout: [`INITIAL_BINDLESS_TEXTURES`], doubled as
+    /// scenes need, and never past [`Self::texture_limit`].
     texture_capacity: u32,
+    /// The most the array may grow to on this device ([`bindless_texture_limit`]).
+    texture_limit: u32,
+    /// A smaller limit a test has asked for, to reach the fallback without a million
+    /// textures. It narrows which slots a material may use; the layout is left as it is.
+    forced_limit: Option<u32>,
     /// The entry a traced terrain hit shades as, one past the materials the game made. It is
     /// not one of them: a proxy in the renderer's own pool would show up in
     /// `Renderer::material_count` and in every scene's material budget.
@@ -143,25 +193,29 @@ pub(crate) struct MaterialTable {
     generation: u64,
     /// Texture slots the last upload bound, so the bind group is rebuilt only when they move.
     texture_slots: u32,
-    /// Whether a texture past [`Self::texture_capacity`] was asked for; logged once.
-    warned: bool,
+    /// The materials the last upload wrote without their maps, in slot order.
+    dropped: Vec<Handle<Material>>,
+    /// The materials a warning has been logged for, so each is named once and not every time
+    /// the table is written.
+    warned: HashSet<Handle<Material>>,
 }
 
 impl MaterialTable {
-    /// The table for a device, sized by its binding-array limit.
+    /// The table for a device, laid out for [`INITIAL_BINDLESS_TEXTURES`] or the device's
+    /// limit where that is smaller.
     pub fn new(device: &wgpu::Device) -> Self {
-        let texture_capacity = device
-            .limits()
-            .max_binding_array_elements_per_shader_stage
-            .clamp(1, MAX_BINDLESS_TEXTURES);
+        let texture_limit = bindless_texture_limit(&device.limits(), device.adapter_info().backend);
         Self {
             buffer: create_material_buffer(device, 64),
             capacity: 64,
-            texture_capacity,
+            texture_capacity: INITIAL_BINDLESS_TEXTURES.min(texture_limit),
+            texture_limit,
+            forced_limit: None,
             terrain_slot: 0,
             generation: 0,
             texture_slots: 0,
-            warned: false,
+            dropped: Vec::new(),
+            warned: HashSet::new(),
         }
     }
 
@@ -169,9 +223,27 @@ impl MaterialTable {
         &self.buffer
     }
 
-    /// Textures the array can hold on this device.
+    /// The array's length in the scene layout now.
     pub fn texture_capacity(&self) -> u32 {
         self.texture_capacity
+    }
+
+    /// The most textures a material may reach: the device's limit, or a test's smaller one.
+    pub fn texture_limit(&self) -> u32 {
+        self.forced_limit
+            .map_or(self.texture_limit, |forced| forced.min(self.texture_limit))
+    }
+
+    /// Narrows [`Self::texture_limit`] for a test; `None` gives the device's back. Takes
+    /// effect at the next upload.
+    pub fn force_texture_limit(&mut self, limit: Option<u32>) {
+        self.forced_limit = limit.map(|limit| limit.max(1));
+    }
+
+    /// The materials the last upload wrote without their maps, because one of them was past
+    /// [`Self::texture_limit`].
+    pub fn dropped(&self) -> &[Handle<Material>] {
+        &self.dropped
     }
 
     /// The table entry a traced terrain hit shades as. Valid after the first [`Self::upload`].
@@ -198,18 +270,33 @@ impl MaterialTable {
     /// Rewrites the whole table from the pools. Materials and textures are indexed by their
     /// handle's slot, so an entry keeps its index for as long as its handle is live, and a
     /// freed slot is written as an empty material rather than shifting everything after it.
+    ///
+    /// Returns whether the texture array grew, which changes the scene's bind group layout.
+    /// The array grows to the next power of two that holds every slot a material may use, so
+    /// a scene that loads its textures a few at a time rebuilds its traced pipelines a handful
+    /// of times over its life (4,096 → 8,192 → 16,384 …) rather than once a texture.
     pub fn upload(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         materials: &Pool<Material>,
         textures: &Pool<GpuTexture>,
-    ) {
+    ) -> bool {
         let material_slots = slot_count(materials);
         // One past them is the ground's.
         self.terrain_slot = material_slots;
         let entry_count = material_slots + 1;
-        let texture_slots = slot_count(textures).min(self.texture_capacity);
+        let limit = self.texture_limit();
+        let wanted = slot_count(textures);
+        let grew = wanted.min(limit) > self.texture_capacity;
+        if grew {
+            self.texture_capacity = wanted
+                .min(limit)
+                .next_power_of_two()
+                .min(self.texture_limit);
+            self.generation += 1;
+        }
+        let texture_slots = wanted.min(self.texture_capacity);
         if texture_slots != self.texture_slots {
             self.texture_slots = texture_slots;
             self.generation += 1;
@@ -219,32 +306,39 @@ impl MaterialTable {
             self.buffer = create_material_buffer(device, self.capacity);
             self.generation += 1;
         }
-        let capacity = self.texture_capacity;
-        let mut over = false;
+        self.dropped.clear();
         let mut entries = vec![RayMaterial::zeroed(); entry_count as usize];
         entries[material_slots as usize] = RayMaterial::terrain();
         for (handle, material) in materials.iter() {
+            // One map past the limit takes the material's others with it: a surface shaded by
+            // its factors reads as a plain material, one with its colour and without its normal
+            // map (or the other way round) reads as broken art.
+            let over = material
+                .desc()
+                .maps()
+                .into_iter()
+                .flatten()
+                .any(|map| textures.contains(map.texture) && map.texture.index() >= limit);
             entries[handle.index() as usize] = RayMaterial::new(material, |map| {
-                if !textures.contains(map.texture) {
-                    return None;
-                }
-                let slot = map.texture.index();
-                if slot >= capacity {
-                    over = true;
-                    return None;
-                }
-                Some(slot)
+                (!over && textures.contains(map.texture)).then(|| map.texture.index())
             });
+            if over {
+                self.dropped.push(handle);
+                if self.warned.insert(handle) {
+                    tracing::warn!(
+                        material = handle.index(),
+                        limit,
+                        "a material's textures are past the bindless table's limit on this \
+                         device; its ray-traced reflections shade with its base colour and \
+                         factors instead of its maps"
+                    );
+                }
+            }
         }
-        if over && !self.warned {
-            self.warned = true;
-            tracing::warn!(
-                capacity,
-                "more textures than the bindless table holds; traced hits fall back to the \
-                 material's factors for the maps past it"
-            );
-        }
+        // Slot order, so the list reads the same however the pool iterates.
+        self.dropped.sort_by_key(|handle| handle.index());
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&entries));
+        grew
     }
 }
 
@@ -414,9 +508,63 @@ struct MeshBlas {
     built: bool,
 }
 
-/// How many TLAS instances the scene may hold. Past this the nearest are kept and the rest are
-/// dropped with a warning: a TLAS is rebuilt every frame, so the budget is a frame-time one.
-pub(crate) const MAX_RAY_INSTANCES: u32 = 65_536;
+/// How many TLAS instances the scene may hold on a device with `limits`: the device's
+/// `max_tlas_instance_count`, and no more than the [`RayObject`] buffer beside the TLAS can
+/// hold in one storage binding. On the RTX 4070 the first is 2^24 under both Vulkan and D3D12,
+/// and the second is what binds: the renderer asks for the WebGPU-class 128 MiB storage
+/// binding (raising it would resize the geometry arena and virtual geometry's page pool, and
+/// every frame they draw), which is 1,677,721 objects of 80 bytes.
+///
+/// Past it the instances nearest the camera are kept and the rest are left out of the frame's
+/// TLAS with a warning ([`nearest_instances`]). The TLAS is rebuilt every frame, so well
+/// before this the budget that bites is frame time, which `docs/perf.md` measures.
+pub(crate) fn ray_instance_limit(limits: &wgpu::Limits) -> u32 {
+    let binding = limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size);
+    let objects = u32::try_from(binding / size_of::<RayObject>() as u64).unwrap_or(u32::MAX);
+    limits.max_tlas_instance_count.min(objects).max(1)
+}
+
+/// The placements a TLAS of `limit` instances keeps when more than that are offered: the
+/// `limit` nearest `camera`, by squared distance to each placement's centre, ties going to the
+/// one that came first. Returned in their original order, so the instances that survive keep
+/// the relative order — and so the custom indices — the renderer's sorted draw order gave them.
+///
+/// Nearest rather than first in handle order, because the handle order is the order things
+/// were loaded in: a level streamed in from one end would keep the far end it loaded first and
+/// drop the room the camera is standing in.
+pub(crate) fn nearest_instances(centres: &[Vec3], camera: Vec3, limit: usize) -> Vec<usize> {
+    if centres.len() <= limit {
+        return (0..centres.len()).collect();
+    }
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut keyed: Vec<(f32, usize)> = centres
+        .iter()
+        .enumerate()
+        .map(|(index, centre)| {
+            // A degenerate transform's NaN ranks last, whatever its sign bit says.
+            let distance = centre.distance_squared(camera);
+            (
+                if distance.is_nan() {
+                    f32::INFINITY
+                } else {
+                    distance
+                },
+                index,
+            )
+        })
+        .collect();
+    // A total order — distance, then index — so the selection is the same on every run and
+    // every machine, whatever `select_nth_unstable_by` does with equal keys.
+    let order = |a: &(f32, usize), b: &(f32, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+    keyed.select_nth_unstable_by(limit - 1, order);
+    let mut kept: Vec<usize> = keyed[..limit].iter().map(|&(_, index)| index).collect();
+    kept.sort_unstable();
+    kept
+}
 
 /// What a frame's acceleration-structure build did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -431,6 +579,13 @@ pub(crate) struct RayBuild {
     pub skinned: u32,
     /// Terrain tiles in the ray scene.
     pub terrain_tiles: u32,
+    /// Instances offered this frame and left out of the TLAS because there were more than the
+    /// budget ([`RayScene::instance_limit`]).
+    pub instances_dropped: u32,
+    /// The bindless texture array grew this frame, so the scene's bind group layout is a new
+    /// one and every pipeline built against [`RayScene::layout`] has to be built again before
+    /// it traces.
+    pub layout_changed: bool,
 }
 
 /// What a frame hands the ray scene.
@@ -446,6 +601,9 @@ pub(crate) struct RayFrame<'a> {
     pub skinned: &'a [RaySkinned],
     /// Resident terrain tiles within the ray distance.
     pub terrain: &'a [RayTerrainTile],
+    /// Where the camera stands, which decides the instances kept when there are more than the
+    /// TLAS may hold.
+    pub camera: Vec3,
     /// This frame's number, for ageing what is no longer used.
     pub frame: u64,
 }
@@ -463,6 +621,12 @@ pub(crate) struct RayScene {
     tlas_capacity: u32,
     objects: wgpu::Buffer,
     object_capacity: u32,
+    /// The most instances a TLAS may hold on this device ([`ray_instance_limit`]). The TLAS
+    /// and the object buffer start at 64 and double toward it as scenes need.
+    instance_limit: u32,
+    /// A smaller budget a test has asked for, to reach the selection without millions of
+    /// instances.
+    forced_instance_limit: Option<u32>,
     /// Meshes whose BLAS this frame's build pass has to build, in the order they were met.
     pending: Vec<Handle<GpuMesh>>,
     /// Skinned entities and terrain tiles whose structures this frame builds or refits, and
@@ -525,6 +689,8 @@ impl RayScene {
             tlas_capacity: 64,
             objects: create_object_buffer(device, 64),
             object_capacity: 64,
+            instance_limit: ray_instance_limit(&device.limits()),
+            forced_instance_limit: None,
             pending: Vec::new(),
             pending_skinned: Vec::new(),
             pending_terrain: Vec::new(),
@@ -611,6 +777,24 @@ impl RayScene {
         &self.materials
     }
 
+    pub fn materials_mut(&mut self) -> &mut MaterialTable {
+        &mut self.materials
+    }
+
+    /// The most instances this frame's TLAS may hold: the device's budget
+    /// ([`ray_instance_limit`]), or a test's smaller one.
+    pub fn instance_limit(&self) -> u32 {
+        self.forced_instance_limit
+            .map_or(self.instance_limit, |forced| {
+                forced.min(self.instance_limit)
+            })
+    }
+
+    /// Narrows [`Self::instance_limit`] for a test; `None` gives the device's back.
+    pub fn force_instance_limit(&mut self, limit: Option<u32>) {
+        self.forced_instance_limit = limit;
+    }
+
     /// Forgets every BLAS, so the next frame builds them again. Called when the arena moves or
     /// a mesh is replaced under a handle that already has one.
     pub fn invalidate_mesh(&mut self, mesh: Handle<GpuMesh>) {
@@ -632,9 +816,14 @@ impl RayScene {
         arena: &mut GeometryArena,
         frame: &RayFrame<'_>,
     ) -> RayBuild {
-        if frame.table_stale {
-            self.materials
+        // A texture array that grew is a new layout: made here, before anything this frame makes
+        // a bind group from it, and reported so the pipelines follow.
+        let layout_changed = frame.table_stale
+            && self
+                .materials
                 .upload(device, queue, frame.materials, frame.textures);
+        if layout_changed {
+            self.scene_layout = scene_layout(device, self.materials.texture_capacity());
         }
         self.frame = frame.frame;
         self.pending.clear();
@@ -688,6 +877,7 @@ impl RayScene {
                 previous_model: instance.previous_model,
                 masked: instance.masked,
                 double_sided: instance.double_sided,
+                centre: centre_of(frame.meshes.get(instance.mesh), &instance.model),
             });
         }
         for skinned in frame.skinned {
@@ -712,6 +902,12 @@ impl RayScene {
                 previous_model: skinned.instance.previous_model,
                 masked: skinned.instance.masked,
                 double_sided: skinned.instance.double_sided,
+                // The bind pose's centre: near enough to where a character stands to rank it
+                // against the rest of the scene.
+                centre: centre_of(
+                    frame.meshes.get(skinned.instance.mesh),
+                    &skinned.instance.model,
+                ),
             });
         }
         let terrain_indices = self.terrain_indices;
@@ -729,28 +925,41 @@ impl RayScene {
                 previous_model: Mat4::IDENTITY,
                 masked: false,
                 double_sided: false,
+                centre: tile.origin
+                    + Vec3::new(1.0, 0.0, 1.0) * (tile.cell * (TERRAIN_SAMPLES - 1) as f32 * 0.5),
             });
         }
 
-        let kept = placements.len().min(MAX_RAY_INSTANCES as usize);
-        if placements.len() > kept && !self.warned {
-            self.warned = true;
-            tracing::warn!(
-                budget = MAX_RAY_INSTANCES,
-                offered = placements.len(),
-                "more geometry in the ray scene than the TLAS holds; the rest is left out of \
-                 reflections"
-            );
+        let limit = self.instance_limit();
+        let offered = placements.len();
+        if offered > limit as usize {
+            if !self.warned {
+                self.warned = true;
+                tracing::warn!(
+                    budget = limit,
+                    offered,
+                    "more geometry in the ray scene than the TLAS holds; the nearest is kept \
+                     and the rest is left out of reflections"
+                );
+            }
+            let centres: Vec<Vec3> = placements.iter().map(|p| p.centre).collect();
+            let kept = nearest_instances(&centres, frame.camera, limit as usize);
+            let mut kept = kept.into_iter().peekable();
+            let mut index = 0;
+            placements.retain(|_| {
+                let keep = kept.next_if_eq(&index).is_some();
+                index += 1;
+                keep
+            });
         }
-        placements.truncate(kept);
 
         let count = u32::try_from(placements.len()).expect("clamped to the budget");
         if count > self.tlas_capacity {
-            self.tlas_capacity = count.next_power_of_two().min(MAX_RAY_INSTANCES);
+            self.tlas_capacity = count.next_power_of_two().min(self.instance_limit);
             self.tlas = create_tlas(device, self.tlas_capacity);
         }
         if count > self.object_capacity {
-            self.object_capacity = count.next_power_of_two().min(MAX_RAY_INSTANCES);
+            self.object_capacity = count.next_power_of_two().min(self.instance_limit);
             self.objects = create_object_buffer(device, self.object_capacity);
         }
 
@@ -797,6 +1006,9 @@ impl RayScene {
             .expect("one per mesh, character and tile"),
             skinned: u32::try_from(frame.skinned.len()).expect("clamped to the budget"),
             terrain_tiles: u32::try_from(frame.terrain.len()).expect("clamped to the budget"),
+            instances_dropped: u32::try_from(offered - placements.len())
+                .expect("fewer than were offered"),
+            layout_changed,
         };
         self.build
     }
@@ -1060,6 +1272,18 @@ struct Placement {
     previous_model: Mat4,
     masked: bool,
     double_sided: bool,
+    /// Where it is in the world, for ranking it against the camera when the TLAS is full.
+    centre: Vec3,
+}
+
+/// The world-space centre of a mesh's bounds under `model`, or the model's origin where the
+/// mesh is gone.
+fn centre_of(mesh: Option<&GpuMesh>, model: &Mat4) -> Vec3 {
+    let local = mesh.map_or(Vec3::ZERO, |mesh| {
+        let bounds = mesh.bounds();
+        (bounds.min + bounds.max) * 0.5
+    });
+    model.transform_point3(local)
 }
 
 /// Bytes of one dispatch's parameters (`vec4` twice, as both shaders declare them).
@@ -1280,6 +1504,83 @@ mod tests {
         // struct's size with no padding surprises.
         assert_eq!(size_of::<RayMaterial>(), 96);
         assert_eq!(align_of::<RayMaterial>(), 4);
+    }
+
+    /// Past the budget the nearest are kept — not the first offered — ties go to the one that
+    /// came first, and the survivors keep the order they came in.
+    #[test]
+    fn a_full_tlas_keeps_the_instances_nearest_the_camera() {
+        let camera = Vec3::new(0.0, 0.0, 0.0);
+        // Offered far to near, the way a level streamed in from its far end would be.
+        let centres: Vec<Vec3> = (0..10)
+            .map(|i| Vec3::new(0.0, 0.0, (10 - i) as f32))
+            .collect();
+        assert_eq!(nearest_instances(&centres, camera, 3), vec![7, 8, 9]);
+        // Under the budget, everything, in order.
+        assert_eq!(
+            nearest_instances(&centres, camera, 10),
+            (0..10).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            nearest_instances(&centres, camera, 64),
+            (0..10).collect::<Vec<_>>()
+        );
+        assert!(nearest_instances(&centres, camera, 0).is_empty());
+
+        // Ties: four at the same distance and room for two keeps the first two offered, on
+        // any side of the camera.
+        let ring = [
+            Vec3::new(5.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 9.0),
+            Vec3::new(-5.0, 0.0, 0.0),
+            Vec3::new(0.0, 5.0, 0.0),
+            Vec3::new(0.0, 0.0, -5.0),
+        ];
+        assert_eq!(nearest_instances(&ring, camera, 2), vec![0, 2]);
+        assert_eq!(nearest_instances(&ring, camera, 4), vec![0, 2, 3, 4]);
+
+        // The camera moving changes the answer; the same camera never does.
+        let row: Vec<Vec3> = (0..100).map(|i| Vec3::new(i as f32, 0.0, 0.0)).collect();
+        let at_end = nearest_instances(&row, Vec3::new(99.0, 0.0, 0.0), 10);
+        assert_eq!(at_end, (90..100).collect::<Vec<_>>());
+        let middle = nearest_instances(&row, Vec3::new(50.2, 0.0, 0.0), 5);
+        assert_eq!(middle, vec![48, 49, 50, 51, 52]);
+        assert_eq!(
+            middle,
+            nearest_instances(&row, Vec3::new(50.2, 0.0, 0.0), 5)
+        );
+        // A NaN centre (a degenerate transform) ranks last rather than poisoning the sort.
+        let mut poisoned = row.clone();
+        poisoned[50] = Vec3::splat(f32::NAN);
+        assert!(!nearest_instances(&poisoned, Vec3::new(50.2, 0.0, 0.0), 5).contains(&50));
+    }
+
+    /// The budgets come from the device, with the object buffer and the D3D12 heap as the
+    /// two places the engine's own layout narrows them.
+    #[test]
+    fn the_budgets_follow_the_device() {
+        let mut limits = wgpu::Limits::downlevel_defaults();
+        limits.max_tlas_instance_count = 1 << 24;
+        // 128 MiB of 80-byte objects.
+        assert_eq!(size_of::<RayObject>(), 80);
+        assert_eq!(ray_instance_limit(&limits), 1_677_721);
+        limits.max_tlas_instance_count = 1_000;
+        assert_eq!(ray_instance_limit(&limits), 1_000);
+        limits.max_tlas_instance_count = 0;
+        assert_eq!(ray_instance_limit(&limits), 1, "never zero: a TLAS of one");
+
+        // D3D12's heap is a million descriptors as the renderer asks for it: an eighth.
+        limits.max_binding_array_elements_per_shader_stage = 1 << 20;
+        let dx12 = wgpu::Backend::Dx12;
+        let vulkan = wgpu::Backend::Vulkan;
+        assert_eq!(bindless_texture_limit(&limits, dx12), 125_000);
+        // Vulkan has no such heap.
+        assert_eq!(bindless_texture_limit(&limits, vulkan), 1 << 20);
+        // A device below the table's starting size starts at its own limit.
+        limits.max_binding_array_elements_per_shader_stage = 500;
+        assert_eq!(bindless_texture_limit(&limits, dx12), 500);
+        assert_eq!(bindless_texture_limit(&limits, vulkan), 500);
+        assert!(INITIAL_BINDLESS_TEXTURES.min(bindless_texture_limit(&limits, vulkan)) == 500);
     }
 
     /// The terrain grid takes every `RAY_TERRAIN_STRIDE`-th height sample, so the stride has to

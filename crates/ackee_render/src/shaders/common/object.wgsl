@@ -68,14 +68,15 @@ fn wind_sway(object: Object, world: vec3<f32>, wind: vec4<f32>, seconds: f32) ->
 
 #ifdef SKINNING
 // Skinned meshes only: model-space joint matrices, one block per character bound at a dynamic
-// offset. A face rig is a few hundred bones, so the block holds MAX_JOINTS of them
-// (components.rs) and the Full tier reads it out of a storage buffer. A WebGL2-class device has
-// no storage buffer to read and promises only sixteen kilobytes of uniform block, which is
-// MAX_JOINTS_DOWNLEVEL matrices: a character above that is drawn by its first 192 joints
-// rather than refused.
+// offset. The Full tier reads the block out of a storage buffer as a runtime-sized array, as
+// long as the frame's longest skeleton (PaletteLayout in renderer.rs), so a face rig of a few
+// hundred bones or a film rig of thousands is drawn whole. A WebGL2-class device has no storage
+// buffer to read and promises only sixteen kilobytes of uniform block, which is
+// MAX_JOINTS_DOWNLEVEL matrices: a character above that is split into skin sections at cook,
+// each drawn with a block of its own.
 #ifdef TIER_FULL
 struct Skin {
-    joints: array<mat4x4<f32>, 256>,
+    joints: array<mat4x4<f32>>,
 };
 
 @group(3) @binding(0) var<storage, read> skin: Skin;
@@ -93,32 +94,56 @@ struct Skin {
 #endif
 #endif
 
+// What a skinned vertex is bound to (SkinVertex in renderer.rs): two sets of four joints and
+// their weights everywhere, and on the Full tier a third set, for a vertex bound to up to twelve
+// joints as Unreal allows by default. A WebGL2-class device promises sixteen vertex attributes
+// and the skinned vertex already uses most of them, so it reads the first two sets only, and a
+// mesh with a third set is drawn there from a copy folded into its eight strongest.
+struct SkinInfluences {
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+    @location(7) joints1: vec4<u32>,
+    @location(8) weights1: vec4<f32>,
+#ifdef TIER_FULL
+    @location(10) joints2: vec4<u32>,
+    @location(11) weights2: vec4<f32>,
+#endif
+};
+
 // The blended joint matrix for a vertex. A character's shoulder or jaw is bound to more than
 // four bones, so a vertex carries two sets of four and both are summed here; the weights add up
 // to one across the pair, and a mesh with four influences has zeros in the second set, which
-// leaves it exactly the sum it was.
-fn skin_deform(
-    joints: vec4<u32>,
-    weights: vec4<f32>,
-    joints1: vec4<u32>,
-    weights1: vec4<f32>,
-) -> mat4x4<f32> {
-    return skin.joints[joints.x] * weights.x + skin.joints[joints.y] * weights.y
+// leaves it exactly the sum it was. The third set is added only where a vertex has one, so an
+// eight-influence vertex is exactly the sum it was before there was a third set to add.
+fn skin_deform(influences: SkinInfluences) -> mat4x4<f32> {
+    let joints = influences.joints;
+    let weights = influences.weights;
+    let joints1 = influences.joints1;
+    let weights1 = influences.weights1;
+    let eight = skin.joints[joints.x] * weights.x + skin.joints[joints.y] * weights.y
         + skin.joints[joints.z] * weights.z + skin.joints[joints.w] * weights.w
         + skin.joints[joints1.x] * weights1.x + skin.joints[joints1.y] * weights1.y
         + skin.joints[joints1.z] * weights1.z + skin.joints[joints1.w] * weights1.w;
+#ifdef TIER_FULL
+    let joints2 = influences.joints2;
+    let weights2 = influences.weights2;
+    if any(weights2 != vec4<f32>(0.0)) {
+        return eight + skin.joints[joints2.x] * weights2.x + skin.joints[joints2.y] * weights2.y
+            + skin.joints[joints2.z] * weights2.z + skin.joints[joints2.w] * weights2.w;
+    }
+#endif
+    return eight;
 }
 
 #ifdef SKIN_PREVIOUS
 // The same blend through last frame's palette, which is where a character's own motion comes
 // from: the model matrix only says where it stood.
-fn previous_skin_deform(
-    joints: vec4<u32>,
-    weights: vec4<f32>,
-    joints1: vec4<u32>,
-    weights1: vec4<f32>,
-) -> mat4x4<f32> {
-    return previous_skin.joints[joints.x] * weights.x
+fn previous_skin_deform(influences: SkinInfluences) -> mat4x4<f32> {
+    let joints = influences.joints;
+    let weights = influences.weights;
+    let joints1 = influences.joints1;
+    let weights1 = influences.weights1;
+    let eight = previous_skin.joints[joints.x] * weights.x
         + previous_skin.joints[joints.y] * weights.y
         + previous_skin.joints[joints.z] * weights.z
         + previous_skin.joints[joints.w] * weights.w
@@ -126,6 +151,17 @@ fn previous_skin_deform(
         + previous_skin.joints[joints1.y] * weights1.y
         + previous_skin.joints[joints1.z] * weights1.z
         + previous_skin.joints[joints1.w] * weights1.w;
+#ifdef TIER_FULL
+    let joints2 = influences.joints2;
+    let weights2 = influences.weights2;
+    if any(weights2 != vec4<f32>(0.0)) {
+        return eight + previous_skin.joints[joints2.x] * weights2.x
+            + previous_skin.joints[joints2.y] * weights2.y
+            + previous_skin.joints[joints2.z] * weights2.z
+            + previous_skin.joints[joints2.w] * weights2.w;
+    }
+#endif
+    return eight;
 }
 #endif
 

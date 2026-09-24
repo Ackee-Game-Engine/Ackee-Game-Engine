@@ -115,21 +115,32 @@ fn a_150_joint_eight_influence_human_with_52_shapes_round_trips() {
     assert_eq!(export_glb(&model).len(), glb.len());
 }
 
+/// Past what a `u16` joint index can address, a skeleton is refused and the message says how
+/// many joints it has. Below it, a skeleton of any size imports: the 300-joint file this test
+/// refused before Phase 25 is an ordinary character now.
 #[test]
-fn a_300_joint_skeleton_is_refused_with_its_count() {
+fn a_70000_joint_skeleton_is_refused_with_its_count() {
     let glb = test_human_glb(TestHumanOptions {
-        joints: 300,
+        joints: 70_000,
+        segments: 3,
         ..Default::default()
     });
     let error = load_gltf_slice(Path::new("crowd/giant.glb"), &glb)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("300 joints"), "{error}");
+    assert!(error.contains("70000 joints"), "{error}");
     assert!(error.contains(&MAX_JOINTS.to_string()), "{error}");
     assert!(error.contains("giant.glb"), "{error}");
 
+    let three_hundred = test_human_glb(TestHumanOptions {
+        joints: 300,
+        ..Default::default()
+    });
+    assert_eq!(import(&three_hundred).skeleton.unwrap().joints.len(), 300);
+
     let at_the_limit = test_human_glb(TestHumanOptions {
         joints: MAX_JOINTS,
+        segments: 3,
         ..Default::default()
     });
     let model = import(&at_the_limit);

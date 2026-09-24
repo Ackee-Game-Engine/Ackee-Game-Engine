@@ -56,8 +56,9 @@ struct SkinInstance {
 @group(0) @binding(3) var<storage, read> palettes: array<mat4x4<f32>>;
 // Every morphing entity's weights, indexed the way the model's morph names are.
 @group(0) @binding(4) var<storage, read> morph_weights: array<f32>;
-// The mesh's joint indices and weights: twelve words a vertex, the first four influences then
-// the second four (two packed `u16x4` and four floats each; SkinVertex in renderer.rs).
+// The mesh's joint indices and weights: eighteen words a vertex, the first four influences, the
+// second four and the third (two packed `u16x4` and four floats each; SkinVertex in
+// renderer.rs). The third set is zeros for every mesh bound to eight joints or fewer.
 @group(0) @binding(5) var<storage, read> skin: array<u32>;
 // The mesh's morph records, sorted by vertex: RECORD_FLOATS floats each.
 @group(0) @binding(6) var<storage, read> morph_records: array<f32>;
@@ -71,7 +72,7 @@ struct SkinInstance {
 // ARENA_VERTEX_FLOATS in geometry.rs.
 const FLOATS: u32 = 14u;
 // Words of `skin` a vertex takes.
-const SKIN_WORDS: u32 = 12u;
+const SKIN_WORDS: u32 = 18u;
 // Floats a morph record takes: the weight slot, then the position, normal and tangent deltas.
 const RECORD_FLOATS: u32 = 10u;
 
@@ -176,10 +177,17 @@ fn blend_influence(at: u32, palette: u32, pivot: vec4<f32>) -> mat2x4<f32> {
     return total;
 }
 
+// Whether a set of four influences carries any weight. The third set is added only where it
+// does, so that a vertex bound to eight joints or fewer is exactly the sum it always was.
+fn weighted(at: u32) -> bool {
+    return skin[at + 2u] != 0u || skin[at + 3u] != 0u || skin[at + 4u] != 0u
+        || skin[at + 5u] != 0u;
+}
+
 // The joint the hemisphere is chosen from: the first influence with a weight, which is the
 // same joint for every vertex of a run and so keeps the blend stable across a surface.
 fn pivot_quaternion(at: u32, palette: u32) -> vec4<f32> {
-    for (var half = 0u; half < 2u; half = half + 1u) {
+    for (var half = 0u; half < 3u; half = half + 1u) {
         let base = at + half * 6u;
         let packed = vec2<u32>(skin[base], skin[base + 1u]);
         let index = array<u32, 4>(
@@ -255,7 +263,11 @@ fn cs_skin(@builtin(global_invocation_id) id: vec3<u32>) {
             let pivot = pivot_quaternion(at, instance.palette);
             let first = blend_influence(at, instance.palette, pivot);
             let second = blend_influence(at + 6u, instance.palette, pivot);
-            let blend = mat2x4<f32>(first[0] + second[0], first[1] + second[1]);
+            var blend = mat2x4<f32>(first[0] + second[0], first[1] + second[1]);
+            if weighted(at + 12u) {
+                let third = blend_influence(at + 12u, instance.palette, pivot);
+                blend = mat2x4<f32>(blend[0] + third[0], blend[1] + third[1]);
+            }
             let scale = length(blend[0]);
             if scale > 1e-6 {
                 let real = blend[0] / scale;
@@ -267,8 +279,11 @@ fn cs_skin(@builtin(global_invocation_id) id: vec3<u32>) {
                 tangent = quaternion_rotate(real, tangent);
             }
         } else {
-            let deform = influence(at, instance.palette)
+            var deform = influence(at, instance.palette)
                 + influence(at + 6u, instance.palette);
+            if weighted(at + 12u) {
+                deform = deform + influence(at + 12u, instance.palette);
+            }
             position = (deform * vec4<f32>(position, 1.0)).xyz;
             normal = (deform * vec4<f32>(normal, 0.0)).xyz;
             tangent = (deform * vec4<f32>(tangent, 0.0)).xyz;

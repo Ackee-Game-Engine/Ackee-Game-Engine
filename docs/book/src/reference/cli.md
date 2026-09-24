@@ -83,7 +83,7 @@ Imports a model and reports on it without putting it in a scene. Given a `*.char
 reports on every model the character names: its own, its levels of detail and the libraries
 whose clips it plays.
 
-The report covers the joints (against the 256-joint limit), the primitives with their vertex
+The report covers the joints (against the 65,536-joint limit), the primitives with their vertex
 and triangle counts, material and influences each, the materials and `KHR_materials_variants`
 variants, the morph targets (and how many of the 52 ARKit shapes are among them, and which are
 not), the animations and whether they key morph weights, the textures, what the model comes to

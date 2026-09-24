@@ -20,6 +20,7 @@ fn write_human(dir: &Path) {
         test_human_glb(TestHumanOptions {
             joints: 150,
             segments: 6,
+            ..Default::default()
         }),
     )
     .unwrap();

@@ -16,9 +16,9 @@ use crate::caps::{RenderCaps, Tier};
 use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_layout};
 use crate::clustered::{BoundsInputs, CLUSTER_DIMS, CullLight, LightClusters};
 use crate::components::{
-    Camera, Camera2d, DirectionalLight, DiscLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS,
-    MAX_JOINTS_DOWNLEVEL, MeshPart, MeshParts, MeshRenderer, PointLight, RectLight,
-    SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
+    Camera, Camera2d, DirectionalLight, DiscLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS_DOWNLEVEL,
+    MeshPart, MeshParts, MeshRenderer, PointLight, RectLight, SkinnedMeshRenderer, SpotLight,
+    Sprite, VirtualMeshRenderer,
 };
 use crate::ddgi::{ProbeSettings, ProbeShaders, ProbeSnapshot, ProbeVolumes};
 use crate::error::RenderError;
@@ -34,7 +34,7 @@ use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
 use crate::particles::{ParticleCompute, ParticleEmitter};
 use crate::post::AntiAliasing;
 use crate::precipitation::PrecipitationFrame;
-use crate::ray_scene::{MAX_BINDLESS_TEXTURES, RayInstance, RayScene};
+use crate::ray_scene::{RayInstance, RayScene};
 use crate::reflection_probes::{PlacedProbe, ReflectionProbes, ReflectionShaders};
 use crate::screen_space::{MotionVertexLayouts, MotionView, ScreenShaders, ScreenSpace};
 use crate::shader::{ShaderError, ShaderSources};
@@ -95,6 +95,25 @@ pub struct GpuMesh {
     /// constraints and the colours both simulations work through. `None` for everything else,
     /// which is almost every mesh.
     cloth: Option<crate::cloth_pass::ClothMesh>,
+    /// What the Downlevel tier draws instead of this mesh, where it cannot draw the mesh as it
+    /// is: one skinned to joints past a uniform palette (a draw per skin section), or one bound
+    /// to more than eight joints a vertex (one draw, its influences folded to eight). Empty for
+    /// every other mesh, which draws on Downlevel exactly as it did. Built at upload whatever
+    /// the tier, because the tier can move under a running renderer and the mesh data is not
+    /// kept to build them from later.
+    downlevel: Vec<DownlevelSection>,
+}
+
+/// One Downlevel draw of a mesh the tier cannot draw whole (see [`GpuMesh::downlevel`]).
+#[derive(Debug)]
+struct DownlevelSection {
+    /// The section as a mesh of its own in the pool: its vertices, with joint indices local to
+    /// the section and influences folded to eight.
+    mesh: Handle<GpuMesh>,
+    /// The skeleton joints the section's local indices name, in order: its palette block is
+    /// these joints' matrices. Empty where the mesh was only folded, not split, and draws with
+    /// its character's own palette.
+    joints: Vec<u16>,
 }
 
 impl GpuMesh {
@@ -520,19 +539,23 @@ const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 5 => Float32x4, 6 => Float32x2
 ];
 
-/// What a skinned vertex is bound to: eight joints, in two sets of four.
+/// What a skinned vertex is bound to: up to twelve joints, in three sets of four.
 ///
 /// A body needs four; a shoulder, a jaw or a hand that closes needs more, and glTF says so with
-/// a second pair of attributes. The second set is zeros for a mesh that has none, and a zero
-/// weight on joint zero adds nothing, so a four-influence mesh deforms to exactly the sum it
-/// always did.
+/// a second pair of attributes, and a film or MetaHuman-class rig with a third. A set is zeros
+/// for a mesh that has none, and a zero weight on joint zero adds nothing, so a four-influence
+/// mesh deforms to exactly the sum it always did. The third set is read on the Full tier only
+/// (and added only where it carries weight); the Downlevel tier draws a mesh that has one from
+/// a copy folded to eight ([`GpuMesh::downlevel`]).
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
 struct SkinVertex {
     joints: [u16; 4],
     weights: [f32; 4],
     joints1: [u16; 4],
     weights1: [f32; 4],
+    joints2: [u16; 4],
+    weights2: [f32; 4],
 }
 
 /// The wind speed a sway amplitude is quoted at, in meters a second.
@@ -932,9 +955,17 @@ impl DebugView {
     }
 }
 
-/// Photometric profiles a scene can have. Eight distinct luminaires is more than any room
-/// has needed; a ninth reuses the last.
-pub const MAX_PHOTOMETRIC_PROFILES: usize = 8;
+/// Photometric profiles a renderer can hold: distinct IES files, one layer each of an array
+/// texture that every spot light reads through the layer it names.
+///
+/// Eight until Phase 25. One room needs a few; a level's lighting is a few dozen fixture
+/// types -- downlights, wall washers, sconces, street lamps, each with its own file -- and a
+/// layer is a 128 x 64 table in half floats, sixteen kilobytes, so sixty-four of them is a
+/// megabyte. Past it [`Renderer::photometric_profile`] returns `None`, says so, and a light
+/// that asked keeps its plain cone. The layers are never given back: a profile keeps its layer
+/// for the life of the renderer, so it is sixty-four distinct profiles over every scene the
+/// renderer loads, not each one.
+pub const MAX_PHOTOMETRIC_PROFILES: usize = 64;
 
 /// Every photometric profile a spot light has asked for, in one array texture.
 ///
@@ -1668,6 +1699,9 @@ pub struct Renderer {
     clusters: ClusterData,
     /// The last frame's cluster inputs, for [`Renderer::light_clusters_cpu`].
     last_cluster_inputs: Option<(BoundsInputs, Vec<CullLight>)>,
+    /// Whether decals and fog volumes are binned into the clusters
+    /// ([`Renderer::set_scene_lists_clustered`]).
+    scene_lists_clustered: bool,
     shadow_light_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
     /// Whether [`Self::material_layout`] has the packed layer map, the height map and the
@@ -1787,15 +1821,18 @@ pub struct Renderer {
     skin_layout: wgpu::BindGroupLayout,
     skin_buffer: wgpu::Buffer,
     skin_bind_group: wgpu::BindGroup,
-    skin_capacity: usize,
-    skin_stride: u64,
+    /// Bytes the palette buffer holds, and how many of them one binding sees (PaletteLayout).
+    skin_bytes: u64,
+    skin_window: u64,
+    /// The alignment a palette's offset keeps.
+    skin_alignment: u64,
+    /// Counts the palette buffers made, so that the pre-pass knows when its groups over this
+    /// one are stale.
+    skin_generation: u64,
     /// Whether the palettes above are a storage buffer, which the Full tier's are. The layout
     /// and the buffer's usage follow the tier, so this is what [`Renderer::reload_shaders`]
     /// compares against to know they have to be made again.
     skin_storage: bool,
-    /// Meshes whose skeleton overflowed the tier's palette, so the warning is one a mesh and
-    /// not one a frame.
-    skin_overflow_warned: std::collections::HashSet<u64>,
 
     /// Bind group 3 for a morphing draw on the vertex path: `[unskinned, skinned]` (morphs.rs).
     morph_layouts: [wgpu::BindGroupLayout; 2],
@@ -2642,7 +2679,7 @@ impl Renderer {
                 fog: fog.as_ref().map(crate::fog::FogGpu::view),
                 decals: decals
                     .as_ref()
-                    .map(|decals| (decals.buffer(), decals.albedo(), decals.normal())),
+                    .map(|decals| (decals.albedo(), decals.normal())),
                 surface_state: surface_state.view(),
                 cloud_shadow: (caps.tier == Tier::Full).then(|| clouds.shadow_map()),
             },
@@ -2651,16 +2688,12 @@ impl Renderer {
         let objects = ObjectBuffers::new(&device, object_layout, caps.tier == Tier::Full, 64);
         let indirect_capacity = 64;
         let indirect_buffer = create_indirect_buffer(&device, indirect_capacity);
-        let skin_stride = skin_stride(&device);
-        let skin_capacity = 4;
+        let skin_alignment = palette_alignment(&device);
         let skin_storage = caps.tier == Tier::Full;
-        let (skin_buffer, skin_bind_group) = create_skin_buffer(
-            &device,
-            &skin_layout,
-            skin_storage,
-            skin_capacity,
-            skin_stride,
-        );
+        let skin_window = PaletteLayout::new(skin_storage, skin_alignment, 0, []).window;
+        let skin_bytes = 4 * skin_window;
+        let (skin_buffer, skin_bind_group) =
+            create_skin_buffer(&device, &skin_layout, skin_storage, skin_bytes, skin_window);
 
         // wgpu lowers the anisotropy to 1 where the GPU doesn't support it.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -2716,6 +2749,7 @@ impl Renderer {
             shadow_sampler,
             clusters,
             last_cluster_inputs: None,
+            scene_lists_clustered: true,
             shadow_light_layout,
             shadow_maps,
             shadow_settings,
@@ -2778,10 +2812,11 @@ impl Renderer {
             skin_layout,
             skin_buffer,
             skin_bind_group,
-            skin_capacity,
-            skin_stride,
+            skin_bytes,
+            skin_window,
+            skin_alignment,
+            skin_generation: 0,
             skin_storage,
-            skin_overflow_warned: std::collections::HashSet::new(),
             morph_layouts,
             morph_pairs,
             previous_morph_pairs,
@@ -2963,6 +2998,101 @@ impl Renderer {
         self.ray_tracing && self.caps.ray_query
     }
 
+    /// The most instances a frame's TLAS holds on this device, `None` where it does not trace.
+    /// Past it the ones nearest the camera are kept and the rest are left out of reflections,
+    /// with a warning the first time.
+    pub fn ray_instance_limit(&self) -> Option<u32> {
+        self.ray_scene.as_ref().map(RayScene::instance_limit)
+    }
+
+    /// The most textures the ray-traced materials can reach on this device, `None` where it
+    /// does not trace: the bindless table grows toward it as a scene's textures need.
+    pub fn ray_texture_limit(&self) -> Option<u32> {
+        self.ray_scene
+            .as_ref()
+            .map(|scene| scene.materials().texture_limit())
+    }
+
+    /// The materials whose textures did not fit the bindless table the last time a frame
+    /// traced, in slot order. Their ray-traced hits shade with the material's base colour and
+    /// factors instead of any of its maps, so a reflection shows the material plain rather than
+    /// half-textured; each was warned about once in the log, and the editor's Problems panel
+    /// lists them. Empty where nothing is past the device's limit, which on a desktop GPU takes
+    /// a scene of well over a hundred thousand textures.
+    pub fn ray_materials_without_maps(&self) -> &[Handle<Material>] {
+        self.ray_scene
+            .as_ref()
+            .map_or(&[], |scene| scene.materials().dropped())
+    }
+
+    /// Narrows [`Renderer::ray_instance_limit`] to `limit` (`None` gives the device's back),
+    /// so a test reaches the nearest-first selection without millions of instances.
+    #[doc(hidden)]
+    pub fn set_ray_instance_limit(&mut self, limit: Option<u32>) {
+        if let Some(scene) = self.ray_scene.as_mut() {
+            scene.force_instance_limit(limit);
+        }
+    }
+
+    /// Narrows [`Renderer::ray_texture_limit`] to `limit` (`None` gives the device's back), so
+    /// a test reaches the fallback without a hundred thousand textures. The table is written
+    /// again by the next frame that traces.
+    #[doc(hidden)]
+    pub fn set_ray_texture_limit(&mut self, limit: Option<u32>) {
+        if let Some(scene) = self.ray_scene.as_mut() {
+            scene.materials_mut().force_texture_limit(limit);
+            self.material_table_dirty = true;
+        }
+    }
+
+    /// Builds the pipelines that bind the ray scene again, after its bindless texture array
+    /// grew and its layout with it: the traced reflections and the probes' traced update. The
+    /// reflections keep their shader module and rebuild from it; the probes are built from the
+    /// shader sources, and from the built-in ones if the current sources no longer compile —
+    /// a traced pipeline left on the old layout is a validation error at the next bind, where
+    /// a shader edit that is not picked up is only the edit waiting for the next reload.
+    ///
+    /// An associated function over the fields it needs rather than a method, because the frame
+    /// that grows the array is halfway through `render` and holds borrows of others.
+    fn rebuild_ray_scene_pipelines(device: &wgpu::Device, parts: RayScenePipelines<'_>) {
+        let RayScenePipelines {
+            caps,
+            shader_sources,
+            cache,
+            frame_layout,
+            scene,
+            reflections,
+            probes,
+        } = parts;
+        let (Some(scene), Some(frame_layout)) = (scene, frame_layout) else {
+            return;
+        };
+        if let Some(reflections) = reflections {
+            reflections.rebuild_trace(device, frame_layout, scene.layout(), cache);
+        }
+        if let Some(probes) = probes {
+            let shaders = BuiltShaders::build(shader_sources, caps)
+                .or_else(|_| BuiltShaders::build(&ShaderSources::Builtin, caps));
+            match shaders {
+                Ok(shaders) => probes.rebuild_pipelines(
+                    device,
+                    &shaders.probes(),
+                    frame_layout,
+                    Some(scene.layout()),
+                    cache,
+                ),
+                Err(error) => tracing::error!(
+                    %error,
+                    "the probes' pipelines could not follow the ray scene's new layout"
+                ),
+            }
+        }
+        tracing::info!(
+            textures = scene.materials().texture_capacity(),
+            "the bindless texture table grew; the traced pipelines were rebuilt for it"
+        );
+    }
+
     /// Lets [`AntiAliasing::Dlss`] draw with DLSS where the device can (`true`, the default), or
     /// makes it draw with the portable FSR as a machine without DLSS does (`false`) -- what
     /// `ACKEE_DLSS=off` does from the start, for one renderer rather than the process. The
@@ -3119,12 +3249,22 @@ impl Renderer {
             .map(crate::fog::FogGpu::view)
     }
 
-    /// The frame's decal list and its two image arrays, the Full tier only.
-    fn decal_resources(&self) -> Option<(&wgpu::Buffer, &wgpu::TextureView, &wgpu::TextureView)> {
+    /// The decals' two image arrays, the Full tier only. The decals themselves ride in the
+    /// lights buffer.
+    fn decal_resources(&self) -> Option<(&wgpu::TextureView, &wgpu::TextureView)> {
         self.decals
             .as_ref()
             .filter(|_| self.caps.tier == Tier::Full)
-            .map(|decals| (decals.buffer(), decals.albedo(), decals.normal()))
+            .map(|decals| (decals.albedo(), decals.normal()))
+    }
+
+    /// Whether decals and fog volumes are looked up in the cluster grid (the default) or
+    /// every one is walked, as they were before Phase 25 binned them. For tests, which render
+    /// the same frame both ways and require the same bytes; nothing else has a reason to turn
+    /// it off.
+    #[doc(hidden)]
+    pub fn set_scene_lists_clustered(&mut self, clustered: bool) {
+        self.scene_lists_clustered = clustered;
     }
 
     /// The aerial-perspective froxels, the Full tier only.
@@ -3405,16 +3545,18 @@ impl Renderer {
             self.skin_storage = full;
             self.skin_layout = create_skin_layout(&self.device, full);
             self.morph_layouts = create_morph_layouts(&self.device, full);
+            // The window is the tier's own: the uniform block's width below Full, and the
+            // storage window from its narrowest again above it.
+            self.skin_window = PaletteLayout::new(full, self.skin_alignment, 0, []).window;
+            self.skin_bytes = self.skin_bytes.max(4 * self.skin_window);
             (self.skin_buffer, self.skin_bind_group) = create_skin_buffer(
                 &self.device,
                 &self.skin_layout,
                 full,
-                self.skin_capacity,
-                self.skin_stride,
+                self.skin_bytes,
+                self.skin_window,
             );
-            // A palette that fitted one tier may not fit the other, and the warning is about
-            // the tier as much as about the mesh.
-            self.skin_overflow_warned.clear();
+            self.skin_generation += 1;
         }
         // The morph groups are built against the layouts above and hold the buffer above, so
         // they go whenever either does -- and whenever the shaders do, since the pipelines they
@@ -5609,6 +5751,8 @@ impl Renderer {
                     weights,
                     joints1: mesh.joints1.get(vertex).copied().unwrap_or_default(),
                     weights1: mesh.weights1.get(vertex).copied().unwrap_or_default(),
+                    joints2: mesh.joints2.get(vertex).copied().unwrap_or_default(),
+                    weights2: mesh.weights2.get(vertex).copied().unwrap_or_default(),
                 })
                 .collect();
             self.device
@@ -5666,6 +5810,14 @@ impl Renderer {
                 self.cloth.simulates() && self.geometry.is_some(),
             )
         });
+        let bounds = Aabb::from_points(mesh.positions.iter().copied());
+        let downlevel = self.upload_downlevel_sections(
+            mesh,
+            &vertices,
+            (&vertex_buffer, &index_buffer, index_count),
+            vertex_morphs.as_ref(),
+            (bounds, &joint_spheres, morph_displacement),
+        );
         self.meshes.insert(GpuMesh {
             vertex_buffer,
             index_buffer,
@@ -5682,7 +5834,178 @@ impl Renderer {
             joint_spheres,
             morph_displacement,
             cloth,
+            downlevel,
         })
+    }
+
+    /// The meshes the Downlevel tier draws in place of `mesh` (see [`GpuMesh::downlevel`]):
+    /// one per skin section where the mesh's joints pass a uniform palette, or one folded copy
+    /// where only its influences pass eight. None for every other mesh.
+    ///
+    /// Each is inserted into the pool as a mesh of its own, so that a section is drawn exactly
+    /// as any skinned mesh is -- its own vertices, its own indices, its own influences and its
+    /// own block of the palette -- and nothing between the draw list and the pass has to know
+    /// what a section is. The bounds and the joint spheres are the whole mesh's, since a section
+    /// is culled with its character and posed by the same joints.
+    fn upload_downlevel_sections(
+        &mut self,
+        mesh: &MeshData,
+        vertices: &[Vertex],
+        whole: (&wgpu::Buffer, &wgpu::Buffer, u32),
+        vertex_morphs: Option<&crate::morphs::VertexMorphs>,
+        (bounds, joint_spheres, morph_displacement): (
+            Aabb,
+            &[Option<crate::skinning::JointSphere>],
+            f32,
+        ),
+    ) -> Vec<DownlevelSection> {
+        if !mesh.is_skinned() {
+            return Vec::new();
+        }
+        let computed;
+        let sections = if mesh.skin_sections.is_empty() {
+            computed = ackee_asset::skin_sections::split(mesh, MAX_JOINTS_DOWNLEVEL);
+            &computed
+        } else {
+            &mesh.skin_sections
+        };
+        let section_mesh = |renderer: &mut Self,
+                            vertex_buffer: wgpu::Buffer,
+                            index_buffer: wgpu::Buffer,
+                            index_count: u32,
+                            skin: &[SkinVertex],
+                            rows: Option<&[u32]>| {
+            let skin_buffer =
+                renderer
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("ackee mesh skin (Downlevel)"),
+                        contents: bytemuck::cast_slice(skin),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+            let vertex_morphs =
+                vertex_morphs
+                    .zip(rows)
+                    .map(|(whole, rows)| crate::morphs::VertexMorphs {
+                        view: whole.view.clone(),
+                        rows: renderer.device.create_buffer_init(
+                            &wgpu::util::BufferInitDescriptor {
+                                label: Some("ackee morph rows (Downlevel)"),
+                                contents: bytemuck::cast_slice(rows),
+                                usage: wgpu::BufferUsages::VERTEX,
+                            },
+                        ),
+                        slots: whole.slots.clone(),
+                    });
+            renderer.meshes.insert(GpuMesh {
+                vertex_buffer,
+                index_buffer,
+                index_count,
+                skin_buffer: Some(skin_buffer),
+                bounds,
+                arena: None,
+                meshlets: None,
+                morphs: None,
+                vertex_morphs,
+                joint_spheres: joint_spheres.to_vec(),
+                morph_displacement,
+                cloth: None,
+                downlevel: Vec::new(),
+            })
+        };
+        let rows = vertex_morphs.and_then(|_| {
+            let limit = self.device.limits().max_texture_dimension_2d;
+            crate::morphs::plan_morph_table(mesh, limit).map(|plan| plan.rows)
+        });
+        if sections.is_empty() {
+            if !mesh.has_twelve_influences() {
+                return Vec::new();
+            }
+            // Only folded: the same vertices and triangles, eight influences a vertex.
+            let skin: Vec<SkinVertex> = (0..mesh.vertex_count())
+                .map(|vertex| {
+                    let (joints, weights) = mesh.folded_influences(vertex);
+                    SkinVertex {
+                        joints: joints[0],
+                        weights: weights[0],
+                        joints1: joints[1],
+                        weights1: weights[1],
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            let (vertex_buffer, index_buffer, index_count) = whole;
+            let handle = section_mesh(
+                self,
+                vertex_buffer.clone(),
+                index_buffer.clone(),
+                index_count,
+                &skin,
+                rows.as_deref(),
+            );
+            return vec![DownlevelSection {
+                mesh: handle,
+                joints: Vec::new(),
+            }];
+        }
+        let expanded = ackee_asset::skin_sections::expand(mesh, sections);
+        let mut out = Vec::with_capacity(sections.len());
+        for (section, range) in sections.iter().zip(&expanded.ranges) {
+            let indices = &expanded.indices[range.start as usize..range.end as usize];
+            // A section's copies are contiguous: they were made in the order its triangles
+            // first named them.
+            let first = indices.iter().copied().min().unwrap_or(0);
+            let last = indices.iter().copied().max().map_or(0, |i| i + 1);
+            let copies = first as usize..last as usize;
+            let local: Vec<u32> = indices.iter().map(|&i| i - first).collect();
+            let section_vertices: Vec<Vertex> = expanded.source[copies.clone()]
+                .iter()
+                .map(|&source| vertices[source as usize])
+                .collect();
+            let skin: Vec<SkinVertex> = copies
+                .clone()
+                .map(|copy| SkinVertex {
+                    joints: expanded.joints[copy][0],
+                    weights: expanded.weights[copy][0],
+                    joints1: expanded.joints[copy][1],
+                    weights1: expanded.weights[copy][1],
+                    ..Default::default()
+                })
+                .collect();
+            let section_rows: Option<Vec<u32>> = rows.as_ref().map(|rows| {
+                expanded.source[copies.clone()]
+                    .iter()
+                    .map(|&source| rows[source as usize])
+                    .collect()
+            });
+            let vertex_buffer = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ackee mesh vertices (skin section)"),
+                    contents: bytemuck::cast_slice(&section_vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+            let index_buffer = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ackee mesh indices (skin section)"),
+                    contents: bytemuck::cast_slice(&local),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+            let handle = section_mesh(
+                self,
+                vertex_buffer,
+                index_buffer,
+                local.len() as u32,
+                &skin,
+                section_rows.as_deref(),
+            );
+            out.push(DownlevelSection {
+                mesh: handle,
+                joints: section.joints.clone(),
+            });
+        }
+        out
     }
 
     /// Uploads a groom: the guides resampled, the children grown around them, and a card mesh
@@ -6057,6 +6380,7 @@ impl Renderer {
             joint_spheres: Vec::new(),
             morph_displacement: 0.0,
             cloth: None,
+            downlevel: Vec::new(),
         })
     }
 
@@ -6896,6 +7220,11 @@ impl Renderer {
             self.meshes.get_mut(handle).expect("checked above"),
             new_mesh,
         );
+        // The old mesh's Downlevel sections are meshes of the old data; the new one brought its
+        // own.
+        for section in &replaced.downlevel {
+            self.meshes.remove(section.mesh);
+        }
         if let Some(arena) = self.geometry.as_mut() {
             // The old arena ranges go back to the free list (the new mesh already took its
             // own), and every structure built from the old one is forgotten.
@@ -8085,8 +8414,56 @@ impl Renderer {
                 .write_buffer(&self.shadow_light_buffer, 0, &bytes);
         }
         let mut compute_work = Default::default();
-        if !local_lights.is_empty() {
-            let view = view_proj_view(camera);
+        // The decals and fog volumes the frame keeps (past their caps, the nearest), and on a
+        // perspective camera the spheres they are binned into the clusters by (decals.rs,
+        // fog.rs). Both the Full tier's; the fog volumes only where there is fog to draw.
+        let view = view_proj_view(camera);
+        let scene_lists_clustered = self.scene_lists_clustered && camera.perspective;
+        let margin = |froxels| {
+            scene_lists_clustered.then(|| {
+                crate::clustered::CullMargin::new(
+                    &camera.projection,
+                    camera.near,
+                    (self.width, self.height),
+                    froxels,
+                )
+            })
+        };
+        let (decal_margin, fog_margin) = (
+            margin(None),
+            margin(Some((crate::fog::FROXELS.0, crate::fog::FROXELS.1))),
+        );
+        let kept_decals = match self.decals.as_mut() {
+            Some(decals) if self.caps.tier == Tier::Full => {
+                decals.select(&content.decals, camera.position)
+            }
+            _ => std::borrow::Cow::Borrowed(&[][..]),
+        };
+        let decal_frame = crate::decals::DecalFrame::new(
+            &kept_decals,
+            &view,
+            camera.position,
+            decal_margin.as_ref(),
+        );
+        let fog_volumes = match self.fog.as_mut() {
+            Some(fog) if self.caps.tier == Tier::Full && self.fog_settings.any() => {
+                fog.select(&content.fog_volumes, camera.position)
+            }
+            _ => std::borrow::Cow::Borrowed(&[][..]),
+        };
+        let fog_spheres = fog_margin.as_ref().map_or_else(Vec::new, |margin| {
+            crate::fog::volume_spheres(&fog_volumes, &view, camera.position, margin)
+        });
+        let scene_lists = crate::clustered::gpu::SceneLists {
+            decal_bytes: decal_frame.bytes(),
+            decals: &decal_frame.spheres,
+            fog_volumes: &fog_spheres,
+        };
+        let decal_count = decal_frame.count();
+        // Bit 0: the decals are in the clusters' lists; bit 1: the fog volumes are.
+        let scene_list_flags =
+            u32::from(!decal_frame.spheres.is_empty()) | u32::from(!fog_spheres.is_empty()) << 1;
+        if !local_lights.is_empty() || decal_count > 0 || !fog_spheres.is_empty() {
             let cull_lights: Vec<CullLight> = local_lights
                 .iter()
                 .map(|l| {
@@ -8102,8 +8479,9 @@ impl Renderer {
                 bytemuck::cast_slice(&uniforms),
                 &cull_lights,
                 &inputs,
+                &scene_lists,
             );
-            self.last_cluster_inputs = Some((inputs, cull_lights));
+            self.last_cluster_inputs = (!local_lights.is_empty()).then_some((inputs, cull_lights));
         } else {
             self.last_cluster_inputs = None;
         }
@@ -8158,11 +8536,6 @@ impl Renderer {
         // The soft filter and the contact march are the Full tier's: Downlevel has neither the
         // texture loads one needs nor the depth copy the other marches. The contact march also
         // needs the pre-pass, which it therefore asks for.
-        // The frame's decals, written before the uniform that says how many there are.
-        let decal_count = match self.decals.as_ref() {
-            Some(decals) => decals.prepare(&self.queue, &content.decals),
-            None => 0,
-        };
         let atmosphere = self.atmosphere_settings;
         let atmosphere_sky = atmosphere.is_some();
         let fog_settings = self.fog_settings;
@@ -8310,7 +8683,7 @@ impl Renderer {
                 content.extra_directional.len() as u32,
                 local_lights.len() as u32,
                 decal_count,
-                0,
+                scene_list_flags,
             ],
             extra_directions,
             extra_colors,
@@ -8429,7 +8802,7 @@ impl Renderer {
                 &self.queue,
                 &crate::fog::FogFrame {
                     settings: fog_settings,
-                    volumes: &content.fog_volumes,
+                    volumes: &fog_volumes,
                     view_proj: draw_view_proj,
                     camera_view_proj: view_proj,
                     previous_view_proj: self.screen_space.history.view_proj,
@@ -8530,50 +8903,100 @@ impl Renderer {
             .filter(|(_, _, r, ..)| skin_drawable(r.mesh, r.material))
             .cloned()
             .collect();
-        if skinned.len() > self.skin_capacity {
-            self.skin_capacity = skinned.len().next_power_of_two();
+        // One block of joint matrices a character, as long as the longest of its skeleton and
+        // the joints its meshes name (a mesh naming a joint the pose does not reach reads the
+        // identity there, as it always has).
+        let joint_span =
+            |mesh: Handle<GpuMesh>| self.meshes.get(mesh).map_or(0, |m| m.joint_spheres.len());
+        let mut palette_lengths: Vec<usize> = skinned
+            .iter()
+            .map(|(_, _, renderer, parts, _, levels)| {
+                levels
+                    .iter()
+                    .map(|&(_, mesh, ..)| joint_span(mesh))
+                    .chain(parts.iter().map(|part| joint_span(part.mesh)))
+                    .chain([renderer.joints.len(), joint_span(renderer.mesh)])
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        // Which character each block poses, and through which table: the characters' own
+        // blocks first, and on the Downlevel tier a block more for every skin section of their
+        // meshes, holding the joints the section names in the order it names them. A section
+        // is found by the character and the section's own mesh.
+        let mut block_sources: Vec<(usize, Option<Vec<u16>>)> =
+            (0..skinned.len()).map(|i| (i, None)).collect();
+        let mut section_blocks: std::collections::HashMap<(usize, Handle<GpuMesh>), usize> =
+            std::collections::HashMap::new();
+        if !self.skin_storage {
+            for (i, (_, _, _, parts, _, levels)) in skinned.iter().enumerate() {
+                let meshes = levels
+                    .iter()
+                    .map(|&(_, mesh, ..)| mesh)
+                    .chain(parts.iter().map(|part| part.mesh));
+                for mesh in meshes {
+                    let Some(gpu_mesh) = self.meshes.get(mesh) else {
+                        continue;
+                    };
+                    for section in &gpu_mesh.downlevel {
+                        if section.joints.is_empty()
+                            || section_blocks.contains_key(&(i, section.mesh))
+                        {
+                            continue;
+                        }
+                        section_blocks.insert((i, section.mesh), block_sources.len());
+                        palette_lengths.push(section.joints.len());
+                        block_sources.push((i, Some(section.joints.clone())));
+                    }
+                }
+            }
+        }
+        // The block a skinned draw binds: its section's where it is one, its character's
+        // otherwise.
+        let block_of =
+            |i: usize, mesh: Handle<GpuMesh>| section_blocks.get(&(i, mesh)).copied().unwrap_or(i);
+        let palettes = PaletteLayout::new(
+            self.skin_storage,
+            self.skin_alignment,
+            self.skin_window,
+            palette_lengths.iter().copied(),
+        );
+        if palettes.bytes > self.skin_bytes || palettes.window != self.skin_window {
+            self.skin_bytes = palettes.bytes.next_power_of_two().max(self.skin_bytes);
+            self.skin_window = palettes.window;
             (self.skin_buffer, self.skin_bind_group) = create_skin_buffer(
                 &self.device,
                 &self.skin_layout,
                 self.skin_storage,
-                self.skin_capacity,
-                self.skin_stride,
+                self.skin_bytes,
+                self.skin_window,
             );
+            self.skin_generation += 1;
             // A morphing mesh's group holds the palette buffer beside its delta texture, so
             // the groups go with the buffer they were built over.
             self.morph_groups.clear();
         }
-        let palette = palette_joints(self.skin_storage);
+        // A block's matrices, from a character's pose: its first joints in order, or a
+        // section's joints through its table.
+        let palette_bytes = |joints: &[Mat4], block: usize| {
+            let length = palettes.joints(block).min(palette_lengths[block]);
+            let table = block_sources[block].1.as_deref();
+            let mut bytes = Vec::with_capacity(length * 64);
+            for local in 0..length {
+                let joint = table.map_or(local, |table| usize::from(table[local]));
+                let matrix = joints.get(joint).copied().unwrap_or(Mat4::IDENTITY);
+                bytes.extend_from_slice(bytemuck::bytes_of(&matrix.to_cols_array()));
+            }
+            bytes
+        };
         if !skinned.is_empty() {
-            let mut bytes = vec![0u8; skinned.len() * self.skin_stride as usize];
-            for (i, (_, _, renderer, ..)) in skinned.iter().enumerate() {
-                let offset = i * self.skin_stride as usize;
-                for joint in 0..palette {
-                    let matrix = renderer
-                        .joints
-                        .get(joint)
-                        .copied()
-                        .unwrap_or(Mat4::IDENTITY);
-                    let at = offset + joint * 64;
-                    bytes[at..at + 64].copy_from_slice(bytemuck::bytes_of(&matrix.to_cols_array()));
-                }
+            let mut bytes = vec![0u8; (palettes.bytes - palettes.window) as usize];
+            for (block, &(i, _)) in block_sources.iter().enumerate() {
+                let matrices = palette_bytes(&skinned[i].2.joints, block);
+                let at = palettes.offsets[block] as usize;
+                bytes[at..at + matrices.len()].copy_from_slice(&matrices);
             }
             self.queue.write_buffer(&self.skin_buffer, 0, &bytes);
-            // A rig too deep for the tier is drawn by the joints that fit rather than refused;
-            // what it costs is said once per mesh, not once a frame.
-            for (_, _, renderer, ..) in &skinned {
-                if renderer.joints.len() > palette
-                    && self.skin_overflow_warned.insert(renderer.mesh.to_bits())
-                {
-                    tracing::warn!(
-                        joints = renderer.joints.len(),
-                        limit = palette,
-                        tier = self.caps.tier.name(),
-                        "the skinned mesh has more joints than this tier's palette holds; \
-                         it is posed by the first {palette}",
-                    );
-                }
-            }
         }
 
         // This frame's blendshape weights, a block of MORPH_WEIGHT_SLOTS floats an entity, in
@@ -8757,6 +9180,34 @@ impl Renderer {
         // The garments an engine steps itself: their vertices are written into copies of their
         // meshes here, before anything reads the mesh pool, and the draws below bind the copy.
         let cloth_copies = self.prepare_supplied_cloth(&content.cloth, &entries);
+        // On the Downlevel tier a skinned mesh it cannot draw whole is drawn as its sections
+        // (GpuMesh::downlevel): each an ordinary skinned mesh with a block of the palette of its
+        // own, found through `block_of`. A garment an engine supplies is drawn from its copy,
+        // unskinned, so it is left whole.
+        let entries: Vec<SceneEntry> = if self.skin_storage {
+            entries
+        } else {
+            entries
+                .into_iter()
+                .flat_map(|entry| {
+                    let (entity, model, mesh, material, skin, fade, slot) = entry;
+                    let supplied = entity.is_some_and(|e| cloth_copies.contains_key(&(e, slot)));
+                    let sections: Vec<Handle<GpuMesh>> = match (skin, supplied) {
+                        (Some(_), false) => self.meshes.get(mesh).map_or(Vec::new(), |m| {
+                            m.downlevel.iter().map(|section| section.mesh).collect()
+                        }),
+                        _ => Vec::new(),
+                    };
+                    if sections.is_empty() {
+                        return vec![entry];
+                    }
+                    sections
+                        .into_iter()
+                        .map(|section| (entity, model, section, material, skin, fade, slot))
+                        .collect()
+                })
+                .collect()
+        };
         for (entity, model, mesh, material, skin, fade, slot) in entries {
             // A garment drawn from an engine's own particles is an ordinary unskinned mesh by
             // the time it gets here: the deformation is already in the vertices, so the copy
@@ -8832,7 +9283,8 @@ impl Renderer {
                     let request = crate::skinning::SkinRequest {
                         key,
                         mesh,
-                        palette: skin.map(|(i, ..)| (i as u64 * self.skin_stride / 64) as u32),
+                        palette: skin
+                            .map(|(i, ..)| (palettes.offsets[block_of(i, mesh)] / 64) as u32),
                         weights: morphing.then_some(morph_block).flatten(),
                         mode: skin
                             .map_or(crate::skinning::SkinningMode::Linear, |(_, _, mode)| mode),
@@ -8896,7 +9348,7 @@ impl Renderer {
                 },
                 model: *model,
                 skin_offset: (skin.is_some() && !from_copy)
-                    .then(|| skin.map(|(i, ..)| (i as u64 * self.skin_stride) as u32))
+                    .then(|| skin.map(|(i, ..)| palettes.offsets[block_of(i, mesh)] as u32))
                     .flatten(),
                 posed: from_copy.then_some(posed).flatten(),
                 morph: morph_index.map(|index| self.morph_pairs.offset(index)),
@@ -9375,17 +9827,17 @@ impl Renderer {
                         .map(|&(entity, model)| previous(entity, model)),
                 )
                 .collect();
-            let mut previous_joints = vec![0u8; skinned.len() * self.skin_stride as usize];
-            for (i, (entity, _, renderer, ..)) in skinned.iter().enumerate() {
+            // Last frame's palettes, laid out exactly as this frame's are: a draw binds both at
+            // the one offset.
+            let mut previous_joints = vec![0u8; (palettes.bytes - palettes.window) as usize];
+            for (block, &(i, _)) in block_sources.iter().enumerate() {
+                let (entity, _, renderer, ..) = &skinned[i];
                 let joints = entity
                     .and_then(|e| history.joints.get(&e))
                     .unwrap_or(&renderer.joints);
-                for joint in 0..palette {
-                    let matrix = joints.get(joint).copied().unwrap_or(Mat4::IDENTITY);
-                    let at = i * self.skin_stride as usize + joint * 64;
-                    previous_joints[at..at + 64]
-                        .copy_from_slice(bytemuck::bytes_of(&matrix.to_cols_array()));
-                }
+                let matrices = palette_bytes(joints, block);
+                let at = palettes.offsets[block] as usize;
+                previous_joints[at..at + matrices.len()].copy_from_slice(&matrices);
             }
             self.screen_space.prepare_motion(
                 &self.device,
@@ -9399,7 +9851,12 @@ impl Renderer {
                 },
                 &self.objects,
                 &previous_models,
-                (&self.skin_buffer, self.skin_capacity, self.skin_stride),
+                crate::screen_space::MotionSkins {
+                    buffer: &self.skin_buffer,
+                    generation: self.skin_generation,
+                    bytes: self.skin_bytes,
+                    window: self.skin_window,
+                },
                 &previous_joints,
                 (&self.morph_pairs.buffer, &self.previous_morph_pairs.buffer),
             );
@@ -9972,7 +10429,12 @@ impl Renderer {
                 .voxels
                 .as_ref()
                 .map_or(64.0, |clipmap| clipmap.settings().extent_of(2) * 0.5);
-            reflection_probes.prepare(&self.queue, &content.reflection_probes, reach);
+            reflection_probes.prepare(
+                &self.queue,
+                &content.reflection_probes,
+                camera_position,
+                reach,
+            );
         }
         if let Some(clipmap) = self.voxels.as_mut().filter(|_| voxelize) {
             clipmap.prepare(
@@ -10070,6 +10532,7 @@ impl Renderer {
                         instances: &ray_instances,
                         skinned: &ray_skinned,
                         terrain: &ray_terrain,
+                        camera: camera.position,
                         frame: self.frame_number,
                     },
                 );
@@ -10078,6 +10541,22 @@ impl Renderer {
             }
             _ => None,
         };
+        // A bindless array that grew is a new scene layout, and the pipelines that trace were
+        // built against the old one: they follow it before anything below binds it.
+        if ray_build.is_some_and(|build| build.layout_changed) {
+            Self::rebuild_ray_scene_pipelines(
+                &self.device,
+                RayScenePipelines {
+                    caps: &self.caps,
+                    shader_sources: &self.shader_sources,
+                    cache: self.pipeline_cache.as_ref().map(|file| &file.cache),
+                    frame_layout: self.frame_layout_full.as_ref(),
+                    scene: self.ray_scene.as_ref(),
+                    reflections: self.ray_reflections.as_mut(),
+                    probes: self.probes.as_mut(),
+                },
+            );
+        }
         self.frame_number = self.frame_number.wrapping_add(1);
         self.stats.ray_instances = ray_build.map_or(0, |build| build.instances);
         self.stats.blas_builds = ray_build.map_or(0, |build| build.blas_builds);
@@ -12139,7 +12618,7 @@ impl Renderer {
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &self.skin_buffer,
                     offset: 0,
-                    size: wgpu::BufferSize::new(palette_bytes(self.skin_storage)),
+                    size: wgpu::BufferSize::new(self.skin_window),
                 }),
             });
         }
@@ -12542,7 +13021,7 @@ async fn request_device(
     // tables at once, a traced frame binds the three cluster buffers beside the ray scene's
     // four, and the pre-pass's *vertex* stage binds four — the objects and their previous
     // matrices, and a skinned draw's joint palette and its previous one, which are storage
-    // blocks on this tier because a 256-joint palette does not fit a uniform block. The
+    // blocks on this tier because a skeleton-long palette fits no uniform block. The
     // pipeline layouts stay inside the four dynamic storage bindings
     // `max_dynamic_storage_buffers_per_pipeline_layout` promises: the pre-pass uses two of
     // them, the forward and shadow passes one. Asked for unconditionally rather than beside one
@@ -12579,9 +13058,13 @@ async fn request_device(
         limits.max_buffers_and_acceleration_structures_per_shader_stage = adapter_limits
             .max_buffers_and_acceleration_structures_per_shader_stage
             .max(limits.max_buffers_and_acceleration_structures_per_shader_stage);
-        limits.max_binding_array_elements_per_shader_stage = adapter_limits
-            .max_binding_array_elements_per_shader_stage
-            .min(MAX_BINDLESS_TEXTURES);
+        // The whole binding-array limit, which is hundreds of thousands on desktop drivers:
+        // the bindless table starts at 4,096 and grows toward it only as a scene's textures
+        // need (`ray_scene::bindless_texture_limit`), so asking for all of it costs nothing
+        // until a scene uses it. The TLAS limit above is the whole of the adapter's for the
+        // same reason.
+        limits.max_binding_array_elements_per_shader_stage =
+            adapter_limits.max_binding_array_elements_per_shader_stage;
     }
     // The WebGPU-class guarantee is sixteen sampled textures a stage, and the forward pass is
     // past it: twenty-two in the frame group on the Full tier, eight in the material group
@@ -12721,36 +13204,106 @@ fn downsample_to_fit(image: &ImageData, space: ColorSpace, limit: u32) -> ImageD
     fitted
 }
 
-/// Matrices in one bound joint palette. The Full tier reads the block out of a storage buffer
-/// and carries every joint the asset layer allows; a WebGL2-class device reads a uniform block,
-/// and sixteen kilobytes -- all such a device promises -- is 192 matrices.
-pub(crate) fn palette_joints(storage: bool) -> usize {
+/// The smallest palette binding a shader declares. The Full tier's palette is a runtime-sized
+/// storage array, which asks for one matrix; a WebGL2-class device reads a fixed uniform block,
+/// and sixteen kilobytes -- all such a device promises -- rounds down to
+/// [`MAX_JOINTS_DOWNLEVEL`] matrices once the rest of the group has had its share.
+pub(crate) fn palette_min_bytes(storage: bool) -> u64 {
     if storage {
-        MAX_JOINTS
+        64
     } else {
-        MAX_JOINTS_DOWNLEVEL
+        (MAX_JOINTS_DOWNLEVEL * 64) as u64
     }
 }
 
-/// Bytes of a palette block a shader sees.
-pub(crate) fn palette_bytes(storage: bool) -> u64 {
-    (palette_joints(storage) * 64) as u64
+/// The window a Full-tier palette binding starts at: the 256 matrices every block was before
+/// Phase 25. A frame whose characters all fit it binds exactly the range it always did, and a
+/// rig past it widens the window for everyone (by powers of two, so a crowd of ever so slightly
+/// larger rigs does not rebuild the groups every frame).
+const PALETTE_MIN_WINDOW: u64 = 256 * 64;
+
+/// Where each block of joint matrices sits in the frame's skin buffer, and how much of the
+/// buffer one binding of it sees.
+///
+/// A palette used to be a fixed 256-matrix block at a fixed stride, so a character with twelve
+/// joints paid for 256 of them, twice (the previous frame's for motion vectors), and one with
+/// 300 could not be drawn at all. Now the blocks are packed: each as long as its own skeleton,
+/// rounded up to the offset alignment, and bound at a dynamic offset with a window as long as
+/// the frame's longest. The window runs on past a short block into the next one's matrices,
+/// which no vertex reads -- a vertex names joints of its own skeleton -- and the buffer carries
+/// one window of slack at the end so that the last block's binding fits too.
+///
+/// On a WebGL2-class device every block is the uniform block's [`MAX_JOINTS_DOWNLEVEL`]
+/// matrices whatever the skeleton, because that is the only binding such a device has; a rig
+/// larger than that is drawn there by skin sections, each with a block of its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PaletteLayout {
+    /// Each block's first byte.
+    pub offsets: Vec<u64>,
+    /// Bytes one binding sees.
+    pub window: u64,
+    /// Bytes the buffer must hold: every block, and a window of slack after the last.
+    pub bytes: u64,
 }
 
-/// The distance between two characters' palettes in the skin buffer.
+impl PaletteLayout {
+    /// Packs blocks of `joints` matrices each. `window` is the window already bound, which the
+    /// layout keeps unless a block needs a wider one.
+    pub fn new(
+        storage: bool,
+        alignment: u64,
+        window: u64,
+        joints: impl IntoIterator<Item = usize>,
+    ) -> Self {
+        let mut offsets = Vec::new();
+        let mut end = 0;
+        let mut widest = if storage {
+            window.max(PALETTE_MIN_WINDOW)
+        } else {
+            palette_min_bytes(false)
+        };
+        for count in joints {
+            let block = if storage {
+                (count.max(1) as u64 * 64).div_ceil(alignment) * alignment
+            } else {
+                palette_min_bytes(false).div_ceil(alignment) * alignment
+            };
+            if storage && block > widest {
+                widest = block.next_power_of_two();
+            }
+            offsets.push(end);
+            end += block;
+        }
+        Self {
+            offsets,
+            window: widest,
+            bytes: end + widest,
+        }
+    }
+
+    /// Matrices a block at `index` has room for.
+    pub fn joints(&self, index: usize) -> usize {
+        let end = self
+            .offsets
+            .get(index + 1)
+            .copied()
+            .unwrap_or(self.bytes - self.window);
+        ((end - self.offsets[index]) / 64) as usize
+    }
+}
+
+/// The alignment a palette's dynamic offset has to keep.
 ///
-/// One number for both tiers, so that nothing between here and the draw has to know which one
-/// is bound: a block is always [`MAX_JOINTS`] matrices wide even where only the first 192 of
-/// them are read, and the offset it is bound at has to suit a uniform *and* a storage binding,
-/// since the tier can move under a running renderer.
-fn skin_stride(device: &wgpu::Device) -> u64 {
+/// Both kinds, so that nothing between here and the draw has to know which one is bound: the
+/// offset has to suit a uniform *and* a storage binding, since the tier can move under a
+/// running renderer.
+fn palette_alignment(device: &wgpu::Device) -> u64 {
     let limits = device.limits();
-    let alignment = u64::from(
+    u64::from(
         limits
             .min_uniform_buffer_offset_alignment
             .max(limits.min_storage_buffer_offset_alignment),
-    );
-    ((MAX_JOINTS * 64) as u64).div_ceil(alignment) * alignment
+    )
 }
 
 /// Bind group 3: one character's joint palette, at a dynamic offset.
@@ -12763,7 +13316,7 @@ fn create_skin_layout(device: &wgpu::Device, storage: bool) -> wgpu::BindGroupLa
             ty: wgpu::BindingType::Buffer {
                 ty: skin_binding_type(storage),
                 has_dynamic_offset: true,
-                min_binding_size: wgpu::BufferSize::new(palette_bytes(storage)),
+                min_binding_size: wgpu::BufferSize::new(palette_min_bytes(storage)),
             },
             count: None,
         }],
@@ -12805,16 +13358,17 @@ pub(crate) fn skin_buffer_usage(storage: bool) -> wgpu::BufferUsages {
     kind | wgpu::BufferUsages::COPY_DST
 }
 
+/// The frame's palettes, `bytes` long, and the group that binds `window` of them at a time.
 fn create_skin_buffer(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     storage: bool,
-    capacity: usize,
-    stride: u64,
+    bytes: u64,
+    window: u64,
 ) -> (wgpu::Buffer, wgpu::BindGroup) {
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("ackee skin palettes"),
-        size: capacity as u64 * stride,
+        size: bytes,
         usage: skin_buffer_usage(storage),
         mapped_at_creation: false,
     });
@@ -12826,7 +13380,7 @@ fn create_skin_buffer(
             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                 buffer: &buffer,
                 offset: 0,
-                size: wgpu::BufferSize::new(palette_bytes(storage)),
+                size: wgpu::BufferSize::new(window),
             }),
         }],
     });
@@ -12851,9 +13405,13 @@ fn motion_vertex_layouts() -> MotionVertexLayouts<'static> {
 }
 
 /// The skin vertex buffer's attributes. Locations 0, 1, 2, 5 and 6 are the mesh's own, so the
-/// second set of influences takes the first two free ones after them.
-const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
-    wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4, 7 => Uint16x4, 8 => Float32x4];
+/// second set of influences takes the first two free ones after them; 9 is a morphing draw's
+/// row, and the third set takes 10 and 11. The Downlevel tier's shaders read only the first two
+/// sets, and an attribute the shader does not read costs a WebGL2-class device nothing: twelve
+/// declared is within the sixteen it promises.
+const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    3 => Uint16x4, 4 => Float32x4, 7 => Uint16x4, 8 => Float32x4, 10 => Uint16x4, 11 => Float32x4
+];
 
 fn create_indirect_buffer(device: &wgpu::Device, batches: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
@@ -13041,6 +13599,17 @@ fn shader_defines(caps: &RenderCaps) -> Vec<&'static str> {
         define_list.push("EXPOSURE_COMPUTE");
     }
     define_list
+}
+
+/// What [`Renderer::rebuild_ray_scene_pipelines`] rebuilds and builds from.
+struct RayScenePipelines<'a> {
+    caps: &'a RenderCaps,
+    shader_sources: &'a ShaderSources,
+    cache: Option<&'a wgpu::PipelineCache>,
+    frame_layout: Option<&'a wgpu::BindGroupLayout>,
+    scene: Option<&'a RayScene>,
+    reflections: Option<&'a mut crate::ray_reflections::RayReflections>,
+    probes: Option<&'a mut ProbeVolumes>,
 }
 
 impl BuiltShaders {

@@ -15,14 +15,33 @@
 //! reaches into it.
 //!
 //! The Full tier only: without the clipmap there is nothing to trace.
+//!
+//! A scene holds [`MAX_REFLECTION_PROBES`], each a slot of the cube arrays. Past that the ones
+//! nearest the camera have the slots, and a probe keeps the slot it has for as long as it stays
+//! among them, so walking through a level with more probes than slots retraces one probe as it
+//! comes into range rather than every probe after it in the scene's order.
 
 use std::borrow::Cow;
 
 use ackee_core::math::Vec3;
 use bytemuck::{Pod, Zeroable};
 
-/// Reflection probes a scene may have. More are ignored, with a warning.
-pub const MAX_REFLECTION_PROBES: usize = 8;
+/// Reflection probes a scene holds at once.
+///
+/// Eight until Phase 25. A studio's level places them by the room -- a probe per room and
+/// corridor, more in a hall of mirrors -- which is tens in a level, where Unity's HDRP keeps
+/// sixty-four in view and Unreal a few hundred in its capture array. What a probe costs here
+/// is memory: two cube maps of [`REFLECTION_PROBE_SIZE`] texels a face in half floats, the one
+/// its rays land in with every mip and the prefiltered one the shading reads, about half a
+/// megabyte in all (see [`PROBE_BYTES`]). Thirty-two is sixteen megabytes, and six layers a
+/// probe is a hundred and ninety-two of the two hundred and fifty-six array layers every device
+/// the Full tier runs on is promised, which is where the cap stops -- forty-two would be the
+/// most that fit. The shading walks the slots in use and stops at the first empty one, so a
+/// scene with a few probes pays for a few.
+///
+/// Past it the ones nearest the camera (by the distance to their boxes) are kept, a probe
+/// keeping its slot while it stays among them, and the renderer says so once.
+pub const MAX_REFLECTION_PROBES: usize = 32;
 /// Texels across a probe's cube face.
 pub const REFLECTION_PROBE_SIZE: u32 = 64;
 /// Texels across a face of the last mip, the one a fully rough surface reads. Not one: the
@@ -46,6 +65,21 @@ const DISPATCHES_PER_PROBE: u64 = 6 * TRACED_MIPS as u64 + MIPS as u64;
 /// dynamic offset.
 const ENTRY_STRIDE: u64 = 256;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// What one probe's slot costs on the GPU, in bytes: the traced cube with every mip and the
+/// prefiltered one with [`REFLECTION_PROBE_MIPS`], six faces each, eight bytes a texel.
+pub const PROBE_BYTES: u64 = {
+    let mut texels = 0u64;
+    let mut mip = 0;
+    while mip < TRACED_MIPS {
+        let size = (REFLECTION_PROBE_SIZE >> mip) as u64;
+        texels += size * size;
+        if mip < MIPS {
+            texels += size * size;
+        }
+        mip += 1;
+    }
+    texels * 6 * 8
+};
 
 /// A reflection probe as the renderer sees it: where it stands, from its entity's transform,
 /// and the box it answers for.
@@ -126,6 +160,8 @@ pub(crate) struct ReflectionProbes {
     /// Which face is retraced next, and which probes have never been traced.
     next: u32,
     traced: [bool; MAX_REFLECTION_PROBES],
+    /// Whether a scene has had more probes than slots, which is said once.
+    warned: bool,
 }
 
 impl ReflectionProbes {
@@ -302,6 +338,7 @@ impl ReflectionProbes {
             dispatches: Vec::new(),
             next: 0,
             traced: [false; MAX_REFLECTION_PROBES],
+            warned: false,
         }
     }
 
@@ -326,17 +363,26 @@ impl ReflectionProbes {
     /// Takes a frame's probes and works out what to trace. A probe traces all six faces the
     /// first time it appears; after that one face of one probe is retraced a frame, and that
     /// probe refiltered, so the cost is flat however many probes a scene has.
-    pub fn prepare(&mut self, queue: &wgpu::Queue, probes: &[PlacedProbe], reach: f32) {
-        let kept = probes.len().min(MAX_REFLECTION_PROBES);
-        if probes.len() > MAX_REFLECTION_PROBES {
+    pub fn prepare(
+        &mut self,
+        queue: &wgpu::Queue,
+        probes: &[PlacedProbe],
+        camera: Vec3,
+        reach: f32,
+    ) {
+        if probes.len() > MAX_REFLECTION_PROBES && !self.warned {
+            self.warned = true;
             tracing::warn!(
                 probes = probes.len(),
-                kept,
-                "more reflection probes than the renderer holds; the rest are ignored"
+                limit = MAX_REFLECTION_PROBES,
+                "more reflection probes than the renderer holds; the ones nearest the camera \
+                 are kept"
             );
         }
+        let slots = assign_slots(&self.probes, probes, camera);
+        let kept = slots.len();
         // A probe that moved, or a slot that changed hands, has to be traced again.
-        for (slot, probe) in probes[..kept].iter().enumerate() {
+        for (slot, probe) in slots.iter().enumerate() {
             if self.probes.get(slot) != Some(probe) {
                 self.traced[slot] = false;
             }
@@ -344,7 +390,7 @@ impl ReflectionProbes {
         for slot in kept..MAX_REFLECTION_PROBES {
             self.traced[slot] = false;
         }
-        self.probes = probes[..kept].to_vec();
+        self.probes = slots;
         let mut boxes = [ProbeUniform::default(); MAX_REFLECTION_PROBES];
         for (slot, probe) in self.probes.iter().enumerate() {
             boxes[slot] = ProbeUniform {
@@ -559,6 +605,43 @@ impl ReflectionProbes {
     }
 }
 
+/// Which probe has which slot this frame, given who had them last frame.
+///
+/// Up to [`MAX_REFLECTION_PROBES`] the slots are the scene's own order, as they always were.
+/// Past it, the probes nearest the camera by the distance to their boxes are kept; each keeps
+/// the slot it had if it had one, and the newcomers take the slots left over in the scene's
+/// order. The slots in use are always the first ones, with no gaps, which the shading relies on
+/// to stop at the first empty one.
+fn assign_slots(
+    previous: &[PlacedProbe],
+    probes: &[PlacedProbe],
+    camera: Vec3,
+) -> Vec<PlacedProbe> {
+    if probes.len() <= MAX_REFLECTION_PROBES {
+        return probes.to_vec();
+    }
+    let distance = |probe: &PlacedProbe| {
+        let outside = ((camera - probe.position).abs() - probe.half_extents).max(Vec3::ZERO);
+        outside.length()
+    };
+    let kept = crate::clustered::nearest_kept(probes, MAX_REFLECTION_PROBES, distance);
+    let mut slots: Vec<Option<PlacedProbe>> = vec![None; MAX_REFLECTION_PROBES];
+    let mut placed = vec![false; kept.len()];
+    // Those that had a slot keep it. Matched by value, so a probe that moved is a newcomer --
+    // it has to be retraced anyway.
+    for (slot, old) in previous.iter().enumerate().take(MAX_REFLECTION_PROBES) {
+        if let Some(i) = (0..kept.len()).find(|&i| !placed[i] && kept[i] == *old) {
+            placed[i] = true;
+            slots[slot] = Some(*old);
+        }
+    }
+    let mut newcomers = (0..kept.len()).filter(|&i| !placed[i]);
+    for slot in slots.iter_mut().filter(|slot| slot.is_none()) {
+        *slot = newcomers.next().map(|i| kept[i]);
+    }
+    slots.into_iter().flatten().collect()
+}
+
 /// The roughness a mip of the prefiltered cube is filtered for: 0 to 1 in even steps, which is
 /// what `probe_reflection` in lighting.wgsl assumes when it picks a mip.
 fn mip_roughness(mip: u32) -> f32 {
@@ -706,6 +789,72 @@ fn pipelines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn probe(x: f32) -> PlacedProbe {
+        PlacedProbe {
+            position: Vec3::new(x, 0.0, 0.0),
+            half_extents: Vec3::splat(0.5),
+            blend: 0.1,
+        }
+    }
+
+    #[test]
+    fn up_to_the_cap_the_slots_are_the_scenes_order() {
+        let probes: Vec<_> = (0..MAX_REFLECTION_PROBES)
+            .map(|i| probe(i as f32))
+            .collect();
+        assert_eq!(assign_slots(&[], &probes, Vec3::ZERO), probes);
+        // Whatever held the slots before.
+        let reversed: Vec<_> = probes.iter().rev().copied().collect();
+        assert_eq!(assign_slots(&reversed, &probes, Vec3::ZERO), probes);
+    }
+
+    #[test]
+    fn past_the_cap_the_nearest_are_kept_and_keep_their_slots() {
+        let probes: Vec<_> = (0..MAX_REFLECTION_PROBES * 2)
+            .map(|i| probe(i as f32 * 2.0))
+            .collect();
+        // From the start of the row, the first half are the nearest.
+        let first = assign_slots(&[], &probes, Vec3::ZERO);
+        assert_eq!(first, probes[..MAX_REFLECTION_PROBES]);
+        // A step along, the nearest probe behind drops out and the next one ahead comes in: it
+        // takes the slot that freed up, and nobody else moves.
+        let camera = Vec3::new(2.0 * MAX_REFLECTION_PROBES as f32 / 2.0 + 1.0, 0.0, 0.0);
+        let second = assign_slots(&first, &probes, camera);
+        assert_eq!(second.len(), MAX_REFLECTION_PROBES);
+        let moved = (0..MAX_REFLECTION_PROBES)
+            .filter(|&slot| first[slot] != second[slot])
+            .count();
+        assert!(moved >= 1, "someone came into range");
+        for (slot, probe) in second.iter().enumerate() {
+            if first.contains(probe) {
+                assert_eq!(
+                    first[slot], *probe,
+                    "a probe kept in range keeps slot {slot}"
+                );
+            }
+        }
+        let farthest = |slots: &[PlacedProbe]| {
+            slots
+                .iter()
+                .map(|p| p.position.distance(camera))
+                .fold(0.0, f32::max)
+        };
+        let dropped = probes.iter().filter(|p| !second.contains(p));
+        for probe in dropped {
+            assert!(probe.position.distance(camera) >= farthest(&second) - 1e-3);
+        }
+    }
+
+    #[test]
+    fn thirty_two_probes_fit_the_array_layers_every_device_has() {
+        assert!(
+            6 * MAX_REFLECTION_PROBES as u32
+                <= wgpu::Limits::downlevel_defaults().max_texture_array_layers
+        );
+        // About half a megabyte a probe: 262,128 bytes traced and 261,888 prefiltered.
+        assert_eq!(PROBE_BYTES, 524_016);
+    }
 
     #[test]
     fn a_probes_cube_has_a_mip_for_every_roughness() {

@@ -42,6 +42,7 @@ fn human() -> ModelData {
     test_human(TestHumanOptions {
         joints: 150,
         segments: 4,
+        ..Default::default()
     })
 }
 

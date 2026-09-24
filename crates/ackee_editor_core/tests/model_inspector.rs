@@ -26,6 +26,7 @@ fn stage(name: &str) -> PathBuf {
         test_human_glb(TestHumanOptions {
             joints: 150,
             segments: 6,
+            ..Default::default()
         }),
     )
     .unwrap();

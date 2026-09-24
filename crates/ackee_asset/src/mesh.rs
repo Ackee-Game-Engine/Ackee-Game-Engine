@@ -21,6 +21,11 @@ pub struct MeshData {
     /// the mesh has more than four, which is every mesh before Phase 20 and most after it.
     pub joints1: Vec<[u16; 4]>,
     pub weights1: Vec<[f32; 4]>,
+    /// Influences nine to twelve (glTF's `JOINTS_2` and `WEIGHTS_2`), which the Full tier skins
+    /// with and the Downlevel tier folds into the eight strongest ([`MeshData::folded_influences`]).
+    /// Empty where no vertex has more than eight, which is every mesh before Phase 25.
+    pub joints2: Vec<[u16; 4]>,
+    pub weights2: Vec<[f32; 4]>,
     /// Linear RGBA vertex colours (`COLOR_0`), multiplied into the base colour. Empty if the
     /// mesh has none.
     pub colors: Vec<[f32; 4]>,
@@ -36,6 +41,12 @@ pub struct MeshData {
     /// and carried by cooked models; [`MeshData::build_meshlets`] fills it in for a mesh made
     /// some other way. Skinned meshes never have any: they stay on the vertex path.
     pub meshlets: Option<crate::meshlets::MeshletData>,
+    /// Skinned meshes whose triangles name more joints than a Downlevel palette holds: the
+    /// runs of triangles the Downlevel tier draws one at a time (see [`crate::skin_sections`]).
+    /// Empty for every other mesh, including every skinned mesh whose joints all fit, which is
+    /// drawn in one piece as it always was. Built at import like the meshlets, carried by
+    /// cooked models, and ignored by the Full tier.
+    pub skin_sections: Vec<crate::skin_sections::SkinSection>,
 }
 
 impl MeshData {
@@ -52,12 +63,19 @@ impl MeshData {
         self.is_skinned() && self.joints1.len() == self.positions.len()
     }
 
-    /// The most joints any one vertex is bound to with a weight above zero (0 to 8).
+    /// Whether the mesh carries influences nine to twelve.
+    pub fn has_twelve_influences(&self) -> bool {
+        self.has_eight_influences() && self.joints2.len() == self.positions.len()
+    }
+
+    /// The most joints any one vertex is bound to with a weight above zero (0 to 12).
     pub fn max_influences(&self) -> usize {
         (0..self.weights.len())
             .map(|vertex| {
                 let count = |w: &[f32; 4]| w.iter().filter(|&&w| w > 0.0).count();
-                count(&self.weights[vertex]) + self.weights1.get(vertex).map_or(0, count)
+                count(&self.weights[vertex])
+                    + self.weights1.get(vertex).map_or(0, count)
+                    + self.weights2.get(vertex).map_or(0, count)
             })
             .max()
             .unwrap_or(0)
@@ -69,10 +87,70 @@ impl MeshData {
             .joints
             .iter()
             .zip(&self.weights)
-            .chain(self.joints1.iter().zip(&self.weights1));
+            .chain(self.joints1.iter().zip(&self.weights1))
+            .chain(self.joints2.iter().zip(&self.weights2));
         pairs
             .flat_map(|(j, w)| j.iter().zip(w).filter(|(_, w)| **w > 0.0).map(|(j, _)| *j))
             .max()
+    }
+
+    /// A vertex's influences, all three sets in slot order: `(joint, weight)` twelve at a time,
+    /// zeros where a set is absent.
+    pub fn influences(&self, vertex: usize) -> [(u16, f32); 12] {
+        let set = |joints: &[[u16; 4]], weights: &[[f32; 4]]| {
+            let joints = joints.get(vertex).copied().unwrap_or_default();
+            let weights = weights.get(vertex).copied().unwrap_or_default();
+            std::array::from_fn::<_, 4, _>(|slot| (joints[slot], weights[slot]))
+        };
+        let [a, b, c] = [
+            set(&self.joints, &self.weights),
+            set(&self.joints1, &self.weights1),
+            set(&self.joints2, &self.weights2),
+        ];
+        std::array::from_fn(|slot| [a, b, c][slot / 4][slot % 4])
+    }
+
+    /// The eight influences a vertex keeps on the Downlevel tier, as two sets of four.
+    ///
+    /// WebGL2 promises sixteen vertex attributes and a skinned vertex already uses most of
+    /// them, so a vertex bound to more than eight joints keeps its eight strongest there, in
+    /// order of weight (ties in slot order), renormalised to sum to one. A vertex bound to
+    /// eight or fewer comes back exactly as it is stored, which is what keeps every mesh
+    /// before Phase 25 drawing as it did.
+    pub fn folded_influences(&self, vertex: usize) -> ([[u16; 4]; 2], [[f32; 4]; 2]) {
+        let all = self.influences(vertex);
+        let stored = |slot: usize| (all[slot].0, all[slot].1);
+        if all[8..].iter().all(|&(_, w)| w <= 0.0) {
+            let joints = [0, 4].map(|at| std::array::from_fn(|i| stored(at + i).0));
+            let weights = [0, 4].map(|at| std::array::from_fn(|i| stored(at + i).1));
+            return (joints, weights);
+        }
+        let mut order: Vec<usize> = (0..12).collect();
+        order.sort_by(|&a, &b| all[b].1.total_cmp(&all[a].1).then(a.cmp(&b)));
+        let kept = &order[..8];
+        let sum: f32 = kept.iter().map(|&slot| all[slot].1.max(0.0)).sum();
+        let mut joints = [[0u16; 4]; 2];
+        let mut weights = [[0.0f32; 4]; 2];
+        for (i, &slot) in kept.iter().enumerate() {
+            let (joint, weight) = all[slot];
+            if weight > 0.0 {
+                joints[i / 4][i % 4] = joint;
+                weights[i / 4][i % 4] = if sum > 0.0 { weight / sum } else { 0.0 };
+            }
+        }
+        (joints, weights)
+    }
+
+    /// Splits the mesh into skin sections if it needs them and has none yet, and returns them
+    /// (see [`crate::skin_sections::split`]). Importing and cooking do this, so a skinned mesh
+    /// that came from a file arrives with its sections; the renderer calls it for one made some
+    /// other way.
+    pub fn build_skin_sections(&mut self) -> &[crate::skin_sections::SkinSection] {
+        if self.skin_sections.is_empty() {
+            self.skin_sections =
+                crate::skin_sections::split(self, crate::animation::MAX_JOINTS_DOWNLEVEL);
+        }
+        &self.skin_sections
     }
 
     /// Cuts the mesh into meshlets if it has none yet, and returns them.

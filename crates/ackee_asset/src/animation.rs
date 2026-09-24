@@ -2,13 +2,27 @@
 
 use glam::{Mat4, Quat, Vec3};
 
-/// The most joints a skeleton may have. The renderer's Full tier keeps the palette in a
-/// storage buffer of this many matrices; importing a larger skeleton is an error that says
-/// how many it has.
-pub const MAX_JOINTS: usize = 256;
-/// The most joints the Downlevel tier can skin: its palette is a uniform, and 192 matrices
-/// are the 12 KiB that fit WebGL2's guaranteed 16 KiB block beside the rest of the draw.
+/// The most joints a skeleton may have: what the `u16` joint indices the vertex format and the
+/// cooked format carry can address. The renderer's Full tier keeps each character's palette in
+/// a runtime-sized storage array as long as its skeleton, so this is the format's limit rather
+/// than the GPU's; importing a larger skeleton is an error that says how many it has.
+pub const MAX_JOINTS: usize = 65_536;
+/// The most joints the Downlevel tier can skin in one draw: its palette is a uniform, and 192
+/// matrices are the 12 KiB that fit WebGL2's guaranteed 16 KiB block beside the rest of the
+/// draw. A mesh whose triangles name more is split into skin sections, each within it.
 pub const MAX_JOINTS_DOWNLEVEL: usize = 192;
+/// Above this many joints an import is warned about what the character costs a frame: its
+/// palette is `joints * 64` bytes, uploaded twice (this frame's and last frame's, which motion
+/// vectors read), per instance. A MetaHuman-class body and face is about this many; a crowd of
+/// them is where the cost starts to show.
+pub const JOINT_BUDGET: usize = 1024;
+/// The most joints one vertex is bound to: three sets of four (glTF's `JOINTS_0` to
+/// `JOINTS_2`), what Unreal allows by default. An importer keeps a vertex's strongest this many.
+pub const MAX_INFLUENCES: usize = 12;
+/// The most the Downlevel tier skins a vertex with: two sets of four, because WebGL2 promises
+/// sixteen vertex attributes and the skinned vertex already uses most of them. A vertex with
+/// more keeps its strongest this many there ([`crate::MeshData::folded_influences`]).
+pub const MAX_INFLUENCES_DOWNLEVEL: usize = 8;
 
 /// Local transform of one joint relative to its parent.
 #[derive(Debug, Clone, Copy, PartialEq)]

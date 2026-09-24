@@ -21,7 +21,9 @@ struct Frame {
     // x: near distance, y: slices per unit of ln(depth / near), z: tiles per pixel across,
     // w: tiles per pixel down
     cluster_params: vec4<f32>,
-    // x: extra directional lights, y: local lights, z: decals
+    // x: extra directional lights, y: local lights, z: decals, w: bit 0 when the decals are
+    // binned into the clusters, bit 1 when the fog volumes are (both only under a perspective
+    // camera; otherwise every one is walked)
     light_counts: vec4<u32>,
     // Directional lights after the main one: direction they travel, and color * intensity.
     extra_directions: array<vec4<f32>, 3>,
@@ -112,16 +114,31 @@ const CLUSTER_TILES_Y: u32 = 9u;
 const CLUSTER_SLICES: u32 = 24u;
 
 #ifdef TIER_FULL
+// The lights, and after the first FULL_LIGHTS of them the decals (decal_at below).
 @group(0) @binding(3) var<storage, read> local_lights: array<LocalLight>;
-@group(0) @binding(4) var<storage, read> cluster_ranges: array<vec2<u32>>;
+// Per cluster: where its lights start in cluster_indices, and how many lights, decals and fog
+// volumes it lists. The decals' and the fog volumes' lists sit after every cluster's lights, at
+// fixed strides, so they need no offsets of their own.
+@group(0) @binding(4) var<storage, read> cluster_ranges: array<vec4<u32>>;
 @group(0) @binding(5) var<storage, read> cluster_indices: array<u32>;
+
+// The Full tier's list layout (clustered/mod.rs and clustered/gpu.rs): FULL_LIGHTS,
+// CLUSTER_COUNT, FULL_LIGHTS_PER_CLUSTER, FULL_DECALS_PER_CLUSTER and
+// FULL_FOG_VOLUMES_PER_CLUSTER there.
+const DECAL_BASE: u32 = 4096u;
+const CLUSTER_COUNT: u32 = CLUSTER_TILES_X * CLUSTER_TILES_Y * CLUSTER_SLICES;
+const LIGHTS_PER_CLUSTER: u32 = 128u;
+const DECALS_PER_CLUSTER: u32 = 64u;
+const FOG_VOLUMES_PER_CLUSTER: u32 = 32u;
+const DECAL_LISTS: u32 = CLUSTER_COUNT * LIGHTS_PER_CLUSTER;
+const FOG_VOLUME_LISTS: u32 = DECAL_LISTS + CLUSTER_COUNT * DECALS_PER_CLUSTER;
 
 fn local_light(i: u32) -> LocalLight {
     return local_lights[i];
 }
 
 fn cluster_range(cluster: u32) -> vec2<u32> {
-    return cluster_ranges[cluster];
+    return cluster_ranges[cluster].xy;
 }
 
 fn cluster_light(i: u32) -> u32 {
@@ -208,8 +225,12 @@ struct ReflectionProbeBox {
     extents: vec4<f32>,
 };
 
+// MAX_REFLECTION_PROBES in reflection_probes.rs. The slots in use are the first ones, with no
+// gaps, so a walk over them stops at the first that is not.
+const MAX_REFLECTION_PROBES: i32 = 32;
+
 struct ReflectionProbeBoxes {
-    probes: array<ReflectionProbeBox, 8>,
+    probes: array<ReflectionProbeBox, MAX_REFLECTION_PROBES>,
 };
 
 @group(0) @binding(17) var<uniform> reflection_probes: ReflectionProbeBoxes;
@@ -287,11 +308,8 @@ fn cluster_of(frag_coord: vec4<f32>, world_position: vec3<f32>) -> u32 {
 @group(0) @binding(27) var fog_volume: texture_3d<f32>;
 
 // Decals: a box projected onto whatever surface is inside it (decals.rs). The Full tier's,
-// because a decal is a per-fragment loop over a uniform array and two array textures, and
-// the Downlevel tier has neither the buffer nor the texture budget.
-// Decals a frame can carry (decals.rs).
-const MAX_DECALS: u32 = 16u;
-
+// because a decal is a record in the lights' storage buffer, a list in the clusters and two
+// array textures, and the Downlevel tier has neither the buffers nor the texture budget.
 struct Decal {
     // World space into the projector's own, where the box is the unit cube and the projection
     // runs down -Z.
@@ -307,15 +325,39 @@ struct Decal {
     blend: vec4<f32>,
 };
 
-@group(0) @binding(28) var<uniform> decals: array<Decal, MAX_DECALS>;
 @group(0) @binding(29) var decal_albedo: texture_2d_array<f32>;
 @group(0) @binding(30) var decal_normal: texture_2d_array<f32>;
 
+// The `i`-th decal of the frame. It is stored in one light's worth of the lights buffer, the
+// world-to-projector matrix as its three rows in the first three vectors (DecalRecord in
+// decals.rs), and put back together here with the same values in the same places -- the row
+// the record leaves out is one nothing reads, since only the `xyz` of what the matrix
+// transforms is used.
+fn decal_at(i: u32) -> Decal {
+    let packed = local_lights[DECAL_BASE + i];
+    let x = packed.position_range;
+    let y = packed.color;
+    let z = packed.direction;
+    var decal: Decal;
+    decal.world_to_local = mat4x4<f32>(
+        vec4<f32>(x.x, y.x, z.x, 0.0),
+        vec4<f32>(x.y, y.y, z.y, 0.0),
+        vec4<f32>(x.z, y.z, z.z, 0.0),
+        vec4<f32>(x.w, y.w, z.w, 1.0),
+    );
+    decal.colour = packed.spot;
+    decal.surface = packed.axis_x;
+    decal.blend = packed.axis_y;
+    return decal;
+}
+
 // What the decals in this frame do to a surface, in place.
 //
-// Every decal is tested against every shaded fragment, which sounds worse than it is: the box
-// test rejects in a handful of instructions, and a scene has sixteen decals at most. A
-// clustered list would be the answer for hundreds, and this is where that would go.
+// The decals walked are the ones the fragment's cluster lists (clustered/mod.rs), in the
+// frame's order: every decal whose box could hold the fragment, and in the order walking all
+// of them would have met them, so they blend exactly as they did when every decal was tested
+// against every fragment. Under a camera whose clusters were not binned (an orthographic one)
+// every decal is walked instead.
 struct Decalled {
     albedo: vec4<f32>,
     roughness: f32,
@@ -324,6 +366,7 @@ struct Decalled {
 };
 
 fn apply_decals(
+    frag_coord: vec4<f32>,
     world_position: vec3<f32>,
     geometry_normal: vec3<f32>,
     tangent: vec3<f32>,
@@ -338,9 +381,20 @@ fn apply_decals(
     out.roughness = roughness_in;
     out.metallic = metallic_in;
     out.normal = normal_in;
-    let count = frame.light_counts.z;
-    for (var i = 0u; i < count; i++) {
-        let decal = decals[i];
+    let clustered = (frame.light_counts.w & 1u) != 0u;
+    var count = frame.light_counts.z;
+    var list = 0u;
+    if clustered {
+        let cluster = cluster_of(frag_coord, world_position);
+        count = cluster_ranges[cluster].z;
+        list = DECAL_LISTS + cluster * DECALS_PER_CLUSTER;
+    }
+    for (var k = 0u; k < count; k++) {
+        var i = k;
+        if clustered {
+            i = cluster_indices[list + k];
+        }
+        let decal = decal_at(i);
         let local = (decal.world_to_local * vec4<f32>(world_position, 1.0)).xyz;
         if any(abs(local) > vec3<f32>(1.0)) {
             continue;
@@ -1582,10 +1636,11 @@ fn probe_reflection(position: vec3<f32>, direction: vec3<f32>, roughness: f32) -
 #ifdef TIER_FULL
     var best = -1;
     var smallest = 1e30;
-    for (var i = 0; i < 8; i++) {
+    for (var i = 0; i < MAX_REFLECTION_PROBES; i++) {
         let probe = reflection_probes.probes[i];
+        // The slots in use come first, so the first empty one is the end of them.
         if probe.position.w < 0.5 {
-            continue;
+            break;
         }
         let inside = probe.extents.xyz - abs(position - probe.position.xyz);
         if any(inside <= vec3<f32>(0.0)) {

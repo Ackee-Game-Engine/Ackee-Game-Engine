@@ -386,6 +386,10 @@ impl State {
             out.joints1 = kept.iter().map(|&i| mesh.joints1[i as usize]).collect();
             out.weights1 = kept.iter().map(|&i| mesh.weights1[i as usize]).collect();
         }
+        if mesh.has_twelve_influences() {
+            out.joints2 = kept.iter().map(|&i| mesh.joints2[i as usize]).collect();
+            out.weights2 = kept.iter().map(|&i| mesh.weights2[i as usize]).collect();
+        }
         if mesh.colors.len() == mesh.positions.len() {
             out.colors = kept.iter().map(|&i| mesh.colors[i as usize]).collect();
         }

@@ -105,6 +105,9 @@ pub(crate) struct RayReflections {
     /// The denoiser's one bind group.
     denoise_layout: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
+    /// The trace's shader, kept so the pipeline can follow a new scene layout
+    /// ([`Self::rebuild_trace`]) without the sources.
+    trace_module: wgpu::ShaderModule,
     temporal: wgpu::ComputePipeline,
     atrous: wgpu::ComputePipeline,
     /// 1x1 black: what the shading reads where nothing traced.
@@ -277,6 +280,8 @@ impl RayReflections {
                 &trace_module,
                 "cs_trace",
             ),
+            // A handle to the same module: the pipeline closure's borrows outlive this field.
+            trace_module: trace_module.clone(),
             temporal: pipeline(
                 "ackee reflection temporal",
                 &denoise_pipeline_layout,
@@ -298,6 +303,36 @@ impl RayReflections {
             previous_view_proj: None,
             frame: 0,
         }
+    }
+
+    /// Builds the trace pipeline again against a new scene layout: the ray scene's bindless
+    /// texture array grew (`MaterialTable::upload`), and the array's length is part of the
+    /// layout. Only the trace binds the scene, so only it is rebuilt; the targets and the
+    /// denoiser's history stay, and the frame that grew the array reflects like the one before.
+    pub fn rebuild_trace(
+        &mut self,
+        device: &wgpu::Device,
+        frame_layout: &wgpu::BindGroupLayout,
+        scene_layout: &wgpu::BindGroupLayout,
+        cache: Option<&wgpu::PipelineCache>,
+    ) {
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee ray reflections"),
+            bind_group_layouts: &[
+                Some(frame_layout),
+                Some(scene_layout),
+                Some(&self.trace_layout),
+            ],
+            immediate_size: 0,
+        });
+        self.trace = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("ackee ray reflections"),
+            layout: Some(&layout),
+            module: &self.trace_module,
+            entry_point: Some("cs_trace"),
+            compilation_options: Default::default(),
+            cache,
+        });
     }
 
     /// What the forward shader reads in place of the prefiltered specular; a 1x1 black texture

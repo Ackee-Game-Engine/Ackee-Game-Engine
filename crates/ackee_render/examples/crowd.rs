@@ -9,7 +9,13 @@
 //! ```text
 //! cargo run --release -p ackee_render --example crowd -- [--characters 100] [--segments 24]
 //!     [--width 1920] [--height 1080] [--frames 300] [--no-gpu-skinning] [--downlevel]
+//!     [--joints 150]
 //! ```
+//!
+//! `--joints` above the figure's 103 of its own coils the rest around it as a harness bound to
+//! them (`TestHumanOptions::helper_harness`), so a 1,024-joint crowd has vertices weighted to
+//! joint 1,000: the cost of a palette that long on both tiers, for Phase 25's line in
+//! `docs/perf.md`.
 //!
 //! `--no-gpu-skinning` draws every character through the vertex shader instead, which is the
 //! path the Downlevel tier takes and what the skinning pass is worth measuring against.
@@ -35,6 +41,7 @@ struct Options {
     frames: usize,
     gpu_skinning: bool,
     downlevel: bool,
+    joints: usize,
 }
 
 fn options() -> Options {
@@ -46,6 +53,7 @@ fn options() -> Options {
         frames: 300,
         gpu_skinning: true,
         downlevel: false,
+        joints: 150,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -62,6 +70,7 @@ fn options() -> Options {
             "--frames" => options.frames = number(),
             "--no-gpu-skinning" => options.gpu_skinning = false,
             "--downlevel" => options.downlevel = true,
+            "--joints" => options.joints = number(),
             other => panic!("unknown argument {other}"),
         }
     }
@@ -83,6 +92,8 @@ impl Random {
 fn scene(renderer: &mut Renderer, options: &Options) -> World {
     let model = test_human(TestHumanOptions {
         segments: options.segments,
+        joints: options.joints,
+        helper_harness: options.joints > 150,
         ..Default::default()
     });
     let skeleton = model.skeleton.clone().expect("the figure is rigged");

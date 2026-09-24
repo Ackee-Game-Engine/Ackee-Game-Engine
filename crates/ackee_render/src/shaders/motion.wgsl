@@ -157,16 +157,13 @@ fn vs_motion_skinned(
     @location(2) uv: vec2<f32>,
     @location(5) tangent: vec4<f32>,
     @location(6) uv1: vec2<f32>,
-    @location(3) joints: vec4<u32>,
-    @location(4) weights: vec4<f32>,
-    @location(7) joints1: vec4<u32>,
-    @location(8) weights1: vec4<f32>,
+    influences: SkinInfluences,
     @builtin(instance_index) instance: u32,
 ) -> MotionOut {
     let object = objects[instance];
     let local = vec4<f32>(position, 1.0);
-    let deform = skin_deform(joints, weights, joints1, weights1);
-    let previous_deform = previous_skin_deform(joints, weights, joints1, weights1);
+    let deform = skin_deform(influences);
+    let previous_deform = previous_skin_deform(influences);
     let posed = object.model * deform;
     return motion_out(
         posed * local,
@@ -215,18 +212,15 @@ fn vs_motion_skinned_morphed(
     @location(2) uv: vec2<f32>,
     @location(5) tangent: vec4<f32>,
     @location(6) uv1: vec2<f32>,
-    @location(3) joints: vec4<u32>,
-    @location(4) weights: vec4<f32>,
-    @location(7) joints1: vec4<u32>,
-    @location(8) weights1: vec4<f32>,
+    influences: SkinInfluences,
     @location(9) morph_row: u32,
     @builtin(instance_index) instance: u32,
 ) -> MotionOut {
     let object = objects[instance];
     let delta = morph_delta(morph_row);
     let previous_delta = previous_morph_delta(morph_row);
-    let deform = skin_deform(joints, weights, joints1, weights1);
-    let previous_deform = previous_skin_deform(joints, weights, joints1, weights1);
+    let deform = skin_deform(influences);
+    let previous_deform = previous_skin_deform(influences);
     let posed = object.model * deform;
     return motion_out(
         posed * vec4<f32>(position + delta.position, 1.0),

@@ -22,14 +22,11 @@ struct Light {
 @vertex
 fn vs_shadow_skinned(
     @location(0) position: vec3<f32>,
-    @location(3) joints: vec4<u32>,
-    @location(4) weights: vec4<f32>,
-    @location(7) joints1: vec4<u32>,
-    @location(8) weights1: vec4<f32>,
+    influences: SkinInfluences,
     @builtin(instance_index) instance: u32,
 ) -> @builtin(position) vec4<f32> {
     let object = objects[instance];
-    let deform = skin_deform(joints, weights, joints1, weights1);
+    let deform = skin_deform(influences);
     return light.view_proj * object.model * deform * vec4<f32>(position, 1.0);
 }
 
@@ -72,14 +69,11 @@ fn vs_shadow_masked_skinned(
     @location(0) position: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(6) uv1: vec2<f32>,
-    @location(3) joints: vec4<u32>,
-    @location(4) weights: vec4<f32>,
-    @location(7) joints1: vec4<u32>,
-    @location(8) weights1: vec4<f32>,
+    influences: SkinInfluences,
     @builtin(instance_index) instance: u32,
 ) -> MaskedOut {
     let object = objects[instance];
-    let deform = skin_deform(joints, weights, joints1, weights1);
+    let deform = skin_deform(influences);
     var out: MaskedOut;
     out.clip_position = light.view_proj * object.model * deform * vec4<f32>(position, 1.0);
     out.uv = uv;
@@ -104,16 +98,13 @@ fn vs_shadow_morphed(
 @vertex
 fn vs_shadow_skinned_morphed(
     @location(0) position: vec3<f32>,
-    @location(3) joints: vec4<u32>,
-    @location(4) weights: vec4<f32>,
-    @location(7) joints1: vec4<u32>,
-    @location(8) weights1: vec4<f32>,
+    influences: SkinInfluences,
     @location(9) morph_row: u32,
     @builtin(instance_index) instance: u32,
 ) -> @builtin(position) vec4<f32> {
     let object = objects[instance];
     let delta = morph_delta(morph_row);
-    let deform = skin_deform(joints, weights, joints1, weights1);
+    let deform = skin_deform(influences);
     return light.view_proj * object.model * deform * vec4<f32>(position + delta.position, 1.0);
 }
 
@@ -139,16 +130,13 @@ fn vs_shadow_masked_skinned_morphed(
     @location(0) position: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(6) uv1: vec2<f32>,
-    @location(3) joints: vec4<u32>,
-    @location(4) weights: vec4<f32>,
-    @location(7) joints1: vec4<u32>,
-    @location(8) weights1: vec4<f32>,
+    influences: SkinInfluences,
     @location(9) morph_row: u32,
     @builtin(instance_index) instance: u32,
 ) -> MaskedOut {
     let object = objects[instance];
     let delta = morph_delta(morph_row);
-    let deform = skin_deform(joints, weights, joints1, weights1);
+    let deform = skin_deform(influences);
     var out: MaskedOut;
     out.clip_position =
         light.view_proj * object.model * deform * vec4<f32>(position + delta.position, 1.0);

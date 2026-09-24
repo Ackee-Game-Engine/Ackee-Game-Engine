@@ -14,16 +14,16 @@ use ackee_engine::asset::{
     CookedTexture, ModelData, SourceImage, SourceTexels, TextureEncoding, TextureProcessing,
     TextureUsage, mip_level_count,
 };
+/// The largest texture a Downlevel (WebGL2-class) GPU is guaranteed to take on a side:
+/// `wgpu::Limits::downlevel_webgl2_defaults().max_texture_dimension_2d`. One number with the
+/// import report's and the Limits page's (`texture-size`).
+pub use ackee_engine::import_report::DOWNLEVEL_MAX_TEXTURE;
 use ackee_engine::import_report::{ImportReport, LARGE_TEXTURE, LICENCE_FILE};
 use ackee_engine::scene::format::{ImportSettings, ModelSettings};
 use ackee_engine::scene::texture_settings::TextureSettings;
 
 use crate::editor::Editor;
 use crate::history::Edit;
-
-/// The largest texture a Downlevel (WebGL2-class) GPU is guaranteed to take on a side:
-/// `wgpu::Limits::downlevel_webgl2_defaults().max_texture_dimension_2d`.
-pub const DOWNLEVEL_MAX_TEXTURE: u32 = 2048;
 
 /// What a texture of a size is worth saying before it is used.
 pub fn texture_warnings(width: u32, height: u32) -> Vec<String> {
@@ -36,7 +36,8 @@ pub fn texture_warnings(width: u32, height: u32) -> Vec<String> {
     } else if width > DOWNLEVEL_MAX_TEXTURE || height > DOWNLEVEL_MAX_TEXTURE {
         warnings.push(format!(
             "{width} x {height}: over the {DOWNLEVEL_MAX_TEXTURE} on a side a Downlevel \
-             (WebGL2-class) GPU takes"
+             (WebGL2-class) GPU takes (see Limits: {})",
+            ackee_engine::limits::link("texture-size"),
         ));
     }
     if !(width.is_multiple_of(4) && height.is_multiple_of(4)) {

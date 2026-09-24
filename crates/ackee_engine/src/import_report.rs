@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ackee_asset::animation::{MAX_JOINTS, MAX_JOINTS_DOWNLEVEL};
+use ackee_asset::animation::{JOINT_BUDGET, MAX_JOINTS, MAX_JOINTS_DOWNLEVEL};
 use ackee_asset::face::ARKIT_SHAPES;
 use ackee_asset::{ModelData, face};
 use serde::Serialize;
@@ -24,6 +24,15 @@ pub const LICENCE_FILE: &str = "LICENSES.md";
 
 /// Above this many pixels on a side, a texture is worth a second thought.
 pub const LARGE_TEXTURE: u32 = 4096;
+
+/// The most pixels on a side a Downlevel (WebGL2-class) GPU is promised a texture can have.
+pub const DOWNLEVEL_MAX_TEXTURE: u32 = 2048;
+
+/// Where a warning about limit `id` sends its reader: its row of the book's Limits page, which
+/// is generated from the same table ([`crate::limits`]).
+fn see(id: &str) -> String {
+    format!("see Limits: {}", crate::limits::link(id))
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ImportReport {
@@ -48,6 +57,10 @@ pub struct ImportReport {
     pub licence: LicenceReport,
     /// Everything worth saying that is not an error, in the order it was found.
     pub warnings: Vec<String>,
+    /// The rows of the Limits page ([`crate::limits`]) the model runs into, by id, so that the
+    /// editor can name each one and link to it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -62,6 +75,14 @@ pub struct PrimitiveReport {
     /// The most joints any one of its vertices is bound to (0 for a static primitive).
     pub max_influences: usize,
     pub morph_targets: usize,
+    /// The draws the Downlevel tier splits it into, where its joints do not fit one uniform
+    /// palette (0 where they do, which is every primitive before Phase 25).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub skin_sections: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -117,12 +138,17 @@ impl ImportReport {
     /// The report for a model already in memory.
     pub fn of_model(path: &Path, root: Option<&Path>, model: &ModelData) -> Self {
         let mut warnings = Vec::new();
+        let mut limits: Vec<String> = Vec::new();
         let joints = model.skeleton.as_ref().map_or(0, |s| s.joints.len());
-        if joints > MAX_JOINTS_DOWNLEVEL {
+        if joints > JOINT_BUDGET {
             warnings.push(format!(
-                "{joints} joints: over {MAX_JOINTS_DOWNLEVEL}, so the Downlevel tier cannot \
-                 skin this model (the limit everywhere else is {MAX_JOINTS})",
+                "{joints} joints: over the budget of {JOINT_BUDGET}. Its palette is {} KiB a \
+                 frame for each one drawn, twice that with last frame's for motion vectors, \
+                 which a crowd multiplies ({})",
+                joints * 64 / 1024,
+                see("joint-budget"),
             ));
+            limits.push("joint-budget".to_owned());
         }
         let material_name = |index: Option<usize>| {
             let index = index?;
@@ -142,6 +168,10 @@ impl ImportReport {
                     true => mesh.vertex_count() / 3,
                     false => mesh.indices.len() / 3,
                 };
+                let skin_sections = match mesh.skin_sections.len() {
+                    0 => ackee_asset::skin_sections::split(mesh, MAX_JOINTS_DOWNLEVEL).len(),
+                    sections => sections,
+                };
                 PrimitiveReport {
                     name: primitive.name.clone(),
                     vertices: mesh.vertex_count(),
@@ -149,9 +179,46 @@ impl ImportReport {
                     material: material_name(primitive.material),
                     max_influences: mesh.max_influences(),
                     morph_targets: mesh.morph_targets.len(),
+                    skin_sections,
                 }
             })
             .collect();
+        for (index, (primitive, report)) in model.primitives.iter().zip(&primitives).enumerate() {
+            let name = primitive
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("primitive {index}"));
+            if report.skin_sections > 0 {
+                warnings.push(format!(
+                    "`{name}` is weighted to joints past the {MAX_JOINTS_DOWNLEVEL} a Downlevel \
+                     palette holds, so that tier draws it in {} skin sections, a draw each ({})",
+                    report.skin_sections,
+                    see("joints-per-draw"),
+                ));
+                if !limits.iter().any(|id| id == "joints-per-draw") {
+                    limits.push("joints-per-draw".to_owned());
+                }
+            }
+            let mesh = &primitive.mesh;
+            let over_eight = (0..mesh.vertex_count())
+                .filter(|&vertex| {
+                    mesh.weights2
+                        .get(vertex)
+                        .is_some_and(|w| w.iter().any(|&w| w > 0.0))
+                })
+                .count();
+            if over_eight > 0 {
+                warnings.push(format!(
+                    "{over_eight} vertices of `{name}` are bound to more than eight joints: the \
+                     Full tier skins all twelve, and the Downlevel tier their eight strongest, \
+                     renormalised ({})",
+                    see("influences"),
+                ));
+                if !limits.iter().any(|id| id == "influences") {
+                    limits.push("influences".to_owned());
+                }
+            }
+        }
         let materials: Vec<String> = (0..model.materials.len())
             .filter_map(|index| material_name(Some(index)))
             .collect();
@@ -242,6 +309,7 @@ impl ImportReport {
             quantized_bytes,
             licence,
             warnings,
+            limits,
         }
     }
 
@@ -444,19 +512,35 @@ mod tests {
         assert!(text.contains("52/52 ARKit shapes"), "{text}");
     }
 
-    /// A skeleton the Downlevel tier cannot skin is a warning, not an error.
+    /// A skeleton the Downlevel tier draws in sections, one past the joint budget, and
+    /// vertices bound to twelve joints are warnings that say what each costs, not errors.
     #[test]
-    fn a_big_skeleton_warns_about_the_downlevel_tier() {
+    fn a_big_skeleton_warns_about_what_it_costs() {
+        let model = test_human(TestHumanOptions {
+            joints: 1500,
+            segments: 3,
+            helper_harness: true,
+            influences: 12,
+        });
+        let report = ImportReport::of_model(Path::new("big.glb"), None, &model);
+        assert_eq!(report.joints, 1500);
+        let said = |needle: &str| report.warnings.iter().any(|w| w.contains(needle));
+        assert!(said("skin sections"), "{:?}", report.warnings);
+        assert!(said("budget of 1024"), "{:?}", report.warnings);
+        assert!(said("more than eight joints"), "{:?}", report.warnings);
+        assert!(said("see Limits: limits.md#"), "{:?}", report.warnings);
+        let harness = report.primitives.last().unwrap();
+        assert!(harness.skin_sections > 1);
+        assert_eq!(report.max_influences(), 12);
+
+        // Under every limit: none of it.
         let model = test_human(TestHumanOptions {
             joints: 200,
             segments: 3,
+            ..Default::default()
         });
-        let report = ImportReport::of_model(Path::new("big.glb"), None, &model);
-        assert_eq!(report.joints, 200);
-        assert!(
-            report.warnings.iter().any(|w| w.contains("Downlevel")),
-            "{:?}",
-            report.warnings
-        );
+        let report = ImportReport::of_model(Path::new("small.glb"), None, &model);
+        assert!(report.limits.is_empty(), "{:?}", report.limits);
+        assert!(report.primitives.iter().all(|p| p.skin_sections == 0));
     }
 }

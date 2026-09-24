@@ -22,8 +22,8 @@
 //! below one: sockets, and meshes parented to a bone, which are bound rigidly to it. Skinned
 //! vertices are placed in the model's frame at bind time, and each joint's inverse bind is
 //! the inverse of its bone's bind matrix; a bone bound differently by two meshes gets an
-//! alias joint, as the glTF importer does. Influences are sorted by weight, the eight largest
-//! kept and renormalised, and a skeleton over 256 joints is refused. A file with no skin but
+//! alias joint, as the glTF importer does. Influences are sorted by weight, the twelve largest
+//! kept and renormalised, and a skeleton over 65,536 joints is refused. A file with no skin but
 //! animated nodes gets a skeleton of its nodes with every mesh bound rigidly, so a door or a
 //! turret keeps its clips.
 //!
@@ -59,7 +59,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use ackee_asset::animation::{
-    AnimationClip, Channel, Joint, JointPose, Keyframes, MAX_JOINTS, MorphChannel, Skeleton,
+    AnimationClip, Channel, Joint, JointPose, Keyframes, MAX_INFLUENCES, MAX_JOINTS, MorphChannel,
+    Skeleton,
 };
 use ackee_asset::{AlphaMode, MaterialData, MeshData, ModelData, MorphTarget, Primitive};
 use glam::{Mat4, Quat, Vec3, Vec4};
@@ -523,7 +524,7 @@ impl<'a> Reader<'a> {
         }
 
         let skin = skin_of(mesh);
-        let mut over_eight = 0usize;
+        let mut over_twelve = 0usize;
         let uv0 = mesh.uv_sets.first();
         let uv1 = mesh.uv_sets.get(1);
         let has_tangents =
@@ -669,13 +670,15 @@ impl<'a> Reader<'a> {
                             }
                         }
                         influences.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-                        if influences.len() > 8 {
-                            over_eight += 1;
-                            influences.truncate(8);
+                        // Twelve, as Unreal keeps by default; the Downlevel tier folds them to
+                        // eight when it draws them.
+                        if influences.len() > MAX_INFLUENCES {
+                            over_twelve += 1;
+                            influences.truncate(MAX_INFLUENCES);
                         }
                         let total: f32 = influences.iter().map(|i| i.1).sum();
-                        let mut j = [[0u16; 4]; 2];
-                        let mut w = [[0.0f32; 4]; 2];
+                        let mut j = [[0u16; 4]; 3];
+                        let mut w = [[0.0f32; 4]; 3];
                         if total > 0.0 {
                             for (slot, (joint, weight)) in influences.iter().enumerate() {
                                 j[slot / 4][slot % 4] = *joint;
@@ -688,8 +691,16 @@ impl<'a> Reader<'a> {
                         out.weights.push(w[0]);
                         out.joints1.push(j[1]);
                         out.weights1.push(w[1]);
+                        out.joints2.push(j[2]);
+                        out.weights2.push(w[2]);
                     }
-                    if out.weights1.iter().all(|w| w.iter().all(|&w| w == 0.0)) {
+                    if out.weights2.iter().all(|w| w.iter().all(|&w| w == 0.0)) {
+                        out.joints2.clear();
+                        out.weights2.clear();
+                    }
+                    if out.joints2.is_empty()
+                        && out.weights1.iter().all(|w| w.iter().all(|&w| w == 0.0))
+                    {
                         out.joints1.clear();
                         out.weights1.clear();
                     }
@@ -727,10 +738,10 @@ impl<'a> Reader<'a> {
             primitive.name = Some(name.to_owned());
             self.model.primitives.push(primitive);
         }
-        if over_eight > 0 {
+        if over_twelve > 0 {
             self.warnings.push(format!(
-                "{over_eight} vertices of `{name}` are weighted to more than eight joints; \
-                 the eight heaviest are kept"
+                "{over_twelve} vertices of `{name}` are weighted to more than twelve joints; \
+                 the twelve heaviest are kept"
             ));
         }
     }

@@ -1,14 +1,24 @@
-// light_cull (Full tier): each cluster's list of the lights that may reach it. Mirrors
-// clustered/cpu.rs operation for operation, so both give the same lists.
+// light_cull (Full tier): each cluster's list of the lights that may reach it, and of the decals
+// and fog volumes whose (grown) bounding spheres touch it. Mirrors clustered/cpu.rs operation
+// for operation, so both give the same lists.
 
 #include "clustered/common.wgsl"
 
 struct CullParams {
     light_count: u32,
     per_cluster: u32,
-    _pad0: u32,
-    _pad1: u32,
+    decal_count: u32,
+    fog_volume_count: u32,
 };
+
+// Where the decals' and the fog volumes' spheres start in `lights` (DECAL_BASE and
+// FOG_VOLUME_BASE in clustered/gpu.rs: FULL_LIGHTS, then MAX_DECALS more).
+const DECAL_BASE: u32 = 4096u;
+const FOG_VOLUME_BASE: u32 = 8192u;
+// Slots a cluster has for each (FULL_DECALS_PER_CLUSTER and FULL_FOG_VOLUMES_PER_CLUSTER in
+// clustered/mod.rs). Their lists follow every cluster's lights in `cluster_indices`.
+const DECALS_PER_CLUSTER: u32 = 64u;
+const FOG_VOLUMES_PER_CLUSTER: u32 = 32u;
 
 // A light in view space.
 struct CullLight {
@@ -23,8 +33,9 @@ struct CullLight {
 @group(0) @binding(0) var<uniform> params: CullParams;
 @group(0) @binding(1) var<storage, read> bounds: array<ClusterBounds>;
 @group(0) @binding(2) var<storage, read> lights: array<CullLight>;
-// Per cluster: offset into cluster_indices, and count.
-@group(0) @binding(3) var<storage, read_write> cluster_ranges: array<vec2<u32>>;
+// Per cluster: offset of its lights in cluster_indices, and how many lights, decals and fog
+// volumes it lists.
+@group(0) @binding(3) var<storage, read_write> cluster_ranges: array<vec4<u32>>;
 @group(0) @binding(4) var<storage, read_write> cluster_indices: array<u32>;
 
 // Squared distance from a coordinate to an interval (0 inside it).
@@ -84,5 +95,26 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {
             count++;
         }
     }
-    cluster_ranges[cluster] = vec2<u32>(offset, count);
+    // The decals and the fog volumes, as spheres and in the frame's order: a fragment blends
+    // its decals in the order its list has them, which has to be the order they came in.
+    let cluster_count = CLUSTER_DIMS.x * CLUSTER_DIMS.y * CLUSTER_DIMS.z;
+    let decal_offset = cluster_count * params.per_cluster + cluster * DECALS_PER_CLUSTER;
+    var decals = 0u;
+    for (var i = 0u; i < params.decal_count; i++) {
+        if decals < DECALS_PER_CLUSTER && sphere_hits_box(lights[DECAL_BASE + i].center_radius, box) {
+            cluster_indices[decal_offset + decals] = i;
+            decals++;
+        }
+    }
+    let fog_offset = cluster_count * (params.per_cluster + DECALS_PER_CLUSTER)
+        + cluster * FOG_VOLUMES_PER_CLUSTER;
+    var fog_volumes = 0u;
+    for (var i = 0u; i < params.fog_volume_count; i++) {
+        if fog_volumes < FOG_VOLUMES_PER_CLUSTER
+            && sphere_hits_box(lights[FOG_VOLUME_BASE + i].center_radius, box) {
+            cluster_indices[fog_offset + fog_volumes] = i;
+            fog_volumes++;
+        }
+    }
+    cluster_ranges[cluster] = vec4<u32>(offset, count, decals, fog_volumes);
 }

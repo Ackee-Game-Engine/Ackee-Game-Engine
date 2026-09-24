@@ -9,9 +9,19 @@
 //! is exactly what the Downlevel tier does not have; there the shading falls back to analytic
 //! exponential height fog with a single scattering term for the sun, which is the same fog
 //! without the shadows in it -- no god rays, and a lamp lights no cone.
+//!
+//! Fog volumes are binned into the cluster grid the way point lights are
+//! ([`crate::clustered`]): a froxel adds up only the volumes its cluster lists, in the order
+//! they came in, which is the same air, byte for byte, as adding up every one of them. A froxel
+//! the grid does not cover -- past the camera's far plane, where the fog still reaches -- and
+//! every froxel under an orthographic camera add up every volume, as they always did.
+
+use std::borrow::Cow;
 
 use ackee_core::math::{Mat4, Vec3};
 use bytemuck::{Pod, Zeroable};
+
+use crate::clustered::{CullLight, CullMargin};
 
 /// The froxel grid. A hundred and sixty by ninety is a quarter of a 640 x 360 image, which is
 /// as fine as fog needs to be, and sixty-four slices is one every few metres over its reach.
@@ -23,7 +33,16 @@ pub const FOG_DISTANCE: f32 = 200.0;
 /// is what the history is smoothing away.
 const HISTORY_BLEND: f32 = 0.9;
 /// Fog volumes a frame can hold.
-pub const MAX_FOG_VOLUMES: usize = 16;
+///
+/// Sixteen until Phase 25, when every froxel walked every volume. Now a froxel walks its
+/// cluster's list and a volume costs a sphere test per cluster in the culling pass, so the cap
+/// is what a large level asks for: the mist in each hollow, the smoke in each room, the steam
+/// off each vent, which is tens in a level and a few hundred in an open world, where Unity's
+/// HDRP allows up to two hundred and fifty-six local fog volumes on screen. A froxel still adds
+/// up at most [`crate::clustered::FULL_FOG_VOLUMES_PER_CLUSTER`] of them, the first in the
+/// frame's order. Past this the ones nearest the camera are kept, in the frame's order, and
+/// the renderer says so once.
+pub const MAX_FOG_VOLUMES: usize = 256;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -98,6 +117,66 @@ struct VolumeUniform {
     albedo: [f32; 4],
 }
 
+impl PlacedFogVolume {
+    /// The sphere around the air it thickens: its centre, and how far the farthest of it is.
+    pub(crate) fn bounds(&self) -> (Vec3, f32) {
+        let centre = self.transform.transform_point3(Vec3::ZERO);
+        // What `fog.wgsl` tests against, in the volume's own space: a sphere of the first
+        // half extent, or a box of all three, never thinner than a millimetre.
+        let radius = if self.sphere {
+            // A sphere turned by the transform is an ellipsoid whose longest axis is the
+            // longest column -- as long as the columns are square to each other. A sheared
+            // one (a non-uniform scale under a turned parent) can reach further, and takes the
+            // bound that holds for any matrix instead.
+            let axes = [
+                self.transform.x_axis.truncate(),
+                self.transform.y_axis.truncate(),
+                self.transform.z_axis.truncate(),
+            ];
+            let square = |a: Vec3, b: Vec3| a.dot(b).abs() <= 1e-4 * a.length() * b.length();
+            let reach =
+                if square(axes[0], axes[1]) && square(axes[1], axes[2]) && square(axes[0], axes[2])
+                {
+                    axes.iter().map(|axis| axis.length()).fold(0.0, f32::max)
+                } else {
+                    axes.iter()
+                        .map(|axis| axis.length_squared())
+                        .sum::<f32>()
+                        .sqrt()
+                };
+            self.half_extents.x.max(1e-3) * reach
+        } else {
+            let half = self.half_extents.max(Vec3::splat(1e-3));
+            (0..8u32)
+                .map(|corner| {
+                    let sign = |bit: u32| if corner & bit == 0 { -1.0 } else { 1.0 };
+                    self.transform
+                        .transform_vector3(half * Vec3::new(sign(1), sign(2), sign(4)))
+                        .length()
+                })
+                .fold(0.0, f32::max)
+        };
+        (centre, radius)
+    }
+}
+
+/// The spheres the culling pass bins `volumes` by, grown by `margin`, in their order.
+pub(crate) fn volume_spheres(
+    volumes: &[PlacedFogVolume],
+    view: &Mat4,
+    camera: Vec3,
+    margin: &CullMargin,
+) -> Vec<CullLight> {
+    volumes
+        .iter()
+        .take(MAX_FOG_VOLUMES)
+        .map(|volume| {
+            let (centre, radius) = volume.bounds();
+            margin.sphere(view, camera, centre, radius)
+        })
+        .collect()
+}
+
 /// What a frame tells the fog.
 pub(crate) struct FogFrame<'a> {
     pub settings: FogSettings,
@@ -140,6 +219,8 @@ pub(crate) struct FogGpu {
     history: bool,
     /// Whether the scene has any fog at all.
     pub enabled: bool,
+    /// Whether a frame has had more than [`MAX_FOG_VOLUMES`], which is said once.
+    warned: bool,
 }
 
 impl FogGpu {
@@ -358,7 +439,29 @@ impl FogGpu {
             parity: 0,
             history: false,
             enabled: false,
+            warned: false,
         }
+    }
+
+    /// The volumes a frame keeps: all of them up to [`MAX_FOG_VOLUMES`], and past it the ones
+    /// nearest the camera, in the frame's order. Says so the first time it happens.
+    pub fn select<'a>(
+        &mut self,
+        volumes: &'a [PlacedFogVolume],
+        camera: Vec3,
+    ) -> Cow<'a, [PlacedFogVolume]> {
+        if volumes.len() > MAX_FOG_VOLUMES && !self.warned {
+            self.warned = true;
+            ackee_core::log::warn!(
+                volumes = volumes.len(),
+                limit = MAX_FOG_VOLUMES,
+                "more fog volumes than a frame holds; the ones nearest the camera are kept"
+            );
+        }
+        crate::clustered::nearest_kept(volumes, MAX_FOG_VOLUMES, |volume| {
+            let (centre, radius) = volume.bounds();
+            (centre.distance(camera) - radius).max(0.0)
+        })
     }
 
     /// Rebuilds the two compute pipelines, for a shader reload or a change of tier. The
@@ -466,7 +569,9 @@ impl FogGpu {
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
-        let mut volumes = vec![VolumeUniform::default(); MAX_FOG_VOLUMES];
+        // Only the volumes there are: the shader reads no further than the count above, and
+        // the clusters list none past it.
+        let mut volumes = vec![VolumeUniform::default(); frame.volumes.len().min(MAX_FOG_VOLUMES)];
         for (slot, placed) in frame.volumes.iter().take(MAX_FOG_VOLUMES).enumerate() {
             volumes[slot] = VolumeUniform {
                 world_to_local: placed.transform.inverse().to_cols_array_2d(),
@@ -488,7 +593,9 @@ impl FogGpu {
                 ],
             };
         }
-        queue.write_buffer(&self.volumes, 0, bytemuck::cast_slice(&volumes));
+        if !volumes.is_empty() {
+            queue.write_buffer(&self.volumes, 0, bytemuck::cast_slice(&volumes));
+        }
         self.history = true;
     }
 

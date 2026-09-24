@@ -632,3 +632,161 @@ fn a_pbr_material_with_embedded_and_external_maps() {
         assert_eq!(model.images.len(), 2, "the separate maps are not carried");
     }
 }
+
+/// The test human written as an FBX: every joint a `LimbNode`, the body and the harness as
+/// meshes with a cluster per joint. Only the two primitives that carry what Phase 25 is about:
+/// the body's twelve influences a vertex and the harness's thousand joints.
+fn human_document(model: &ModelData) -> Document {
+    let skeleton = model.skeleton.as_ref().expect("the figure is rigged");
+    let globals = skeleton.global_poses(&skeleton.rest_pose());
+    let mut b = Builder::new(METRES_Y_UP);
+    let armature = b.model("Armature", "Null", 0, [0.0; 3], [0.0; 3]);
+    let mut ids: Vec<i64> = Vec::with_capacity(skeleton.joints.len());
+    for joint in &skeleton.joints {
+        let parent = joint.parent.map_or(armature, |p| ids[p]);
+        let t = joint.rest.translation.as_dvec3().to_array();
+        ids.push(b.model(&joint.name, "LimbNode", parent, t, [0.0; 3]));
+    }
+    for primitive in [&model.primitives[0], model.primitives.last().unwrap()] {
+        let mesh = &primitive.mesh;
+        let name = primitive.name.as_deref().unwrap_or("Mesh");
+        let node = b.model(name, "Mesh", 0, [0.0; 3], [0.0; 3]);
+        let positions: Vec<[f64; 3]> = mesh.positions.iter().map(|p| p.map(f64::from)).collect();
+        let triangles: Vec<Vec<i32>> = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| t.iter().map(|&i| i as i32).collect())
+            .collect();
+        let geometry = b.geometry(
+            node,
+            name,
+            &positions,
+            &triangles,
+            &QUAD_UVS,
+            &vec![0; triangles.len()],
+        );
+        b.material(node, name, "phong", [0.8, 0.8, 0.8]);
+        let mut clusters: std::collections::BTreeMap<u16, (Vec<i32>, Vec<f64>)> =
+            std::collections::BTreeMap::new();
+        for vertex in 0..mesh.positions.len() {
+            for (joint, weight) in mesh.influences(vertex) {
+                if weight > 0.0 {
+                    let entry = clusters.entry(joint).or_default();
+                    entry.0.push(vertex as i32);
+                    entry.1.push(f64::from(weight));
+                }
+            }
+        }
+        let clusters: Vec<Cluster> = clusters
+            .into_iter()
+            .map(|(joint, (indices, weights))| {
+                let bind = globals[usize::from(joint)]
+                    .transform_point3(Vec3::ZERO)
+                    .as_dvec3()
+                    .to_array();
+                (ids[usize::from(joint)], translation(bind), indices, weights)
+            })
+            .collect();
+        b.skin(geometry, &clusters);
+    }
+    b.document(6)
+}
+
+/// A 1,024-joint human bound to twelve joints a vertex imports from FBX as it does from glTF:
+/// every joint, the twelve influences, and the same pose putting every vertex where the
+/// generated figure's puts it. The glTF it writes splits into skin sections when loaded.
+#[test]
+fn a_1024_joint_twelve_influence_human_imports_from_fbx() {
+    use ackee_asset::test_human::{CORE_JOINTS, TestHumanOptions, test_human};
+    let source_model = test_human(TestHumanOptions {
+        joints: 1024,
+        segments: 3,
+        helper_harness: true,
+        influences: 12,
+    });
+    let source_skeleton = source_model.skeleton.as_ref().unwrap();
+    let mut source_pose = source_skeleton.rest_pose();
+    for pose in &mut source_pose[CORE_JOINTS..] {
+        pose.rotation = Quat::from_rotation_y(0.004);
+    }
+    let shoulder = source_skeleton.joint_index("leftShoulder").unwrap();
+    source_pose[shoulder].rotation = Quat::from_rotation_z(0.8);
+    let source_palette = source_skeleton.palette(&source_pose);
+    let posed = |mesh: &ackee_asset::MeshData, palette: &[Mat4], vertex: usize| {
+        mesh.influences(vertex)
+            .iter()
+            .fold(Mat4::ZERO, |m, &(j, w)| m + palette[usize::from(j)] * w)
+            .transform_point3(Vec3::from(mesh.positions[vertex]))
+    };
+    let key = |p: [f32; 3]| p.map(|c| (c * 1e4).round() as i64);
+    let mut expected = std::collections::HashMap::new();
+    for primitive in [
+        &source_model.primitives[0],
+        source_model.primitives.last().unwrap(),
+    ] {
+        for vertex in 0..primitive.mesh.positions.len() {
+            expected.insert(
+                key(primitive.mesh.positions[vertex]),
+                posed(&primitive.mesh, &source_palette, vertex),
+            );
+        }
+    }
+
+    let dir = scratch("human_1024");
+    let source = dir.join("human.fbx");
+    std::fs::write(&source, human_document(&source_model).binary()).unwrap();
+    let imported = ackee_import::import(&ImportRequest::new(&source, dir.join("out"))).unwrap();
+    let model = &imported.model;
+    let skeleton = model.skeleton.as_ref().expect("rigged");
+    assert!(skeleton.joints.len() >= 1024, "{}", skeleton.joints.len());
+    assert_eq!(
+        model
+            .primitives
+            .iter()
+            .map(|p| p.mesh.max_influences())
+            .max(),
+        Some(12)
+    );
+    // The same pose, by joint name.
+    let pose: Vec<JointPose> = skeleton
+        .joints
+        .iter()
+        .enumerate()
+        .map(
+            |(i, joint)| match source_skeleton.joint_index(&joint.name) {
+                Some(source) => JointPose {
+                    rotation: source_pose[source].rotation,
+                    ..skeleton.joints[i].rest
+                },
+                None => skeleton.joints[i].rest,
+            },
+        )
+        .collect();
+    let palette = skeleton.palette(&pose);
+    let mut checked = 0;
+    for primitive in &model.primitives {
+        let transform = Mat4::from_cols_array_2d(&primitive.transform);
+        for vertex in 0..primitive.mesh.positions.len() {
+            let rest = transform.transform_point3(Vec3::from(primitive.mesh.positions[vertex]));
+            let Some(want) = expected.get(&key(rest.to_array())) else {
+                continue;
+            };
+            let got = posed(&primitive.mesh, &palette, vertex);
+            assert!(got.abs_diff_eq(*want, 1e-3), "{got} against {want}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 1000, "{checked} vertices compared");
+
+    // What the engine loads from the import splits the harness into sections.
+    let loaded = ackee_asset::load_gltf(&imported.model_path).unwrap();
+    assert!(
+        loaded
+            .primitives
+            .iter()
+            .any(|p| p.mesh.skin_sections.len() > 1),
+        "the harness is drawn in sections on Downlevel"
+    );
+}

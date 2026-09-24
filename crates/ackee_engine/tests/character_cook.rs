@@ -34,6 +34,7 @@ fn model_with_a_baked_clip() -> ackee_asset::ModelData {
         ackee_asset::test_human::test_human(ackee_asset::test_human::TestHumanOptions {
             joints: 150,
             segments: 3,
+            ..Default::default()
         });
     let count = 120;
     let times: Vec<f32> = (0..count).map(|k| k as f32 / (count - 1) as f32).collect();

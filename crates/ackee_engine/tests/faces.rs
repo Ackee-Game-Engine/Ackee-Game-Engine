@@ -30,6 +30,7 @@ fn scratch(name: &str) -> PathBuf {
     let model = test_human(TestHumanOptions {
         joints: 150,
         segments: 4,
+        ..Default::default()
     });
     std::fs::write(dir.join("models/human.glb"), export_glb(&model)).unwrap();
     dir
@@ -59,6 +60,7 @@ fn write_character(dir: &Path, face: &str) {
         test_human(TestHumanOptions {
             joints: 150,
             segments: 4,
+            ..Default::default()
         })
         .skeleton
         .as_ref()
@@ -99,6 +101,7 @@ fn morph(world: &World, entity: Entity, name: &str) -> f32 {
     let model = test_human(TestHumanOptions {
         joints: 150,
         segments: 4,
+        ..Default::default()
     });
     let index = model
         .morph_names
@@ -308,6 +311,7 @@ fn a_character_with_no_shapes_has_no_face_to_play() {
     let mut model = test_human(TestHumanOptions {
         joints: 150,
         segments: 4,
+        ..Default::default()
     });
     model.morph_names.clear();
     model.morph_defaults.clear();

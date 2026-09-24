@@ -603,6 +603,13 @@ fn mesh_json(
                 bin.floats(&mesh.weights1, Some(ARRAY_BUFFER), false),
             );
         }
+        if mesh.has_twelve_influences() {
+            attribute("JOINTS_2", bin.joints(&mesh.joints2));
+            attribute(
+                "WEIGHTS_2",
+                bin.floats(&mesh.weights2, Some(ARRAY_BUFFER), false),
+            );
+        }
     }
     let mut out = json!({
         "attributes": attributes,

@@ -14,9 +14,18 @@
 //!
 //! Both paths use the same inputs and the same tests in the same order, so their lists match
 //! (checked by `tests/clustered.rs`).
+//!
+//! The Full tier bins two more things into the same grid in the same pass: decals
+//! ([`crate::decals`]) and fog volumes ([`crate::fog`]), each as the bounding sphere of what it
+//! covers, grown by a [`CullMargin`]. They get lists of their own after the lights' in the one
+//! index buffer ([`FULL_DECALS_PER_CLUSTER`] and [`FULL_FOG_VOLUMES_PER_CLUSTER`] slots a
+//! cluster), and each cluster's range carries their counts beside the lights'. The Downlevel
+//! tier has neither decals nor fog volumes, so its lists are the lights' alone.
 
 pub mod cpu;
 pub(crate) mod gpu;
+
+use std::borrow::Cow;
 
 use ackee_core::math::{Mat4, Vec3, Vec4};
 use bytemuck::{Pod, Zeroable};
@@ -35,6 +44,110 @@ pub const FULL_LIGHTS_PER_CLUSTER: usize = 128;
 /// It was 256 when a light was sixty-four bytes.
 pub const DOWNLEVEL_LIGHTS: usize = 170;
 pub const DOWNLEVEL_LIGHTS_PER_CLUSTER: usize = 32;
+/// Decals a cluster lists on the Full tier: what one fragment can blend. Past it the first in
+/// the frame's order are kept, as a cluster's lights are. Sixty-four is a wall shot to pieces
+/// seen from across the room -- every hole in a screen tile at one depth -- and it has to be at
+/// least the sixteen a frame once held, so that a scene that fits the old cap is painted
+/// exactly as it was.
+pub const FULL_DECALS_PER_CLUSTER: usize = 64;
+/// Fog volumes a cluster lists on the Full tier: what one froxel adds up. Volumes are large and
+/// overlap little, so this is generous; like the decals' it is at least the old sixteen.
+pub const FULL_FOG_VOLUMES_PER_CLUSTER: usize = 32;
+/// Where the decals' lists start in the Full tier's index buffer, after every cluster's lights.
+pub const DECAL_LISTS: usize = CLUSTER_COUNT * FULL_LIGHTS_PER_CLUSTER;
+/// Where the fog volumes' lists start, after the decals'.
+pub const FOG_VOLUME_LISTS: usize = DECAL_LISTS + CLUSTER_COUNT * FULL_DECALS_PER_CLUSTER;
+
+/// How much a decal's or a fog volume's bounding sphere is grown before it is binned.
+///
+/// A light that misses a cluster by a hair lights nothing there anyway -- its falloff has
+/// reached zero -- so the lights are binned as they are. A decal or a fog volume has a hard
+/// edge, and the point that reads a list is not placed by the arithmetic the cluster boxes were
+/// built with: a fragment's position is interpolated across a triangle drawn through the
+/// temporal filter's jittered projection, while the box it is looked up in comes from the
+/// unjittered one; and a froxel's point is jittered anywhere inside the froxel while the tile
+/// it looks up is taken from the froxel's corner. Either can put the point a little outside
+/// the box of the cluster whose list it reads. A decal missing from that list would be a seam
+/// along a tile's edge; so the sphere is grown by more than any of that can come to -- two
+/// pixels, plus half a froxel where the froxels read it, at the far side of the sphere -- plus
+/// the near plane, which covers a froxel between the camera and the first slice, and a
+/// thousandth for the rounding in between. It costs a few extra entries in the clusters at a
+/// sphere's rim, and it is what lets the clustered lists give byte for byte what walking every
+/// decal and every volume gave.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CullMargin {
+    /// Grown per metre of distance from the camera to the sphere's far side.
+    pub per_metre: f32,
+    /// Grown whatever the distance.
+    pub fixed: f32,
+}
+
+impl CullMargin {
+    /// The margin for a perspective `projection` drawn at `size` pixels with this `near`
+    /// plane, and for points placed in a froxel grid of `froxels` across and down where there
+    /// is one.
+    pub fn new(
+        projection: &Mat4,
+        near: f32,
+        size: (u32, u32),
+        froxels: Option<(u32, u32)>,
+    ) -> Self {
+        // What one pixel spans at a metre's distance, across and down.
+        let span = |scale: f32, pixels: u32| 2.0 / (scale.abs().max(1e-6) * pixels.max(1) as f32);
+        let pixel = (
+            span(projection.x_axis.x, size.0),
+            span(projection.y_axis.y, size.1),
+        );
+        let froxel = froxels.map_or((0.0, 0.0), |(across, down)| {
+            (
+                span(projection.x_axis.x, across),
+                span(projection.y_axis.y, down),
+            )
+        });
+        let x = 2.0 * pixel.0 + 0.5 * froxel.0;
+        let y = 2.0 * pixel.1 + 0.5 * froxel.1;
+        Self {
+            per_metre: (x * x + y * y).sqrt() + 1e-3,
+            fixed: near.max(0.0),
+        }
+    }
+
+    /// The radius a sphere this far from the camera (`distance`, to its centre) is binned with.
+    pub fn grow(&self, distance: f32, radius: f32) -> f32 {
+        radius + self.fixed + self.per_metre * (distance + radius)
+    }
+
+    /// A sphere as the culling pass sees it, grown.
+    pub fn sphere(&self, view: &Mat4, camera: Vec3, centre: Vec3, radius: f32) -> CullLight {
+        let grown = self.grow(centre.distance(camera), radius);
+        CullLight::new(view, centre, grown, None)
+    }
+}
+
+/// What a frame keeps of more `items` than the cap: the `cap` nearest the camera, by
+/// `distance`, in the order they came in. Under the cap, all of them, untouched.
+///
+/// The nearest rather than the first, because a large level's first few thousand decals in
+/// entity order are wherever the level's author put them first, and the camera is somewhere
+/// else. Their order is kept because it is the order decals blend in.
+pub fn nearest_kept<T: Clone>(
+    items: &[T],
+    cap: usize,
+    distance: impl Fn(&T) -> f32,
+) -> Cow<'_, [T]> {
+    if items.len() <= cap {
+        return Cow::Borrowed(items);
+    }
+    let mut order: Vec<(f32, usize)> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (distance(item), i))
+        .collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut kept: Vec<usize> = order[..cap].iter().map(|&(_, i)| i).collect();
+    kept.sort_unstable();
+    Cow::Owned(kept.into_iter().map(|i| items[i].clone()).collect())
+}
 
 /// A cluster's index from its tile and slice.
 pub fn cluster_index(x: u32, y: u32, z: u32) -> usize {
@@ -216,5 +329,87 @@ mod tests {
         assert!(right.min[0] <= first.max[0] && right.max[0] > first.max[0]);
         let deeper = bounds[cluster_index(0, 0, 1)];
         assert!(deeper.max[2] >= first.min[2]);
+    }
+
+    #[test]
+    fn under_the_cap_everything_is_kept_and_past_it_the_nearest_in_order() {
+        let items: Vec<f32> = vec![5.0, 1.0, 9.0, 3.0, 7.0];
+        assert!(matches!(
+            nearest_kept(&items, 5, |&d| d),
+            Cow::Borrowed(kept) if kept == items.as_slice()
+        ));
+        // The three nearest are 1, 3 and 5, and they stay in the order they came in.
+        assert_eq!(&*nearest_kept(&items, 3, |&d| d), &[5.0, 1.0, 3.0]);
+        // A tie goes to the one that came first.
+        assert_eq!(&*nearest_kept(&[2.0, 2.0, 2.0], 2, |&d| d), &[2.0, 2.0]);
+    }
+
+    #[test]
+    fn the_margin_is_a_couple_of_pixels_and_half_a_froxel_at_the_spheres_far_side() {
+        let projection = perspective(90f32.to_radians(), 1.0, 0.1, 100.0);
+        // A pixel of a 100-pixel-wide frame at 90 degrees spans 2 cm a metre out.
+        let pixels = CullMargin::new(&projection, 0.1, (100, 100), None);
+        let two_pixels = (2.0f32 * 0.04 * 0.04).sqrt();
+        assert!(
+            (pixels.per_metre - two_pixels - 1e-3).abs() < 1e-4,
+            "{pixels:?}"
+        );
+        assert_eq!(pixels.fixed, 0.1);
+        // Froxels ten times coarser than the pixels add half of one.
+        let froxels = CullMargin::new(&projection, 0.1, (100, 100), Some((10, 10)));
+        let expected = (2.0f32 * (0.04f32 + 0.1).powi(2)).sqrt() + 1e-3;
+        assert!((froxels.per_metre - expected).abs() < 1e-4, "{froxels:?}");
+        // Grown by the near plane, and by the margin per metre out to the sphere's far side.
+        let grown = pixels.grow(10.0, 1.0);
+        assert!((grown - (1.0 + 0.1 + pixels.per_metre * 11.0)).abs() < 1e-5);
+    }
+
+    /// The shaders have the list layout written into them as constants; this is where they
+    /// are checked against the ones here.
+    #[test]
+    fn the_shaders_list_layout_matches_this_one() {
+        let lighting = include_str!("../shaders/common/lighting.wgsl");
+        let cull = include_str!("../shaders/clustered/cull.wgsl");
+        let has = |source: &str, line: String| {
+            assert!(source.contains(&line), "the shader should say `{line}`");
+        };
+        has(lighting, format!("const DECAL_BASE: u32 = {FULL_LIGHTS}u;"));
+        has(
+            lighting,
+            format!("const LIGHTS_PER_CLUSTER: u32 = {FULL_LIGHTS_PER_CLUSTER}u;"),
+        );
+        has(
+            lighting,
+            format!("const DECALS_PER_CLUSTER: u32 = {FULL_DECALS_PER_CLUSTER}u;"),
+        );
+        has(
+            lighting,
+            format!("const FOG_VOLUMES_PER_CLUSTER: u32 = {FULL_FOG_VOLUMES_PER_CLUSTER}u;"),
+        );
+        has(
+            lighting,
+            format!(
+                "const MAX_REFLECTION_PROBES: i32 = {};",
+                crate::reflection_probes::MAX_REFLECTION_PROBES
+            ),
+        );
+        has(
+            cull,
+            format!("const DECAL_BASE: u32 = {}u;", gpu::DECAL_BASE),
+        );
+        has(
+            cull,
+            format!("const FOG_VOLUME_BASE: u32 = {}u;", gpu::FOG_VOLUME_BASE),
+        );
+        has(
+            cull,
+            format!("const DECALS_PER_CLUSTER: u32 = {FULL_DECALS_PER_CLUSTER}u;"),
+        );
+        has(
+            cull,
+            format!("const FOG_VOLUMES_PER_CLUSTER: u32 = {FULL_FOG_VOLUMES_PER_CLUSTER}u;"),
+        );
+        // At least the sixteen a frame held before, so a scene that fitted then is drawn whole.
+        const { assert!(FULL_DECALS_PER_CLUSTER >= 16 && FULL_FOG_VOLUMES_PER_CLUSTER >= 16) };
     }
 }

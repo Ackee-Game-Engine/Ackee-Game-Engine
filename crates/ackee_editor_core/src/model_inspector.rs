@@ -176,8 +176,15 @@ pub fn weightless_joints(model: &ModelData) -> Vec<usize> {
                 }
             }
         }
-        for (vertex, joints) in mesh.joints1.iter().enumerate() {
-            let weights = mesh.weights1.get(vertex);
+        let later = mesh.joints1.iter().zip(std::iter::repeat(&mesh.weights1));
+        let later = later.enumerate().chain(
+            mesh.joints2
+                .iter()
+                .zip(std::iter::repeat(&mesh.weights2))
+                .enumerate(),
+        );
+        for (vertex, (joints, weights)) in later {
+            let weights = weights.get(vertex);
             for (slot, &joint) in joints.iter().enumerate() {
                 let weight = weights.map_or(0.0, |w| w[slot]);
                 if weight > 0.0

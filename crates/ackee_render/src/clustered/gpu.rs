@@ -7,11 +7,21 @@ use std::borrow::Cow;
 use super::cpu::bin_lights;
 use super::{
     BoundsInputs, CLUSTER_COUNT, ClusterBounds, CullLight, DOWNLEVEL_LIGHTS,
-    DOWNLEVEL_LIGHTS_PER_CLUSTER, FULL_LIGHTS, FULL_LIGHTS_PER_CLUSTER, LightClusters,
+    DOWNLEVEL_LIGHTS_PER_CLUSTER, FULL_DECALS_PER_CLUSTER, FULL_FOG_VOLUMES_PER_CLUSTER,
+    FULL_LIGHTS, FULL_LIGHTS_PER_CLUSTER, LightClusters,
 };
+use crate::decals::MAX_DECALS;
+use crate::fog::MAX_FOG_VOLUMES;
 
-/// Bytes per light in the shaders' `LocalLight`.
+/// Bytes per light in the shaders' `LocalLight`, and per decal after them (`decals.rs`).
 pub(crate) const LIGHT_BYTES: usize = 96;
+/// Where the decals start in the Full tier's lights buffer, in lights.
+pub(crate) const DECAL_BASE: usize = FULL_LIGHTS;
+/// Where the fog volumes' spheres start in the culling pass's spheres, after the decals'.
+pub(crate) const FOG_VOLUME_BASE: usize = FULL_LIGHTS + MAX_DECALS;
+/// Slots a cluster has in the Full tier's index buffer: lights, decals and fog volumes.
+const FULL_SLOTS_PER_CLUSTER: usize =
+    FULL_LIGHTS_PER_CLUSTER + FULL_DECALS_PER_CLUSTER + FULL_FOG_VOLUMES_PER_CLUSTER;
 /// Downlevel: the cluster lists are one integer texture this wide.
 ///
 /// One and not two. A cluster's slots start at its index times
@@ -285,8 +295,9 @@ pub(crate) fn frame_layout_entries(
         };
         entries.push(froxels(25));
         entries.push(froxels(27));
-        // The decals: the list, and the two arrays their images live in.
-        entries.push(buffer(28, wgpu::BufferBindingType::Uniform));
+        // The two arrays the decals' images live in. The decals themselves ride in the lights
+        // buffer, binding 3, and their lists in the cluster lists (decals.rs); binding 28,
+        // which held them as a uniform array when a frame had sixteen, is free.
         let decal_array = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: fragment,
@@ -366,13 +377,21 @@ pub(crate) struct FrameResources<'a> {
     /// or a 1x1 white where a scene has no clouds. The Full tier only; `None` leaves binding
     /// 32 out, as the Downlevel layout does.
     pub cloud_shadow: Option<&'a wgpu::TextureView>,
-    /// The frame's decals and the two arrays their images live in. The Full tier only;
-    /// `None` leaves bindings 28 to 30 out.
-    pub decals: Option<(
-        &'a wgpu::Buffer,
-        &'a wgpu::TextureView,
-        &'a wgpu::TextureView,
-    )>,
+    /// The two arrays the decals' images live in, albedo and normal. The Full tier only;
+    /// `None` leaves bindings 29 and 30 out. The decals themselves are in the lights buffer.
+    pub decals: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView)>,
+}
+
+/// What a Full-tier frame bins into the cluster grid besides its lights.
+#[derive(Default)]
+pub(crate) struct SceneLists<'a> {
+    /// The decals' records, [`LIGHT_BYTES`] each, written after the lights (decals.rs).
+    pub decal_bytes: &'a [u8],
+    /// The decals' spheres, grown, in the same order. Empty where the decals are not binned
+    /// (an orthographic camera), and then the shader walks every one.
+    pub decals: &'a [CullLight],
+    /// The fog volumes' spheres, grown, in the order `fog.rs` wrote the volumes in.
+    pub fog_volumes: &'a [CullLight],
 }
 
 /// The compute shaders' preprocessed sources.
@@ -438,19 +457,22 @@ impl ClusterData {
         };
         use wgpu::BufferUsages as U;
         if full {
+            // The lights, then the decals (decals.rs).
             let lights = buffer(
                 "ackee lights",
-                FULL_LIGHTS * LIGHT_BYTES,
+                (FULL_LIGHTS + MAX_DECALS) * LIGHT_BYTES,
                 U::STORAGE | U::COPY_DST,
             );
+            // Per cluster: where its lights start, and how many lights, decals and fog volumes
+            // it lists.
             let ranges = buffer(
                 "ackee cluster ranges",
-                CLUSTER_COUNT * 8,
+                CLUSTER_COUNT * 16,
                 U::STORAGE | U::COPY_SRC,
             );
             let indices = buffer(
                 "ackee cluster indices",
-                CLUSTER_COUNT * FULL_LIGHTS_PER_CLUSTER * 4,
+                CLUSTER_COUNT * FULL_SLOTS_PER_CLUSTER * 4,
                 U::STORAGE | U::COPY_SRC,
             );
             let bounds = buffer(
@@ -458,9 +480,10 @@ impl ClusterData {
                 CLUSTER_COUNT * size_of::<ClusterBounds>(),
                 U::STORAGE,
             );
+            // The lights' spheres and cones, then the decals', then the fog volumes'.
             let cull_lights = buffer(
                 "ackee cull lights",
-                FULL_LIGHTS * size_of::<CullLight>(),
+                (FULL_LIGHTS + MAX_DECALS + MAX_FOG_VOLUMES) * size_of::<CullLight>(),
                 U::STORAGE | U::COPY_DST,
             );
             let bounds_inputs = buffer(
@@ -754,11 +777,7 @@ impl ClusterData {
                 resource: wgpu::BindingResource::TextureView(fog),
             });
         }
-        if let Some((list, albedo, normal)) = decals {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 28,
-                resource: list.as_entire_binding(),
-            });
+        if let Some((albedo, normal)) = decals {
             entries.push(wgpu::BindGroupEntry {
                 binding: 29,
                 resource: wgpu::BindingResource::TextureView(albedo),
@@ -796,24 +815,45 @@ impl ClusterData {
         })
     }
 
-    /// Uploads a frame's lights (`light_bytes`, [`LIGHT_BYTES`] each) and builds or schedules
-    /// the cluster lists. Returns the compute work for the Full tier.
+    /// Uploads a frame's lights (`light_bytes`, [`LIGHT_BYTES`] each) and, on the Full tier,
+    /// its decals and fog volumes (`scene`), and builds or schedules the cluster lists.
+    /// Returns the compute work for the Full tier.
     pub fn prepare(
         &mut self,
         queue: &wgpu::Queue,
         light_bytes: &[u8],
         cull_lights: &[CullLight],
         inputs: &BoundsInputs,
+        scene: &SceneLists<'_>,
     ) -> ComputeWork {
         match self {
             Self::Full(full) => {
-                queue.write_buffer(&full.lights, 0, light_bytes);
-                queue.write_buffer(&full.cull_lights, 0, bytemuck::cast_slice(cull_lights));
+                let write = |buffer: &wgpu::Buffer, offset: usize, bytes: &[u8]| {
+                    if !bytes.is_empty() {
+                        queue.write_buffer(buffer, offset as u64, bytes);
+                    }
+                };
+                let decals = scene.decals.len().min(MAX_DECALS);
+                let fog_volumes = scene.fog_volumes.len().min(MAX_FOG_VOLUMES);
+                let sphere = size_of::<CullLight>();
+                write(&full.lights, 0, light_bytes);
+                write(&full.lights, DECAL_BASE * LIGHT_BYTES, scene.decal_bytes);
+                write(&full.cull_lights, 0, bytemuck::cast_slice(cull_lights));
+                write(
+                    &full.cull_lights,
+                    DECAL_BASE * sphere,
+                    bytemuck::cast_slice(&scene.decals[..decals]),
+                );
+                write(
+                    &full.cull_lights,
+                    FOG_VOLUME_BASE * sphere,
+                    bytemuck::cast_slice(&scene.fog_volumes[..fog_volumes]),
+                );
                 let params = [
                     cull_lights.len() as u32,
                     FULL_LIGHTS_PER_CLUSTER as u32,
-                    0,
-                    0,
+                    decals as u32,
+                    fog_volumes as u32,
                 ];
                 queue.write_buffer(&full.cull_params, 0, bytemuck::cast_slice(&params));
                 let bounds = full.built_inputs.as_ref() != Some(inputs);
@@ -824,7 +864,11 @@ impl ClusterData {
                 ComputeWork { bounds, cull: true }
             }
             Self::Downlevel(downlevel) => {
-                queue.write_buffer(&downlevel.lights, 0, light_bytes);
+                // Decals and fog volumes are the Full tier's; nothing hands this tier any.
+                debug_assert!(scene.decals.is_empty() && scene.fog_volumes.is_empty());
+                if !light_bytes.is_empty() {
+                    queue.write_buffer(&downlevel.lights, 0, light_bytes);
+                }
                 if downlevel
                     .bounds
                     .as_deref()
@@ -901,7 +945,7 @@ impl ClusterData {
         let ranges = read(&full.ranges);
         Some(LightClusters {
             per_cluster: FULL_LIGHTS_PER_CLUSTER,
-            counts: ranges.chunks(2).map(|r| r[1]).collect(),
+            counts: ranges.chunks(4).map(|r| r[1]).collect(),
             indices: read(&full.indices),
         })
     }

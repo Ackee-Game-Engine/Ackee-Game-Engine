@@ -29,6 +29,7 @@ fn vertex_matrix(primitive: &Primitive, palette: &[Mat4], vertex: usize) -> Mat4
     let sets = [
         (&mesh.joints, &mesh.weights),
         (&mesh.joints1, &mesh.weights1),
+        (&mesh.joints2, &mesh.weights2),
     ];
     for (joints, weights) in sets {
         let (Some(joints), Some(weights)) = (joints.get(vertex), weights.get(vertex)) else {

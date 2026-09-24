@@ -99,7 +99,37 @@ struct Air {
     anisotropy: f32,
 };
 
-fn air_at(position: vec3<f32>) -> Air {
+// Whether this point takes its fog volumes from its cluster's list (clustered/mod.rs) rather
+// than walking every one. Where the renderer binned them (not under an orthographic camera,
+// whose grid is not a frustum), and only inside the grid: the froxels reach further than a
+// short far plane, and a point past it is clamped into the last slice, whose box does not hold
+// it. Short of the far plane by a thousandth, so rounding in the slice arithmetic never puts a
+// point on the wrong side of it; a point that walks every volume gets the same air either way.
+fn fog_volumes_clustered(position: vec3<f32>) -> bool {
+#ifdef TIER_FULL
+    if (frame.light_counts.w & 2u) == 0u {
+        return false;
+    }
+    let near = frame.cluster_params.x;
+    let far = near * exp(f32(CLUSTER_SLICES) / frame.cluster_params.y);
+    let depth = dot(position - frame.camera_position.xyz, frame.camera_forward.xyz);
+    return depth < far * 0.999;
+#else
+    return false;
+#endif
+}
+
+// The fog volume a point walks `k`-th: its cluster's `k`-th, or simply the `k`-th.
+fn fog_volume_index(clustered: bool, list: u32, k: u32) -> u32 {
+#ifdef TIER_FULL
+    if clustered {
+        return cluster_indices[list + k];
+    }
+#endif
+    return k;
+}
+
+fn air_at(position: vec3<f32>, cluster: u32) -> Air {
     var air: Air;
     // The global height fog: thickest at `fog.y` and thinning upwards, which is what a valley
     // full of mist looks like from a hill.
@@ -108,8 +138,19 @@ fn air_at(position: vec3<f32>) -> Air {
     air.albedo = fog.albedo.rgb;
     air.anisotropy = fog.fog.w;
     // Then each volume, which adds its own air and takes over the colour where it is thicker.
-    for (var i = 0u; i < fog.counts.x; i++) {
-        let volume = fog_volumes[i];
+    // The ones this point's cluster lists, in the frame's order, which is every volume whose
+    // air reaches the point and in the order walking all of them would have met them.
+    let clustered = fog_volumes_clustered(position);
+    var count = fog.counts.x;
+    var list = 0u;
+#ifdef TIER_FULL
+    if clustered {
+        count = cluster_ranges[cluster].w;
+        list = FOG_VOLUME_LISTS + cluster * FOG_VOLUMES_PER_CLUSTER;
+    }
+#endif
+    for (var k = 0u; k < count; k++) {
+        let volume = fog_volumes[fog_volume_index(clustered, list, k)];
         let local = (volume.world_to_local * vec4<f32>(position, 1.0)).xyz;
         var inside = 0.0;
         if volume.shape.w > 0.5 {
@@ -157,7 +198,12 @@ fn cs_scatter(@builtin(global_invocation_id) id: vec3<u32>) {
         // The temporal blend below is what turns that jitter back into a smooth fog.
         let centre = vec3<f32>(f32(id.x), f32(id.y), f32(z)) + fog.jitter.xyz;
         let position = froxel_world(centre);
-        let air = air_at(position);
+        // The cluster this froxel reads its lists from: the fog volumes' here, the lights'
+        // below.
+        let uv = vec2<f32>(f32(id.x) / f32(FROXELS_X), f32(id.y) / f32(FROXELS_Y));
+        let pixel = uv / frame.screen.xy;
+        let cluster = cluster_of(vec4<f32>(pixel, 0.0, 1.0), position);
+        let air = air_at(position, cluster);
         if air.density <= 1e-6 {
             textureStore(scatter_volume, coord, vec4<f32>(0.0, 0.0, 0.0, 0.0));
             continue;
@@ -182,9 +228,7 @@ fn cs_scatter(@builtin(global_invocation_id) id: vec3<u32>) {
         // Every point and spot light whose cluster this froxel falls in, through its own
         // shadow map: a lamp in fog has a visible cone, and that is this.
         if frame.light_counts.y > 0u {
-            let uv = vec2<f32>(f32(id.x) / f32(FROXELS_X), f32(id.y) / f32(FROXELS_Y));
-            let pixel = uv / frame.screen.xy;
-            let range = cluster_range(cluster_of(vec4<f32>(pixel, 0.0, 1.0), position));
+            let range = cluster_range(cluster);
             for (var i = 0u; i < range.y; i++) {
                 let light = local_light(cluster_light(range.x + i));
                 let offset = light.position_range.xyz - position;

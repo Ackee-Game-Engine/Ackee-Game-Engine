@@ -29,7 +29,7 @@
 use bytemuck::{Pod, Zeroable};
 
 /// Shapes one draw carries through the vertex path, whatever the mesh holds.
-pub(crate) const VERTEX_MORPH_SLOTS: usize = 8;
+pub const VERTEX_MORPH_SLOTS: usize = 8;
 
 /// The row attribute of a vertex no target moves.
 pub(crate) const NO_MORPH_ROW: u32 = u32::MAX;
@@ -375,7 +375,7 @@ fn palette_entry(binding: u32, storage: bool) -> wgpu::BindGroupLayoutEntry {
         ty: wgpu::BindingType::Buffer {
             ty: crate::renderer::skin_binding_type(storage),
             has_dynamic_offset: true,
-            min_binding_size: wgpu::BufferSize::new(crate::renderer::palette_bytes(storage)),
+            min_binding_size: wgpu::BufferSize::new(crate::renderer::palette_min_bytes(storage)),
         },
         count: None,
     }

@@ -121,6 +121,7 @@ fn assets(name: &str) -> PathBuf {
     let mut model = test_human(TestHumanOptions {
         joints: 150,
         segments: 4,
+        ..Default::default()
     });
     let skeleton = model.skeleton.clone().expect("the figure is skinned");
     // Two clips held at different angles, so the two states are told apart by a joint.

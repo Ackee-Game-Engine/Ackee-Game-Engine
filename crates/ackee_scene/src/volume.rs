@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::format::{
     AmbientOcclusionDesc, AntiAliasingDesc, DepthOfFieldDesc, EnvironmentDesc, ExposureModeDesc,
-    FogDesc, GradingDesc, MotionBlurDesc, ReflectionsDesc, SceneError, ShadowsDesc,
-    UpscalerQualityDesc,
+    FogDesc, GradingDesc, MotionBlurDesc, OutlineDesc, ReflectionsDesc, SceneError, ShadowsDesc,
+    ToonDesc, UpscalerQualityDesc,
 };
 
 /// The suffix of a render profile file.
@@ -110,6 +110,13 @@ pub struct RenderProfile {
     /// says "it is smoky in here" means all of it or none, and half a smoke is a muddy white.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fog: Option<FogDesc>,
+    /// Toon shading: `On` with its settings, or `Off` for a volume drawn physically in a toon
+    /// scene. Where both sides are on, the numbers blend and the band count switches halfway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toon: Option<EffectOverride<ToonDesc>>,
+    /// Ink outlines, the same way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<EffectOverride<OutlineDesc>>,
     /// Global material parameters this profile moves. Unlike the fields above, this is a map
     /// rather than one value, and a parameter it does not name is left where it was — so an
     /// interior volume can raise `dust` without saying anything about `wetness`.
@@ -166,6 +173,8 @@ impl RenderProfile {
             motion_blur: other.motion_blur.or(self.motion_blur),
             shadows: other.shadows.or(self.shadows),
             fog: other.fog.or(self.fog),
+            toon: other.toon.or(self.toon),
+            outline: other.outline.or(self.outline),
             parameters: {
                 let mut parameters = self.parameters.clone();
                 parameters.extend(other.parameters.clone());
@@ -195,6 +204,8 @@ impl RenderProfile {
             motion_blur: Some(environment.motion_blur.into()),
             shadows: Some(environment.shadows),
             fog: Some(environment.fog),
+            toon: Some(environment.toon.into()),
+            outline: Some(environment.outline.into()),
             parameters: environment.parameters.clone(),
         }
     }
@@ -228,6 +239,10 @@ pub struct RenderSettings {
     pub shadows: ShadowsDesc,
     /// The fog the scene is under, before any fog volume adds to it.
     pub fog: FogDesc,
+    /// Toon shading, where it is on.
+    pub toon: Option<ToonDesc>,
+    /// Ink outlines, where they are on.
+    pub outline: Option<OutlineDesc>,
     /// Global material parameters in force, by name.
     pub parameters: BTreeMap<String, [f32; 4]>,
 }
@@ -260,6 +275,8 @@ impl RenderSettings {
             motion_blur: environment.motion_blur,
             shadows: environment.shadows,
             fog: environment.fog,
+            toon: environment.toon,
+            outline: environment.outline,
             parameters: environment.parameters.clone(),
         }
     }
@@ -480,6 +497,34 @@ pub fn blend(base: &RenderSettings, volumes: &[BlendedVolume]) -> (RenderSetting
             settings.fog = value;
             from("fog");
         }
+        if let Some(value) = p.toon {
+            let target = value.into_option();
+            match (settings.toon, target) {
+                (Some(a), Some(b)) => {
+                    settings.toon = Some(blend_toon(&a, &b, t));
+                    from("toon");
+                }
+                _ if t >= 0.5 => {
+                    settings.toon = target;
+                    from("toon");
+                }
+                _ => {}
+            }
+        }
+        if let Some(value) = p.outline {
+            let target = value.into_option();
+            match (settings.outline, target) {
+                (Some(a), Some(b)) => {
+                    settings.outline = Some(blend_outline(&a, &b, t));
+                    from("outline");
+                }
+                _ if t >= 0.5 => {
+                    settings.outline = target;
+                    from("outline");
+                }
+                _ => {}
+            }
+        }
         for (name, target) in &p.parameters {
             // A parameter the base never mentioned starts at one, which is what a material
             // that multiplies by an unset parameter already reads.
@@ -496,6 +541,36 @@ pub fn blend(base: &RenderSettings, volumes: &[BlendedVolume]) -> (RenderSetting
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    std::array::from_fn(|i| lerp(a[i], b[i], t))
+}
+
+/// Two toon looks mixed: every number by weight, and the band count -- which has nothing
+/// between its values -- switching halfway, as the other discrete settings do.
+fn blend_toon(a: &ToonDesc, b: &ToonDesc, t: f32) -> ToonDesc {
+    ToonDesc {
+        bands: if t >= 0.5 { b.bands } else { a.bands },
+        softness: lerp(a.softness, b.softness, t),
+        shadow_tint: lerp3(a.shadow_tint, b.shadow_tint, t),
+        shadow_floor: lerp(a.shadow_floor, b.shadow_floor, t),
+        rim: lerp(a.rim, b.rim, t),
+        rim_color: lerp3(a.rim_color, b.rim_color, t),
+        specular: lerp(a.specular, b.specular, t),
+        specular_size: lerp(a.specular_size, b.specular_size, t),
+    }
+}
+
+fn blend_outline(a: &OutlineDesc, b: &OutlineDesc, t: f32) -> OutlineDesc {
+    OutlineDesc {
+        thickness: lerp(a.thickness, b.thickness, t),
+        color: lerp3(a.color, b.color, t),
+        depth_threshold: lerp(a.depth_threshold, b.depth_threshold, t),
+        normal_threshold: lerp(a.normal_threshold, b.normal_threshold, t),
+        fade_start: lerp(a.fade_start, b.fade_start, t),
+        fade_end: lerp(a.fade_end, b.fade_end, t),
+    }
 }
 
 #[cfg(test)]
@@ -615,6 +690,60 @@ mod tests {
         let merged = file.over(&inline);
         assert_eq!(merged.exposure, Some(0.5), "the entity's wins");
         assert_eq!(merged.bloom_intensity, Some(0.1), "the file's stays");
+    }
+
+    /// A volume turns toon shading off where the scene has it, switching halfway in; where
+    /// both sides have it the numbers blend and the band count switches.
+    #[test]
+    fn toon_and_outlines_blend_like_effects() {
+        let base = RenderSettings {
+            toon: Some(ToonDesc::default()),
+            outline: Some(OutlineDesc::default()),
+            ..RenderSettings::default()
+        };
+        let off = |weight| BlendedVolume {
+            profile: RenderProfile {
+                toon: Some(EffectOverride::Off),
+                outline: Some(EffectOverride::Off),
+                ..RenderProfile::default()
+            },
+            weight,
+            priority: 0,
+            source: "Gallery".into(),
+        };
+        assert!(blend(&base, &[off(0.4)]).0.toon.is_some(), "not yet");
+        let (inside, sources) = blend(&base, &[off(0.6)]);
+        assert!(inside.toon.is_none() && inside.outline.is_none());
+        assert_eq!(sources["toon"], "Gallery");
+
+        let other = ToonDesc {
+            bands: 5,
+            rim: 1.25,
+            ..ToonDesc::default()
+        };
+        let thicker = OutlineDesc {
+            thickness: 3.6,
+            ..OutlineDesc::default()
+        };
+        let volume = |weight| BlendedVolume {
+            profile: RenderProfile {
+                toon: Some(EffectOverride::On(other)),
+                outline: Some(EffectOverride::On(thicker)),
+                ..RenderProfile::default()
+            },
+            weight,
+            priority: 0,
+            source: "Dusk".into(),
+        };
+        let (quarter, _) = blend(&base, &[volume(0.25)]);
+        let toon = quarter.toon.expect("still on");
+        assert_eq!(toon.bands, 3, "the count switches at half weight");
+        assert!(
+            (toon.rim - 0.5).abs() < 1e-6,
+            "a quarter of the way to 1.25"
+        );
+        assert!((quarter.outline.expect("on").thickness - 2.1).abs() < 1e-6);
+        assert_eq!(blend(&base, &[volume(0.75)]).0.toon.expect("on").bands, 5);
     }
 
     #[test]

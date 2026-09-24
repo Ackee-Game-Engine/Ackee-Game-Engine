@@ -373,6 +373,10 @@ pub struct MaterialDesc {
     /// darkening, because there is nowhere for the water to go. Ignored where `weather` is
     /// false.
     pub porosity: f32,
+    /// Whether the scene's toon shading ([`Renderer::set_toon`]) draws this surface. True by
+    /// default, which follows the scene; false keeps it physically shaded in a toon scene.
+    /// Skin, eyes and teeth are shaded as what they are either way.
+    pub toon: bool,
     /// 0 ignores the occlusion map, 1 applies it fully.
     pub occlusion_strength: f32,
     /// Linear RGB light emitted by the surface.
@@ -451,6 +455,7 @@ impl Default for MaterialDesc {
             detail_strength: 0.0,
             weather: true,
             porosity: 0.5,
+            toon: true,
             emissive: [0.0; 3],
             emissive_texture: None,
             base_color_parameter: None,
@@ -712,6 +717,13 @@ struct FrameUniform {
     /// The cloud shadow map's window: x and y the (-X, -Z) corner in world space, z how wide
     /// it is in metres, w 1 while the deck throws a shadow at all.
     cloud_shadow: [f32; 4],
+    /// Toon shading ([`crate::toon`]): x the bands (0 when it is off), y the softness of an
+    /// edge, z the shadow floor, w the rim's strength...
+    toon: [f32; 4],
+    /// ...rgb the shadow tint, w the highlight's strength...
+    toon_shadow: [f32; 4],
+    /// ...and rgb the rim's colour, w the highlight's size.
+    toon_rim: [f32; 4],
 }
 
 /// A shadow view's uniform (`shadow.wgsl`): the light's view-projection, and the wind beside
@@ -1729,6 +1741,13 @@ pub struct Renderer {
     /// What the scene says the fog is. The volumes of thicker air in it come with the frame,
     /// like every other placed thing.
     fog_settings: crate::fog::FogSettings,
+    /// Toon shading, scene-wide. `None` is the physical shading every scene had before.
+    toon: Option<crate::toon::ToonSettings>,
+    /// Ink outlines. `None` keeps their pass out of the frame graph.
+    outline: Option<crate::toon::OutlineSettings>,
+    /// The outline pass, built the first frame that draws outlines and dropped whenever the
+    /// shaders are rebuilt, so a renderer that never draws one never compiles it.
+    outline_gpu: Option<crate::toon::OutlineGpu>,
     /// The procedural sky's tables, and whether a scene has asked for them.
     atmosphere: crate::atmosphere::AtmosphereGpu,
     /// What the scene says the air is made of. `None` leaves the cube-map sky alone.
@@ -2792,6 +2811,9 @@ impl Renderer {
             decals,
             fog,
             fog_settings: crate::fog::FogSettings::default(),
+            toon: None,
+            outline: None,
+            outline_gpu: None,
             atmosphere,
             atmosphere_settings: None,
             objects,
@@ -3536,6 +3558,9 @@ impl Renderer {
     pub fn reload_shaders(&mut self) -> Result<(), String> {
         let shaders =
             BuiltShaders::build(&self.shader_sources, &self.caps).map_err(|e| e.to_string())?;
+        // Built again from these sources, against this tier's frame layout, the next frame that
+        // draws outlines.
+        self.outline_gpu = None;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let full = self.caps.tier == Tier::Full;
         // A joint palette is a storage block on the Full tier and a uniform one below it, so a
@@ -4635,6 +4660,68 @@ impl Renderer {
         true
     }
 
+    /// The outline pass for this frame: its pipeline the first time it is wanted, its uniform,
+    /// and its bind group over the pre-pass's depth and normals.
+    ///
+    /// The ink is worked out here once a frame -- the colour asked for, with the tonemapper and
+    /// the white balance undone -- because the curve can change with the grade and the
+    /// exposure with the camera; the shader only divides by the exposure, which it reads from
+    /// the meter where the scene is metered.
+    fn prepare_outline(
+        &mut self,
+        settings: &crate::toon::OutlineSettings,
+        projection: Mat4,
+        view_proj: Mat4,
+    ) {
+        if self.outline_gpu.is_none() {
+            let defines = shader_defines(&self.caps);
+            let source = match self.shader_sources.build("outline.wgsl", &defines) {
+                Ok(source) => source,
+                Err(error) => {
+                    tracing::error!(%error, "the outline shader does not build");
+                    return;
+                }
+            };
+            let frame_layout = match (&self.frame_layout_full, self.caps.tier == Tier::Full) {
+                (Some(layout), true) => layout,
+                _ => &self.frame_layout_downlevel,
+            };
+            let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
+            self.outline_gpu = Some(crate::toon::OutlineGpu::new(
+                &self.device,
+                frame_layout,
+                &source,
+                cache,
+            ));
+        }
+        let post = &self.post;
+        let exposure = post
+            .settings
+            .exposure
+            .multiplier(self.frame_camera_physical.as_ref());
+        let ink = crate::toon::ink(settings, post.settings.tonemapping, &post.grading);
+        let uniform = crate::toon::OutlineUniform::new(
+            settings,
+            projection,
+            view_proj,
+            ink,
+            post.settings.exposure.is_metered(),
+            exposure,
+            (self.width, self.height),
+        );
+        if let Some(gpu) = self.outline_gpu.as_mut() {
+            gpu.prepare(
+                &self.device,
+                &self.queue,
+                &uniform,
+                self.screen_space.generation,
+                self.screen_space.depth_view(),
+                self.screen_space.normal_view(),
+                &post.exposure.result_view,
+            );
+        }
+    }
+
     /// Turns Ray Reconstruction off for good on this renderer, saying why once, and lets its
     /// feature and guides go.
     fn give_up_ray_reconstruction(&mut self, reason: &str) {
@@ -5475,6 +5562,28 @@ impl Renderer {
         if let Some(fog) = self.fog.as_mut() {
             fog.enabled = settings.any();
         }
+    }
+
+    /// Toon shading, or `None` for the physical shading.
+    pub fn toon(&self) -> Option<crate::toon::ToonSettings> {
+        self.toon
+    }
+
+    /// Sets it. The settings are three vectors in the frame uniform, so this rebuilds nothing
+    /// and costs nothing to change every frame.
+    pub fn set_toon(&mut self, settings: Option<crate::toon::ToonSettings>) {
+        self.toon = settings;
+    }
+
+    /// Ink outlines, or `None` for none.
+    pub fn outline(&self) -> Option<crate::toon::OutlineSettings> {
+        self.outline
+    }
+
+    /// Sets them. Outlines read the depth and normal pre-pass, so turning them on asks for it
+    /// the way ambient occlusion does; `None` takes their pass out of the frame graph.
+    pub fn set_outline(&mut self, settings: Option<crate::toon::OutlineSettings>) {
+        self.outline = settings;
     }
 
     /// The air the scene is under, or `None` for the cube-map sky.
@@ -7116,7 +7225,9 @@ impl Renderer {
                         desc.teeth.gradient[0],
                         desc.teeth.gradient[1],
                         desc.eye.texture_pupil.clamp(1e-3, 1.0),
-                        0.0,
+                        // 1 for a material that keeps its physical shading in a toon scene;
+                        // zero, as it always was, for one that follows the scene.
+                        f32::from(u8::from(!desc.toon)),
                     ],
                     transform_extra: [
                         transform.rotation.sin(),
@@ -8550,6 +8661,12 @@ impl Renderer {
             true => self.frame_generation_frame(),
             false => (false, false),
         };
+        // Ink outlines read the pre-pass's depth and normals. Not in a debug view, whose colours
+        // are exact, and not under an orthographic camera, whose depth is not the one the
+        // silhouette test is written for.
+        let outline_frame = self
+            .outline
+            .filter(|_| camera.perspective && self.debug_view == DebugView::None);
         let pre_pass = taa
             || upscaling
             || upscale_debug.is_some()
@@ -8558,7 +8675,8 @@ impl Renderer {
             || effects.wanted()
             || subsurface
             || contact_shadows
-            || generating;
+            || generating
+            || outline_frame.is_some();
         if effects.wanted() {
             self.camera_effects
                 .ensure_targets(&self.device, self.width, self.height);
@@ -8676,6 +8794,7 @@ impl Renderer {
             let [r, g, b] = extra.color.map(|c| c * extra.intensity);
             extra_colors[i] = [r, g, b, 1.0];
         }
+        let toon_params = crate::toon::ToonSettings::frame_params(self.toon.as_ref());
         let frame = FrameUniform {
             camera_forward: camera.forward.extend(0.0).to_array(),
             cluster_params,
@@ -8785,9 +8904,17 @@ impl Renderer {
             cloud_weather: cloud_params[1],
             cloud_detail: cloud_params[2],
             cloud_shadow: self.clouds.shadow_window(),
+            toon: toon_params[0],
+            toon_shadow: toon_params[1],
+            toon_rim: toon_params[2],
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        // The outline pass's uniform and bind group, over the pre-pass this frame draws, and its
+        // pipeline the first time a frame asks for one.
+        if let Some(settings) = outline_frame {
+            self.prepare_outline(&settings, camera.projection, view_proj);
+        }
         if self.environment.present {
             self.environment.prepare_sky(
                 &self.queue,
@@ -10698,6 +10825,7 @@ impl Renderer {
             grooms: ref hair_grooms,
             ref frame_generation,
             ref dynamic,
+            ref outline_gpu,
             ..
         } = *self;
         // Every pass below that reaches into the arena also needs the ray scene, which only
@@ -12000,6 +12128,23 @@ impl Renderer {
                         &post.hdr_view,
                         render_size,
                     );
+                },
+            );
+        }
+        // Ink outlines over the lit frame: after the transparent surfaces, the rain and the hair
+        // (the reactive mask has already been made without them, so an upscaler takes the ink
+        // as part of the surface it is on) and before the temporal filter, which resolves the
+        // lines the way it resolves every other edge. Not in the graph at all without outlines.
+        if let (Some(outline_gpu), Some((scene_depth, _, normals, _))) = (
+            outline_gpu.as_ref().filter(|_| outline_frame.is_some()),
+            motion_targets,
+        ) {
+            graph.add_pass(
+                "outlines",
+                &[hdr, scene_depth, normals],
+                &[hdr],
+                move |ctx| {
+                    outline_gpu.record(ctx.encoder, &post.hdr_view, frame_bind_group);
                 },
             );
         }

@@ -1,0 +1,247 @@
+//! Toon shading and ink outlines: what they do to a frame, and that they do nothing to one
+//! that did not ask for them.
+//!
+//! Skips (passes with a message) when no GPU adapter is available, unless `ACKEE_REQUIRE_GPU=1`
+//! is set.
+
+use ackee_asset::{ImageData, MeshData};
+use ackee_core::math::Vec3;
+use ackee_ecs::World;
+use ackee_render::{
+    Camera, DirectionalLight, Exposure, MaterialDesc, MeshRenderer, OutlineSettings, PostSettings,
+    RenderError, Renderer, Tier, ToonSettings,
+};
+use ackee_scene::Transform;
+
+fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+const SIZE: u32 = 128;
+
+fn headless_renderer(tier: Tier) -> Option<Renderer> {
+    match pollster::block_on(Renderer::headless(SIZE, SIZE)) {
+        Ok(mut renderer) => {
+            if let Err(message) = renderer.set_tier(tier) {
+                eprintln!("skipping: {message}");
+                return None;
+            }
+            // No curve and no bloom, so a pixel is the light that reached it.
+            renderer.set_post_settings(PostSettings {
+                bloom_intensity: 0.0,
+                tonemapping: false,
+                exposure: Exposure::Manual(1.0),
+                ..Default::default()
+            });
+            Some(renderer)
+        }
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            None
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    }
+}
+
+fn render(renderer: &mut Renderer, world: &World) -> ImageData {
+    renderer.render_world(world).unwrap();
+    renderer.read_pixels().unwrap()
+}
+
+/// A grey sphere in front of the camera on a black sky, lit from the upper right with no
+/// ambient light at all, over a floor seen at a grazing angle.
+fn sphere_world(renderer: &mut Renderer, sphere_toon: bool) -> World {
+    let sphere = renderer.upload_mesh(&MeshData::sphere(1.0, 48, 32));
+    let floor = renderer.upload_mesh(&MeshData::plane(400.0, 1.0));
+    let grey = renderer.create_material(MaterialDesc {
+        base_color: [0.6, 0.6, 0.6, 1.0],
+        roughness: 0.9,
+        toon: sphere_toon,
+        ..Default::default()
+    });
+    let ground = renderer.create_material(MaterialDesc {
+        base_color: [0.4, 0.5, 0.3, 1.0],
+        roughness: 0.9,
+        ..Default::default()
+    });
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.3, 4.0).looking_to(Vec3::new(0.0, -0.05, -1.0), Vec3::Y),
+        Camera {
+            near: 0.1,
+            far: 500.0,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-1.0, -1.0, -0.6), Vec3::Y),
+        DirectionalLight {
+            color: [1.0; 3],
+            intensity: 1.0,
+            ambient: [0.0; 3],
+            shadows: false,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.3, 0.0),
+        MeshRenderer {
+            mesh: sphere,
+            material: grey,
+        },
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, -0.8, 0.0),
+        MeshRenderer {
+            mesh: floor,
+            material: ground,
+        },
+    ));
+    world
+}
+
+fn luma(pixel: [u8; 4]) -> u32 {
+    u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2])
+}
+
+/// The row through the sphere's middle, left to right, where it is on the sphere.
+fn sphere_row(image: &ImageData) -> Vec<u32> {
+    let y = SIZE / 2 - 8;
+    (0..SIZE)
+        .map(|x| image.pixel(x, y))
+        .filter(|p| luma(*p) > 0)
+        .map(luma)
+        .collect()
+}
+
+/// How many distinct brightnesses a run of pixels has, counting two within `tolerance` as one.
+fn levels(values: &[u32], tolerance: u32) -> usize {
+    let mut seen: Vec<u32> = Vec::new();
+    for &value in values {
+        if !seen.iter().any(|s| s.abs_diff(value) <= tolerance) {
+            seen.push(value);
+        }
+    }
+    seen.len()
+}
+
+fn two_bands() -> ToonSettings {
+    ToonSettings {
+        bands: 2,
+        softness: 0.0,
+        rim: 0.0,
+        specular: 0.0,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn toon_shading_cuts_the_light_into_bands() {
+    let _guard = gpu_lock();
+    for tier in [Tier::Full, Tier::Downlevel] {
+        let Some(mut renderer) = headless_renderer(tier) else {
+            continue;
+        };
+        let world = sphere_world(&mut renderer, true);
+        let physical = sphere_row(&render(&mut renderer, &world));
+        renderer.set_toon(Some(two_bands()));
+        let toon = sphere_row(&render(&mut renderer, &world));
+        assert!(
+            levels(&physical, 3) > 8,
+            "{tier:?}: the physical shading is a gradient ({} levels)",
+            levels(&physical, 3)
+        );
+        // Two bands: lit, and the tinted floor of the side the sun misses. The edge between
+        // them is a pixel or two of blend, so a couple of in-between values are allowed.
+        let bands = levels(&toon, 3);
+        assert!(
+            bands <= 4,
+            "{tier:?}: two bands and their edge, not {bands} levels: {toon:?}"
+        );
+        // The floor keeps a cool fraction of the light rather than going black, with no
+        // ambient light in the scene at all.
+        let darkest = *toon.iter().min().expect("a row on the sphere");
+        assert!(
+            darkest > 20,
+            "{tier:?}: the shadow floor is lit, not black ({darkest})"
+        );
+        renderer.set_toon(None);
+        let again = sphere_row(&render(&mut renderer, &world));
+        assert_eq!(
+            again, physical,
+            "{tier:?}: off is the physical frame again, exactly"
+        );
+    }
+}
+
+#[test]
+fn a_material_can_keep_its_physical_shading() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer(Tier::Full) else {
+        return;
+    };
+    let world = sphere_world(&mut renderer, false);
+    let physical = sphere_row(&render(&mut renderer, &world));
+    renderer.set_toon(Some(two_bands()));
+    let opted_out = sphere_row(&render(&mut renderer, &world));
+    assert_eq!(
+        opted_out, physical,
+        "a material with toon off is not banded"
+    );
+}
+
+/// Whether a pixel is the red test ink.
+fn inked(pixel: [u8; 4]) -> bool {
+    pixel[0] > 120 && pixel[1] < 60 && pixel[2] < 60
+}
+
+#[test]
+fn outlines_ink_a_silhouette_and_leave_a_grazing_floor_alone() {
+    let _guard = gpu_lock();
+    for tier in [Tier::Full, Tier::Downlevel] {
+        let Some(mut renderer) = headless_renderer(tier) else {
+            continue;
+        };
+        let world = sphere_world(&mut renderer, true);
+        let plain = render(&mut renderer, &world);
+        renderer.set_outline(Some(OutlineSettings {
+            thickness: 12.0,
+            // Red, so that the ink cannot be mistaken for a shadow.
+            color: [1.0, 0.0, 0.0],
+            fade_start: 100.0,
+            fade_end: 200.0,
+            ..Default::default()
+        }));
+        // The temporal history and the fog have nothing to settle here, but the pre-pass the
+        // outlines read is made on the first frame that asks for it.
+        render(&mut renderer, &world);
+        let outlined = render(&mut renderer, &world);
+        // The sphere's top, against the black sky, is on a silhouette.
+        let top = (0..SIZE / 2)
+            .find(|&y| luma(plain.pixel(SIZE / 2, y)) > 0)
+            .expect("the sphere is in the frame");
+        assert!(
+            (top.saturating_sub(2)..top + 3).any(|y| inked(outlined.pixel(SIZE / 2, y))),
+            "{tier:?}: the top of the sphere is inked"
+        );
+        // The floor below it runs away at a grazing angle and is a plane all the same: no ink
+        // anywhere along the bottom rows, which are floor and nothing else.
+        for y in SIZE - 20..SIZE {
+            for x in 0..SIZE {
+                assert!(
+                    !inked(outlined.pixel(x, y)),
+                    "{tier:?}: the floor is inked at ({x}, {y})"
+                );
+            }
+        }
+        // And without outlines the frame is what it was.
+        renderer.set_outline(None);
+        let again = render(&mut renderer, &world);
+        assert!(
+            again.rgba8 == plain.rgba8,
+            "{tier:?}: no outlines, no change"
+        );
+    }
+}

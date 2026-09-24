@@ -57,7 +57,7 @@ pub const GRAPHICS_ENV: &str = "ACKEE_GRAPHICS";
 /// The names [`GRAPHICS_ENV`] takes: the settings by name the blend's last layer knows
 /// ([`apply_overrides`]) and `render_scale`. `dynamic_gi` is not among them: by name it also
 /// switches the voxel clipmap, which only gameplay's own call does.
-pub const GRAPHICS_ENV_NAMES: [&str; 12] = [
+pub const GRAPHICS_ENV_NAMES: [&str; 14] = [
     "anti_aliasing",
     "upscaler_quality",
     "sharpness",
@@ -69,6 +69,8 @@ pub const GRAPHICS_ENV_NAMES: [&str; 12] = [
     "bloom",
     "tonemapping",
     "exposure",
+    "toon",
+    "outline",
     "render_scale",
 ];
 
@@ -281,6 +283,15 @@ fn apply_overrides(
                         .unwrap_or_default()
                 });
             }
+            // Toon shading and outlines, the player's switch over the scene's look: back on is
+            // the blend's own settings, then the scene's, then the defaults.
+            "toon" => {
+                settings.toon = on.then(|| settings.toon.or(base.toon).unwrap_or_default());
+            }
+            "outline" => {
+                settings.outline =
+                    on.then(|| settings.outline.or(base.outline).unwrap_or_default());
+            }
             "bloom" => settings.bloom_intensity = value.max(0.0),
             "tonemapping" => settings.tonemapping = on,
             "anti_aliasing" => {
@@ -364,6 +375,8 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
         renderer.set_environment_intensity(settings.sky_intensity);
         renderer.set_shadow_settings(crate::game::shadow_settings_from(&settings.shadows));
         renderer.set_fog(crate::game::fog_from(&settings.fog));
+        renderer.set_toon(settings.toon.as_ref().map(toon_from));
+        renderer.set_outline(settings.outline.as_ref().map(outline_from));
         let probes = ackee_render::ProbeSettings {
             enabled: settings.dynamic_gi,
             ..renderer.probe_settings()
@@ -383,6 +396,34 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
         }
     }
     world.insert_resource(active);
+}
+
+/// The scene's toon shading, as the renderer takes it.
+pub(crate) fn toon_from(toon: &ackee_scene::format::ToonDesc) -> ackee_render::ToonSettings {
+    ackee_render::ToonSettings {
+        bands: toon.bands,
+        softness: toon.softness,
+        shadow_tint: toon.shadow_tint,
+        shadow_floor: toon.shadow_floor,
+        rim: toon.rim,
+        rim_color: toon.rim_color,
+        specular: toon.specular,
+        specular_size: toon.specular_size,
+    }
+}
+
+/// The scene's outlines, as the renderer takes them.
+pub(crate) fn outline_from(
+    outline: &ackee_scene::format::OutlineDesc,
+) -> ackee_render::OutlineSettings {
+    ackee_render::OutlineSettings {
+        thickness: outline.thickness,
+        color: outline.color,
+        depth_threshold: outline.depth_threshold,
+        normal_threshold: outline.normal_threshold,
+        fade_start: outline.fade_start,
+        fade_end: outline.fade_end,
+    }
 }
 
 #[cfg(test)]

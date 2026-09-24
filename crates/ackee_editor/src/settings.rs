@@ -138,6 +138,12 @@ fn settings_in_force(ui: &mut egui::Ui, editor: &Editor) {
                         settings.motion_blur.is_some().to_string(),
                     );
                     row("dynamic_gi", "Dynamic GI", settings.dynamic_gi.to_string());
+                    row("toon", "Toon shading", settings.toon.is_some().to_string());
+                    row(
+                        "outline",
+                        "Outlines",
+                        settings.outline.is_some().to_string(),
+                    );
                 });
         },
     );
@@ -170,6 +176,7 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
                 .iter()
                 .copied()
                 .chain(["grading", "weather"])
+                .chain(LOOK_FIELDS)
                 .collect::<Vec<_>>(),
         );
         egui::Grid::new("exposure").num_columns(2).show(ui, |ui| {
@@ -247,6 +254,7 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
         }
     });
 
+    look_settings(ui, editor, state);
     weather_settings(ui, editor, state);
     upscaling_settings(ui, editor, state);
     settings_in_force(ui, editor);
@@ -316,6 +324,83 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
     }
     if editing && globals != before {
         let result = editor.set_globals(globals);
+        state.report(result);
+    }
+}
+
+/// The environment fields the Toon shading and Outlines cards draw, which the Environment card
+/// leaves out.
+const LOOK_FIELDS: [&str; 2] = ["toon", "outline"];
+
+/// The Toon shading and Outlines cards: the scene's `environment.toon` and
+/// `environment.outline`, each a switch and, while it is on, its settings.
+///
+/// They are cards of their own rather than two more sections of the Environment card because
+/// together they are the scene's *look* -- a cel-shaded game turns both on in its first minute
+/// and tunes them for a week -- and because off has to be one click that keeps nothing: a
+/// scene without them renders exactly the frame it always did. Turning one back on starts from
+/// the defaults (`docs/book/src/rendering.md` says what each number does). Editing goes through
+/// `Edit::Environment` like the rest of the environment: one undo step per change, saved with
+/// the scene.
+fn look_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    let editing = editor.is_editing();
+    let mut environment = editor.environment();
+    let before = environment.clone();
+    let root = editor.asset_root().to_path_buf();
+    widgets::card(
+        ui,
+        "scene toon shading",
+        Icon::Sun,
+        theme::ACCENT,
+        "Toon shading",
+        environment.toon.is_some().then_some(("on", theme::OK)),
+        |_| {},
+        |ui| {
+            ui.add_enabled_ui(editing, |ui| {
+                let mut on = environment.toon.is_some();
+                ui.checkbox(&mut on, "Cel-shade every lit material").on_hover_text(
+                    "Soft-edged bands of light, a tinted shadow side, a rim at the silhouette and \
+                     one hard highlight. A material opts out with `toon: Some(false)`",
+                );
+                match (on, environment.toon.is_some()) {
+                    (true, false) => environment.toon = Some(Default::default()),
+                    (false, true) => environment.toon = None,
+                    _ => {}
+                }
+                if let Some(toon) = environment.toon.as_mut() {
+                    crate::inspector::reflected_ui(ui, "toon", toon, &root);
+                }
+            });
+        },
+    );
+    widgets::card(
+        ui,
+        "scene outlines",
+        Icon::Graph,
+        theme::ACCENT,
+        "Outlines",
+        environment.outline.is_some().then_some(("on", theme::OK)),
+        |_| {},
+        |ui| {
+            ui.add_enabled_ui(editing, |ui| {
+                let mut on = environment.outline.is_some();
+                ui.checkbox(&mut on, "Ink silhouettes and creases").on_hover_text(
+                    "Lines from the depth and normals, drawn before anti-aliasing and faded out \
+                     with distance and into the fog",
+                );
+                match (on, environment.outline.is_some()) {
+                    (true, false) => environment.outline = Some(Default::default()),
+                    (false, true) => environment.outline = None,
+                    _ => {}
+                }
+                if let Some(outline) = environment.outline.as_mut() {
+                    crate::inspector::reflected_ui(ui, "outline", outline, &root);
+                }
+            });
+        },
+    );
+    if editing && environment != before {
+        let result = editor.set_environment(environment, Some("toon and outlines".into()));
         state.report(result);
     }
 }

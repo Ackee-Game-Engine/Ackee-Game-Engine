@@ -1537,6 +1537,118 @@ the surfaces in it, and **Fog froxels** to see what the fog has taken out of wha
 `density: 0.0` takes the fog passes out of the frame entirely, so a scene that does not ask for
 fog costs nothing for it.
 
+## Toon shading and outlines
+
+A cel-shaded game wants two things from the renderer that a physical one does not: light cut
+into a few flat bands rather than rolled across a surface, and ink along the silhouettes. Both
+are scene-wide switches in the `environment`, and both are off by default â€” a scene that says
+nothing renders exactly the frame it always did.
+
+```ron
+environment: (
+    toon: Some((
+        bands: 3,                       // steps from the unlit side to full light
+        softness: 0.05,                 // how wide an edge between two bands is
+        shadow_tint: (0.55, 0.6, 0.8),  // the colour the side a light misses keeps
+        shadow_floor: 0.3,              // how much of the light that side keeps
+        rim: 0.25,                      // a thin warm rim at the silhouette
+        rim_color: (1.0, 0.85, 0.7),
+        specular: 0.5,                  // one hard highlight, brighter the smoother
+        specular_size: 0.12,
+    )),
+    outline: Some((
+        thickness: 1.6,                 // pixels at 1080 lines; other heights scale it
+        color: (0.09, 0.07, 0.08),      // the ink, as the screen shows it (sRGB)
+        depth_threshold: 0.1,
+        normal_threshold: 0.3,
+        fade_start: 35.0,               // metres: the lines thin out here...
+        fade_end: 60.0,                 // ...and are gone here
+    )),
+),
+```
+
+Every field has the default shown, so `toon: Some(())` and `outline: Some(())` are the look
+with nothing tuned.
+
+### The bands
+
+Toon shading changes the direct light, one light at a time. How squarely a light meets the
+surface â€” nÂ·l â€” is cut into `bands` steps, the first just past the terminator where a painter
+puts the core shadow and the rest spread evenly up to full light, each edge `softness` wide. The
+shadow is a step of its own on top: where the sun's shadow falls, the surface takes the darkest
+band whatever its nÂ·l. The darkest band is not black: the sun and the other directional lights
+leave `shadow_tint Ã— shadow_floor` of themselves there, a cool painted shadow side, before the
+sky's light is added. Lamps do not â€” a lamp's unlit side is the ambient light alone, or it would
+glow through the wall it is behind â€” and a lamp's falloff with distance stays smooth, so a pool
+of lamplight is banded by how it meets a surface and not in rings.
+
+The **ambient light** â€” the sky, the probes, the dynamic GI and the reflections â€” is left as it
+is: it is already soft, and flattening it is what makes a toon scene look like flat colour
+rather than paint. The **rim** is a thin band of `rim_color` along the silhouette, strongest on
+the side the sun is on and in the light; it is only drawn where the geometry curves away, so a
+floor seen at a grazing angle does not light up. The **specular** is one hard-edged highlight in
+place of the lobe, scaled by the square of the surface's smoothness: a painted plank at
+roughness 0.85 has next to none, and wet stone or brass has one. Metals keep a little over half
+their colour in the bands, so a brass lamp is brass-coloured and not a black mirror.
+
+It applies to every lit material on every path â€” meshes, skinned characters, meshlets, virtual
+geometry, masked and transparent surfaces, foliage and terrain â€” on both tiers. Skin, eyes,
+teeth and hair keep their own shading. Rect and disc lights keep their physical shading too: a
+shape of light has no one direction to band. Weather, surface state, decals, fog and haze all go
+on working, because they change the surface or the air and not the light model.
+
+A material that should stay physical in a toon scene â€” a screen, a lamp's glass â€” says so:
+
+```ron
+material: Some((base_color: (0.2, 0.25, 0.3, 1.0), toon: Some(false))),
+```
+
+`None`, the default, follows the scene.
+
+### The ink
+
+Outlines are a pass of their own over the lit frame, after the transparent surfaces and the rain
+and before the temporal filter, so TAA and the upscalers resolve the ink the way they resolve
+every other edge. It reads the depth and normal pre-pass (asking for the pre-pass turns it on,
+as ambient occlusion does) and inks two kinds of edge:
+
+- **Silhouettes**, where the depth jumps. They are found on the inverse depth, which a
+  perspective projection keeps linear across the screen: on any plane its second difference is
+  zero, so a floor running away at a grazing angle is never an edge, however fast its depth
+  changes. The jump is measured relative to the nearer surface, so a line is as likely at 50 m as
+  at 5, and the sky counts as infinitely far, so everything against it is outlined.
+  `depth_threshold` is how big a relative jump counts.
+- **Creases**, where the normal turns one way across a pixel and not the other â€” the edge of a
+  box, the line where a wall meets the ground. A sphere's limb turns as fast as any edge but
+  evenly, and is not a crease. `normal_threshold` is one minus the cosine of the fold that
+  counts (0.3 is about 45Â°).
+
+A line narrower than two pixels goes on the near side of a silhouette first â€” the object's own
+edge, where a painter's line sits â€” so a thin line is ink rather than a grey smear.
+
+The ink's `color` is what the screen shows: the exposure (the metered one where the scene is
+metered), the white balance and the tonemapper are undone for it each frame, so it stays the
+same near-black in a bright noon and a dim interior. The grade after the curve is not undone â€”
+a grade is a look, and the ink takes it like everything else. The line then goes through the
+same fog and haze as the surface it is drawn on and fades out between `fade_start` and
+`fade_end`, so a street in the fog loses its lines with its colours.
+
+`outline: None` takes the pass out of the frame graph, and its pipeline is not built until the
+first frame that draws outlines. It is off in the debug views and under an orthographic camera.
+At 1080p it is a single full-screen pass of nine to seventeen depth reads and a few normal reads
+a pixel; the WebGL2-class tier draws it the same way.
+
+### Per volume, and from gameplay
+
+Both can be overridden in a [render volume](#volumes-and-profiles), with the three states every
+effect has â€” `toon: Some(Off)` draws a gallery physically inside a toon scene, and
+`toon: Some(On((bands: 2)))` changes the look there. Where both sides have it the numbers blend
+and the band count switches halfway.
+
+A player's options menu turns them off and on with `set_graphics("toon", 0.0 or 1.0)` and
+`set_graphics("outline", ...)` ([Gameplay API](gameplay-api.md)); back on is the scene's own
+settings.
+
 ## Hair
 
 Hair is not a surface, so it is not shaded as one and is not drawn with the rest of the frame. A
@@ -1982,6 +2094,8 @@ Why the renderer is built the way it is, including what was tried and did not wo
   tiers, and the sampler wrap that quietly halved the midday light.
 - [ADR 0047](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0047-temporal-upscalers.md) — why the frame changes size at one pass,
   and what runs on each side of it.
+- [ADR 0053](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0053-toon-shading-and-outlines.md) — why the bands are cut
+  per light and the ink is found on the inverse depth, and why it goes in before the temporal filter.
 - [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md) — what the samples measure.
 - [The samples](samples.md) — `villa_rust` and `villa_cpp` are the scene most of this chapter
   describes.

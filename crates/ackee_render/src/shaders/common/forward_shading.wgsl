@@ -516,8 +516,36 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
 #endif
 
     let layered = material_layers() != 0u;
+    // Toon shading, where the scene has it: a standard surface that has not opted out takes
+    // the banded light instead of the lobes, every light at once (`toon_direct`). Skin, eyes
+    // and teeth stay what they are.
+    let toon = toon_on() && kind == SURFACE_STANDARD && material.character_extra.w < 0.5;
+    var toon_visibility = 1.0;
     var direct: vec3<f32>;
-    if layered {
+    if toon {
+        // Looked up a little further out along the normal than the physical shading does: a
+        // band has a hard edge, and the self-shadowing a cascade leaves near the terminator,
+        // which the n.l hides under a lobe, would draw the map's texels along it.
+        let texel = frame.cascade_params[min(cascade_index(view_depth), 3u)].y;
+        let main_shadow = main_light_shadow(
+            in.clip_position,
+            in.world_position + geometry_normal * (texel * 2.0),
+            geometry_normal,
+            n_dot_l,
+            view_depth,
+        );
+        toon_visibility = max(main_shadow.r, max(main_shadow.g, main_shadow.b));
+        direct = toon_direct(
+            in.clip_position,
+            in.world_position,
+            n,
+            v,
+            albedo.rgb,
+            metallic,
+            shading_roughness,
+            main_shadow,
+        );
+    } else if layered {
         direct = layered_light_contribution(surface, v, l, frame.light_color.rgb)
             * main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
         for (var i = 0u; i < frame.light_counts.x; i++) {
@@ -530,7 +558,7 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
             direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo.rgb, metallic, shading_roughness, f0);
         }
     }
-    if frame.light_counts.y > 0u {
+    if frame.light_counts.y > 0u && !toon {
         let range = cluster_range(cluster_of(in.clip_position, in.world_position));
         for (var i = 0u; i < range.y; i++) {
             let light = local_light(cluster_light(range.x + i));
@@ -586,6 +614,12 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     }
 
     var color = direct * PI + ambient + material_emissive_factor() * emissive_map;
+    if toon {
+        // The rim, only where the geometry curves away: how fast its normal turns across a
+        // pixel is what tells a silhouette from a floor seen edge on.
+        let curvature = length(dpdx(geometry_normal)) + length(dpdy(geometry_normal));
+        color += toon_rim(n, v, curvature, toon_visibility, albedo.rgb);
+    }
     // Snow on top: the light that went into the crystals and came back out around the
     // terminator, and the facets catching the sun. Both are light the surface adds rather than
     // reflects, so they go on the colour and not into the lobes.

@@ -125,6 +125,16 @@ pub struct EnvironmentDesc {
     /// The fog the whole scene is under, before any volume adds to it. Density zero is none.
     #[serde(skip_serializing_if = "is_default")]
     pub fog: FogDesc,
+    /// Toon (cel) shading of every lit material in the scene: the direct light quantised into
+    /// soft-edged bands, the shadow side tinted, a rim of light at the silhouette and one hard
+    /// highlight. Off by default, which renders exactly the frame a scene without it always
+    /// did; a material opts out with `toon: Some(false)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toon: Option<ToonDesc>,
+    /// Ink outlines drawn over the frame from its depth and normals, fading out with distance
+    /// and into the fog. Off by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<OutlineDesc>,
     /// Which simulation moves the scene's strand hair.
     #[reflect(label = "Hair simulation")]
     #[serde(skip_serializing_if = "is_default")]
@@ -705,6 +715,8 @@ impl Default for EnvironmentDesc {
             motion_blur: None,
             shadows: ShadowsDesc::default(),
             fog: FogDesc::default(),
+            toon: None,
+            outline: None,
             hair: SimulationModeDesc::default(),
             cloth: SimulationModeDesc::default(),
             wind: None,
@@ -1492,6 +1504,13 @@ pub struct MaterialDesc {
     /// cloak is already being moved by cloth and a skeleton.
     #[serde(skip_serializing_if = "is_default")]
     pub sway: bool,
+    /// Whether the scene's toon shading (`environment.toon`) draws this surface. `None`
+    /// follows the scene, `Some(false)` keeps this material physically shaded in a toon scene
+    /// -- a screen, a lamp's glass, a character's eyes. Skin, eyes, teeth and hair are always
+    /// shaded as what they are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(label = "Toon shading")]
+    pub toon: Option<bool>,
     /// A global material parameter (`environment.parameters`, or set from gameplay) whose
     /// rgba multiplies `base_color`. One value can then tint or darken every material that
     /// names it, in the frame it changes.
@@ -2046,6 +2065,7 @@ impl Default for MaterialDesc {
             weather: true,
             porosity: 0.5,
             sway: false,
+            toon: None,
             base_color_parameter: None,
             roughness_parameter: None,
             emissive_parameter: None,
@@ -2232,6 +2252,101 @@ impl Default for FogDesc {
             falloff: 0.1,
             albedo: [1.0; 3],
             anisotropy: 0.3,
+        }
+    }
+}
+
+/// Toon (cel) shading ([`EnvironmentDesc::toon`]).
+///
+/// Every light's direct term -- how squarely it meets the surface, times its shadow -- is cut
+/// into `bands` steps with edges `softness` wide, and the unlit side is taken towards
+/// `shadow_tint * shadow_floor` of the light rather than to black. The sky and the bounce
+/// light stay as they are, a rim of `rim_color` lights the silhouette on the lit side, and
+/// the specular is one hard highlight rather than a lobe.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct ToonDesc {
+    /// How many steps the light is cut into, from the shadow side to full light. Two is the
+    /// classic lit-and-unlit; three adds a half tone.
+    #[reflect(range(2, 6))]
+    pub bands: u32,
+    /// How soft the edge between two bands is, as a fraction of the light: 0 is a hard line,
+    /// a twentieth is a painted edge.
+    #[reflect(range(0.0, 0.3), step = 0.005)]
+    pub softness: f32,
+    /// The colour a light leaves on the side of a surface turned away from it or in its
+    /// shadow, as a multiplier of the light. Cool, for the painted look.
+    #[reflect(color)]
+    pub shadow_tint: [f32; 3],
+    /// How much of the light the darkest band keeps, before the sky's own light is added.
+    #[reflect(range(0.0, 1.0))]
+    pub shadow_floor: f32,
+    /// How bright the rim at the silhouette is, as a fraction of the main light. Zero is none.
+    #[reflect(range(0.0, 2.0))]
+    pub rim: f32,
+    #[reflect(color, label = "Rim colour")]
+    pub rim_color: [f32; 3],
+    /// How bright the one hard highlight is. It scales with how smooth a surface is, so a
+    /// rough one has next to none.
+    #[reflect(range(0.0, 2.0))]
+    pub specular: f32,
+    /// How large the highlight is.
+    #[reflect(range(0.0, 1.0), step = 0.005)]
+    pub specular_size: f32,
+}
+
+impl Default for ToonDesc {
+    fn default() -> Self {
+        Self {
+            bands: 3,
+            softness: 0.05,
+            shadow_tint: [0.55, 0.6, 0.8],
+            shadow_floor: 0.3,
+            rim: 0.25,
+            rim_color: [1.0, 0.85, 0.7],
+            specular: 0.5,
+            specular_size: 0.12,
+        }
+    }
+}
+
+/// Ink outlines ([`EnvironmentDesc::outline`]): lines where the depth jumps (silhouettes) or the
+/// surface folds (creases), drawn over the lit frame before anti-aliasing.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct OutlineDesc {
+    /// How thick the line is, in pixels of a 1080-line frame; other heights scale it.
+    #[reflect(range(0.5, 6.0), step = 0.1)]
+    pub thickness: f32,
+    /// The ink's colour as the screen shows it: sRGB, like a colour picker gives. The exposure
+    /// and the tonemapper are undone for it, so it is this colour however bright the scene is.
+    #[reflect(color, label = "Colour")]
+    pub color: [f32; 3],
+    /// How big a jump in depth, relative to the depth, counts as a silhouette. Measured on
+    /// the depth's second difference, so a flat floor seen at a grazing angle is not one.
+    #[reflect(range(0.01, 1.0), step = 0.005)]
+    pub depth_threshold: f32,
+    /// How far the surface has to turn, as one minus the cosine of the angle, to count as a
+    /// crease. 0.3 is about 45 degrees.
+    #[reflect(range(0.01, 1.0), step = 0.005)]
+    pub normal_threshold: f32,
+    /// Where lines start to fade, in metres from the camera.
+    #[reflect(range(0.0, 500.0))]
+    pub fade_start: f32,
+    /// Where they are gone.
+    #[reflect(range(0.0, 1000.0))]
+    pub fade_end: f32,
+}
+
+impl Default for OutlineDesc {
+    fn default() -> Self {
+        Self {
+            thickness: 1.6,
+            color: [0.09, 0.07, 0.08],
+            depth_threshold: 0.1,
+            normal_threshold: 0.3,
+            fade_start: 35.0,
+            fade_end: 60.0,
         }
     }
 }
@@ -4480,8 +4595,14 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         directional_light,
         point_light,
         spot_light,
+        rect_light,
+        disc_light,
         light_probes,
         reflection_probe,
+        render_volume,
+        sky_atmosphere,
+        fog_volume,
+        decal,
         terrain,
         streaming_source,
         rigid_body,
@@ -4497,7 +4618,8 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         hair,
         cloth,
         ragdoll,
-        replicated
+        replicated,
+        wind_zone
     );
     for component in &instance.components {
         match merged
@@ -4555,6 +4677,8 @@ mod tests {
                 "motion_blur",
                 "shadows",
                 "fog",
+                "toon",
+                "outline",
                 "hair",
                 "cloth",
                 "wind",
@@ -5109,6 +5233,49 @@ mod tests {
         );
         let plain = SceneFile::default().to_ron();
         assert!(!plain.contains("anti_aliasing") && !plain.contains("ambient_occlusion"));
+    }
+
+    /// Toon shading and outlines: a scene that names them reads its numbers back with the rest
+    /// defaulted, a material can opt out, and a scene that says nothing writes exactly what it
+    /// wrote before either existed.
+    #[test]
+    fn environments_describe_toon_shading_and_outlines() {
+        let scene = SceneFile::parse(
+            r#"(
+    environment: (
+        toon: Some((bands: 4, shadow_tint: (0.5, 0.55, 0.9))),
+        outline: Some((thickness: 2.0, fade_end: 80.0)),
+    ),
+    entities: [(material: Some((toon: Some(false))))],
+)"#,
+            Path::new("level.ron"),
+        )
+        .unwrap();
+        let toon = scene.environment.toon.expect("toon is on");
+        assert_eq!(toon.bands, 4);
+        assert_eq!(toon.shadow_tint, [0.5, 0.55, 0.9]);
+        assert_eq!(
+            toon.softness,
+            ToonDesc::default().softness,
+            "the rest defaulted"
+        );
+        let outline = scene.environment.outline.expect("outlines are on");
+        assert_eq!(outline.thickness, 2.0);
+        assert_eq!(outline.fade_end, 80.0);
+        assert_eq!(outline.color, OutlineDesc::default().color);
+        let material = scene.entities[0].material.as_ref().expect("a material");
+        assert_eq!(material.toon, Some(false), "the material opted out");
+        let text = scene.to_ron();
+        assert_eq!(
+            SceneFile::parse(&text, Path::new("level.ron")).unwrap(),
+            scene
+        );
+        let plain = SceneFile::default().to_ron();
+        assert!(!plain.contains("toon") && !plain.contains("outline"));
+        assert!(
+            !MaterialDesc::default().to_ron().contains("toon"),
+            "a material that follows the scene says nothing"
+        );
     }
 
     /// The upscalers and their two dials: a scene that names them reads them back, and one that
@@ -5765,6 +5932,37 @@ mod tests {
         assert_eq!(merged.character, instance.character, "the instance's wins");
         let inherited = merge_prefab(guard.without_children(), &EntityDesc::default());
         assert_eq!(inherited.character, guard.character);
+    }
+
+    /// Every optional section an instance sets wins over its prefab's, the sections added
+    /// after the first prefabs (area lights, render volumes, the sky, fog, decals, wind zones)
+    /// as much as a mesh: the editor stores an instance's change to one as an override, and
+    /// an override the merge ignored would be saved and then never seen again.
+    #[test]
+    fn every_section_of_an_instance_overrides_its_prefab() {
+        let template = EntityDesc {
+            name: Some("Lamp".into()),
+            mesh: Some(MeshDesc::Cube),
+            ..Default::default()
+        };
+        let instance = EntityDesc {
+            rect_light: Some(RectLightDesc::default()),
+            disc_light: Some(DiscLightDesc::default()),
+            render_volume: Some(crate::volume::RenderVolumeDesc::default()),
+            sky_atmosphere: Some(AtmosphereDesc::default()),
+            fog_volume: Some(FogVolumeDesc::default()),
+            decal: Some(DecalDesc::default()),
+            wind_zone: Some(WindZoneDesc::default()),
+            ..Default::default()
+        };
+        let merged = merge_prefab(template, &instance);
+        assert_eq!(merged.mesh, Some(MeshDesc::Cube), "inherited");
+        let expected = EntityDesc {
+            name: merged.name.clone(),
+            mesh: merged.mesh.clone(),
+            ..instance
+        };
+        assert_eq!(merged, expected);
     }
 
     #[test]

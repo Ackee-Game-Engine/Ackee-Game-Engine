@@ -61,6 +61,7 @@ mod subsurface;
 pub mod surface_state;
 pub mod terrain;
 pub mod testing;
+pub mod toon;
 pub mod ui;
 mod upscaling;
 mod virtual_cull;
@@ -149,6 +150,7 @@ pub use terrain::{
     GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
     TerrainTextureMisfit,
 };
+pub use toon::{OutlineSettings, ToonSettings};
 pub use virtual_geometry::{
     PAGE_BYTES, PAGE_WORDS, StreamingSettings, VirtualMesh, VirtualSettings,
 };

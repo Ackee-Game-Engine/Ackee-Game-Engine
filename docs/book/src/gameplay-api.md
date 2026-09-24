@@ -62,7 +62,8 @@ A focus pull is `set_camera_focus` called every tick with a number that moves; a
 | `ctx.quit()` | `quit()` | Closes the game at the end of the frame (ABI 1.12) |
 | `ctx.setting(name)` / `ctx.set_setting(name, v)` / `ctx.clear_setting(name)` | `setting(name)` / `set_setting(name, v)` / `clear_setting(name)` | Player settings: numbers kept between runs, apart from any save (ABI 1.13) |
 | `ctx.reload_scene()` | `reload_scene()` | Puts the startup scene back as its file has it, at the end of the frame (ABI 1.13) |
-| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`; and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `frame_generation_available` and `dynamic_resolution_scale` (ABI 1.11) |
+| `ctx.load_scene(path)` | `load_scene(path)` | Replaces the scene with another scene file, at the end of the frame, and makes it the one `reload_scene` puts back (ABI 1.16) |
+| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `toon`, `outline`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`; and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `frame_generation_available` and `dynamic_resolution_scale` (ABI 1.11) |
 | `ctx.resolution()` / `ctx.set_resolution(w, h)` | `resolution()` / `set_resolution(w, h)` | The window, in physical pixels; a change applies at the end of the frame (ABI 1.11) |
 | `ctx.set_status(text)` | `set_status(text)` | Status line (shown in the window title) |
 | `ctx.elapsed()` | `elapsed()` | Seconds since the game started |
@@ -106,6 +107,16 @@ go back to the file's values, and any others are carried over. Set one before th
 read it in `on_begin_play`. Player settings and graphics settings are not part of a scene
 and are untouched. If a save and a reload are asked for in the same frame the save is of
 the scene as it was; if a load is, the load comes last and wins.
+
+**`load_scene`** is the same thing with a different file, for a game with more than one
+level: `ctx.load_scene("level_02.ron")`, a path relative to the asset directory. The globals
+the new file does not name are carried over exactly as a reload carries them, which is how
+the level that is leaving tells the one that is arriving what the player is carrying and how
+they did; and the file becomes the scene `reload_scene` puts back, so a restart restarts the
+level being played and not the one the game started on. A file that is missing or does not
+parse is found out at the end of the frame, when it is read: the engine logs it and leaves
+the scene as it was. A save holds its scene whole, so loading one brings back the level it
+was made in without any of this.
 
 A graphics setting is not written to the renderer. The renderer's settings belong to the blend
 of the scene's `environment` and the [render volumes](rendering.md) the camera is inside, which

@@ -79,6 +79,14 @@ struct Frame {
     // The cloud shadow map's window: x and y the (-X, -Z) corner in world space, z how wide
     // it is in metres, w 1 while the deck throws a shadow at all.
     cloud_shadow: vec4<f32>,
+    // Toon shading (toon.rs): x how many bands the light is cut into (0: toon shading is
+    // off), y how soft a band's edge is, z how much of the light the darkest band keeps, w how
+    // bright the rim is
+    toon: vec4<f32>,
+    // rgb: the tint of the side a light does not reach, w: how bright the one highlight is
+    toon_shadow: vec4<f32>,
+    // rgb: the rim's colour, w: how large the highlight is
+    toon_rim: vec4<f32>,
 };
 
 // A point, spot or area light.
@@ -1810,4 +1818,171 @@ fn probe_ambient(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: ve
     let occluded = clamp(luminance(probes.rgb) / max(luminance(sky_irradiance), 1e-4), 0.0, 1.0);
     let specular_occlusion = mix(1.0, occluded, probes.a);
     return irradiance * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) + specular * specular_occlusion;
+}
+
+// ----- toon shading ------------------------------------------------------------------------
+//
+// The painterly cel look (toon.rs, docs/adr/0053): the direct light cut into soft-edged bands,
+// the side a light does not reach tinted rather than black, the sky's light left as it is, a
+// rim at the silhouette and one hard highlight. Scene-wide, from the frame uniform; a scene
+// without it has `frame.toon.x` at zero and never reaches any of this.
+
+// Whether this frame is toon shaded.
+fn toon_on() -> bool {
+    return frame.toon.x > 0.5;
+}
+
+// How much of a light a surface shows after the bands, 0 to 1, from how much of it arrives:
+// n.l times whatever shadowed it. The first edge sits just past the terminator, where a
+// painter puts the core shadow; the others are spread evenly up to where the light is full.
+fn toon_band(lit: f32) -> f32 {
+    let steps = max(floor(frame.toon.x + 0.5), 2.0) - 1.0;
+    // A little softness always, so an edge is a line a pixel wide rather than a stair.
+    let half_width = max(frame.toon.y, 0.004) * 0.5;
+    var level = 0.0;
+    for (var i = 0.0; i < steps; i += 1.0) {
+        let edge = 0.1 + i * 0.75 / steps;
+        level += smoothstep(edge - half_width, edge + half_width, lit);
+    }
+    return level / steps;
+}
+
+// One light on a toon surface, in the units `light_contribution` returns (the caller's PI
+// turns them into radiance).
+//
+// `radiance` is the light at the surface without its shadow, and `visibility` is the shadow,
+// 0 to 1: the two are kept apart because the shadow is a step like the bands and the falloff
+// is not. `l_spec` is where the highlight is taken from, which differs from `l` only
+// for a bulb with a radius. `fill` scales the shadow floor: the sun and the other directional
+// lights fill the side they miss with a tinted fraction of themselves, which is the painted
+// shadow; a lamp does not, or it would glow through the wall it is behind.
+fn toon_light(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    l_spec: vec3<f32>,
+    radiance: vec3<f32>,
+    visibility: f32,
+    albedo: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    fill: f32,
+) -> vec3<f32> {
+    let n_dot_l = clamp(dot(n, l), 0.0, 1.0);
+    // The shadow is taken as a step of its own rather than banded with the n.l: a shadow map
+    // is least sure of itself at the terminator, where a surface starts to shadow itself, and
+    // banding its every texel there draws the map's stair along the core shadow. So near the
+    // terminator -- which is the dark band whatever the map says -- it is let go of, and
+    // elsewhere its filtered edge is sharpened into the same soft line the bands have.
+    let trusted = mix(1.0, clamp(visibility, 0.0, 1.0), smoothstep(0.1, 0.4, n_dot_l));
+    let shadowed = smoothstep(0.3, 0.7, trusted);
+    let band = toon_band(n_dot_l) * shadowed;
+    let shade = mix(frame.toon_shadow.rgb * (frame.toon.z * fill), vec3<f32>(1.0), band);
+    // A metal has no diffuse to band, and in a painting it is its colour all the same: it
+    // takes the bands at a little over half its albedo, and its reflections come on top.
+    let diffuse = albedo * (1.0 - 0.4 * metallic) * shade / PI;
+    // The highlight: a disc where the half vector is within the highlight's size of the
+    // normal, a little larger on a rougher surface, and brighter the smoother the surface is --
+    // squared, so that a painted plank has next to none and wet stone or metal has one.
+    let h = normalize(l_spec + v);
+    let size = frame.toon_rim.w * (1.0 + roughness);
+    let reach = 0.5 * size * size;
+    let n_dot_h = dot(n, h);
+    let spot = smoothstep(1.0 - reach * 1.3, 1.0 - reach * 0.7, n_dot_h);
+    let gloss = clamp(1.0 - roughness, 0.0, 1.0);
+    let colour = mix(vec3<f32>(1.0), albedo, metallic);
+    let highlight = colour * (spot * gloss * gloss * frame.toon_shadow.w * band / PI);
+    return (diffuse + highlight) * radiance;
+}
+
+// Every light on a toon surface: the main light with `main_shadow` (what reaches it past the
+// cascades, the clouds, the contact march and any coloured caster), the other directional
+// lights, and the clustered lamps. Rects and discs keep their physical shading: a shape of
+// light has no one direction to band.
+fn toon_direct(
+    clip_position: vec4<f32>,
+    position: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    albedo: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    main_shadow: vec3<f32>,
+) -> vec3<f32> {
+    let l = normalize(-frame.light_direction.xyz);
+    // A coloured shadow is banded by its strongest channel and keeps its colour. A full one has
+    // no colour to keep, and the tinted fill on its unlit side is the sun's own.
+    let visible = max(main_shadow.r, max(main_shadow.g, main_shadow.b));
+    let tint = select(vec3<f32>(1.0), main_shadow / max(visible, 1e-4), visible > 0.01);
+    var direct = toon_light(n, v, l, l, frame.light_color.rgb * tint, visible, albedo, metallic, roughness, 1.0);
+    for (var i = 0u; i < frame.light_counts.x; i++) {
+        let d = normalize(-frame.extra_directions[i].xyz);
+        direct += toon_light(n, v, d, d, frame.extra_colors[i].rgb, 1.0, albedo, metallic, roughness, 1.0);
+    }
+    if frame.light_counts.y > 0u {
+        let range = cluster_range(cluster_of(clip_position, position));
+        for (var i = 0u; i < range.y; i++) {
+            let light = local_light(cluster_light(range.x + i));
+            if light_kind(light) >= LIGHT_RECT {
+                let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+                direct += area_light_contribution(light, position, n, v, albedo, metallic, roughness, f0);
+                continue;
+            }
+            let geometry = punctual_geometry(light, position, n, v, roughness);
+            // The attenuation is the falloff -- the inverse square windowed to the range, and
+            // the cone -- times the shadow. The falloff stays smooth; the shadow is taken back
+            // out of it to be stepped like the bands.
+            let to_light = light.position_range.xyz - position;
+            let distance_squared = max(dot(to_light, to_light), 1e-4);
+            let range = light.position_range.w;
+            let ratio = distance_squared / (range * range);
+            let window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+            var falloff = window * window / distance_squared;
+            if light_kind(light) == LIGHT_SPOT {
+                let cone = clamp(dot(-geometry.l, light.direction.xyz) * light.spot.x + light.spot.y, 0.0, 1.0);
+                falloff *= cone * cone;
+            }
+            if falloff <= 0.0 {
+                continue;
+            }
+            direct += toon_light(
+                n,
+                v,
+                geometry.l,
+                geometry.l_spec,
+                light.color.rgb * falloff,
+                geometry.attenuation / falloff,
+                albedo,
+                metallic,
+                roughness,
+                0.0,
+            );
+        }
+    }
+    return direct;
+}
+
+// The rim: a thin band of warm light along the silhouette, stronger on the side the main light
+// is on and in the light than in shadow. `curvature` is how fast the geometry's normal turns
+// across a pixel -- a flat floor seen edge on has a grazing view as much as a sphere's edge
+// does, and only the sphere has a silhouette there.
+fn toon_rim(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    curvature: f32,
+    visibility: f32,
+    albedo: vec3<f32>,
+) -> vec3<f32> {
+    if frame.toon.w <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let l = normalize(-frame.light_direction.xyz);
+    let grazing = 1.0 - clamp(dot(n, v), 0.0, 1.0);
+    let soft = max(frame.toon.y, 0.02);
+    let edge = smoothstep(0.62 - soft, 0.62 + soft, grazing);
+    let lit_side = mix(0.25, 1.0, smoothstep(-0.3, 0.5, dot(n, l)));
+    let shaded = mix(0.4, 1.0, clamp(visibility, 0.0, 1.0));
+    let curved = smoothstep(0.0015, 0.008, curvature);
+    let colour = frame.toon_rim.rgb * mix(albedo, vec3<f32>(1.0), 0.5);
+    return colour * frame.light_color.rgb * (frame.toon.w * edge * lit_side * shaded * curved);
 }

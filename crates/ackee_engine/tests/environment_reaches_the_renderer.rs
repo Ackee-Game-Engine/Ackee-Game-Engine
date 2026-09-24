@@ -110,3 +110,61 @@ fn a_scenes_shadow_settings_reach_the_renderer() {
         "soft and contact shadows ship off",
     );
 }
+
+#[test]
+fn a_scenes_toon_shading_and_outlines_reach_the_renderer() {
+    let Some(renderer) = headless_renderer() else {
+        return;
+    };
+    let mut world = World::new();
+    world.insert_resource(renderer);
+
+    load(
+        &mut world,
+        "toon: Some((bands: 4, shadow_floor: 0.4, rim: 0.5)),          outline: Some((thickness: 2.5, color: (0.1, 0.05, 0.02), fade_end: 90.0))",
+    );
+    let renderer = world.resource::<Renderer>().expect("a renderer");
+    let toon = renderer
+        .toon()
+        .expect("the scene's toon shading, on the renderer");
+    assert_eq!(toon.bands, 4);
+    assert_eq!(toon.shadow_floor, 0.4);
+    assert_eq!(toon.rim, 0.5);
+    assert_eq!(
+        toon.shadow_tint,
+        [0.55, 0.6, 0.8],
+        "the rest are the defaults"
+    );
+    let outline = renderer
+        .outline()
+        .expect("the scene's outlines, on the renderer");
+    assert_eq!(outline.thickness, 2.5);
+    assert_eq!(outline.color, [0.1, 0.05, 0.02]);
+    assert_eq!(outline.fade_end, 90.0);
+
+    // The player's switch has the last word, and turning it back on gives back the scene's.
+    world.insert_resource(ackee_engine::scene::GraphicsOverrides(
+        [("toon".to_owned(), 0.0), ("outline".to_owned(), 0.0)].into(),
+    ));
+    ackee_engine::render_volumes::update_render_volumes(&mut world);
+    let renderer = world.resource::<Renderer>().expect("a renderer");
+    assert!(renderer.toon().is_none() && renderer.outline().is_none());
+    world.insert_resource(ackee_engine::scene::GraphicsOverrides(
+        [("toon".to_owned(), 1.0), ("outline".to_owned(), 1.0)].into(),
+    ));
+    ackee_engine::render_volumes::update_render_volumes(&mut world);
+    let renderer = world.resource::<Renderer>().expect("a renderer");
+    assert_eq!(
+        renderer.toon().map(|t| t.bands),
+        Some(4),
+        "the scene's, not the defaults"
+    );
+    assert_eq!(renderer.outline().map(|o| o.thickness), Some(2.5));
+    world.remove_resource::<ackee_engine::scene::GraphicsOverrides>();
+
+    // And a scene that says nothing has neither: the physical shading, and no outline pass.
+    load(&mut world, "exposure: 1.0");
+    let plain = world.resource::<Renderer>().expect("a renderer");
+    assert!(plain.toon().is_none(), "no toon section, no toon shading");
+    assert!(plain.outline().is_none(), "no outline section, no outlines");
+}

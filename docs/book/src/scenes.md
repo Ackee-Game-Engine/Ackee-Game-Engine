@@ -48,6 +48,8 @@ game's *asset directory*. Keep everything the game loads inside it: that directo
 | `motion_blur` | none | `Some((shutter: 0.5))` ([Rendering](rendering.md#depth-of-field-and-motion-blur)) |
 | `shadows` | `(distance: 80.0)` | How far the main light casts, and whether its shadows are soft and have contact ([Rendering](rendering.md#softer-and-in-contact)) |
 | `fog` | none | `(density: 0.02, albedo: (1.0, 1.0, 1.0))`; density 0 is no fog ([Rendering](rendering.md#fog)) |
+| `toon` | none | `Some((bands: 3, shadow_tint: (0.55, 0.6, 0.8)))`: cel shading of every lit material, soft-edged bands, a rim and one hard highlight; a material opts out with `toon: Some(false)` ([Rendering](rendering.md#toon-shading-and-outlines)) |
+| `outline` | none | `Some((thickness: 1.6, color: (0.09, 0.07, 0.08)))`: ink on silhouettes and creases, fading out by `fade_end` metres and into the fog ([Rendering](rendering.md#the-ink)) |
 | `virtual_geometry` | defaults | Cluster error and page budget ([GPU-driven rendering](gpu-driven.md)) |
 | `parameters` | none | Named `vec4`s materials multiply by ([Rendering](rendering.md#global-material-parameters)) |
 | `gravity` | `(0.0, -9.81, 0.0)` | Physics gravity |
@@ -135,6 +137,11 @@ Prefabs can include other prefabs. The instance's `id` is its own; entities the 
 ids when spawned, so scene properties can't refer to them.
 
 Spawn prefabs at runtime with `spawn_prefab("prefabs/pickup.ron", transform)`.
+
+A prefab can be made from an entity already in a scene: **Make Prefab** in the editor's
+hierarchy (right-click), or the `scene.make_prefab` tool of the [MCP server](reference/mcp-tools.md),
+writes the entity with its children, at the origin and without ids, and makes the entity an
+instance of the new file.
 
 ## Saving and loading
 

@@ -254,6 +254,20 @@ Permission: `read`
 
 Returns: the entity's id, name, kind, prefab, local and world transforms, its description as the scene stores it, its children's ids and its components.
 
+### `scene.find`
+
+Lists the entities whose name contains some text, ignoring case.
+
+The rows are `scene.hierarchy`'s, in its order, so a level builder can find what it made without paging through the whole scene.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name_contains` | string | required | Text the name must contain; case is ignored |
+
+Returns: how many entities matched and one hierarchy row for each.
+
 ### `scene.history`
 
 What `scene.undo` and `scene.redo` would do, and whether the scene is dirty.
@@ -454,6 +468,40 @@ Permission: `edit`
 | `world` | bool | optional | Read the values as world space |
 
 Returns: the entity's local and world transforms afterwards.
+
+### `scene.set_section`
+
+Writes one engine section of an entity -- a mesh, a light, a collider, a body, fog, a decal -- as the inspector does.
+
+`value` has the shape `scene.entity` reports the section in under `description`, so a section read there can be changed and sent back. Enums are written the way serde writes them to JSON: a variant without data is its name (`"Cube"`, `"Fixed"`), one with data an object of one key (`{"Gltf": "models/rock.glb"}`, `{"Capsule": {"radius": 0.4, "half_height": 0.5}}`). Fields a section leaves out take their defaults. `null` removes the section; `value` must be passed, so leaving it out is an error rather than a removal. With `merge`, `value` is an object merged into the section as it stands (or into an empty one), object by object, so `{"intensity": 4000}` changes one field of a light; an enum given another variant is replaced rather than merged. On a prefab instance the change is stored as the instance's override, and a section the prefab defines cannot be removed from the instance. One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The entity's scene id |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone | required | Which section of the description |
+| `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
+| `merge` | bool | optional | Merge an object into the section rather than replace it |
+
+Returns: the entity's id, the section's name and its value afterwards (absent when the entity has none), and, on a prefab instance, whether the prefab defines the section.
+
+### `scene.make_prefab`
+
+Writes an entity and its children to a prefab file and, by default, turns the entity into an instance of it.
+
+The prefab is the scene format's: one entity, at the origin, with its children and no ids; the instance keeps the entity's place, transform and id. Writing the file and replacing the entity are one undo step, and undoing takes the file away again (or back to what it held). An existing file is written over only with `overwrite`, and then every instance of it in the scene shows the new contents. Entities the prefab defines are given ids when spawned, so a property that pointed at one of the entity's children stops resolving once it is replaced.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The entity's scene id |
+| `path` | path | required | The prefab to write under the asset root, such as `prefabs/lamp.ron` |
+| `replace` | bool | optional | Turn the entity into an instance of the prefab (the default) |
+| `overwrite` | bool | optional | Write over a file that is already there |
+
+Returns: the prefab's path, the entity's id and name, and whether it was replaced.
 
 ### `scene.add_component`
 

@@ -140,6 +140,9 @@ as it is everywhere else.
   - Children that a prefab defines are shown greyed out under the instance. They belong to the
     prefab, so they can't be edited, moved or deleted on their own; children you add to an
     instance are saved on the instance.
+  - Right-click > Make Prefab writes the entity and its children to `prefabs/<name>.ron`
+    (numbered if that file exists) and turns the entity into an instance of it, in place. It
+    is one undo step, and undoing it takes the file away again.
 - **Inspector:** edits every engine component (transform, mesh, material, camera, directional,
   point, spot, rect and disc light, light probes, reflection probe, sky atmosphere, fog volume,
   decal, terrain, streaming source, rigid body, collider, joint, character controller,

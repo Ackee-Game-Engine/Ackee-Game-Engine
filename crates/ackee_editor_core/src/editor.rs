@@ -1523,7 +1523,7 @@ impl Editor {
     }
 
     /// Respawns the edit-mode world from the document, keeping the selection.
-    fn rebuild(&mut self) {
+    pub(crate) fn rebuild(&mut self) {
         let selected: Vec<Vec<usize>> = self
             .selection
             .iter()

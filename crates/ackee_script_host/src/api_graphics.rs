@@ -22,7 +22,7 @@ use crate::api_gameplay::text;
 
 /// The settings that are laid over the render-volume blend rather than written to the renderer
 /// (see [`GraphicsOverrides`]).
-const BLENDED: [&str; 12] = [
+const BLENDED: [&str; 14] = [
     "dynamic_gi",
     "reflections",
     "ray_traced_reflections",
@@ -35,6 +35,8 @@ const BLENDED: [&str; 12] = [
     "sharpness",
     "ray_reconstruction",
     "exposure",
+    "toon",
+    "outline",
 ];
 
 /// Reads a setting: gameplay's own choice where it has made one, and otherwise what the live
@@ -63,6 +65,9 @@ fn get(world: &World, name: &str) -> f32 {
                 .is_some_and(|r| r.resolution == ackee_render::ReflectionResolution::Full),
         ),
         "ambient_occlusion" => f32::from(post.ambient_occlusion.is_some()),
+        // Toon shading and ink outlines, as the scene and its volumes left them.
+        "toon" => f32::from(renderer.toon().is_some()),
+        "outline" => f32::from(renderer.outline().is_some()),
         "bloom" => post.bloom_intensity,
         "tonemapping" => f32::from(post.tonemapping),
         "anti_aliasing" => match post.anti_aliasing {
@@ -402,6 +407,30 @@ pub(crate) unsafe extern "C" fn scene_reload(host: *mut c_void) {
             requests.reload = true;
         }
     });
+}
+
+pub(crate) unsafe extern "C" fn scene_load(
+    host: *mut c_void,
+    path: *const c_char,
+    length: usize,
+) -> AckeeStatus {
+    if path.is_null() || length == 0 {
+        return ACKEE_ERROR;
+    }
+    // SAFETY: the module passes a pointer valid for `length` bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(path.cast::<u8>(), length) };
+    let Ok(path) = std::str::from_utf8(bytes) else {
+        return ACKEE_ERROR;
+    };
+    with_host(host, ACKEE_ERROR, |_, world| {
+        match world.resource_mut::<EngineRequests>() {
+            Some(requests) => {
+                requests.load_scene = Some(path.to_owned());
+                ACKEE_OK
+            }
+            None => ACKEE_ERROR,
+        }
+    })
 }
 
 #[cfg(test)]

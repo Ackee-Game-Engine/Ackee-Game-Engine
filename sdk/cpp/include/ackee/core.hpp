@@ -948,6 +948,18 @@ protected:
     /// before calling this and read it in `on_begin_play`.
     void reload_scene() { api().scene_reload(context().host); }
 
+    /// Replaces the scene with another scene file, at the end of the frame (ABI 1.16): a game
+    /// with more than one level going from one to the next. `path` is relative to the asset
+    /// directory. Globals the new scene does not name are carried over, and the file becomes
+    /// the scene `reload_scene` puts back. False on a host older than ABI 1.16, which has no
+    /// such call in its table, and for an empty path.
+    bool load_scene(std::string_view path) {
+        if (api().abi_minor < ACKEE_SCENE_LOAD_MINOR) {
+            return false;
+        }
+        return api().scene_load(context().host, path.data(), path.size()) == ACKEE_OK;
+    }
+
     // ----- ABI 1.14: characters ---------------------------------------------------------------
     //
     // Animation graphs, rigs, sockets, blendshapes, faces and variants. All of it is simulation

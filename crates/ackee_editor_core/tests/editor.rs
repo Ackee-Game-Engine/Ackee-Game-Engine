@@ -509,6 +509,61 @@ fn prefab_children_are_shown_but_belong_to_the_instance() {
     let _: Option<EntityDesc> = editor.prefab_template(lamp);
 }
 
+/// "Make Prefab" on an entity that is already an instance: the new prefab names the one it
+/// was an instance of, the entity resolves to what it was, and undo takes the file away.
+#[test]
+fn an_instance_is_made_into_a_prefab_of_its_own() {
+    use ackee_engine::scene::format::EntityDesc;
+
+    let assets = demo_copy("make_prefab");
+    let mut editor = open(&assets, Vec::new());
+    let platform = find(&editor, "Platform");
+    let before = editor.description(platform).unwrap();
+    let world_before = editor.world_transform(platform).unwrap();
+    let path = editor.prefab_path_for(platform);
+    assert!(path.ends_with("prefabs/platform.ron"), "{}", path.display());
+
+    editor.make_prefab(platform, &path, true, false).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let prefab: EntityDesc = ron::from_str(&text).unwrap();
+    assert_eq!(prefab.prefab.as_deref(), Some("prefabs/block.ron"));
+    assert_eq!(prefab.id, None);
+
+    let platform = find(&editor, "Platform");
+    let instance = editor.instance(platform).unwrap();
+    assert_eq!(instance.prefab.as_deref(), Some("prefabs/platform.ron"));
+    assert!(
+        instance.material.is_none(),
+        "the material is the prefab's now"
+    );
+    let after = editor.description(platform).unwrap();
+    assert_eq!(after.material, before.material);
+    assert_eq!(after.collider, before.collider);
+    assert_eq!(after.mesh, before.mesh);
+    let world_after = editor.world_transform(platform).unwrap();
+    assert!(close(world_after.translation, world_before.translation));
+    assert!(close(world_after.scale, world_before.scale));
+    // The next one is numbered.
+    assert!(
+        editor
+            .prefab_path_for(platform)
+            .ends_with("prefabs/platform_2.ron")
+    );
+
+    // Written over only on purpose.
+    assert!(editor.make_prefab(platform, &path, false, false).is_err());
+
+    editor.undo().unwrap();
+    assert!(!path.exists());
+    let platform = find(&editor, "Platform");
+    assert_eq!(
+        editor.instance(platform).unwrap().prefab.as_deref(),
+        Some("prefabs/block.ron")
+    );
+    editor.redo().unwrap();
+    assert!(path.is_file());
+}
+
 #[test]
 fn replication_overrides_on_a_prefab_instance_survive_a_reload() {
     use ackee_engine::scene::format::{RelevancyDesc, ReplicatedDesc};

@@ -665,6 +665,7 @@ struct FakeFrontEnd {
     bool captured = false;
     bool quit = false;
     bool reloaded = false;
+    std::string scene_loaded;
 };
 FakeFrontEnd g_front;
 
@@ -724,6 +725,14 @@ void fake_setting_set(void*, const char* name, std::size_t length, double value)
     }
 }
 void fake_scene_reload(void*) { g_front.reloaded = true; }
+// ABI 1.15.
+AckeeStatus fake_scene_load(void*, const char* path, size_t length) {
+    if (path == nullptr || length == 0) {
+        return ACKEE_ERROR;
+    }
+    g_front.scene_loaded.assign(path, length);
+    return ACKEE_OK;
+}
 
 // ABI 1.14: a character with one animation graph, one rig, one socket, blendshapes, a face and
 // a variant. Entity 7 is the character; everything else has none of it, which is how the
@@ -1103,6 +1112,7 @@ struct FrontEndProbe : ackee::Component {
     using ackee::Component::capture_mouse;
     using ackee::Component::clear_setting;
     using ackee::Component::graphics;
+    using ackee::Component::load_scene;
     using ackee::Component::mouse_delta;
     using ackee::Component::quit;
     using ackee::Component::reload_scene;
@@ -1305,6 +1315,8 @@ const AckeeApi g_api{
     fake_sound_play_loop,
     fake_sound_set_volume,
     fake_sound_stop,
+    // ABI 1.16.
+    fake_scene_load,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -1475,6 +1487,9 @@ int main() {
 
         probe.reload_scene();
         check(g_front.reloaded, "reload_scene reaches the engine");
+        check(probe.load_scene("levels/two.ron"), "load_scene is accepted");
+        check(g_front.scene_loaded == "levels/two.ron", "load_scene reaches the engine with its path");
+        check(!probe.load_scene(""), "an empty path is refused");
         probe.quit();
         check(g_front.quit, "quit reaches the engine");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);

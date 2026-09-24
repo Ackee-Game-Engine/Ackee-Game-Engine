@@ -162,6 +162,7 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     sound_play_loop: api_weather::sound_play_loop,
     sound_set_volume: api_weather::sound_set_volume,
     sound_stop: api_weather::sound_stop,
+    scene_load: crate::api_graphics::scene_load,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.

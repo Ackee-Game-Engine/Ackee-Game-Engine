@@ -144,6 +144,7 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.13 | 19 (done) | Games with a front end: player settings, kept between runs apart from any save, and reloading the startup scene (taken by the Breachline sample) |
 | 1.14 | 20 | Characters: animation graph parameters and states, IK, socket and look-at targets, foot placement, socket transforms, blendshape weights, facial performances, character variants (events needed no minor: they arrive through the 1.4 event tables under the component name `animation`) |
 | 1.15 | 21 | Weather and time of day: the weather state and presets, sun and moon, lightning and weather events; looping sounds with handles, volume and fades |
+| 1.16 | 19 (done) | Games with more than one level: `load_scene`, which replaces the scene with one named by path and carries the globals it does not name (taken by the Breachline sample's campaign) |
 | next free | 26 | ECS scripting: data component and system extension tables, chunked query iteration, per-system commands, module resources, typed data access and run-time insert and remove for behaviours, `Transform` as a query term with a C layout |
 | later | 11 (deferred) | Platform queries, save-store access |
 

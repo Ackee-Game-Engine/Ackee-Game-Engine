@@ -1094,9 +1094,25 @@ pub fn process_requests(world: &mut World) {
             Err(error) => ackee_core::log::error!(%error, "save failed"),
         }
     }
+    // Another scene file in this one's place (ABI 1.16), which from then on is the scene a
+    // reload puts back. A reload asked for in the same frame is of the scene that is leaving,
+    // and there is nothing left of that to put back: the new file is what is read, once.
+    let mut assets = assets;
+    let replaced = requests.load_scene.is_some();
+    if let Some(path) = &requests.load_scene {
+        let path = assets.root.join(path);
+        if path.is_file() {
+            assets.scene = path;
+            if let Some(kept) = world.resource_mut::<GameAssets>() {
+                kept.scene = assets.scene.clone();
+            }
+        } else {
+            ackee_core::log::error!(path = %path.display(), "cannot load scene: no such file");
+        }
+    }
     // The startup scene, as its file has it. After a save asked for in the same frame, which
     // is of the scene as it was, and before a load, which replaces it again.
-    if requests.reload {
+    if requests.reload || replaced {
         match SceneFile::load(&assets.scene) {
             Ok(scene) => {
                 // Clearing a scene clears its globals with it. The ones the scene file names
@@ -1126,6 +1142,13 @@ pub fn process_requests(world: &mut World) {
                 }
             }
             Err(error) => ackee_core::log::error!(%error, "reload failed"),
+        }
+        // The scene watcher knows the startup scene by the time its file was written, and a
+        // loaded scene is another file with another time: left alone, the watcher took the
+        // next mission for an edit and reloaded it cold half a second in, without the globals
+        // the game had left for it. What it watches now is the file that is loaded.
+        if let Some(watch) = world.resource_mut::<AssetWatch>() {
+            watch.scene_modified = modified(&assets.scene);
         }
     }
     if let Some(slot) = requests.load {
@@ -4298,6 +4321,7 @@ fn build_material_desc(
             double_sided: m.double_sided,
             weather: m.weather,
             porosity: m.porosity,
+            toon: m.toon.unwrap_or(true),
             sway: m.sway,
             base_color: m.base_color,
             metallic: m.metallic,

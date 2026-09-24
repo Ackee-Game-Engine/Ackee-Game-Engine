@@ -1,9 +1,15 @@
 //! Editing prefab instances: turning an edited, fully resolved entity back into the
 //! instance's overrides.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use ackee_engine::scene::format::{ComponentDesc, EntityDesc, SceneError, SceneFile};
+use ackee_engine::ecs::Entity;
+use ackee_engine::scene::format::{
+    ComponentDesc, EntityDesc, SceneError, SceneFile, TransformDesc,
+};
+
+use crate::editor::Editor;
+use crate::history::{self, Edit};
 
 /// Resolves an entity's prefab chain (a copy of `entity` when it has no prefab).
 pub fn resolve(entity: &EntityDesc, asset_root: &Path) -> Result<EntityDesc, SceneError> {
@@ -125,6 +131,134 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
             .strip_prefix(template.children.as_slice())
             .unwrap_or(&edited.children)
             .to_vec(),
+    }
+}
+
+/// A prefab file's text: one entity, as the scene format writes one.
+pub fn to_ron(prefab: &EntityDesc) -> Result<String, String> {
+    let config = ron::ser::PrettyConfig::new()
+        .depth_limit(6)
+        .struct_names(false);
+    ron::ser::to_string_pretty(prefab, config)
+        .map(|text| text + "\n")
+        .map_err(|e| e.to_string())
+}
+
+/// What a prefab made from `authored` (a document entity with its children) holds: the
+/// entity where it stands at the origin, with no ids. Ids belong to a scene's instances,
+/// never to a template -- every instance would repeat them -- so the template's entities get
+/// runtime ids when spawned, as a hand-written prefab's do.
+pub fn prefab_from(authored: &EntityDesc) -> EntityDesc {
+    let mut prefab = authored.clone();
+    prefab.visit_mut(&mut |entity| entity.id = None);
+    // The placement is the instance's. Scales multiply when a prefab is placed, so a
+    // template at scale 1 and an instance with the entity's own transform resolve to what
+    // was there; for an entity that was itself an instance, the prefab it names keeps its
+    // own scale beneath this one, as the instance's did.
+    prefab.transform = TransformDesc::default();
+    prefab
+}
+
+/// Every prefab `entity` and its descendants name.
+fn prefabs_named(entity: &EntityDesc) -> Vec<String> {
+    let mut names = Vec::new();
+    entity.visit(&mut |e| names.extend(e.prefab.clone()));
+    names
+}
+
+impl Editor {
+    /// Where "Make Prefab" writes an entity by default: `prefabs/<name>.ron` under the asset
+    /// root, numbered when that file exists.
+    pub fn prefab_path_for(&self, entity: Entity) -> PathBuf {
+        let name = self
+            .description(entity)
+            .and_then(|desc| desc.name)
+            .unwrap_or_else(|| "Prefab".into());
+        let stem: String = name
+            .chars()
+            .map(|c| match c {
+                'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' => c.to_ascii_lowercase(),
+                _ => '_',
+            })
+            .collect();
+        let stem = stem.trim_matches('_');
+        let stem = if stem.is_empty() { "prefab" } else { stem };
+        let dir = self.asset_root().join("prefabs");
+        std::iter::once(dir.join(format!("{stem}.ron")))
+            .chain((2..).map(|n| dir.join(format!("{stem}_{n}.ron"))))
+            .find(|path| !path.exists())
+            .expect("some number is free")
+    }
+
+    /// Writes an entity and its children to a prefab file (`path`, a `.ron` inside the asset
+    /// directory) and, with `replace`, turns the entity into an instance of it, placed where
+    /// the entity was. One undo step: undoing takes the instance back to the entity it was
+    /// and the file back to what it held (or away, if the call made it).
+    ///
+    /// An existing file is written over only with `overwrite`; other instances of it in the
+    /// scene then show the new contents. Entities the prefab defines get runtime ids when
+    /// spawned, so a property elsewhere in the scene that pointed at one of the entity's
+    /// children no longer resolves once it is replaced.
+    pub fn make_prefab(
+        &mut self,
+        entity: Entity,
+        path: &Path,
+        replace: bool,
+        overwrite: bool,
+    ) -> Result<(), String> {
+        let doc_path = self.authored_path(entity)?;
+        let relative = ackee_project::relative_to(path, self.asset_root())
+            .ok_or_else(|| format!("`{}` is outside the asset directory", path.display()))?;
+        if path.extension().is_none_or(|ext| ext != "ron") {
+            return Err(format!("`{relative}` is not a `.ron` file"));
+        }
+        if self.scene_path().is_some_and(|scene| scene == path) {
+            return Err(format!("`{relative}` is the open scene"));
+        }
+        let before = std::fs::read_to_string(path).ok();
+        if before.is_some() && !overwrite {
+            return Err(format!(
+                "`{relative}` exists; overwrite it on purpose or choose another path"
+            ));
+        }
+        let authored = history::entity_at(self.document(), &doc_path)
+            .expect("the document has the entity")
+            .clone();
+        if prefabs_named(&authored).contains(&relative) {
+            return Err(format!(
+                "`{relative}` would contain an instance of itself; choose another path"
+            ));
+        }
+        let text = to_ron(&prefab_from(&authored))?;
+        let file = Edit::File {
+            path: PathBuf::from(&relative),
+            before: before.clone(),
+            after: Some(text),
+        };
+        let edit = if replace {
+            let instance = EntityDesc {
+                id: authored.id,
+                prefab: Some(relative.clone()),
+                transform: authored.transform,
+                ..Default::default()
+            };
+            Edit::Batch(vec![
+                file,
+                Edit::Entity {
+                    path: doc_path,
+                    before: authored,
+                    after: instance,
+                },
+            ])
+        } else {
+            file
+        };
+        self.perform(edit, "Make Prefab", None)?;
+        if before.is_some() {
+            // Other instances of the file were resolved from what it held.
+            self.rebuild();
+        }
+        Ok(())
     }
 }
 

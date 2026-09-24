@@ -610,6 +610,14 @@ impl Args {
         Ok(self.values.get(name).filter(|value| !value.is_null()))
     }
 
+    /// Whether the call passed `name` at all, `null` included. [`Args::value`] reads `null`
+    /// as left out, which is right for every optional argument but one whose `null` means
+    /// something of its own, such as removing what it names.
+    pub fn given(&self, name: &str) -> Result<bool, RpcError> {
+        self.value(name)?;
+        Ok(self.values.contains_key(name))
+    }
+
     fn missing(&self, name: &str) -> RpcError {
         RpcError::invalid_params(format!("{}: `{name}` is required", self.desc.name))
     }

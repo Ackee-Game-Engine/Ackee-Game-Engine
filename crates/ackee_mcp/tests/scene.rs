@@ -658,6 +658,464 @@ fn components_and_their_properties_go_through_reflection() {
     assert!(unknown.get("language").is_none(), "{unknown}");
 }
 
+// ----- Engine sections, prefabs and finding -----------------------------------------------------
+
+/// A light added to an entity that had none, one field of it changed, and taken off again:
+/// three undo steps, each read back in the shape `scene.entity` reports.
+#[test]
+fn a_section_is_added_merged_and_removed() {
+    let (_dir, _session, mut harness) = harness("set_section");
+    let result = harness.call("scene.create", json!({ "preset": "Empty", "name": "Lamp" }));
+    let lamp = ok(&result)["id"].as_i64().expect("an id");
+
+    let result = harness.call(
+        "scene.set_section",
+        json!({
+            "entity": lamp,
+            "section": "point_light",
+            "value": { "color": [1.0, 0.75, 0.5], "intensity": 1200.0, "range": 12.0 },
+        }),
+    );
+    let set = ok(&result);
+    assert_eq!(set["section"], "point_light");
+    assert_eq!(set["value"]["intensity"], 1200.0);
+    assert!(set.get("fromPrefab").is_none(), "not an instance: {set}");
+    let result = harness.call("scene.entity", json!({ "entity": lamp }));
+    let light = &ok(&result)["description"]["point_light"];
+    assert_eq!(light["range"], 12.0);
+    // Fields the call left out took the section's defaults.
+    assert_eq!(light["temperature"], 6500.0, "{light}");
+
+    // Merging changes one field and keeps the rest.
+    let result = harness.call(
+        "scene.set_section",
+        json!({
+            "entity": lamp,
+            "section": "point_light",
+            "value": { "intensity": 4000.0 },
+            "merge": true,
+        }),
+    );
+    let merged = &ok(&result)["value"];
+    assert_eq!(merged["intensity"], 4000.0);
+    assert_eq!(merged["range"], 12.0);
+    assert_eq!(merged["color"], json!([1.0, 0.75, 0.5]));
+
+    // `null` removes the section; leaving `value` out is not the same thing.
+    let message = failed(&harness.call(
+        "scene.set_section",
+        json!({ "entity": lamp, "section": "point_light" }),
+    ));
+    assert!(message.contains("`value` is required"), "{message}");
+    let result = harness.call(
+        "scene.set_section",
+        json!({ "entity": lamp, "section": "point_light", "value": null }),
+    );
+    assert!(ok(&result).get("value").is_none(), "{result}");
+    let result = harness.call("scene.entity", json!({ "entity": lamp }));
+    assert!(ok(&result)["description"].get("point_light").is_none());
+
+    // Each call was a step of its own.
+    let result = harness.call("scene.undo", json!({}));
+    assert_eq!(ok(&result)["applied"], "Set point_light");
+    let result = harness.call("scene.entity", json!({ "entity": lamp }));
+    assert_eq!(
+        ok(&result)["description"]["point_light"]["intensity"],
+        4000.0
+    );
+    harness.call("scene.undo", json!({}));
+    let result = harness.call("scene.entity", json!({ "entity": lamp }));
+    assert_eq!(
+        ok(&result)["description"]["point_light"]["intensity"],
+        1200.0
+    );
+}
+
+/// The shapes a level builder uses most: a capsule collider and a kinematic body, a glTF
+/// mesh, and an enum variant swapped by a merge.
+#[test]
+fn colliders_bodies_and_meshes_take_their_enums_as_serde_writes_them() {
+    let (_dir, _session, mut harness) = harness("set_section_enums");
+    let result = harness.call(
+        "scene.create",
+        json!({ "preset": "Empty", "name": "Guard" }),
+    );
+    let guard = ok(&result)["id"].as_i64().expect("an id");
+
+    let result = harness.call(
+        "scene.set_section",
+        json!({
+            "entity": guard,
+            "section": "collider",
+            "value": { "shape": { "Capsule": { "half_height": 0.625, "radius": 0.375 } } },
+        }),
+    );
+    let collider = &ok(&result)["value"];
+    assert_eq!(collider["shape"]["Capsule"]["radius"], 0.375);
+    let result = harness.call(
+        "scene.set_section",
+        json!({ "entity": guard, "section": "rigid_body", "value": { "kind": "Kinematic" } }),
+    );
+    assert_eq!(ok(&result)["value"]["kind"], "Kinematic");
+    let result = harness.call(
+        "scene.set_section",
+        json!({ "entity": guard, "section": "mesh", "value": { "Gltf": "models/robot.gltf" } }),
+    );
+    assert_eq!(ok(&result)["value"], json!({ "Gltf": "models/robot.gltf" }));
+
+    // A merge that names another variant replaces the shape rather than mixing the two.
+    let result = harness.call(
+        "scene.set_section",
+        json!({
+            "entity": guard,
+            "section": "collider",
+            "value": { "shape": { "Ball": { "radius": 0.5 } }, "friction": 0.25 },
+            "merge": true,
+        }),
+    );
+    let collider = &ok(&result)["value"];
+    assert_eq!(collider["shape"], json!({ "Ball": { "radius": 0.5 } }));
+    assert_eq!(collider["friction"], 0.25);
+
+    // What `scene.entity` reports goes straight back in: read, change, write.
+    let result = harness.call("scene.entity", json!({ "entity": guard }));
+    let mut body = ok(&result)["description"]["rigid_body"].clone();
+    body["linear_damping"] = json!(0.5);
+    let result = harness.call(
+        "scene.set_section",
+        json!({ "entity": guard, "section": "rigid_body", "value": body }),
+    );
+    assert_eq!(ok(&result)["value"], body);
+
+    // The ron the editor saves is the one the scene loader reads.
+    let read = harness.result("resources/read", json!({ "uri": "ackee://scene/current" }));
+    let ron = read["contents"][0]["text"].as_str().expect("text");
+    assert!(ron.contains("Kinematic"), "{ron}");
+    assert!(ron.contains("Ball"), "{ron}");
+
+    // Errors name the section and say what serde found wrong.
+    let message = failed(&harness.call(
+        "scene.set_section",
+        json!({ "entity": guard, "section": "mesh", "value": "Pyramid" }),
+    ));
+    assert!(
+        message.contains("invalid `mesh`") && message.contains("Pyramid"),
+        "{message}"
+    );
+    let message = failed(&harness.call(
+        "scene.set_section",
+        json!({ "entity": guard, "section": "rigid_body", "value": { "kind": 3 } }),
+    ));
+    assert!(message.contains("invalid `rigid_body`"), "{message}");
+    let message = failed(&harness.call(
+        "scene.set_section",
+        json!({ "entity": guard, "section": "point_light", "value": 3, "merge": true }),
+    ));
+    assert!(message.contains("`merge` needs"), "{message}");
+}
+
+/// On a prefab instance a section is an override, and what the prefab defines stays.
+#[test]
+fn a_section_on_a_prefab_instance_is_an_override() {
+    let (_dir, _session, mut harness) = harness("set_section_prefab");
+    let wall = id_of(&rows(&mut harness), "WallNorth");
+    let result = harness.call(
+        "scene.set_section",
+        json!({ "entity": wall, "section": "mesh", "value": "Sphere" }),
+    );
+    let set = ok(&result);
+    assert_eq!(set["value"], "Sphere");
+    assert_eq!(set["fromPrefab"], true, "prefabs/block.ron has a mesh");
+    let read = harness.result("resources/read", json!({ "uri": "ackee://scene/current" }));
+    let ron = read["contents"][0]["text"].as_str().expect("text");
+    assert!(ron.contains("Sphere"), "stored on the instance: {ron}");
+
+    // The instance cannot take away the prefab's body: it is still there.
+    let result = harness.call(
+        "scene.set_section",
+        json!({ "entity": wall, "section": "rigid_body", "value": null }),
+    );
+    assert_eq!(ok(&result)["value"]["kind"], "Fixed", "{result}");
+    assert_eq!(ok(&result)["fromPrefab"], true);
+
+    // A section the prefab does not have is the instance's own, and the loader keeps it.
+    let result = harness.call(
+        "scene.set_section",
+        json!({
+            "entity": wall,
+            "section": "fog_volume",
+            "value": { "fog": { "density": 0.25 } },
+        }),
+    );
+    assert_eq!(ok(&result)["fromPrefab"], false, "{result}");
+    assert_eq!(ok(&result)["value"]["fog"]["density"], 0.25, "{result}");
+}
+
+#[test]
+fn an_entity_becomes_a_prefab_and_an_instance_of_it() {
+    let (dir, _session, mut harness) = harness("make_prefab");
+    let result = harness.call(
+        "scene.create",
+        json!({ "preset": "Cube", "name": "Lamp Post", "position": [3.0, 0.0, -2.0] }),
+    );
+    let post = ok(&result)["id"].as_i64().expect("an id");
+    let result = harness.call(
+        "scene.create_in",
+        json!({ "parent": post, "preset": "Point Light", "name": "Bulb", "position": [0.0, 2.0, 0.0] }),
+    );
+    let bulb = ok(&result)["id"].as_i64().expect("an id");
+    harness.call(
+        "scene.set_section",
+        json!({
+            "entity": post,
+            "section": "collider",
+            "value": { "shape": { "Cylinder": { "half_height": 1.0, "radius": 0.1 } } },
+        }),
+    );
+    let before = harness.call("scene.entity", json!({ "entity": post }));
+    let world_before = ok(&before)["worldTransform"]["position"].clone();
+
+    let result = harness.call(
+        "scene.make_prefab",
+        json!({ "entity": post, "path": "prefabs/lamp_post.ron" }),
+    );
+    let made = ok(&result);
+    assert_eq!(made["path"], "prefabs/lamp_post.ron");
+    assert_eq!(made["id"], post, "the instance keeps the entity's id");
+    assert_eq!(made["name"], "Lamp Post");
+    assert_eq!(made["replaced"], true);
+
+    // The file is a prefab the scene format reads: the entity at the origin, its child, no
+    // ids.
+    let file = dir.join("assets/prefabs/lamp_post.ron");
+    let text = std::fs::read_to_string(&file).expect("the prefab was written");
+    let prefab: ackee_engine::scene::format::EntityDesc =
+        ron::from_str(&text).unwrap_or_else(|error| panic!("{error}: {text}"));
+    assert_eq!(prefab.name.as_deref(), Some("Lamp Post"));
+    assert_eq!(prefab.id, None);
+    assert_eq!(prefab.transform.translation, [0.0; 3]);
+    assert_eq!(prefab.children.len(), 1);
+    assert_eq!(prefab.children[0].name.as_deref(), Some("Bulb"));
+    assert_eq!(prefab.children[0].id, None);
+    assert!(prefab.collider.is_some() && prefab.mesh.is_some());
+
+    // The entity is an instance of it now, where it was, with the child the prefab's.
+    let result = harness.call("scene.entity", json!({ "entity": post }));
+    let instance = ok(&result);
+    assert_eq!(instance["prefab"], "prefabs/lamp_post.ron");
+    assert_eq!(instance["worldTransform"]["position"], world_before);
+    assert_eq!(instance["children"].as_array().expect("children").len(), 1);
+    let listing = rows(&mut harness);
+    let bulb_row = listing
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["label"] == "Bulb")
+        .expect("the bulb is still in the scene");
+    assert_eq!(bulb_row["editable"], false, "it belongs to the prefab now");
+    let result = harness.call("scene.entity", json!({ "entity": bulb }));
+    assert!(failed(&result).contains("no entity"), "{result}");
+
+    // Placing it again gives the same thing.
+    let result = harness.call(
+        "scene.instantiate",
+        json!({ "asset": "prefabs/lamp_post.ron", "position": [0.0, 0.0, 5.0] }),
+    );
+    let copy = ok(&result)["id"].as_i64().expect("an id");
+    let result = harness.call("scene.entity", json!({ "entity": copy }));
+    assert_eq!(
+        ok(&result)["children"].as_array().expect("children").len(),
+        1
+    );
+
+    // An existing file is not written over by accident, nor anything outside the root.
+    let message = failed(&harness.call(
+        "scene.make_prefab",
+        json!({ "entity": copy, "path": "prefabs/lamp_post.ron" }),
+    ));
+    assert!(message.contains("exists"), "{message}");
+    let message = failed(&harness.call(
+        "scene.make_prefab",
+        json!({ "entity": copy, "path": "../outside.ron" }),
+    ));
+    assert!(message.contains("stay inside it"), "{message}");
+    let message = failed(&harness.call(
+        "scene.make_prefab",
+        json!({ "entity": copy, "path": "prefabs/lamp_post.txt" }),
+    ));
+    assert!(message.contains(".ron"), "{message}");
+    // An instance of a prefab cannot be written over that same prefab.
+    let message = failed(&harness.call(
+        "scene.make_prefab",
+        json!({ "entity": copy, "path": "prefabs/lamp_post.ron", "overwrite": true }),
+    ));
+    assert!(message.contains("itself"), "{message}");
+
+    // Undo puts the entity back as it was and takes the file away.
+    harness.call("scene.undo", json!({})); // the placed copy
+    let result = harness.call("scene.undo", json!({}));
+    assert_eq!(ok(&result)["applied"], "Make Prefab");
+    assert!(!file.exists(), "the file the call made went with it");
+    let result = harness.call("scene.entity", json!({ "entity": bulb }));
+    assert_eq!(ok(&result)["label"], "Bulb");
+    let result = harness.call("scene.entity", json!({ "entity": post }));
+    assert!(ok(&result).get("prefab").is_none(), "{result}");
+
+    // Without `replace` the file is written and the entity left alone.
+    let result = harness.call(
+        "scene.make_prefab",
+        json!({ "entity": post, "path": "prefabs/kit/post.ron", "replace": false }),
+    );
+    assert_eq!(ok(&result)["replaced"], false);
+    assert!(dir.join("assets/prefabs/kit/post.ron").is_file());
+    let result = harness.call("scene.entity", json!({ "entity": post }));
+    assert!(ok(&result).get("prefab").is_none(), "{result}");
+}
+
+#[test]
+fn entities_are_found_by_name() {
+    let (_dir, _session, mut harness) = harness("find");
+    let result = harness.call("scene.find", json!({ "name_contains": "wall" }));
+    let found = ok(&result);
+    assert_eq!(found["count"], 4, "{found}");
+    let labels: Vec<&str> = found["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter_map(|row| row["label"].as_str())
+        .collect();
+    assert_eq!(labels, ["WallNorth", "WallSouth", "WallEast", "WallWest"]);
+    assert!(found["rows"][0]["id"].is_i64());
+    let result = harness.call("scene.find", json!({ "name_contains": "no such thing" }));
+    assert_eq!(ok(&result)["count"], 0);
+}
+
+/// `scene.set_section` offers every section of an entity but the ones with tools of their
+/// own. The destructuring pattern stops compiling when a field is added to `EntityDesc`,
+/// which is the moment to add it to the table (or to the tools that own it).
+#[test]
+fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
+    use ackee_engine::scene::format::EntityDesc;
+    macro_rules! fields {
+        ($($field:ident),* $(,)?) => {{
+            let EntityDesc { $($field: _),* } = EntityDesc::default();
+            vec![$(stringify!($field)),*]
+        }};
+    }
+    let fields = fields!(
+        id,
+        name,
+        prefab,
+        transform,
+        mesh,
+        material,
+        camera,
+        directional_light,
+        point_light,
+        spot_light,
+        rect_light,
+        disc_light,
+        light_probes,
+        reflection_probe,
+        render_volume,
+        sky_atmosphere,
+        fog_volume,
+        decal,
+        terrain,
+        streaming_source,
+        rigid_body,
+        collider,
+        joint,
+        character_controller,
+        sprite,
+        camera_2d,
+        particles,
+        animator,
+        character,
+        socket,
+        hair,
+        cloth,
+        ragdoll,
+        replicated,
+        wind_zone,
+        components,
+        children,
+    );
+    let own_tools = ["id", "prefab", "transform", "components", "children"];
+    let mut expected: Vec<&str> = fields
+        .into_iter()
+        .filter(|field| !own_tools.contains(field))
+        .collect();
+    let mut sections = ackee_mcp::tools::scene::SECTIONS.to_vec();
+    expected.sort_unstable();
+    sections.sort_unstable();
+    assert_eq!(sections, expected);
+    // And each is spelled the way serde spells the field: a number is no section's value,
+    // so one that is read as a field is refused, where an unknown key would be ignored.
+    for section in ackee_mcp::tools::scene::SECTIONS {
+        let mut object = serde_json::Map::new();
+        object.insert((*section).to_owned(), json!(12345));
+        let refused = serde_json::from_value::<EntityDesc>(Value::Object(object));
+        assert!(refused.is_err(), "`{section}` is not a field of EntityDesc");
+    }
+}
+
+/// `scene.set_section` sends the whole description through JSON, so every entity the samples
+/// hold must come back from it unchanged. The tool checks this on every call as well; this
+/// finds a section that does not survive before a client does.
+#[test]
+fn every_sample_entity_survives_a_trip_through_json() {
+    use ackee_engine::scene::format::{EntityDesc, SceneFile};
+    let samples = support::root().join("samples");
+    let mut checked = 0;
+    let mut check = |entity: &EntityDesc, file: &std::path::Path| {
+        entity.visit(&mut |entity| {
+            let value = serde_json::to_value(entity).expect("serializes");
+            let back: EntityDesc = serde_json::from_value(value.clone())
+                .unwrap_or_else(|error| panic!("{}: {error}\n{value}", file.display()));
+            assert_eq!(&back, entity, "{} changed through JSON", file.display());
+            checked += 1;
+        });
+    };
+    for assets in std::fs::read_dir(&samples).expect("samples").flatten() {
+        let assets = assets.path();
+        if !assets.is_dir()
+            || !assets
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with("_assets"))
+        {
+            continue;
+        }
+        for (dir, prefabs) in [
+            (assets.clone(), false),
+            (assets.join("levels"), false),
+            (assets.join("prefabs"), true),
+        ] {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for file in entries.flatten().map(|entry| entry.path()) {
+                if file.extension().is_none_or(|ext| ext != "ron") {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&file) else {
+                    continue;
+                };
+                if prefabs {
+                    if let Ok(entity) = ron::from_str::<EntityDesc>(&text) {
+                        check(&entity, &file);
+                    }
+                } else if let Ok(scene) = SceneFile::parse(&text, &file) {
+                    for entity in &scene.entities {
+                        check(entity, &file);
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 100, "only {checked} entities were found");
+}
+
 // ----- The table -----------------------------------------------------------------------------
 
 #[test]
@@ -695,6 +1153,25 @@ fn every_scene_argument_is_read_by_its_handler() {
         }),
     );
     harness.call("scene.rename", json!({ "entity": lamp, "name": "Lantern" }));
+    harness.call("scene.find", json!({ "name_contains": "lan" }));
+    harness.call(
+        "scene.set_section",
+        json!({
+            "entity": lamp,
+            "section": "point_light",
+            "value": { "intensity": 900.0 },
+            "merge": true,
+        }),
+    );
+    harness.call(
+        "scene.make_prefab",
+        json!({
+            "entity": lamp,
+            "path": "prefabs/lantern.ron",
+            "replace": true,
+            "overwrite": false,
+        }),
+    );
     harness.call("scene.reorder", json!({ "from": 0, "to": 1 }));
     harness.call(
         "scene.reparent",

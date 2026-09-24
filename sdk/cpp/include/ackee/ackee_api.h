@@ -16,7 +16,10 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 15
+#define ACKEE_API_VERSION_MINOR 16
+
+// The first minor version with [`AckeeApi::scene_load`].
+#define ACKEE_SCENE_LOAD_MINOR 16
 
 // First minor version with the character calls (animation graphs, rigs, sockets, blendshapes,
 // faces and variants). A module that may be loaded by an older host checks
@@ -931,7 +934,8 @@ typedef struct {
     // name costs no ABI. The names are `dynamic_gi`, `reflections`, `ray_traced_reflections`,
     // `reflection_resolution` (0 half, 1 full), `ambient_occlusion`, `bloom`, `tonemapping`,
     // `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `exposure`,
-    // `virtual_geometry_error`, `render_scale`, `frame_generation`, `dynamic_resolution`,
+    // `toon`, `outline`, `virtual_geometry_error`, `render_scale`, `frame_generation`,
+    // `dynamic_resolution`,
     // `dynamic_resolution_budget`, `dynamic_resolution_min` and `dynamic_resolution_max`; a switch
     // reads back 0 or 1.
     //
@@ -1309,6 +1313,22 @@ typedef struct {
     // Stops a loop, fading out over `fade_seconds` first (zero stops at once). A handle that
     // names no loop is ignored, so stopping twice is safe.
     void (*sound_stop)(void *host, uint32_t handle, float fade_seconds);
+    // Replaces the scene with another scene file, at the end of the frame (ABI 1.16): a game
+    // with more than one level going from one to the next. `path` is UTF-8 (pointer and
+    // length, not NUL-terminated) and relative to the asset directory, as every path in a
+    // scene is.
+    //
+    // It is [`AckeeApi::scene_reload`] with a different file: every entity goes, the file's
+    // come, the globals the file names take its values and the ones it does not name are
+    // carried over - which is how the level that is leaving tells the one that is arriving
+    // what the player is carrying. The file that was loaded becomes the scene `scene_reload`
+    // puts back, so "restart" restarts the level being played and not the one the game
+    // started on. A load of a save asked for in the same frame comes after it and wins.
+    //
+    // Fails, and asks for nothing, for a null or empty path and for one that is not UTF-8.
+    // A file that is missing or does not parse is found out at the end of the frame, when it
+    // is read: the error is logged and the scene is left as it was.
+    AckeeStatus (*scene_load)(void *host, const char *path, size_t length);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

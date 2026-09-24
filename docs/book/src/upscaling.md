@@ -185,7 +185,7 @@ DLSS is optional, and nothing in Ackee needs it: without it, `Dlss` draws with F
 
 NVIDIA's libraries are not in the repository and are not downloaded by the build. You need
 [NVIDIA's DLSS SDK](https://github.com/NVIDIA/DLSS) on disk (with its Git LFS files pulled),
-and two steps:
+and three steps:
 
 **1. Build the shim.** `ackee_ngx.dll` is Ackee's small C++ layer over NVIDIA's NGX. Point
 `DLSS_SDK` at the SDK and build it; without `DLSS_SDK` the crate builds a stub that reports no
@@ -203,7 +203,7 @@ pwsh scripts/fetch-dlss.ps1 -Destination target/release
 ```
 
 This copies the production libraries — never the SDK's `dev` builds, which draw a watermark —
-and the SDK's licence as `DLSS-LICENSE.txt`:
+the SDK's licence as `DLSS-LICENSE.txt`, and the notices as `DLSS-NOTICES.txt`:
 
 | File | What it is | |
 |---|---|---|
@@ -212,6 +212,30 @@ and the SDK's licence as `DLSS-LICENSE.txt`:
 | `nvngx_dlssd.dll` | Ray Reconstruction | Copied when the SDK has it |
 | `nvngx_dlssg.dll` | Frame Generation | Copied when the SDK has it |
 | `DLSS-LICENSE.txt` | The SDK's licence | Always |
+| `DLSS-NOTICES.txt` | NVIDIA's notices and the licences of the third-party code inside `nvngx_dlss.dll` | Always |
+
+`nvngx_dlss.dll` has third-party code built into it (curl, stb, a bitmap font, parts of
+Microsoft's and Khronos's headers), and NVIDIA's programming guide (section 4.2.3) asks every game
+that ships it to include the notices of the guide's section 9.5, which run on through 9.6, in the
+game's public documentation. They exist only in the guide's PDF, so the script extracts sections
+9.5 and 9.6 from the SDK on your machine with poppler's `pdftotext`, which Git for Windows ships
+in `mingw64\bin` (pass `-Pdftotext <path>` to use another).
+
+**3. Give your game its own project id.** NVIDIA's driver keeps its per-application DLSS
+settings under an id the game gives it when NGX starts (the guide's section 5.2.1), so each game
+has its own, in `ackee.toml`:
+
+```toml
+[project]
+name = "my_game"
+language = "rust"
+dlss_project_id = "3b1f9a52-7c4e-4d0b-9e8a-5f2c6d1e0a47"
+```
+
+`ackee new` writes a fresh one; for an older project, `ackee package` prints one to paste in when
+it packages DLSS for a project without one. It must be 8-4-4-4-12 hexadecimal digits. Keep it for
+the game's life, and don't copy it between projects: a game without one uses the id Ackee was
+built with, which every such game shares, so to the driver they are all one application.
 
 The player looks for the shim in `ACKEE_DLSS_DIR`, then beside itself. Its first log line says
 whether it found DLSS (`dlss=true` beside the adapter and the tier), and when it did not, the
@@ -229,14 +253,17 @@ down, and the reason says which.
 `ACKEE_DLSS=off` runs a session as though the machine had no DLSS, and `ACKEE_DLSS=on` lets a
 process other than the windowed player ask for it (a test, say).
 
-**Packaging.** `ackee package` copies the shim, NVIDIA's libraries and `DLSS-LICENSE.txt` into a
-Windows game when the shim and `nvngx_dlss.dll` are both beside the `ackee` you package with,
-and names what it carried:
+**Packaging.** `ackee package` copies the shim, NVIDIA's libraries, `DLSS-LICENSE.txt` and
+`DLSS-NOTICES.txt` into a Windows game when the shim and `nvngx_dlss.dll` are both beside the
+`ackee` you package with, and names what it carried:
 
 ```
 run it:  dist/my_game/my_game.exe
-  with DLSS (ackee_ngx.dll, nvngx_dlss.dll, nvngx_dlssd.dll (Ray Reconstruction), nvngx_dlssg.dll (Frame Generation), DLSS-LICENSE.txt)
+  with DLSS (ackee_ngx.dll, nvngx_dlss.dll, nvngx_dlssd.dll (Ray Reconstruction), nvngx_dlssg.dll (Frame Generation), DLSS-LICENSE.txt, DLSS-NOTICES.txt)
 ```
+
+It writes the project's `dlss_project_id` into the game's `game.toml`, and adds a note when the
+project has none or when `DLSS-NOTICES.txt` is missing (an older run of the script).
 
 Without them the game is packaged without them and upscales with FSR. Two things to know before
 shipping one that carries them:
@@ -250,6 +277,9 @@ shipping one that carries them:
   released commercially. Read `DLSS-LICENSE.txt` before you ship. `ackee_ngx.dll` contains
   NVIDIA code as well as Ackee's (it is linked with the SDK's loader library), so it is covered
   by the same terms.
+- **The notices.** `DLSS-NOTICES.txt` travels in the game's folder; put its text in the game's
+  public documentation too (its credits, manual or website), which is where the programming
+  guide asks for it.
 
 FSR needs none of this: the FidelityFX code is MIT-licensed, ported into Ackee's shaders, and its
 notice travels in them.

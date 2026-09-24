@@ -14,7 +14,13 @@ as before and upscales with FSR instead. Three are copied:
 
 `ackee package` carries whatever this script and the shim build put beside `ackee` into Windows
 games (see `paths::dlss_libraries`): the shim and nvngx_dlss.dll or nothing, then whichever of
-the other two are there, then DLSS-LICENSE.txt, and it names each one it carried.
+the other two are there, then DLSS-LICENSE.txt and DLSS-NOTICES.txt, and it names each one it
+carried.
+
+DLSS-NOTICES.txt is sections 9.5 and 9.6 of the SDK's programming guide: NVIDIA's notices and
+the licences of the third-party code built into nvngx_dlss.dll, which the guide (section 4.2.3)
+asks a game's public documentation to include in full. They are only in the guide's PDF, so
+this script extracts them with poppler's pdftotext (Git for Windows ships one).
 
 The libraries come from NVIDIA's DLSS SDK (https://github.com/NVIDIA/DLSS), under the "NVIDIA
 RTX SDKs LICENSE" in the SDK's LICENSE.txt. Its grant lets the SDK's files be distributed in
@@ -47,6 +53,10 @@ Where to put them -- the directory holding `ackee` and `ackee_player`, which is 
 .PARAMETER Arch
 x64, the only architecture the SDK ships.
 
+.PARAMETER Pdftotext
+poppler's pdftotext, which extracts the notices from the SDK's programming guide. Found on
+PATH or in Git for Windows (mingw64\bin) when left out.
+
 .EXAMPLE
 pwsh scripts/fetch-dlss.ps1 -Sdk D:\sdks\DLSS
 $env:DLSS_SDK = 'D:\sdks\DLSS'; pwsh scripts/fetch-dlss.ps1 -Destination target/release
@@ -56,7 +66,8 @@ param(
     [string] $Sdk = $env:DLSS_SDK,
     [string] $Destination = 'target/debug',
     [ValidateSet('x64')]
-    [string] $Arch = 'x64'
+    [string] $Arch = 'x64',
+    [string] $Pdftotext
 )
 
 $ErrorActionPreference = 'Stop'
@@ -118,6 +129,74 @@ foreach ($file in 'nvngx_dlss.dll', 'nvngx_dlssd.dll', 'nvngx_dlssg.dll') {
 
 Copy-Item $licence (Join-Path $Destination 'DLSS-LICENSE.txt') -Force
 "copied LICENSE.txt -> $(Join-Path $Destination 'DLSS-LICENSE.txt')"
+
+# The notices. nvngx_dlss.dll has third-party code built into it, and the programming guide
+# (section 4.2.3) asks for "the full text of copyright and license blurbs" of its section 9.5 in
+# the game's public documentation; those blurbs run on through section 9.6 (3rd Party Software).
+# They exist only in the guide's PDF, so they are extracted from it here, as the SDK on this
+# machine has them, rather than copied into the repository.
+$guide = Join-Path $Sdk 'doc\DLSS_Programming_Guide_Release.pdf'
+if (-not (Test-Path $guide)) {
+    throw "'$Sdk' has no doc\DLSS_Programming_Guide_Release.pdf, whose notices must ship with " +
+          'the libraries.'
+}
+if (-not $Pdftotext) {
+    $found = Get-Command pdftotext -ErrorAction SilentlyContinue
+    if ($found) {
+        $Pdftotext = $found.Source
+    } else {
+        # Git for Windows carries poppler's pdftotext in mingw64\bin, beside cmd\git.exe.
+        $git = Get-Command git -ErrorAction SilentlyContinue
+        if ($git) {
+            $candidate = Join-Path (Split-Path (Split-Path $git.Source)) 'mingw64\bin\pdftotext.exe'
+            if (Test-Path $candidate) { $Pdftotext = $candidate }
+        }
+    }
+}
+if (-not $Pdftotext -or -not (Test-Path $Pdftotext)) {
+    throw 'pdftotext was not found, and the DLSS notices are extracted from the programming ' +
+          "guide with it. Git for Windows ships one (in mingw64\bin); pass -Pdftotext <path>."
+}
+$text = Join-Path ([IO.Path]::GetTempPath()) "ackee-dlss-guide-$PID.txt"
+& $Pdftotext -layout -enc UTF-8 $guide $text
+if ($LASTEXITCODE -ne 0) { throw "pdftotext failed on '$guide' (exit $LASTEXITCODE)." }
+$lines = Get-Content $text -Encoding utf8
+Remove-Item $text -Force
+# The body's heading, not the contents page's (which has a dotted leader after it), up to the
+# next section after 9.6.
+$start = -1
+for ($i = 0; $i -lt $lines.Count; $i++) {
+    if ($lines[$i] -match '^\s*9\.5\s+Notices\s*$') { $start = $i; break }
+}
+if ($start -lt 0) {
+    throw "'$guide' has no section 9.5 Notices; the guide's layout changed, so extract the " +
+          'notices by hand (see section 4.2.3).'
+}
+$end = $lines.Count
+for ($i = $start + 1; $i -lt $lines.Count; $i++) {
+    if ($lines[$i] -match '^\s*(9\.[7-9]|[1-9]\d)(\.\d+)*\s+\S') { $end = $i; break }
+}
+$body = $lines[$start..($end - 1)] |
+    Where-Object { $_ -notmatch '^\s*NVIDIA DLSS \|.*Page \|' } |
+    ForEach-Object { ($_ -replace '\f', '') -replace '\s+Page \| \d+\s*$', '' }
+if (-not ($body -match '^\s*9\.6\s')) {
+    throw "'$guide' has section 9.5 but no 9.6 (3rd Party Software) after it; check the notices by hand."
+}
+$version = (Get-Item (Join-Path $source 'nvngx_dlss.dll')).VersionInfo
+$header = @(
+    'NVIDIA DLSS notices',
+    '',
+    ("Sections 9.5 and 9.6 of the NVIDIA DLSS Programming Guide, from the DLSS SDK whose " +
+     "nvngx_dlss.dll is {0}.{1}.{2}.{3}." -f $version.FileMajorPart, $version.FileMinorPart,
+        $version.FileBuildPart, $version.FilePrivatePart),
+    'The guide (section 4.2.3) asks that a game or application that ships the DLSS library',
+    'include them in its public documentation.',
+    '',
+    ''
+)
+$notices = Join-Path $Destination 'DLSS-NOTICES.txt'
+Set-Content -Path $notices -Value ($header + $body) -Encoding utf8
+"extracted sections 9.5-9.6 of the programming guide -> $notices"
 
 $release = if ((Split-Path $Destination -Leaf) -eq 'release') { ' --release' } else { '' }
 ''

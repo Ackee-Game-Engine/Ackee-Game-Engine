@@ -78,8 +78,12 @@ pub fn create(
 }
 
 fn manifest(name: &str, language: &str) -> String {
+    let dlss_project_id = ackee_project::new_dlss_project_id();
     format!(
-        "[project]\nname = \"{name}\"\nlanguage = \"{language}\"\n\n\
+        "[project]\nname = \"{name}\"\nlanguage = \"{language}\"\n\
+         # This game's id for NVIDIA's driver when it upscales with DLSS; keep it for the\n\
+         # game's life, and don't copy it into another project.\n\
+         dlss_project_id = \"{dlss_project_id}\"\n\n\
          # Components `ackee run` attaches to a demo cube. Add a [game] section naming a scene\n\
          # to make a scene-based game (see \"Your first component\" in the Ackee book).\n\
          [demo]\ncomponents = [\"Rotator\"]\n"

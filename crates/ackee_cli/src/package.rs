@@ -15,7 +15,8 @@
 //!   nvngx_dlss.dll         and NVIDIA's Super Resolution and DLAA library, with
 //!   nvngx_dlssd.dll        Ray Reconstruction's and
 //!   nvngx_dlssg.dll        Frame Generation's when they are there too, and
-//!   DLSS-LICENSE.txt       the DLSS SDK's licence (see [`dlss`])
+//!   DLSS-LICENSE.txt       the DLSS SDK's licence, and
+//!   DLSS-NOTICES.txt       the notices NVIDIA's libraries carry (see [`dlss`])
 //! ```
 //!
 //! With `--static` the module is linked into the executable instead (see
@@ -194,6 +195,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             pack: Some(pack_file_name(project)),
             scene: scene_name,
             input: input_name,
+            dlss_project_id: project.manifest.project.dlss_project_id.clone(),
         },
         window: LauncherWindow {
             title: project.window_title(),
@@ -275,6 +277,19 @@ fn dxc(out: &Path) -> Result<Vec<PathBuf>, String> {
 /// NVIDIA DLSS SDK they come from.
 const DLSS_NOTICE: &str = "DLSS-LICENSE.txt";
 
+/// The notices `scripts/fetch-dlss.ps1` extracts from the SDK's programming guide beside the
+/// DLSS libraries: NVIDIA's own (section 9.5) and those of the third-party code built into
+/// `nvngx_dlss.dll` (section 9.6), which the guide (section 4.2.3) asks a game's public
+/// documentation to include in full.
+pub const DLSS_NOTICES: &str = "DLSS-NOTICES.txt";
+
+/// Whether what [`dlss`] carried includes [`DLSS_NOTICES`].
+pub fn has_dlss_notices(copied: &[PathBuf]) -> bool {
+    copied
+        .iter()
+        .any(|path| path.file_name().is_some_and(|name| name == DLSS_NOTICES))
+}
+
 /// Copies the DLSS shim and NVIDIA's DLSS libraries into a package, so the game can upscale
 /// with DLSS on an NVIDIA RTX GPU rather than with FSR.
 ///
@@ -295,13 +310,16 @@ fn dlss(out: &Path) -> Result<Vec<PathBuf>, String> {
         copy(library, &to)?;
         copied.push(to);
     }
-    // The licence travels with them: the SDK's terms go to whoever the game reaches, and the
-    // game is what reaches a player, not this checkout.
-    let notice = libraries[0].with_file_name(DLSS_NOTICE);
-    if notice.is_file() {
-        let to = out.join(DLSS_NOTICE);
-        copy(&notice, &to)?;
-        copied.push(to);
+    // The licence and the notices travel with them: the SDK's terms go to whoever the game
+    // reaches, the guide asks for the notices in the game's documentation, and the game is
+    // what reaches a player, not this checkout.
+    for notice in [DLSS_NOTICE, DLSS_NOTICES] {
+        let from = libraries[0].with_file_name(notice);
+        if from.is_file() {
+            let to = out.join(notice);
+            copy(&from, &to)?;
+            copied.push(to);
+        }
     }
     Ok(copied)
 }

@@ -116,6 +116,28 @@ fn new_rust_project_builds_a_module() {
     assert!(built.contains("hello_rust"));
 }
 
+/// `ackee new` gives every project its own DLSS project id, so no two games share one with
+/// NVIDIA's driver.
+#[test]
+fn new_projects_get_their_own_dlss_project_id() {
+    let dir = scratch("dlss_id");
+    let ids: Vec<String> = ["first", "second"]
+        .into_iter()
+        .map(|name| {
+            let out = ackee(&["new", name, "--lang", "graph"], &dir);
+            assert!(out.status.success(), "{}", text(&out));
+            let text = std::fs::read_to_string(dir.join(name).join("ackee.toml")).unwrap();
+            let manifest = ackee_project::Manifest::parse(&text).unwrap();
+            manifest
+                .project
+                .dlss_project_id
+                .expect("`ackee new` writes a dlss_project_id")
+        })
+        .collect();
+    assert!(ackee_project::is_dlss_project_id(&ids[0]), "{}", ids[0]);
+    assert_ne!(ids[0], ids[1]);
+}
+
 #[test]
 fn new_graph_project_checks_packages_and_runs_its_graphs() {
     let dir = scratch("graph");
@@ -408,8 +430,8 @@ fn packages_carry_the_d3d12_shader_compiler() {
 
 /// A packaged game carries DLSS when this installation has it: the `ackee_ngx.dll` shim,
 /// NVIDIA's `nvngx_dlss.dll`, whichever of the Ray Reconstruction and Frame Generation
-/// libraries are beside them, and the SDK's licence. Both of the pair or neither: the shim
-/// without NVIDIA's library has no model to run, and the library without the shim has nothing
+/// libraries are beside them, the SDK's licence and its notices. Both of the pair or neither:
+/// the shim without NVIDIA's library has no model to run, and the library without the shim has nothing
 /// in the engine to call it.
 #[test]
 #[cfg(windows)]
@@ -520,6 +542,39 @@ fn packages_carry_dlss_when_it_is_beside_the_tools() {
              nvngx_dlssg.dll (Frame Generation), DLSS-LICENSE.txt)"
         ),
         "the package did not say what it carried: {}",
+        text(&out)
+    );
+    // Blaster names no DLSS project id, so the package offers one, and without the notices
+    // `scripts/fetch-dlss.ps1` extracts it says they are missing.
+    assert!(
+        text(&out).contains("dlss_project_id = \""),
+        "no project id was offered: {}",
+        text(&out)
+    );
+    assert!(
+        text(&out).contains("no DLSS-NOTICES.txt"),
+        "the missing notices went unmentioned: {}",
+        text(&out)
+    );
+    let launcher = std::fs::read_to_string(out_dir.join("game.toml")).unwrap();
+    assert!(!launcher.contains("dlss_project_id"), "{launcher}");
+
+    // With the notices beside the libraries, they travel too, and the note goes.
+    std::fs::write(dlss_dir.join("DLSS-NOTICES.txt"), b"notices").unwrap();
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        out_dir.join("DLSS-NOTICES.txt").is_file(),
+        "missing the notices"
+    );
+    assert!(
+        text(&out).contains("DLSS-LICENSE.txt, DLSS-NOTICES.txt)"),
+        "{}",
+        text(&out)
+    );
+    assert!(
+        !text(&out).contains("no DLSS-NOTICES.txt"),
+        "{}",
         text(&out)
     );
 }

@@ -1249,7 +1249,7 @@ Phase 24 lets a studio bring in what its tools make, and the first thing a profe
 
 **Done when:**
 - [x] A generated 1,024-joint, twelve-influence human imports from glTF and from FBX, cooks, and renders on both tiers, matching its reference within each tier's tolerance.
-- [ ] Every parity sample, its screenshots and the determinism hash are unchanged, and every existing cooked model is byte-identical.
+- [x] Every parity sample, its screenshots and the determinism hash are unchanged, and every existing cooked model is byte-identical.
 - [x] A 200,000-instance scene traces, and a 10,000-texture scene shades every texture in reflections, on the RTX 4070 under Vulkan and D3D12.
 - [x] The Limits page is generated, tested against the constants, and linked from the import report's warnings.
 

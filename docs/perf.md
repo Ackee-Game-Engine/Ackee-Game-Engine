@@ -1553,3 +1553,116 @@ criterion is left open on.
   after it goes); the villa's load does not go.
 - **The Downlevel tier**, whose FSR 1 path is timed only on its own, in `ackee_upscale`, above.
 - **D3D12.** Every row here is Vulkan.
+
+## The ray scene past its old sizes (Phase 25)
+
+Target, as the roadmap writes it: the TLAS budget becomes the device's, "with the instance buffer
+still grown by doubling and its memory recorded in `docs/perf.md` at the sizes tested", and the
+bindless texture table grows to the device's binding-array limit. Measured on the RTX 4070 under
+Vulkan and D3D12 (with DXC from the Windows SDK), by the tests that prove the two:
+
+```bash
+cargo test -p ackee_render --test ray_headroom -- --nocapture --test-threads=1
+```
+
+### What the device allows, and what the engine takes
+
+| | Vulkan | D3D12 |
+|---|---|---|
+| `max_tlas_instance_count` | 16,777,215 | 16,777,216 |
+| TLAS budget (`Renderer::ray_instance_limit`) | 1,677,721 | 1,677,721 |
+| `max_binding_array_elements_per_shader_stage` | 1,048,576 | 1,048,576 |
+| Bindless texture limit (`Renderer::ray_texture_limit`) | 1,048,576 | 125,000 |
+
+The TLAS budget is not the device's 2^24 on either backend, because each instance has an
+80-byte `RayObject` beside it in one storage binding, and the renderer asks for the WebGPU-class
+128 MiB storage binding: 1,677,721 objects. Raising the binding would resize the geometry arena
+and virtual geometry's page pool, which size themselves by it, and change every frame they
+draw; ten times the old budget was judged enough. Past the budget the instances nearest the
+camera are kept.
+
+The D3D12 texture limit is an eighth of the shader-visible descriptor heap wgpu makes (a million
+descriptors): a bind group with a binding array takes its whole length in that heap however few
+views are bound, the scene's group is made in each pass that traces (the reflections and the
+probes), and up to three frames are in flight.
+Vulkan has no such heap and takes the whole binding-array limit.
+
+### Memory at the sizes tested
+
+The TLAS and the object buffer both start at 64 instances and double as a scene needs, up to the
+budget. What each holds at the sizes tested, from wgpu's allocator report (the TLAS row is the
+acceleration structure and the instance buffer wgpu keeps beside it; the scratch memory of a
+build is transient and not counted):
+
+| Instances | TLAS and instance buffer | Object buffer | Total |
+|---:|---:|---:|---:|
+| 65,536 (the old fixed budget) | 14.8 MiB | 5.0 MiB | 19.8 MiB |
+| 262,144 (a 200,000-instance scene, rounded up) | 59.4 MiB | 20.0 MiB | 79.4 MiB |
+| 1,677,721 (the budget on this device) | 380 MiB | 128 MiB | 508 MiB |
+
+Vulkan and D3D12 agree to within 0.1 MiB. That is about 237 bytes an instance for the structure
+and 80 for the object, at any size. The 200,000-cube scatter builds its TLAS and traces in the
+first frame; three frames of it, with the first frame's builds and the CPU walking 200,000
+entities, took 0.83 to 0.98 s on either backend in a test build. That is not a frame time: the
+scene was built to reach the count, not to be timed.
+
+### What the bindless table costs to bind
+
+The table starts at 4,096 and doubles as a scene's textures pass each size (4,096, 8,192,
+16,384 and on), rebuilding the traced reflections' pipeline and the probes' pipelines each time.
+It does not start at the limit, because the scene's bind group is made in each pass that
+traces (the reflections and the probes) and what that costs depends on the array's length, not on the textures
+in it. Six bind groups (a frame's two, three frames' worth) with 64 views bound:
+
+| Array length | Vulkan, per group | D3D12, per group |
+|---:|---:|---:|
+| 4,096 (where every scene starts) | 0.015 ms | 0.33 ms |
+| 16,384 (the 10,000-texture scene) | 0.015 ms | 1.29 ms |
+| 125,000 (the D3D12 limit) | — | 17 ms |
+| 1,048,576 (the Vulkan limit) | 0.92 ms | — |
+
+D3D12 writes a null descriptor into every slot of the array past the views given, each time a
+group is made, which is about 80 ns a slot: a table at the D3D12 limit would cost some 34 ms of
+CPU a frame. The timings moved between runs on a busy machine (the D3D12 limit's from 4.9 to
+27 ms a group, the Vulkan limit's from 0.07 to 3.2 ms), but not their order. A scene of a few
+thousand textures pays what it paid before; one of 10,000 pays 2.6 ms a frame on D3D12, and one
+near the D3D12 limit should keep the scene's bind group between frames rather than remake it,
+which it cannot today because wgpu checks at bind-group creation that the TLAS it names has been
+built, and the TLAS is rebuilt every frame.
+
+A material with a map past the limit shades in reflections with its factors, not any of its
+maps; the 10,000-texture scene shows every one of its textures in a mirror on both backends.
+
+## A 1,024-joint character on both tiers (Phase 25)
+
+Target, as the roadmap writes it: `docs/perf.md` "gains the cost of a 1,024-joint character on
+both tiers". Measured with the crowd example on the RTX 4070 under Vulkan, ten characters at
+1920×1080 with shadows, AO and TAA, 200 to 300 frames, on a machine other sessions were building
+on (the means moved by up to 10 ms between runs from that alone, so the medians and the GPU
+passes are the numbers to read):
+
+```bash
+cargo run -p ackee_render --example crowd -- --characters 10 --joints 1024 [--no-gpu-skinning] [--downlevel]
+```
+
+The 1,024-joint figure is the 150-joint one with its helper bones coiled round it as a harness
+and bound to them (`TestHumanOptions::helper_harness`), so it is one primitive more and ten
+metres of tube more, not only a longer palette:
+
+| Ten characters | Frame, median | Skinning pass (GPU) | Forward pass (GPU) | Shadow cascades (GPU) | Skinned draws |
+|---|---:|---:|---:|---:|---:|
+| 150 joints, Full, compute skinning | 1.88 ms | 0.104 ms | 0.209 ms | 0.099 ms | 60 |
+| 1,024 joints, Full, compute skinning | 2.54–2.74 ms | 0.207 ms | 0.248 ms | 0.160 ms | 70 |
+| 150 joints, Full, vertex skinning | 2.07 ms | — | 0.254 ms | 0.165 ms | 60 |
+| 1,024 joints, Full, vertex skinning | 2.61 ms | — | 0.283 ms | 0.239 ms | 70 |
+| 150 joints, Downlevel | 1.50 ms | — | 0.168 ms | 0.119 ms | 60 |
+| 1,024 joints, Downlevel | 2.90 ms | — | 0.205 ms | 0.157 ms | 110 |
+
+- **The palette.** A 1,024-joint palette is 64 KiB, and the same again for last frame's, which
+  motion vectors read: 1.25 MiB a frame for these ten, where the old fixed 256-joint block cost
+  320 KiB whatever the skeleton. Ten 150-joint characters now upload 188 KiB, not 320.
+- **The Downlevel tier** draws the harness in five skin sections, so each character is eleven
+  draws instead of seven; the forty extra draws cost about 0.04 ms of forward pass and more of
+  CPU, which is where its frame went. That is the cost the roadmap's risks named: the sections
+  multiply draws for exactly the characters that were already expensive.
+- **Not measured:** a crowd of hundreds at this size, and anything on an integrated GPU.

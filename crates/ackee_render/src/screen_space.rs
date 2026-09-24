@@ -76,6 +76,16 @@ const TAA_FEEDBACK: f32 = 0.9;
 /// ([`ackee_upscale::jitter_phases`]).
 pub(crate) const JITTER_PHASES: u32 = 8;
 
+/// The renderer's joint palettes, which the pre-pass binds beside last frame's copy of them:
+/// the buffer, the generation it was made in, its size and the window one binding sees
+/// (`PaletteLayout` in renderer.rs).
+pub(crate) struct MotionSkins<'a> {
+    pub buffer: &'a wgpu::Buffer,
+    pub generation: u64,
+    pub bytes: u64,
+    pub window: u64,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct MotionView {
@@ -275,7 +285,11 @@ pub(crate) struct ScreenSpace {
     previous_stride: u64,
     /// The pre-pass object bind group, and the object buffer generation it was made for.
     object_group: Option<(u64, wgpu::BindGroup)>,
-    previous_skins: Option<(usize, wgpu::Buffer, wgpu::BindGroup)>,
+    /// Last frame's palettes, laid out as this frame's are, with the generation of the
+    /// renderer's palette buffer they were made beside and the group over both.
+    previous_skins: Option<(u64, wgpu::Buffer, wgpu::BindGroup)>,
+    /// How much of a palette buffer one binding sees, which the morph groups bind too.
+    skin_window: u64,
     /// The buffers a per-mesh morph group is built over, kept so that a replacement of any of
     /// them can be noticed and the groups dropped.
     morph_sources: Option<MorphSources>,
@@ -557,6 +571,7 @@ impl ScreenSpace {
             view_group,
             object_group: None,
             previous_skins: None,
+            skin_window: 0,
             morph_sources: None,
             morph_groups: HashMap::new(),
             targets: None,
@@ -1126,7 +1141,7 @@ impl ScreenSpace {
         view: &MotionView,
         objects: &ObjectBuffers,
         previous_models: &[Mat4],
-        skin: (&wgpu::Buffer, usize, u64),
+        skin: MotionSkins<'_>,
         previous_joints: &[u8],
         // This frame's morph pairs and last frame's, which the morphing paths subtract.
         morph_pairs: (&wgpu::Buffer, &wgpu::Buffer),
@@ -1197,19 +1212,19 @@ impl ScreenSpace {
             queue.write_buffer(&self.previous_objects, 0, &bytes);
         }
 
-        let (skin_buffer, skin_capacity, skin_stride) = skin;
+        let skin_buffer = skin.buffer;
         if self
             .previous_skins
             .as_ref()
-            .is_none_or(|(capacity, ..)| *capacity != skin_capacity)
+            .is_none_or(|(generation, ..)| *generation != skin.generation)
         {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee previous skins"),
-                size: skin_capacity as u64 * skin_stride,
+                size: skin.bytes,
                 usage: crate::renderer::skin_buffer_usage(self.full),
                 mapped_at_creation: false,
             });
-            let palette = wgpu::BufferSize::new(crate::renderer::palette_bytes(self.full));
+            let palette = wgpu::BufferSize::new(skin.window);
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ackee motion skins"),
                 layout: &self.skin_layout,
@@ -1232,7 +1247,8 @@ impl ScreenSpace {
                     },
                 ],
             });
-            self.previous_skins = Some((skin_capacity, buffer, group));
+            self.previous_skins = Some((skin.generation, buffer, group));
+            self.skin_window = skin.window;
         }
         if !previous_joints.is_empty() {
             let (_, buffer, _) = self.previous_skins.as_ref().expect("created above");
@@ -1273,7 +1289,7 @@ impl ScreenSpace {
         let Some(sources) = self.morph_sources.as_ref() else {
             return;
         };
-        let palette = wgpu::BufferSize::new(crate::renderer::palette_bytes(self.full));
+        let palette = wgpu::BufferSize::new(self.skin_window);
         let pairs = wgpu::BufferSize::new(crate::morphs::MORPH_PAIRS_BYTES);
         let block = |binding, buffer, size| wgpu::BindGroupEntry {
             binding,

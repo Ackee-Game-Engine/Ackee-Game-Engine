@@ -37,6 +37,15 @@ pub struct TestHumanOptions {
     pub joints: usize,
     /// Vertices around each tube and sphere; 8 is coarse, 24 is a mesh worth timing.
     pub segments: u32,
+    /// Whether the helper bones carry geometry. Off, they hang weightless down the back, the
+    /// way a rig's helpers usually do, and no vertex names one. On, they coil around the body
+    /// as a helix and a seventh primitive, a harness tube along the coil, is bound to them --
+    /// so a skeleton of a thousand joints has vertices weighted to joint 1,000, which is what a
+    /// palette test needs and what a figure whose deep joints are all weightless never shows.
+    pub helper_harness: bool,
+    /// Joints the body and the head are bound to per vertex: eight, what Phase 20 imported, or
+    /// up to twelve, what Unreal allows by default and the Full tier skins since Phase 25.
+    pub influences: usize,
 }
 
 impl Default for TestHumanOptions {
@@ -44,9 +53,14 @@ impl Default for TestHumanOptions {
         Self {
             joints: 150,
             segments: 8,
+            helper_harness: false,
+            influences: 8,
         }
     }
 }
+
+/// Material index of the harness, where the figure has one: it wears the cloth.
+pub const HARNESS: usize = CLOTH;
 
 const IDENTITY: [[f32; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
@@ -57,7 +71,7 @@ const IDENTITY: [[f32; 4]; 4] = [
 
 /// Builds the figure.
 pub fn test_human(options: TestHumanOptions) -> ModelData {
-    let skeleton = skeleton(options.joints.max(CORE_JOINTS));
+    let skeleton = skeleton(options.joints.max(CORE_JOINTS), options.helper_harness);
     let globals = skeleton.global_poses(&skeleton.rest_pose());
     let origin = |name: &str| {
         let joint = skeleton.joint_index(name).expect("a joint of the figure");
@@ -113,7 +127,8 @@ pub fn test_human(options: TestHumanOptions) -> ModelData {
             append(&mut clothes, tube(from, to, radius * 1.18, segments, 3));
         }
     }
-    bind(&mut body, &body_joints, 8);
+    let influences = options.influences.clamp(1, 12);
+    bind(&mut body, &body_joints, influences);
     bind(&mut clothes, &body_joints, 4);
     // Painted for the cloth simulation below the waist, pinned above it.
     clothes.cloth = clothes
@@ -125,7 +140,7 @@ pub fn test_human(options: TestHumanOptions) -> ModelData {
     // The head, with the fifty-two shapes.
     let head_centre = origin("head") + Vec3::new(0.0, 0.06, 0.0);
     let mut head = sphere_at(head_centre, 0.10, segments * 3, segments * 2);
-    bind(&mut head, &head_joints, 8);
+    bind(&mut head, &head_joints, influences);
     head.morph_targets = ARKIT_SHAPES
         .iter()
         .enumerate()
@@ -192,16 +207,27 @@ pub fn test_human(options: TestHumanOptions) -> ModelData {
     };
     let mut clothes = named(clothes, CLOTH, "Clothes");
     clothes.variant_materials = vec![(1, TEETH)];
+    let mut primitives = vec![
+        named(body, SKIN, "Body"),
+        named(head, SKIN, "Head"),
+        named(eyes, EYES, "Eyes"),
+        named(teeth, TEETH, "Teeth"),
+        named(hair, HAIR, "Hair"),
+        clothes,
+    ];
+    if options.helper_harness {
+        let helpers: Vec<usize> = (CORE_JOINTS..skeleton.joints.len()).collect();
+        if helpers.len() > 1 {
+            primitives.push(named(
+                harness(&globals, &helpers, segments),
+                HARNESS,
+                "Harness",
+            ));
+        }
+    }
 
     ModelData {
-        primitives: vec![
-            named(body, SKIN, "Body"),
-            named(head, SKIN, "Head"),
-            named(eyes, EYES, "Eyes"),
-            named(teeth, TEETH, "Teeth"),
-            named(hair, HAIR, "Hair"),
-            clothes,
-        ],
+        primitives,
         materials: vec![
             skin,
             material("Eyes", [0.9, 0.9, 0.95, 1.0], 0.1),
@@ -224,15 +250,14 @@ pub fn test_human_glb(options: TestHumanOptions) -> Vec<u8> {
     crate::export_glb(&test_human(options))
 }
 
-fn skeleton(total: usize) -> Skeleton {
+fn skeleton(total: usize, helix: bool) -> Skeleton {
     let mut joints: Vec<Joint> = Vec::new();
-    let add = |name: String, parent: Option<&str>, offset: Vec3, joints: &mut Vec<Joint>| {
-        let parent = parent.map(|p| {
-            joints
-                .iter()
-                .position(|j| j.name == p)
-                .expect("parents are added first")
-        });
+    // By name, through a map: a skeleton of seventy thousand joints is one of the tests, and a
+    // search from the front for each parent would make building it quadratic.
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut add = |name: String, parent: Option<&str>, offset: Vec3, joints: &mut Vec<Joint>| {
+        let parent = parent.map(|p| *index.get(p).expect("parents are added first"));
+        index.insert(name.clone(), joints.len());
         joints.push(Joint {
             name,
             parent,
@@ -305,17 +330,38 @@ fn skeleton(total: usize) -> Skeleton {
         );
     }
     debug_assert_eq!(joints.len(), CORE_JOINTS);
-    // Helper bones: a chain hanging down the back, the way a cape or a tail is rigged.
-    let mut parent = "upperChest".to_owned();
-    for i in 0..total.saturating_sub(CORE_JOINTS) {
-        let offset = if i == 0 {
-            v(0.0, 0.0, 0.14)
-        } else {
-            v(0.0, -0.006, 0.0)
+    // Helper bones: a chain hanging down the back, the way a cape or a tail is rigged -- or,
+    // for a harness, coiled around the body from the chest to the knees, six turns of it.
+    //
+    // A chain is at most HELPER_CHAIN joints deep before the next one starts again from the
+    // upper chest: a skeleton tens of thousands of joints deep is not one anybody rigs, and
+    // every tool that walks a hierarchy recursively (the importer included) would run out of
+    // stack on it before the test got to count its joints.
+    const HELPER_CHAIN: usize = 256;
+    let upper_chest = v(0.0, 1.35, 0.0);
+    let helpers = total.saturating_sub(CORE_JOINTS);
+    let place = |i: usize| match helix {
+        true => {
+            let t = i as f32 / helpers.max(1) as f32;
+            let angle = t * 6.0 * std::f32::consts::TAU;
+            v(0.22 * angle.sin(), 1.35 - 0.9 * t, 0.22 * angle.cos())
+        }
+        false => upper_chest + v(0.0, -0.006 * i as f32, 0.14),
+    };
+    for i in 0..helpers {
+        let (parent, from) = match i % HELPER_CHAIN {
+            0 => ("upperChest".to_owned(), upper_chest),
+            _ => (format!("helper{:03}", i - 1), place(i - 1)),
+        };
+        // The hanging chain's steps are written as they always were, so the figure below a
+        // chain's length is the one the older tests were written against, to the bit.
+        let offset = match (helix, i) {
+            (false, 0) => v(0.0, 0.0, 0.14),
+            (false, i) if i % HELPER_CHAIN != 0 => v(0.0, -0.006, 0.0),
+            _ => place(i) - from,
         };
         let name = format!("helper{i:03}");
-        add(name.clone(), Some(&parent), offset, &mut joints);
-        parent = name;
+        add(name, Some(&parent), offset, &mut joints);
     }
 
     let mut skeleton = Skeleton {
@@ -383,6 +429,35 @@ fn keep_triangles(mesh: &mut MeshData, keep: impl Fn(Vec3) -> bool) {
         .collect();
 }
 
+/// A tube along a chain of joints, a stretch between each two: the ring at joint `k` is bound
+/// wholly to `k` and the ring at `k + 1` to `k + 1`, so the stretch between them follows both.
+/// Bound here rather than by [`bind_nearest`], which would compare every vertex with every joint
+/// of a chain a thousand long.
+fn harness(globals: &[Mat4], chain: &[usize], segments: u32) -> MeshData {
+    let mut mesh = MeshData::default();
+    for pair in chain.windows(2) {
+        let [from, to] = [pair[0], pair[1]].map(|j| globals[j].transform_point3(Vec3::ZERO));
+        let piece = tube(from, to, 0.012, segments.min(6), 1);
+        let rings = piece.positions.len() / 2;
+        mesh.joints.extend(std::iter::repeat_n(
+            [pair[0] as u16, pair[1] as u16, 0, 0],
+            piece.positions.len(),
+        ));
+        mesh.weights
+            .extend((0..piece.positions.len()).map(|vertex| {
+                if vertex < rings {
+                    [1.0, 0.0, 0.0, 0.0]
+                } else {
+                    [0.0, 1.0, 0.0, 0.0]
+                }
+            }));
+        append(&mut mesh, piece);
+    }
+    mesh.tangents =
+        crate::generate_tangents(&mesh.positions, &mesh.normals, &mesh.uvs, &mesh.indices);
+    mesh
+}
+
 fn append(into: &mut MeshData, mesh: MeshData) {
     let base = into.positions.len() as u32;
     into.positions.extend(mesh.positions);
@@ -402,6 +477,7 @@ fn bind_nearest(mesh: &mut MeshData, globals: &[Mat4], candidates: &[usize], inf
         .map(|&j| (j, globals[j].transform_point3(Vec3::ZERO)))
         .collect();
     let eight = influences > 4;
+    let twelve = influences > 8;
     mesh.joints.clear();
     mesh.weights.clear();
     for position in &mesh.positions {
@@ -411,10 +487,10 @@ fn bind_nearest(mesh: &mut MeshData, globals: &[Mat4], candidates: &[usize], inf
             .map(|&(joint, origin)| (joint, 1.0 / (p.distance_squared(origin) + 1e-4)))
             .collect();
         nearest.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        nearest.truncate(influences.min(8));
+        nearest.truncate(influences.min(12));
         let sum: f32 = nearest.iter().map(|(_, w)| w).sum();
-        let mut joints = [0u16; 8];
-        let mut weights = [0.0f32; 8];
+        let mut joints = [0u16; 12];
+        let mut weights = [0.0f32; 12];
         for (slot, (joint, weight)) in nearest.into_iter().enumerate() {
             joints[slot] = joint as u16;
             weights[slot] = weight / sum;
@@ -428,6 +504,12 @@ fn bind_nearest(mesh: &mut MeshData, globals: &[Mat4], candidates: &[usize], inf
                 .push([joints[4], joints[5], joints[6], joints[7]]);
             mesh.weights1
                 .push([weights[4], weights[5], weights[6], weights[7]]);
+        }
+        if twelve {
+            mesh.joints2
+                .push([joints[8], joints[9], joints[10], joints[11]]);
+            mesh.weights2
+                .push([weights[8], weights[9], weights[10], weights[11]]);
         }
     }
     mesh.tangents =

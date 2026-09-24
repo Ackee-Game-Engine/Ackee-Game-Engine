@@ -56,6 +56,7 @@ fn assets(name: &str) -> PathBuf {
         test_human_glb(TestHumanOptions {
             joints: 150,
             segments: 4,
+            ..Default::default()
         }),
     )
     .unwrap();

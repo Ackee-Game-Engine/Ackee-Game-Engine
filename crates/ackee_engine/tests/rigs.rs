@@ -29,6 +29,7 @@ fn scratch(name: &str) -> PathBuf {
     let model = test_human(TestHumanOptions {
         joints: 150,
         segments: 4,
+        ..Default::default()
     });
     std::fs::write(dir.join("models/human.glb"), export_glb(&model)).unwrap();
     dir
@@ -40,6 +41,7 @@ fn write_character(dir: &Path, extra: &str) {
         test_human(TestHumanOptions {
             joints: 150,
             segments: 4,
+            ..Default::default()
         })
         .skeleton
         .as_ref()

@@ -1283,6 +1283,7 @@ fn import_reports_what_a_character_is_made_of() {
         test_human_glb(TestHumanOptions {
             joints: 150,
             segments: 4,
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1290,7 +1291,7 @@ fn import_reports_what_a_character_is_made_of() {
     let out = ackee(&["import", "human.glb"], &dir);
     let report = text(&out);
     assert!(out.status.success(), "warnings are not failures: {report}");
-    assert!(report.contains("joints:     150 of 256"), "{report}");
+    assert!(report.contains("joints:     150 of 65536"), "{report}");
     assert!(report.contains("primitives: 6"), "{report}");
     assert!(
         report.contains("Skin, Eyes, Teeth, Hair, Cloth"),
@@ -1344,6 +1345,7 @@ fn import_into_a_project_with_presets_batches_and_reimport() {
     let human = test_human_glb(TestHumanOptions {
         joints: 20,
         segments: 3,
+        ..Default::default()
     });
     std::fs::write(art.join("hero.glb"), &human).unwrap();
     std::fs::write(art.join("props/crate.glb"), &human).unwrap();
@@ -1406,6 +1408,7 @@ fn import_into_a_project_with_presets_batches_and_reimport() {
         test_human_glb(TestHumanOptions {
             joints: 20,
             segments: 6,
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1437,16 +1440,17 @@ fn import_fails_on_a_skeleton_over_the_joint_limit() {
     std::fs::write(
         dir.join("crowd.glb"),
         test_human_glb(TestHumanOptions {
-            joints: 300,
+            joints: 70_000,
             segments: 3,
+            ..Default::default()
         }),
     )
     .unwrap();
     let out = ackee(&["import", "crowd.glb"], &dir);
     assert!(!out.status.success(), "{}", text(&out));
     let message = text(&out);
-    assert!(message.contains("300 joints"), "{message}");
-    assert!(message.contains("256"), "{message}");
+    assert!(message.contains("70000 joints"), "{message}");
+    assert!(message.contains("65536"), "{message}");
 
     // And it needs something to import.
     let out = ackee(&["import"], &dir);

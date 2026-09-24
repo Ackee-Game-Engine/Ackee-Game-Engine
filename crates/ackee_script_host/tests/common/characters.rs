@@ -130,6 +130,7 @@ fn write_assets(dir: &Path) {
     let options = TestHumanOptions {
         joints: 150,
         segments: 4,
+        ..Default::default()
     };
     let mut model = test_human(options);
     let skeleton = model.skeleton.clone().expect("the figure is skinned");

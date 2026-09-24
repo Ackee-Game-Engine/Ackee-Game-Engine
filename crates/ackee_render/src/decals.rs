@@ -7,21 +7,49 @@
 //! Ackee shades forward, so a decal cannot be drawn after the fact into a buffer of surface
 //! properties the way a deferred renderer would: by the time anything could be drawn over a
 //! wall, the wall is already lit. So the decals come the other way round -- the forward shader
-//! walks the frame's decals for each fragment, and the ones whose box contains it change its
-//! base colour, roughness, metallic and normal before the lighting sees any of it. A box test
-//! rejects in a handful of instructions and a scene has [`MAX_DECALS`] of them, so the loop is
-//! cheap; hundreds would want the cluster grid, and that is where they would go.
+//! walks the decals near each fragment, and the ones whose box contains it change its base
+//! colour, roughness, metallic and normal before the lighting sees any of it.
 //!
-//! The Full tier's. The list is a uniform buffer -- a storage buffer would be the natural
-//! shape for it and there is no room: the fragment stage is already at the Downlevel limit of
-//! eight, and sixteen decals fit in a uniform with room over. The images are two array
-//! textures, which the Downlevel tier has no sampled-texture budget to spare for either.
+//! "Near" is the cluster grid's. A decal is binned into the clusters its bounding sphere
+//! touches by the same compute pass, and the same test, that bins a point light
+//! (`clustered/cull.wgsl`), and a fragment walks only its own cluster's list. The lists keep
+//! the frame's order, so the decals a fragment blends and the order it blends them in are
+//! exactly what walking every decal gave -- a decal missing from a list is one whose box could
+//! not have held the fragment. The sphere is grown before it is binned by a couple of pixels'
+//! worth at its distance ([`crate::clustered::CullMargin`]), because a fragment's position and
+//! the box of the cluster it is looked up in are worked out by different arithmetic and a
+//! decal lost at a tile's edge would show as a seam. An orthographic camera has no cluster grid
+//! worth the name, and there the shader walks every decal as it always did.
+//!
+//! The Full tier's. The records ride in the clustered lights' storage buffer, after the
+//! [`crate::clustered::FULL_LIGHTS`] lights, at the ninety-six bytes a light takes: the fragment
+//! stage of the widest pipeline is already at the eight storage buffers it is promised, so a
+//! buffer of their own would have cost one it does not have, and a uniform array -- what they
+//! were when there were sixteen -- stops at a hundred and forty-odd in the sixteen kilobytes a
+//! uniform binding is promised. The images are two array textures, which the Downlevel tier has
+//! no sampled-texture budget to spare for either.
+//!
+//! Past [`MAX_DECALS`] the ones nearest the camera are kept, in the frame's order, and the
+//! renderer says so once.
 
-use ackee_core::math::Mat4;
+use std::borrow::Cow;
+
+use ackee_core::math::{Mat4, Vec3};
 use bytemuck::{Pod, Zeroable};
 
+use crate::clustered::{CullLight, CullMargin};
+
 /// Decals a frame can carry.
-pub const MAX_DECALS: usize = 16;
+///
+/// Sixteen until Phase 25, when a decal was a uniform array walked by every fragment. Now that
+/// each fragment walks only its cluster's list, what a decal costs is a record in a storage
+/// buffer and a sphere test per cluster in the culling pass, so the cap is set where the lights'
+/// is: a level's worth of bullet holes, scorch marks, grime and signage is hundreds in view and
+/// a few thousand in all, where Unity's HDRP defaults to five hundred and twelve on screen and
+/// Unreal's deferred decals have no fixed number. A fragment still blends at most
+/// [`crate::clustered::FULL_DECALS_PER_CLUSTER`] of them, the first in the frame's order.
+pub const MAX_DECALS: usize = 4096;
+
 /// Distinct decal images a scene can have. Each one is a layer of two array textures.
 pub const MAX_DECAL_IMAGES: usize = 16;
 /// The side of a decal image. Anything finer is more than a mark on a wall needs, and anything
@@ -77,36 +105,121 @@ pub(crate) struct PlacedDecal {
     pub desc: DecalDesc,
 }
 
+/// A decal as the shader reads it, in one light's worth of the lights buffer.
+///
+/// The world-to-projector matrix is kept as its first three rows: the fourth is never read,
+/// since the shader only uses the `xyz` of what it transforms, and dropping it is what gets a
+/// decal into ninety-six bytes. `decal_at` in `common/lighting.wgsl` puts the matrix back
+/// together with the same values in the same places, so the arithmetic done on it is the
+/// arithmetic the uniform array's full matrix had done.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable, Default)]
-struct DecalUniform {
-    world_to_local: [[f32; 4]; 4],
+#[derive(Clone, Copy, Pod, Zeroable, Default, Debug, PartialEq)]
+pub(crate) struct DecalRecord {
+    /// The world-to-local matrix's rows x, y and z: the projector's axes, and its offset.
+    rows: [[f32; 4]; 3],
     colour: [f32; 4],
     surface: [f32; 4],
     blend: [f32; 4],
 }
 
-/// The frame's decal list and the images they paint.
+const _: () = assert!(size_of::<DecalRecord>() == crate::clustered::gpu::LIGHT_BYTES);
+
+impl DecalRecord {
+    fn new(decal: &PlacedDecal) -> Self {
+        let desc = &decal.desc;
+        let columns = decal.transform.inverse().to_cols_array_2d();
+        Self {
+            rows: std::array::from_fn(|row| std::array::from_fn(|column| columns[column][row])),
+            colour: desc.base_color,
+            surface: [
+                desc.roughness.clamp(0.0, 1.0),
+                desc.metallic.clamp(0.0, 1.0),
+                desc.normal_strength.clamp(0.0, 1.0),
+                desc.image.map_or(0.0, |layer| layer as f32 + 1.0),
+            ],
+            blend: [
+                desc.color_blend.clamp(0.0, 1.0),
+                desc.surface_blend.clamp(0.0, 1.0),
+                desc.angle_fade.clamp(0.0, 90.0).to_radians().cos(),
+                desc.edge_fade.clamp(0.0, 0.5),
+            ],
+        }
+    }
+}
+
+impl PlacedDecal {
+    /// The sphere around the box it paints inside: its centre, and the farthest corner.
+    pub(crate) fn bounds(&self) -> (Vec3, f32) {
+        let centre = self.transform.transform_point3(Vec3::ZERO);
+        let mut radius = 0.0f32;
+        for corner in 0..8 {
+            let sign = |bit: u32| if corner & bit == 0 { -1.0 } else { 1.0 };
+            let offset = self
+                .transform
+                .transform_vector3(Vec3::new(sign(1), sign(2), sign(4)));
+            radius = radius.max(offset.length());
+        }
+        (centre, radius)
+    }
+}
+
+/// A frame's decals as the shader and the culling pass take them.
+#[derive(Default)]
+pub(crate) struct DecalFrame {
+    /// One record per decal, in the frame's order.
+    pub records: Vec<DecalRecord>,
+    /// Their spheres, grown by the margin, in the same order; empty where they are not binned.
+    pub spheres: Vec<CullLight>,
+}
+
+impl DecalFrame {
+    /// Packs `decals` (at most [`MAX_DECALS`]; see [`DecalGpu::select`]) and, with a margin,
+    /// the spheres the culling pass bins them by.
+    pub fn new(
+        decals: &[PlacedDecal],
+        view: &Mat4,
+        camera: Vec3,
+        margin: Option<&CullMargin>,
+    ) -> Self {
+        let decals = &decals[..decals.len().min(MAX_DECALS)];
+        Self {
+            records: decals.iter().map(DecalRecord::new).collect(),
+            spheres: margin.map_or_else(Vec::new, |margin| {
+                decals
+                    .iter()
+                    .map(|decal| {
+                        let (centre, radius) = decal.bounds();
+                        margin.sphere(view, camera, centre, radius)
+                    })
+                    .collect()
+            }),
+        }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.records)
+    }
+
+    /// How many decals the shader has.
+    pub fn count(&self) -> u32 {
+        self.records.len() as u32
+    }
+}
+
+/// The images decals paint. The decals themselves ride in the clustered lights' buffer.
 pub(crate) struct DecalGpu {
-    buffer: wgpu::Buffer,
     albedo: wgpu::TextureView,
     normal: wgpu::TextureView,
     albedo_texture: wgpu::Texture,
     normal_texture: wgpu::Texture,
     /// How many image layers are in use.
     images: usize,
+    /// Whether a frame has had more than [`MAX_DECALS`], which is said once.
+    warned: bool,
 }
 
 impl DecalGpu {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ackee decals"),
-            size: (size_of::<DecalUniform>() * MAX_DECALS) as u64,
-            // A uniform rather than a storage buffer: sixteen decals is under two kilobytes,
-            // and the fragment stage is already at the eight storage buffers it is promised.
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let array = |label, format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -140,15 +253,32 @@ impl DecalGpu {
         Self {
             albedo: view(&albedo_texture),
             normal: view(&normal_texture),
-            buffer,
             albedo_texture,
             normal_texture,
             images: 0,
+            warned: false,
         }
     }
 
-    pub fn buffer(&self) -> &wgpu::Buffer {
-        &self.buffer
+    /// The decals a frame keeps: all of them up to [`MAX_DECALS`], and past it the ones
+    /// nearest the camera, in the frame's order. Says so the first time it happens.
+    pub fn select<'a>(
+        &mut self,
+        decals: &'a [PlacedDecal],
+        camera: Vec3,
+    ) -> Cow<'a, [PlacedDecal]> {
+        if decals.len() > MAX_DECALS && !self.warned {
+            self.warned = true;
+            ackee_core::log::warn!(
+                decals = decals.len(),
+                limit = MAX_DECALS,
+                "more decals than a frame holds; the ones nearest the camera are kept"
+            );
+        }
+        crate::clustered::nearest_kept(decals, MAX_DECALS, |decal| {
+            let (centre, radius) = decal.bounds();
+            (centre.distance(camera) - radius).max(0.0)
+        })
     }
 
     pub fn albedo(&self) -> &wgpu::TextureView {
@@ -184,33 +314,6 @@ impl DecalGpu {
         }
         self.images += 1;
         Some(layer as u32)
-    }
-
-    /// Writes the frame's decals and returns how many the shader should walk.
-    pub fn prepare(&self, queue: &wgpu::Queue, decals: &[PlacedDecal]) -> u32 {
-        let mut written = vec![DecalUniform::default(); MAX_DECALS];
-        let count = decals.len().min(MAX_DECALS);
-        for (slot, decal) in decals.iter().take(count).enumerate() {
-            let desc = &decal.desc;
-            written[slot] = DecalUniform {
-                world_to_local: decal.transform.inverse().to_cols_array_2d(),
-                colour: desc.base_color,
-                surface: [
-                    desc.roughness.clamp(0.0, 1.0),
-                    desc.metallic.clamp(0.0, 1.0),
-                    desc.normal_strength.clamp(0.0, 1.0),
-                    desc.image.map_or(0.0, |layer| layer as f32 + 1.0),
-                ],
-                blend: [
-                    desc.color_blend.clamp(0.0, 1.0),
-                    desc.surface_blend.clamp(0.0, 1.0),
-                    desc.angle_fade.clamp(0.0, 90.0).to_radians().cos(),
-                    desc.edge_fade.clamp(0.0, 0.5),
-                ],
-            };
-        }
-        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&written));
-        count as u32
     }
 }
 
@@ -295,5 +398,58 @@ mod tests {
             ..Default::default()
         };
         assert!(wide.angle_fade.to_radians().cos().abs() < 1e-6);
+    }
+
+    fn placed(transform: Mat4) -> PlacedDecal {
+        PlacedDecal {
+            transform,
+            desc: DecalDesc::default(),
+        }
+    }
+
+    #[test]
+    fn a_record_holds_the_matrix_rows_the_shader_rebuilds_it_from() {
+        let transform = Mat4::from_scale_rotation_translation(
+            Vec3::new(0.5, 2.0, 1.5),
+            ackee_core::math::Quat::from_rotation_y(0.7),
+            Vec3::new(3.0, -1.0, 4.0),
+        );
+        let record = DecalRecord::new(&placed(transform));
+        let inverse = transform.inverse();
+        for row in 0..3 {
+            assert_eq!(record.rows[row], inverse.row(row).to_array(), "row {row}");
+        }
+    }
+
+    #[test]
+    fn the_bounding_sphere_holds_every_corner_of_the_box() {
+        let transform = Mat4::from_scale_rotation_translation(
+            Vec3::new(0.5, 2.0, 1.5),
+            ackee_core::math::Quat::from_rotation_z(0.3),
+            Vec3::new(3.0, -1.0, 4.0),
+        );
+        let (centre, radius) = placed(transform).bounds();
+        assert!(centre.distance(Vec3::new(3.0, -1.0, 4.0)) < 1e-5);
+        let half_diagonal = Vec3::new(0.5, 2.0, 1.5).length();
+        assert!(
+            (radius - half_diagonal).abs() < 1e-4,
+            "{radius} {half_diagonal}"
+        );
+    }
+
+    #[test]
+    fn past_the_cap_the_nearest_decals_are_kept_in_their_order() {
+        let decals: Vec<_> = (0..MAX_DECALS + 10)
+            .map(|i| placed(Mat4::from_translation(Vec3::new(i as f32, 0.0, 0.0))))
+            .collect();
+        // Seen from the far end of the row, the first ten are the ones left out.
+        let camera = Vec3::new((MAX_DECALS + 10) as f32, 0.0, 0.0);
+        let kept = crate::clustered::nearest_kept(&decals, MAX_DECALS, |decal| {
+            let (centre, radius) = decal.bounds();
+            (centre.distance(camera) - radius).max(0.0)
+        });
+        assert_eq!(kept.len(), MAX_DECALS);
+        assert_eq!(kept[0], decals[10]);
+        assert_eq!(kept[MAX_DECALS - 1], decals[MAX_DECALS + 9]);
     }
 }

@@ -483,6 +483,27 @@ fn visit_node(
                     influences.joints1 = joints.into_u16().collect();
                     influences.weights1 = weights.into_f32().collect();
                 }
+                if let (Some(joints), Some(weights)) =
+                    (reader.read_joints(2), reader.read_weights(2))
+                {
+                    influences.joints2 = joints.into_u16().collect();
+                    influences.weights2 = weights.into_f32().collect();
+                }
+                // Past twelve, Unreal's default and the Full tier's, a vertex keeps its twelve
+                // strongest: a DCC tool with no influence cap writes `JOINTS_3` and on.
+                let mut more = Vec::new();
+                for set in 3.. {
+                    let (Some(joints), Some(weights)) =
+                        (reader.read_joints(set), reader.read_weights(set))
+                    else {
+                        break;
+                    };
+                    more.push((
+                        joints.into_u16().collect::<Vec<_>>(),
+                        weights.into_f32().collect::<Vec<_>>(),
+                    ));
+                }
+                influences.keep_strongest(&more);
                 influences.finish(remap);
             } else if let Some(joint) = rigid_joint {
                 influences.joints = vec![[joint as u16, 0, 0, 0]; vertex_count];
@@ -524,14 +545,19 @@ fn visit_node(
                 weights: influences.weights,
                 joints1: influences.joints1,
                 weights1: influences.weights1,
+                joints2: influences.joints2,
+                weights2: influences.weights2,
                 colors,
                 cloth,
                 morph_targets,
                 meshlets: None,
+                skin_sections: Vec::new(),
             };
             // Loose files build their meshlets here; cooked models carry the ones cooking
-            // built, so a game that ships cooked assets never pays for this at load.
+            // built, so a game that ships cooked assets never pays for this at load. The skin
+            // sections likewise, for the few meshes with more joints than a Downlevel palette.
             mesh_data.build_meshlets();
+            mesh_data.build_skin_sections();
             let variant_materials = primitive
                 .mappings()
                 .flat_map(|mapping| {
@@ -566,18 +592,62 @@ const IDENTITY: [[f32; 4]; 4] = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
-/// The up to eight joint influences of a primitive's vertices, as read from the file.
+/// One more set of four influences a vertex, as read from the file: joints and weights.
+type InfluenceSet = (Vec<[u16; 4]>, Vec<[f32; 4]>);
+
+/// The up to twelve joint influences of a primitive's vertices, as read from the file.
 #[derive(Default)]
 struct Influences {
     joints: Vec<[u16; 4]>,
     weights: Vec<[f32; 4]>,
     joints1: Vec<[u16; 4]>,
     weights1: Vec<[f32; 4]>,
+    joints2: Vec<[u16; 4]>,
+    weights2: Vec<[f32; 4]>,
 }
 
 impl Influences {
+    /// Folds sets past the third into the twelve strongest influences of each vertex (by
+    /// weight, ties in the file's order), which is all a vertex keeps. The weights are
+    /// normalized afterwards with the rest, so what the dropped ones carried is shared out.
+    fn keep_strongest(&mut self, more: &[InfluenceSet]) {
+        let count = self.joints.len();
+        let complete = |j: &Vec<[u16; 4]>, w: &Vec<[f32; 4]>| j.len() == count && w.len() == count;
+        if more.is_empty()
+            || !complete(&self.joints1, &self.weights1)
+            || !complete(&self.joints2, &self.weights2)
+            || !more.iter().all(|(j, w)| complete(j, w))
+        {
+            return;
+        }
+        for vertex in 0..count {
+            let mut all: Vec<(u16, f32)> = [
+                (&self.joints, &self.weights),
+                (&self.joints1, &self.weights1),
+                (&self.joints2, &self.weights2),
+            ]
+            .into_iter()
+            .chain(more.iter().map(|(j, w)| (j, w)))
+            .flat_map(|(j, w)| j[vertex].into_iter().zip(w[vertex]))
+            .collect();
+            all.sort_by(|a, b| b.1.total_cmp(&a.1));
+            all.resize(12, (0, 0.0));
+            for (set, (joints, weights)) in [
+                (&mut self.joints, &mut self.weights),
+                (&mut self.joints1, &mut self.weights1),
+                (&mut self.joints2, &mut self.weights2),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                joints[vertex] = std::array::from_fn(|i| all[set * 4 + i].0);
+                weights[vertex] = std::array::from_fn(|i| all[set * 4 + i].1);
+            }
+        }
+    }
+
     /// Maps the skin's joint indices onto the merged skeleton, normalizes the weights over
-    /// all eight influences, and drops the second set where no vertex uses it.
+    /// all the influences, and drops the second and third sets where no vertex uses them.
     fn finish(&mut self, remap: &[u16]) {
         let map = |joints: &mut [u16; 4], weights: &[f32; 4]| {
             for (joint, &weight) in joints.iter_mut().zip(weights) {
@@ -592,9 +662,17 @@ impl Influences {
         let eight = self.joints1.len() == self.joints.len()
             && self.weights1.len() == self.weights.len()
             && self.weights1.iter().flatten().any(|&w| w > 0.0);
+        let twelve = eight
+            && self.joints2.len() == self.joints.len()
+            && self.weights2.len() == self.weights.len()
+            && self.weights2.iter().flatten().any(|&w| w > 0.0);
         if !eight {
             self.joints1.clear();
             self.weights1.clear();
+        }
+        if !twelve {
+            self.joints2.clear();
+            self.weights2.clear();
         }
         for vertex in 0..self.joints.len().min(self.weights.len()) {
             let second: f32 = if eight {
@@ -602,11 +680,19 @@ impl Influences {
             } else {
                 0.0
             };
-            let sum = self.weights[vertex].iter().sum::<f32>() + second;
+            let mut sum = self.weights[vertex].iter().sum::<f32>() + second;
+            // Added only where there is a third set, so an eight-influence vertex is divided
+            // by exactly the sum it always was.
+            if twelve {
+                sum += self.weights2[vertex].iter().sum::<f32>();
+            }
             if sum > 0.0 {
                 self.weights[vertex] = self.weights[vertex].map(|w| w / sum);
                 if eight {
                     self.weights1[vertex] = self.weights1[vertex].map(|w| w / sum);
+                }
+                if twelve {
+                    self.weights2[vertex] = self.weights2[vertex].map(|w| w / sum);
                 }
             } else {
                 self.weights[vertex] = [1.0, 0.0, 0.0, 0.0];
@@ -616,6 +702,10 @@ impl Influences {
             if eight {
                 let weights = self.weights1[vertex];
                 map(&mut self.joints1[vertex], &weights);
+            }
+            if twelve {
+                let weights = self.weights2[vertex];
+                map(&mut self.joints2[vertex], &weights);
             }
         }
     }

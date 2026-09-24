@@ -347,9 +347,11 @@ fn a_scene_holds_as_many_probes_as_the_renderer_does() {
     let mut world = red_room(&mut renderer, false);
     // Every slot filled at once, which is the most a frame ever traces and filters: the
     // buffer of dispatches was once sized for a single probe, and a second overran it.
-    let probes: Vec<_> = (0..ackee_render::MAX_REFLECTION_PROBES)
+    // Spread across the room however many there are, so every one has walls to see.
+    let count = ackee_render::MAX_REFLECTION_PROBES;
+    let probes: Vec<_> = (0..count)
         .map(|slot| {
-            let x = -2.8 + 0.8 * slot as f32;
+            let x = -2.8 + 5.6 * slot as f32 / (count - 1).max(1) as f32;
             (
                 Vec3::new(x, 1.5, 0.0),
                 ackee_render::ReflectionProbe {

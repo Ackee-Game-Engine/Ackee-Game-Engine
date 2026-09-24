@@ -50,6 +50,7 @@ fn assets(name: &str) -> PathBuf {
     let glb = test_human_glb(TestHumanOptions {
         joints: 150,
         segments: 4,
+        ..Default::default()
     });
     std::fs::write(dir.join("models/human.glb"), glb).unwrap();
     dir
@@ -388,6 +389,7 @@ fn a_clip_drives_the_morph_weights() {
     let model = ackee_engine::asset::test_human::test_human(TestHumanOptions {
         joints: 150,
         segments: 4,
+        ..Default::default()
     });
     let jaw = model.morph_index("jawOpen").unwrap();
     let cheek = model.morph_index("cheekPuff").unwrap();

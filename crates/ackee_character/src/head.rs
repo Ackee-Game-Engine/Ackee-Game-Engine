@@ -444,6 +444,8 @@ fn take(mesh: &MeshData, above: &[bool], want: bool) -> (MeshData, Vec<u32>) {
         weights: pick4(&mesh.weights),
         joints1: pick_joints(&mesh.joints1),
         weights1: pick4(&mesh.weights1),
+        joints2: pick_joints(&mesh.joints2),
+        weights2: pick4(&mesh.weights2),
         colors: pick4(&mesh.colors),
         cloth: match mesh.cloth.len() == mesh.positions.len() {
             true => source.iter().map(|&i| mesh.cloth[i as usize]).collect(),
@@ -451,6 +453,7 @@ fn take(mesh: &MeshData, above: &[bool], want: bool) -> (MeshData, Vec<u32>) {
         },
         morph_targets,
         meshlets: None,
+        skin_sections: Vec::new(),
     };
     (mesh, source)
 }
@@ -658,10 +661,15 @@ pub fn subdivide(mesh: &MeshData) -> MeshData {
         weights: mesh.weights.clone(),
         joints1: mesh.joints1.clone(),
         weights1: mesh.weights1.clone(),
+        // A head is bound to eight joints a vertex at most (proxy::MAX_INFLUENCES), which is
+        // all `push_skin` merges into.
+        joints2: Vec::new(),
+        weights2: Vec::new(),
         colors: mesh.colors.clone(),
         cloth: mesh.cloth.clone(),
         morph_targets: Vec::new(),
         meshlets: None,
+        skin_sections: Vec::new(),
     };
     let has = |field: &[[f32; 3]]| field.len() == vertices;
     for vertex in 0..vertices {

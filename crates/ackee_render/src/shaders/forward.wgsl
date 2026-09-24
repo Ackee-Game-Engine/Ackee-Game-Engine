@@ -50,13 +50,10 @@ fn vs_main(in: VertexIn) -> VertexOut {
 @vertex
 fn vs_skinned(
     in: VertexIn,
-    @location(3) joints: vec4<u32>,
-    @location(4) weights: vec4<f32>,
-    @location(7) joints1: vec4<u32>,
-    @location(8) weights1: vec4<f32>,
+    influences: SkinInfluences,
 ) -> VertexOut {
     let object = objects[in.instance];
-    let deform = skin_deform(joints, weights, joints1, weights1);
+    let deform = skin_deform(influences);
     let local = deform * vec4<f32>(in.position, 1.0);
     let world = object.model * local;
     var out: VertexOut;
@@ -99,15 +96,12 @@ fn vs_morphed(in: VertexIn, @location(9) morph_row: u32) -> VertexOut {
 @vertex
 fn vs_skinned_morphed(
     in: VertexIn,
-    @location(3) joints: vec4<u32>,
-    @location(4) weights: vec4<f32>,
-    @location(7) joints1: vec4<u32>,
-    @location(8) weights1: vec4<f32>,
+    influences: SkinInfluences,
     @location(9) morph_row: u32,
 ) -> VertexOut {
     let object = objects[in.instance];
     let delta = morph_delta(morph_row);
-    let deform = skin_deform(joints, weights, joints1, weights1);
+    let deform = skin_deform(influences);
     let local = deform * vec4<f32>(in.position + delta.position, 1.0);
     let world = object.model * local;
     var out: VertexOut;

@@ -115,6 +115,7 @@ pub use hair::{
     HairCardVertex, HairMaterial, HairPhysics, HairRenderer, HairRoot, HairSettings, HairStats,
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
+pub use morphs::VERTEX_MORPH_SLOTS;
 pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
 pub use particles::{Particle, ParticleEmitter};
 pub use pipeline_cache::set_pipeline_cache_directory;

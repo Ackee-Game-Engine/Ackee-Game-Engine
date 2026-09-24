@@ -607,7 +607,7 @@ Point and spot lights fall off with the square of the distance, as real lights d
 1 m away is four times as bright as the same light 2 m away. Lights whose range doesn't reach
 into the view are skipped. Ackee sorts lights into a grid of cells across the view (clustered
 shading), so each pixel only considers the lights near it: Full-tier GPUs shade up to 4096 point
-and spot lights a frame, WebGL2-class GPUs up to 256 (the nearest to the camera when there are
+and spot lights a frame, WebGL2-class GPUs up to 170 (the nearest to the camera when there are
 more).
 
 ### Area lights
@@ -1828,8 +1828,9 @@ The renderer sorts GPUs into two tiers:
 - **Downlevel:** WebGL2-class devices.
 
 Both tiers share materials, the sky, baked light probes and anti-aliasing, and differ in limits
-and techniques: point and spot lights shaded per frame (4096 vs 256), shadow cascades (4 vs 2),
-shadowed spot and point lights (8 vs 2) and ambient occlusion (GTAO vs a cheaper SSAO). Both cull
+and techniques: point and spot lights shaded per frame (4096 vs 170), shadow cascades (4 vs 2),
+shadowed spot and point lights (8 vs 2) and ambient occlusion (GTAO vs a cheaper SSAO). The
+[Limits](limits.md) page lists every limit of both tiers in one table. Both cull
 meshes outside the camera's view and draw many copies of the same mesh and material in one
 instanced draw (`Renderer::stats()` reports the counts). Full keeps per-object data in one storage buffer and uses
 indirect draws, and culls and draws static geometry one meshlet at a time on the GPU

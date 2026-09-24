@@ -2,12 +2,18 @@
 //! errors and warnings, each a link to its node; imported models whose source has changed,
 //! with a button to reimport them; the warnings of this session's imports and what a walk of
 //! the asset directory finds (no licence, a texture too large for a tier or not a multiple of
-//! four, a missing map), each a link to its asset; and the errors the log has seen, which the
-//! status bar shows for six seconds and the console scrolls away.
+//! four, a missing map), each a link to its asset; the materials whose textures did not fit the
+//! GPU's bindless table, which ray-traced reflections show without their maps, each a link to
+//! an entity drawn with it; and the errors the log has seen, which the status bar shows for six
+//! seconds and the console scrolls away.
 
 use ackee_editor_core::Editor;
 use ackee_editor_core::graph_editor::section_name;
+use ackee_engine::core::Handle;
+use ackee_engine::ecs::{Entity, World};
 use ackee_engine::graph::{NodeId, Section};
+use ackee_engine::render::{Material, MeshParts, MeshRenderer, Renderer, SkinnedMeshRenderer};
+use ackee_engine::scene::{Name, SceneEntity};
 use egui::{Align2, CornerRadius, FontId, Sense};
 
 use crate::app::{PendingAction, Tab, UiState};
@@ -68,7 +74,8 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let asset_rows = !editor.pending_source_changes().is_empty()
         || !state.import_warnings.is_empty()
         || !state.asset.problems.is_empty();
-    if rows.is_empty() && log_errors.is_empty() && !asset_rows {
+    let ray_rows = ray_material_rows(editor.world());
+    if rows.is_empty() && log_errors.is_empty() && !asset_rows && ray_rows.is_empty() {
         widgets::empty_state(
             ui,
             Icon::Check,
@@ -80,6 +87,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
 
     let mut go_to = None;
     let mut open_console = false;
+    let mut select = None;
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -96,6 +104,16 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     ui.add_space(6.0);
                 }
                 crate::asset::problems(ui, editor, state);
+            }
+            if !ray_rows.is_empty() {
+                if !rows.is_empty() || asset_rows {
+                    ui.add_space(6.0);
+                }
+                for ray_row in &ray_rows {
+                    if row(ui, theme::WARNING, &ray_row.message, &ray_row.place).clicked() {
+                        select = ray_row.entity;
+                    }
+                }
             }
             if !log_errors.is_empty() {
                 ui.add_space(6.0);
@@ -120,6 +138,93 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     if open_console {
         state.pending = Some(PendingAction::ShowTab(Tab::Console));
     }
+    if let Some(entity) = select {
+        editor.select(Some(entity));
+    }
+}
+
+/// A material the renderer drew without its maps in ray-traced reflections, as the panel
+/// lists it.
+#[derive(Debug, Clone, PartialEq)]
+struct RayMaterialRow {
+    message: String,
+    /// The entity it names: the first drawn with the material, where one is.
+    place: String,
+    entity: Option<Entity>,
+}
+
+/// The materials whose textures were past the GPU's bindless limit the last time a frame
+/// traced ([`Renderer::ray_materials_without_maps`]), each named by an entity drawn with it.
+/// Empty without a renderer, on a GPU that does not trace, and on every scene a desktop GPU's
+/// limit holds, which is all but the very largest.
+fn ray_material_rows(world: &World) -> Vec<RayMaterialRow> {
+    let Some(renderer) = world.resource::<Renderer>() else {
+        return Vec::new();
+    };
+    let dropped = renderer.ray_materials_without_maps();
+    if dropped.is_empty() {
+        return Vec::new();
+    }
+    let limit = renderer.ray_texture_limit().unwrap_or(0);
+    dropped
+        .iter()
+        .map(|&material| {
+            let entity = entities_drawn_with(world, material).into_iter().next();
+            let (name, asset) = entity.map_or((None, None), |entity| describe(world, entity));
+            let what = match (&name, &asset) {
+                (_, Some(asset)) => format!("The material {asset}"),
+                (Some(name), None) => format!("The material on {name}"),
+                (None, None) => format!("Material {}", material.index()),
+            };
+            RayMaterialRow {
+                message: format!(
+                    "{what} has textures past this GPU's bindless limit of {limit}: ray-traced \
+                     reflections show it with its base colour and factors, without its maps"
+                ),
+                place: name.unwrap_or_else(|| format!("material {}", material.index())),
+                entity,
+            }
+        })
+        .collect()
+}
+
+/// The entities drawn with `material`, in the world's order: as a mesh's material, a skinned
+/// mesh's, or one of a model's further primitives.
+fn entities_drawn_with(world: &World, material: Handle<Material>) -> Vec<Entity> {
+    let mut entities: Vec<Entity> = world
+        .query_ref::<(Entity, &MeshRenderer)>()
+        .filter(|(_, renderer)| renderer.material == material)
+        .map(|(entity, _)| entity)
+        .collect();
+    entities.extend(
+        world
+            .query_ref::<(Entity, &SkinnedMeshRenderer)>()
+            .filter(|(_, renderer)| renderer.material == material)
+            .map(|(entity, _)| entity),
+    );
+    entities.extend(
+        world
+            .query_ref::<(Entity, &MeshParts)>()
+            .filter(|(_, parts)| parts.parts.iter().any(|part| part.material == material))
+            .map(|(entity, _)| entity),
+    );
+    entities
+}
+
+/// An entity's name, and the material file its scene entry dresses it in, where it has them.
+fn describe(world: &World, entity: Entity) -> (Option<String>, Option<String>) {
+    let name = world
+        .get::<Name>(entity)
+        .map(|name| name.0.clone())
+        .or_else(|| {
+            world
+                .get::<SceneEntity>(entity)
+                .and_then(|scene| scene.source.name.clone())
+        });
+    let asset = world
+        .get::<SceneEntity>(entity)
+        .and_then(|scene| scene.source.material.as_ref()?.asset.clone());
+    (name, asset)
 }
 
 /// One problem: its severity's dot, what it says, and where it is.
@@ -157,4 +262,46 @@ pub(crate) fn row(
             theme::TEXT_SECONDARY,
         );
     response.on_hover_text(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ackee_engine::render::{GpuMesh, MeshPart};
+
+    /// A material is named by the first entity drawn with it, whichever way it is drawn.
+    #[test]
+    fn a_dropped_material_is_named_by_an_entity_drawn_with_it() {
+        let mut world = World::new();
+        let mesh: Handle<GpuMesh> = Handle::from_bits(1);
+        let first: Handle<Material> = Handle::from_bits(7);
+        let second: Handle<Material> = Handle::from_bits(8);
+        let other: Handle<Material> = Handle::from_bits(9);
+        let crate_entity = world.spawn_bundle((
+            Name("Crate".into()),
+            MeshRenderer {
+                mesh,
+                material: first,
+            },
+        ));
+        let character = world.spawn_bundle((
+            Name("Ada".into()),
+            MeshRenderer {
+                mesh,
+                material: other,
+            },
+            MeshParts {
+                parts: vec![MeshPart {
+                    mesh,
+                    material: second,
+                }],
+            },
+        ));
+        assert_eq!(entities_drawn_with(&world, first), vec![crate_entity]);
+        assert_eq!(entities_drawn_with(&world, second), vec![character]);
+        assert_eq!(describe(&world, character), (Some("Ada".into()), None));
+        assert!(entities_drawn_with(&world, Handle::from_bits(99)).is_empty());
+        // No renderer, no rows.
+        assert!(ray_material_rows(&world).is_empty());
+    }
 }

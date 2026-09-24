@@ -19,6 +19,7 @@ pub mod lut;
 mod mesh;
 pub mod meshlets;
 pub mod probes;
+pub mod skin_sections;
 pub mod sky_exposure;
 mod source_image;
 mod tangents;

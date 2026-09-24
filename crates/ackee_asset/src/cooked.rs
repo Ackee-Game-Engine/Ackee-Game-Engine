@@ -23,8 +23,17 @@ pub const MODEL_MAGIC: &[u8; 8] = b"ACKMODEL";
 /// images; version 4 alpha modes and double-sided materials; version 5 meshlets; version 6
 /// the glTF material extensions and their maps; version 7 characters: eight influences,
 /// vertex colours, morph targets, cubic-spline and morph weight keys, material variants,
-/// and quantized attributes (see [`quantize_character_meshes`]); version 8 unlit materials.
-pub const MODEL_VERSION: u32 = 8;
+/// and quantized attributes (see [`quantize_character_meshes`]); version 8 unlit materials;
+/// version 9 twelve influences and skin sections.
+///
+/// Version 9 is written only for a model that has one of those: a mesh with a third set of
+/// influences, or one split into skin sections. Every other model is written as version 8,
+/// byte for byte what Phase 24 wrote, and both are read. That keeps every cooked model that
+/// already exists identical, while a reader from before Phase 25 still refuses a model it
+/// cannot draw rather than drawing it wrong.
+pub const MODEL_VERSION: u32 = 9;
+/// The version of a model that uses nothing version 9 added.
+pub const MODEL_VERSION_BASE: u32 = 8;
 
 pub const TEXTURE_MAGIC: &[u8; 8] = b"ACKTEXTR";
 pub const TEXTURE_VERSION: u32 = 1;
@@ -339,6 +348,7 @@ pub fn quantize_character_meshes(model: &mut ModelData) {
         mesh.tangents.iter_mut().flatten().for_each(snorm);
         mesh.weights.iter_mut().flatten().for_each(unorm);
         mesh.weights1.iter_mut().flatten().for_each(unorm);
+        mesh.weights2.iter_mut().flatten().for_each(unorm);
         for target in &mut mesh.morph_targets {
             for deltas in [
                 &mut target.positions,
@@ -415,6 +425,7 @@ struct QuantizedMesh {
     tangents: Vec<[i16; 4]>,
     weights: Vec<[u16; 4]>,
     weights1: Vec<[u16; 4]>,
+    weights2: Vec<[u16; 4]>,
     /// Per target: positions, normals and tangents, each with its scale.
     targets: Vec<[(f32, Vec<[i16; 3]>); 3]>,
 }
@@ -426,6 +437,7 @@ impl QuantizedMesh {
         let tangents = on_grid(&mesh.tangents, to_snorm16, from_snorm16)?;
         let weights = on_grid(&mesh.weights, to_unorm16, from_unorm16)?;
         let weights1 = on_grid(&mesh.weights1, to_unorm16, from_unorm16)?;
+        let weights2 = on_grid(&mesh.weights2, to_unorm16, from_unorm16)?;
         let targets = mesh
             .morph_targets
             .iter()
@@ -451,6 +463,7 @@ impl QuantizedMesh {
             tangents,
             weights,
             weights1,
+            weights2,
             targets,
         })
     }
@@ -488,7 +501,15 @@ pub fn decode_texture(bytes: &[u8]) -> Result<CookedTexture, String> {
 pub fn encode_model(model: &ModelData) -> Vec<u8> {
     let mut w = Writer(Vec::new());
     w.0.extend_from_slice(MODEL_MAGIC);
-    w.u32(MODEL_VERSION);
+    let extended = model
+        .primitives
+        .iter()
+        .any(|p| p.mesh.has_twelve_influences() || !p.mesh.skin_sections.is_empty());
+    w.u32(if extended {
+        MODEL_VERSION
+    } else {
+        MODEL_VERSION_BASE
+    });
 
     w.len(model.images.len());
     for image in &model.images {
@@ -558,13 +579,19 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
     for primitive in &model.primitives {
         let mesh = &primitive.mesh;
         let quantized = QuantizedMesh::of(mesh);
+        let twelve = mesh.has_twelve_influences();
+        let sectioned = !mesh.skin_sections.is_empty();
         let narrow_joints = mesh
             .joints
             .iter()
             .chain(&mesh.joints1)
+            .chain(&mesh.joints2[..if twelve { mesh.joints2.len() } else { 0 }])
             .flatten()
             .all(|&j| j <= u16::from(u8::MAX));
-        w.u8(u8::from(quantized.is_some()) | u8::from(narrow_joints) << 1);
+        w.u8(u8::from(quantized.is_some())
+            | u8::from(narrow_joints) << 1
+            | u8::from(twelve) << 2
+            | u8::from(sectioned) << 3);
         w.len(mesh.positions.len());
         mesh.positions.iter().for_each(|v| w.f32s(v));
         match &quantized {
@@ -587,11 +614,13 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
         mesh.uvs1.iter().for_each(|v| w.f32s(v));
         w.len(mesh.indices.len());
         mesh.indices.iter().for_each(|&i| w.u32(i));
+        let third = [(&mesh.joints2, &mesh.weights2)];
         for (s, (joints, weights)) in [
             (&mesh.joints, &mesh.weights),
             (&mesh.joints1, &mesh.weights1),
         ]
         .into_iter()
+        .chain(third[..usize::from(twelve)].iter().copied())
         .enumerate()
         {
             w.len(joints.len());
@@ -605,7 +634,7 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
             w.len(weights.len());
             match &quantized {
                 Some(q) => {
-                    let set = if s == 0 { &q.weights } else { &q.weights1 };
+                    let set = [&q.weights, &q.weights1, &q.weights2][s];
                     set.iter().flatten().for_each(|&v| w.u16(v));
                 }
                 None => weights.iter().for_each(|v| w.f32s(v)),
@@ -634,6 +663,15 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
             }
         }
         w.meshlets(mesh.meshlets.as_ref());
+        if sectioned {
+            w.len(mesh.skin_sections.len());
+            for section in &mesh.skin_sections {
+                w.u32(section.first_triangle);
+                w.u32(section.triangles);
+                w.len(section.joints.len());
+                section.joints.iter().for_each(|&j| w.u16(j));
+            }
+        }
         w.opt_index(primitive.material);
         primitive.transform.iter().for_each(|column| w.f32s(column));
         w.opt_str(primitive.name.as_deref());
@@ -751,11 +789,13 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
         return Err("not a cooked model".into());
     }
     let version = r.u32()?;
-    if version != MODEL_VERSION {
+    if !(MODEL_VERSION_BASE..=MODEL_VERSION).contains(&version) {
         return Err(format!(
             "cooked model version {version} is not supported (expected {MODEL_VERSION}); cook the assets again"
         ));
     }
+    // Flags a version 8 model cannot carry.
+    let known_flags = if version == MODEL_VERSION_BASE { 3 } else { 15 };
 
     let mut model = ModelData::default();
     for _ in 0..r.len()? {
@@ -833,10 +873,11 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
     }
     for _ in 0..r.len()? {
         let flags = r.u8()?;
-        if flags > 3 {
+        if flags > known_flags {
             return Err(format!("unknown mesh flags {flags}"));
         }
         let (quantized, narrow_joints) = (flags & 1 != 0, flags & 2 != 0);
+        let (twelve, sectioned) = (flags & 4 != 0, flags & 8 != 0);
         let positions = r.vec(|r| r.f32s())?;
         let (normals, tangents) = if quantized {
             (
@@ -870,6 +911,11 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
         };
         let (joints, weights) = influences()?;
         let (joints1, weights1) = influences()?;
+        let (joints2, weights2) = if twelve {
+            influences()?
+        } else {
+            Default::default()
+        };
         let colors = r.vec(|r| r.f32s())?;
         let cloth = r.vec(|r| r.f32())?;
         let morph_targets = r.vec(|r| {
@@ -926,11 +972,31 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
             weights,
             joints1,
             weights1,
+            joints2,
+            weights2,
             colors,
             cloth,
             morph_targets,
             meshlets: r.meshlets()?,
+            skin_sections: if sectioned {
+                r.vec(|r| {
+                    Ok(crate::skin_sections::SkinSection {
+                        first_triangle: r.u32()?,
+                        triangles: r.u32()?,
+                        joints: r.vec(|r| r.u16())?,
+                    })
+                })?
+            } else {
+                Vec::new()
+            },
         };
+        let triangles = mesh.indices.len() / 3;
+        if mesh.skin_sections.iter().any(|s| {
+            s.first_triangle as usize + s.triangles as usize > triangles
+                || s.joints.len() > crate::animation::MAX_JOINTS_DOWNLEVEL
+        }) {
+            return Err("a skin section is outside its mesh or over the palette".into());
+        }
         let material = r.opt_index()?;
         let transform = [r.f32s()?, r.f32s()?, r.f32s()?, r.f32s()?];
         let name = r.opt_str()?;
@@ -1781,7 +1847,47 @@ mod tests {
         extra.push(0);
         assert!(decode_model(&extra).is_err());
         let mut version = bytes;
-        version[8] = 9;
+        version[8] = 10;
         assert!(decode_model(&version).unwrap_err().contains("version"));
+    }
+
+    /// A model with nothing Phase 25 added is written as version 8, byte for byte what it was;
+    /// one with a third set of influences or skin sections is version 9, and a version 8 reader's
+    /// flags refuse it.
+    #[test]
+    fn twelve_influences_and_skin_sections_round_trip_as_version_9() {
+        use crate::test_human::{TestHumanOptions, test_human};
+        let plain = encode_model(&sample());
+        assert_eq!(plain[8..12], MODEL_VERSION_BASE.to_le_bytes());
+
+        let mut model = test_human(TestHumanOptions {
+            joints: 400,
+            segments: 4,
+            helper_harness: true,
+            influences: 12,
+        });
+        for primitive in &mut model.primitives {
+            primitive.mesh.build_skin_sections();
+        }
+        assert!(model.primitives[0].mesh.has_twelve_influences());
+        let harness = &model.primitives.last().unwrap().mesh;
+        assert!(
+            harness.skin_sections.len() > 1,
+            "{}",
+            harness.skin_sections.len()
+        );
+        let bytes = encode_model(&model);
+        assert_eq!(bytes[8..12], MODEL_VERSION.to_le_bytes());
+        assert_eq!(decode_model(&bytes).unwrap(), model);
+
+        // Quantized too: the third set's weights ride the same 16-bit grid.
+        let mut quantized = model.clone();
+        quantize_character_meshes(&mut quantized);
+        assert_eq!(decode_model(&encode_model(&quantized)).unwrap(), quantized);
+
+        // The same bytes labelled version 8 carry flags version 8 does not have.
+        let mut old = bytes;
+        old[8..12].copy_from_slice(&MODEL_VERSION_BASE.to_le_bytes());
+        assert!(decode_model(&old).is_err());
     }
 }

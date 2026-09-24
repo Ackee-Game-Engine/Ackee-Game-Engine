@@ -84,19 +84,22 @@ on it without putting it in a scene:
 ackee import models/guard.glb
 ```
 
-It reports the joints against the 256-joint limit, each primitive with its vertex and triangle
+It reports the joints against the 65,536-joint limit, each primitive with its vertex and triangle
 counts, its material and how many influences its heaviest vertex has, the materials and the
 `KHR_materials_variants` variants, the morph targets and how many of the fifty-two ARKit shapes
 are among them, the animations and whether they key morph weights, the textures, what the model
 comes to as a cooked model as it is and quantized, and who owns it.
 
-**A model that will not import is an error and the command exits non-zero.** A skeleton of 300
-joints says how many it has, and suggests removing helper and twist bones the mesh is not weighted
-to, or splitting the character. Everything else is a warning and the command still succeeds:
+**A model that will not import is an error and the command exits non-zero.** A skeleton of more
+than 65,536 joints — what a 16-bit joint index can name — says how many it has, and suggests
+removing helper and twist bones the mesh is not weighted to, or splitting the character.
+Everything else is a warning and the command still succeeds:
 
 | Warning | |
 |---|---|
-| Over 192 joints | The Downlevel tier keeps its palette in a uniform block and cannot pose the rest |
+| Over 1,024 joints | What its palette costs a frame for each one drawn: `joints × 64` bytes, twice with last frame's for motion vectors |
+| Weighted to joints past 192 | The Downlevel tier draws that primitive in skin sections, a draw each, and the report says how many |
+| Vertices bound to more than eight joints | The Full tier skins all twelve; the Downlevel tier their eight strongest, renormalised |
 | Missing ARKit shapes | A facial performance will not drive all of the face; a face map can name what the rig calls them instead |
 | A texture over 4096 on a side | More memory than most machines have to spare on one character |
 | No `asset.copyright` | Nothing in the file says who made it |
@@ -105,19 +108,29 @@ to, or splitting the character. Everything else is a warning and the command sti
 `--json` prints the same thing as an array of JSON reports, one per model, which is what a build
 script reads.
 
-### The two joint limits
+### Joints and influences on each tier
 
 | | Full tier | Downlevel (WebGL2-class) |
 |---|---|---|
-| Joints in a palette | 256 | 192 |
-| Where the palette lives | A storage buffer | A uniform block (12 KiB of the 16 such a device promises) |
+| Joints a skeleton may have | 65,536 | 65,536 |
+| Joints one draw can pose | All of them | 192 — a mesh weighted to more is drawn in **skin sections** |
+| Where the palette lives | A storage array as long as the skeleton | A uniform block of 192 matrices (12 KiB of the 16 such a device promises) |
+| Influences a vertex | Twelve | Eight: a vertex with more keeps its eight strongest |
 | Skinning | One compute pass a frame, into the geometry arena | In the vertex shader, once per view |
-| Blendshapes | Yes | **Not yet** — a morphing mesh draws neutral |
+| Blendshapes | In the skinning pass | In the vertex shader, the eight largest a draw |
 
-Up to **eight influences** a vertex on both tiers (glTF's `JOINTS_1` and `WEIGHTS_1`; set your
-exporter to write all influences rather than the first four). A character between 192 and 256
-joints still draws on a Downlevel device, posed by the first 192 — the import report warns so you
-know which characters that is.
+Up to **twelve influences** a vertex (glTF's `JOINTS_1`/`WEIGHTS_1` and `JOINTS_2`/`WEIGHTS_2`;
+set your exporter to write all influences rather than the first four). An FBX keeps each vertex's
+twelve heaviest and renormalises them. A file with more than twelve sets keeps the twelve heaviest
+too.
+
+A Downlevel device has no storage buffer to read a long palette from, so a mesh whose triangles
+are weighted to joints past the 192 a uniform block holds is split at import into **skin
+sections**: runs of its triangles, in order, each naming at most 192 joints, drawn one at a time
+with a block of the palette gathered for it. The split is stored in the cooked model and nothing
+has to be done to get it; a character under 192 joints gets none and draws in one piece, as it
+always did. A section is a draw, so a large character costs a few more draws there — the import
+report says how many. The [Limits](limits.md) page has every limit in one table.
 
 ### The licence rule
 

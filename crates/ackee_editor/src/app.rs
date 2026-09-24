@@ -3041,6 +3041,15 @@ impl EditorApp {
                     ui.heading("Ackee Editor");
                     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                     ui.label("Scenes are RON files; gameplay components come from C++20 or Rust 2024 modules.");
+                    ui.add_space(6.0);
+                    // What is not Ackee's, and whose names the Upscaling card uses.
+                    for line in [
+                        "Third-party licences are in THIRD-PARTY-NOTICES.md; a packaged game carries its own in THIRD-PARTY-NOTICES.txt.",
+                        "NVIDIA, DLSS and RTX are trademarks of NVIDIA Corporation.",
+                        "AMD, FidelityFX and FSR are trademarks of Advanced Micro Devices, Inc.",
+                    ] {
+                        ui.label(RichText::new(line).size(11.0).color(theme::TEXT_TERTIARY));
+                    }
                     if ui.button("Close").clicked() {
                         close = true;
                     }

@@ -219,6 +219,12 @@ scene = \"level.ron\"
     assert!(dist.join("graphs/hello_graph/Rotator.graph.ron").is_file());
     let config = std::fs::read_to_string(dist.join("game.toml")).unwrap();
     assert!(config.contains("modules = []"), "{config}");
+    // Every package carries the licences of what it contains that is not Ackee's.
+    let notices = std::fs::read_to_string(dist.join("THIRD-PARTY-NOTICES.txt")).unwrap();
+    assert!(
+        notices.contains("AMD FidelityFX SDK") && notices.contains("Rust crates"),
+        "{notices}"
+    );
 
     if !real_player.is_file() {
         eprintln!("skipping the packaged run: build ackee_player to include it");

@@ -168,9 +168,33 @@ fn tonemap_aces(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// AgX (Troy Sobotka), as Blender ships it: into a log space over its dynamic range, through a
-// sigmoid, back out. The inset matrix is what desaturates a clipping colour rather than
-// hue-shifting it, and the outset undoes it after the curve.
+// AgX (Troy Sobotka): into a log space over its dynamic range, through a sigmoid, back out.
+// The inset matrix is what desaturates a clipping colour rather than hue-shifting it, and the
+// outset (its inverse) undoes it after the curve. The range, the inset matrix and the
+// sigmoid's polynomial fit are Benjamin Wrensch's "Minimal AgX", under the MIT licence; the
+// CPU reference in grading.rs uses the same numbers. The original notice:
+//
+// MIT License
+//
+// Copyright (c) 2024 Missing Deadlines (Benjamin Wrensch)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
 fn tonemap_agx(color: vec3<f32>) -> vec3<f32> {
     let min_ev = -12.47393;
     let max_ev = 4.026069;

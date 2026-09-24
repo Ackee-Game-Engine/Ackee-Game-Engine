@@ -13,6 +13,7 @@ samples/blaster_rust/dist/blaster_rust/
   blaster_rust.dll        the gameplay module, built in release mode
   blaster_rust.ackpak     the cooked assets
   game.toml               how the player starts the game
+  THIRD-PARTY-NOTICES.txt the licences of what the game contains that is not Ackee's own
   dxcompiler.dll          Windows: the shader compiler D3D12 traces rays with
   dxil.dll                Windows: what signs its shaders
   DXC-LICENSE.txt         Windows: the terms those two are redistributed under
@@ -52,6 +53,14 @@ they are there too, and `DLSS-LICENSE.txt`, and `ackee package` names what it ca
 them the game upscales with FSR. A game that carries them needs the Visual C++ Redistributable on
 players' machines for DLSS to load, and NVIDIA's licence has conditions of its own; [Setting up
 DLSS](upscaling.md#setting-up-dlss) explains both.
+
+Every package carries `THIRD-PARTY-NOTICES.txt`: the licence texts of the fonts, the ported code
+(AMD's FidelityFX, the AgX tonemapper's fit) and the Rust crates compiled into the player, the
+server and the SDK. Most of those licences are only met when their text travels with the program,
+so keep the file in whatever you ship, and add your own game's third-party credits beside it. It
+is generated from `Cargo.lock` by `scripts/third_party_notices.py`; the engine's own programs have
+theirs in `licenses/engine-notices.txt`, and `THIRD-PARTY-NOTICES.md` at the repository's root
+lists everything else.
 
 Double-click the executable (or run it from a terminal) and the game starts: with no arguments,
 the player reads `game.toml` next to itself. Zip the folder and share it.

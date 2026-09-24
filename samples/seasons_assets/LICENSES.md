@@ -1,8 +1,9 @@
 # What is in `samples/seasons_assets`, and where it came from
 
-Everything here was written or generated for this repository. Nothing was downloaded, recorded,
-scanned or bought, and there is nothing in it that cannot be redistributed under the engine's own
-licence.
+Everything here was written or generated for this repository, except that Isla's painted skin and
+eye maps start from MakeHuman's CC0 library, by way of `content/humans` (see `Isla_*.png` below
+and `content/humans/LICENSES.md`). Nothing was recorded, scanned or bought, and there is nothing in
+it that cannot be redistributed under the engine's own licence.
 
 Almost all of it is written by
 

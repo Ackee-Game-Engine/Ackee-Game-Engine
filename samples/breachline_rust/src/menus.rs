@@ -773,7 +773,7 @@ impl Game {
         // stepping passes over it, and the row says why it is not there.
         let aa = self.pending.anti_aliasing;
         let smoothing = if aa == AA_DLSS && !dlss_available {
-            "DLSS - not available"
+            "NVIDIA DLSS - not available"
         } else {
             AA_NAMES[aa]
         };
@@ -931,5 +931,22 @@ impl Game {
             DIM,
             Align::Left,
         );
+
+        // The upscalers' makers, credited where the game names their products.
+        for (line, text) in [
+            "NVIDIA, DLSS and RTX are trademarks of NVIDIA Corporation.",
+            "AMD, FidelityFX and FSR are trademarks of Advanced Micro Devices, Inc.",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ctx.ui_text(
+                Vec2::new(left + 14.0, 596.0 + line as f32 * 18.0),
+                12.0,
+                text,
+                DIM,
+                Align::Left,
+            );
+        }
     }
 }

@@ -622,7 +622,7 @@ impl Editor {
                 }
             }
         }
-        let label = format!("Live Link {}", send.name);
+        let label = format!("Live link {}", send.name);
         self.history.push(
             Edit::Import {
                 record: Arc::new(record),

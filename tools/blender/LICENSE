@@ -25,6 +25,6 @@ holds.
     You should have received a copy of the GNU General Public License
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-The full text of the licence is not reproduced here. Read it at
-https://www.gnu.org/licenses/gpl-3.0.txt, which is the authoritative copy, and
-ship that text with the add-on if you distribute it.
+The full text of the licence is in COPYING beside this file, an unmodified copy
+of https://www.gnu.org/licenses/gpl-3.0.txt. A zip of this directory carries it
+with the add-on, which is what the licence asks of anyone who distributes it.

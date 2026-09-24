@@ -5,6 +5,7 @@
 #
 # Without arguments, runs every step. Steps:
 #   editions      Rust edition guard (and that it rejects an edition 2021 crate)
+#   notices       licenses/*-notices.txt match Cargo.lock (scripts/third_party_notices.py)
 #   fmt           cargo fmt --check
 #   clippy        clippy on stable, the whole workspace
 #   clippy-msrv   clippy on Rust 1.96 (the engine's minimum), the whole workspace
@@ -34,8 +35,8 @@
 # runs every requested step and exits non-zero if any failed.
 #
 # Needs: rustup with the stable, 1.96 and nightly (miri) toolchains and the
-# wasm32-unknown-unknown target; CMake and Ninja; mdbook; jq; on Windows, Visual Studio or
-# its Build Tools, and WSL with g++-13, g++-14, clang-18, clang-tools-18, cmake and
+# wasm32-unknown-unknown target; CMake and Ninja; mdbook; jq; Python 3; on Windows, Visual
+# Studio or its Build Tools, and WSL with g++-13, g++-14, clang-18, clang-tools-18, cmake and
 # ninja-build, plus Rust, CMake, Mesa's EGL and llvmpipe and libudev-dev (gamepads) for
 # downlevel-gl. The Rust jobs on Linux and macOS need those machines.
 set -uo pipefail
@@ -50,7 +51,7 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
 
-all_steps=(editions fmt clippy clippy-msrv test test-msrv parity determinism miri book cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12)
+all_steps=(editions notices fmt clippy clippy-msrv test test-msrv parity determinism miri book cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12)
 steps=("$@")
 if [[ ${#steps[@]} -eq 0 ]]; then
     steps=("${all_steps[@]}")
@@ -79,6 +80,14 @@ step_editions() {
         echo "error: the edition guard accepted an edition 2021 crate"
         return 1
     fi
+}
+
+# The third-party notices every package carries are generated from Cargo.lock; a dependency
+# change without a regenerated file would ship a game with the wrong licences.
+step_notices() {
+    local python=python3
+    command -v python3 > /dev/null && python3 -c '' 2> /dev/null || python=python
+    "$python" scripts/third_party_notices.py --check
 }
 
 step_fmt() {

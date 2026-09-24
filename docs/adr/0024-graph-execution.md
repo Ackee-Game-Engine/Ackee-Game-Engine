@@ -6,7 +6,7 @@
 ## Context
 Graphs (ADR 0023) run inside the engine as gameplay code next to C++ and Rust. They need an
 execution model that:
-- **behaves like Blueprints** where designers expect it to: execution wires run impure nodes
+- **behaves like Unreal's Blueprints** where designers expect it to: execution wires run impure nodes
   in order, pure nodes compute values when something needs them, loops and Sequences run a
   chain and come back, Delay suspends an event, and a node can read what another node left
   behind earlier;

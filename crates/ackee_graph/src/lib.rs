@@ -1,5 +1,4 @@
-//! Visual scripting: Blueprint-style graphs as a third gameplay language next to C++ and
-//! Rust.
+//! Visual scripting: node graphs as a third gameplay language next to C++ and Rust.
 //!
 //! Phase 10 builds this crate up in steps. So far:
 //! - [`asset`]: the `*.graph.ron` file format. A [`GraphAsset`] is a component, function

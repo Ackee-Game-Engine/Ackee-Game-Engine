@@ -284,9 +284,13 @@ shipping one that carries them:
 - **The notices.** `DLSS-NOTICES.txt` travels in the game's folder; put its text in the game's
   public documentation too (its credits, manual or website), which is where the programming
   guide asks for it.
+- **NVIDIA's trademarks.** Name it "NVIDIA DLSS" where players choose it, as the editor and
+  Breachline do, and credit the trademarks somewhere they can read them ("NVIDIA, DLSS and RTX
+  are trademarks of NVIDIA Corporation"; Breachline's Game options tab has the line). Check
+  NVIDIA's own branding guidelines for the version you ship; they change.
 
 FSR needs none of this: the FidelityFX code is MIT-licensed, ported into Ackee's shaders, and its
-notice travels in them.
+notice travels in them and in every package's `THIRD-PARTY-NOTICES.txt`.
 
 ## The DLSS model: Transformer or CNN
 

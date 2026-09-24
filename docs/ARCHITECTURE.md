@@ -11,7 +11,10 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
  Platform: winit (window/input) · wgpu (GPU) · OS threads and filesystem
 ```
 
-## Ideas borrowed from Unity and Unreal
+## Ideas Unity and Unreal made familiar
+These are concepts developers will recognise from other engines, not code or content taken from
+them: Ackee's versions are its own, written from its own design and from public papers and specs.
+
 | Idea | From | Ackee's version |
 |---|---|---|
 | GameObject/Actor + Components | Unity / Unreal | `Actor` facade over an ECS core |

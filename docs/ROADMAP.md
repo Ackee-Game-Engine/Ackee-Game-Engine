@@ -663,7 +663,7 @@ Server-authoritative client/server, with snapshot deltas, prediction for the loc
 **Risks:** script input changes from one global keyboard to per-connection input; the cost of rolling back whole-world physics; renet2 maintenance (keep the `Transport` trait narrow); several worlds sharing one script host; floating-point differences between C++ and Rust breaking reconciliation (the existing math-parity rules apply).
 
 ## Phase 10: Visual scripting. Milestone: "Graphs" ← *done* (the stretch `ackee graph export` is open)
-Blueprint-style graphs become a third gameplay language next to C++ and Rust. They sit behind the same component model, so reflection, saves, the inspector, hot reload and replication all work on them unchanged.
+Visual scripting graphs become a third gameplay language next to C++ and Rust. They sit behind the same component model, so reflection, saves, the inspector, hot reload and replication all work on them unchanged.
 
 - [x] **Graph assets** (`crates/ackee_graph`: no UI, no `unsafe`, builds for wasm)
   - `*.graph.ron`: `GraphAsset { version, kind (Component, FunctionLibrary or MacroLibrary), variables, event_graphs, functions, macros }`.
@@ -1075,7 +1075,7 @@ The only character in the repository is an eleven-joint robot. Import keeps one 
 **Risks:** the broadest phase of the roadmap (two tracks: rendering and simulation, tools and content); licensing (CC0 and CC-BY only, tracked per sample; no Mixamo redistribution); the MediaPipe tool is Python, optional tooling outside the Rust build; mapping the base's expression targets to ARKit shapes convincingly; hair and cloth under TAA; the Downlevel uniform limit on joints; asset size in the repository (baked characters under a budget, sample textures cooked at 2K).
 
 ## Phase 21: Weather and time of day. Milestone: "Four Seasons" ← *done* (three exit criteria are met in substance and left open as written: the render tests are several files and D3D12 was not run separately, the storm was timed without depth of field, GI or ray tracing on, and Downlevel parity waits on a GL texture-unit limit)
-The engine has no notion of weather, wind beyond a hard-coded foliage direction, or time of day; the sky is static and the environment can't change from gameplay. This phase adds a deterministic, replicated weather system in the mould of Unreal's Ultra Dynamic Sky and Unity's Enviro: one system that drives the sun and moon, clouds, fog, wind, rain, snow, wet and snowy surfaces, storms and lightning, with sound, through Phase 19's volumes and material parameters, and exposes it to gameplay in both languages and graphs.
+The engine has no notion of weather, wind beyond a hard-coded foliage direction, or time of day; the sky is static and the environment can't change from gameplay. This phase adds a deterministic, replicated weather system in the mould of Ultra Dynamic Sky (a third-party Unreal Marketplace asset) and Unity's Enviro: one system that drives the sun and moon, clouds, fog, wind, rain, snow, wet and snowy surfaces, storms and lightning, with sound, through Phase 19's volumes and material parameters, and exposes it to gameplay in both languages and graphs.
 
 **Reference points:** Ultra Dynamic Sky's weather states and transitions, rain occlusion render target, dynamic snow and puddle material functions; Unreal's Volumetric Cloud and Sky Atmosphere; Unity HDRP's Volumetric Clouds and Cloud Layers; Enviro.
 
@@ -1693,17 +1693,22 @@ to people outside this repository.
     for DLSS to load (without it the game upscales with FSR); the redistributable is Microsoft's
     to ship, under its own terms, and is not copied by `ackee package`.
   - *Trademarks.* "DLSS", "RTX" and "NVIDIA" appear in the editor's Upscaling card, Breachline's
-    options and the book as the names of what the setting does. The licence's trademark and
-    attribution terms have not yet been read against that use.
+    options and the book as the names of what the setting does. Since 2026-09-23 the choice reads
+    "NVIDIA DLSS" (and FSR's "AMD FSR") wherever a player or developer picks it, and the editor's
+    About box and Breachline's Game options credit both companies' trademarks, as does
+    `THIRD-PARTY-NOTICES.md`. The licence's trademark and attribution terms, and NVIDIA's
+    branding guidelines, have still not been read against that use.
 
   The FidelityFX code — the FSR 3.1 upscaler, FSR 1, and FSR 3's frame interpolation and optical
   flow, all ported to WGSL — is MIT-licensed, which asks only that its notice travel with it. The
   notice is in the header of every ported shader and in `crates/ackee_upscale/LICENSES.md`, and
-  belongs in the notices file below.
+  in `licenses/game-notices.txt`, which every package carries as `THIRD-PARTY-NOTICES.txt`.
 - [ ] **The asset importers' libraries** (Phase 24). ufbx and meshoptimizer (MIT), Draco and
   basis_universal (Apache-2.0) and tobj (MIT) are linked into the editor and the `ackee`
   command, **not** into packaged games, so their notices belong in the tools' notices rather
-  than every game's; Apache-2.0 also asks that a `NOTICE` file travel where one exists. The
+  than every game's; Apache-2.0 also asks that a `NOTICE` file travel where one exists. Since
+  2026-09-23 they are in `licenses/engine-notices.txt`, including the notices of the C and C++
+  that meshopt and basis_transcoder compile in, and any `NOTICE` file a crate ships. The
   Poly Haven and ambientCG assets are CC0, but their **APIs** have terms of use of their own,
   separate from the assets' licence. Read 2026-09-23: Poly Haven's
   ([ToS](https://github.com/Poly-Haven/Public-API/blob/master/ToS.md)) allow any use including
@@ -1713,11 +1718,19 @@ to people outside this repository.
   an indemnity for use in violation of the terms, under South African law. ambientCG publishes
   no API terms beyond asking for reasonable use of a one-person service. Both can change without
   notice, so they are read again before a release.
-- [ ] **Everything else the engine bundles**, audited once rather than discovered later: the
+- [x] **Everything else the engine bundles**, audited once rather than discovered later: the
   Hack font in the UI ([ADR 0007](adr/0007-immediate-mode-ui.md)), the sample assets (all
   free-licence, see the samples chapter), and the Rust and C++ dependency trees, whose licences
-  a release should enumerate rather than assume. A `THIRD-PARTY-NOTICES` file generated from
-  the lockfile is the usual shape.
+  a release should enumerate rather than assume. Audited 2026-09-23. No code or content comes
+  from another engine, and every sample asset is generated in the repository or is MakeHuman's
+  CC0 data. No Rust dependency is GPL or AGPL only, and the C++ SDK has no dependencies.
+  `THIRD-PARTY-NOTICES.md` at the root lists every third-party piece and the Blender add-on's GPL
+  carve-out. `scripts/third_party_notices.py` generates `licenses/game-notices.txt` (which
+  `ackee package` writes into every game as `THIRD-PARTY-NOTICES.txt`) and
+  `licenses/engine-notices.txt` from `Cargo.lock`, and CI's `notices` job fails when they drift.
+  Found and fixed along the way: the AgX tonemapper's constants are Benjamin Wrensch's
+  MIT-licensed "Minimal AgX" and now carry its notice; two editor icons were redrawn away from
+  Lucide's; and the GPL text now ships with the add-on.
 
 RTX Mega Geometry (Phase 23, [ADR 0063](adr/0063-rtx-mega-geometry.md)) adds nothing to this list on Vulkan: its two extensions are the driver's, reached through `ash`, and nothing of NVIDIA's is copied into a game. On D3D12 NVAPI is the driver's `nvapi64.dll`, and its MIT-licensed headers and static library would join the Rust and C++ dependencies' notices.
 

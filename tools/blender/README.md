@@ -69,7 +69,7 @@ back too.
 
 ## The live link
 
-The **Ackee Live Link** panel sits under the character panel in the same
+The **Send to Ackee Editor** panel sits under the character panel in the same
 sidebar tab.
 
 1. Set **Project** to the Ackee project's folder (the one with `ackee.toml`),

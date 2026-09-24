@@ -32,6 +32,13 @@ pub enum Permission {
     Run,
     /// Driving an editor or player that is already running.
     Live,
+    /// Reaching the internet: searching and downloading from the free asset libraries.
+    ///
+    /// A tool that needs this needs `read` or `edit` as well (see [`ToolDesc::requires`]), so
+    /// the opt-in adds a way out of the machine without widening what the tool may do inside
+    /// the project. It is never in [`Permission::DEFAULT`]: an assistant does not contact
+    /// anything until the person running it says it may.
+    Network,
 }
 
 impl Permission {
@@ -43,9 +50,10 @@ impl Permission {
         Permission::Build,
         Permission::Run,
         Permission::Live,
+        Permission::Network,
     ];
 
-    /// The default set: everything but [`Permission::Live`].
+    /// The default set: everything but [`Permission::Live`] and [`Permission::Network`].
     pub const DEFAULT: &'static [Permission] = &[
         Permission::Read,
         Permission::Edit,
@@ -62,6 +70,7 @@ impl Permission {
             Permission::Build => "build",
             Permission::Run => "run",
             Permission::Live => "live",
+            Permission::Network => "network",
         }
     }
 
@@ -338,6 +347,8 @@ pub struct ToolDesc {
     pub summary: &'static str,
     /// Extra prose for the book. Empty when the summary says everything.
     pub details: &'static str,
+    /// What the tool needs to be allowed; [`ToolDesc::requires`] adds what a `network` tool
+    /// needs beside it.
     pub permission: Permission,
     pub params: &'static [Param],
     /// What the tool returns, for the book and the `tools/list` output hint.
@@ -349,6 +360,31 @@ pub struct ToolDesc {
 }
 
 impl ToolDesc {
+    /// Every permission the tool needs, its own first.
+    ///
+    /// A [`Permission::Network`] tool also needs what it does inside the project: `read` when
+    /// it changes nothing, `edit` when it does. Taking that from `read_only` rather than from
+    /// a second field keeps the one flag that already says whether a tool writes the thing
+    /// that decides it, so the two cannot disagree.
+    pub fn requires(&self) -> Vec<Permission> {
+        match self.permission {
+            Permission::Network => vec![
+                Permission::Network,
+                if self.read_only {
+                    Permission::Read
+                } else {
+                    Permission::Edit
+                },
+            ],
+            permission => vec![permission],
+        }
+    }
+
+    /// Whether the tool reaches beyond the machine (an MCP `openWorldHint`).
+    pub fn open_world(&self) -> bool {
+        self.permission == Permission::Network
+    }
+
     /// The JSON Schema for the tool's arguments.
     pub fn input_schema(&self) -> Value {
         let (properties, required) = fields_schema(self.params);
@@ -372,10 +408,15 @@ impl ToolDesc {
                 "readOnlyHint": self.read_only,
                 "destructiveHint": !self.read_only,
                 "idempotentHint": self.read_only,
-                "openWorldHint": false,
+                "openWorldHint": self.open_world(),
             },
             "_meta": {
                 "ackee/permission": self.permission.as_str(),
+                "ackee/requires": self
+                    .requires()
+                    .iter()
+                    .map(|permission| permission.as_str())
+                    .collect::<Vec<_>>(),
                 "ackee/longRunning": self.long_running,
             },
         })
@@ -402,8 +443,14 @@ impl ToolDesc {
             text.push_str(self.details);
             text.push_str("\n\n");
         }
+        let also: String = self
+            .requires()
+            .iter()
+            .skip(1)
+            .map(|permission| format!(", with `{}`", permission.as_str()))
+            .collect();
         text.push_str(&format!(
-            "Permission: `{}`{}\n\n",
+            "Permission: `{}`{also}{}\n\n",
             self.permission.as_str(),
             if self.long_running {
                 ". Streams progress and can be cancelled"

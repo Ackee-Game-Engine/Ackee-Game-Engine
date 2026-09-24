@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use ackee_editor_core::{Editor, EditorOptions};
 use ackee_engine::ecs::World;
+use ackee_import::library::{AssetKind, Fetch, HttpFetch, LibraryAsset, Source};
 use ackee_project::Project;
 
 use crate::paths;
@@ -37,6 +38,8 @@ pub struct Session {
     editor: Option<Editor>,
     /// The normalized project directory: the sandbox every path is checked against.
     root: PathBuf,
+    /// How `assets.library_*` reach Poly Haven and ambientCG.
+    library: Library,
 }
 
 impl std::fmt::Debug for Session {
@@ -44,7 +47,78 @@ impl std::fmt::Debug for Session {
         f.debug_struct("Session")
             .field("root", &self.root)
             .field("live", &self.editor.is_none())
+            .field("library", &self.library)
             .finish()
+    }
+}
+
+/// The asset libraries as the session reaches them: what fetches a URL, where downloads are
+/// cached, and what the searches so far found.
+///
+/// The fetcher is the network ([`HttpFetch`]) unless something else is put in its place, and
+/// it is only made when a library tool first runs. A test puts a recording here with
+/// [`Session::set_library`], which is how no test of the server ever reaches the internet.
+pub struct Library {
+    fetch: Option<Box<dyn Fetch>>,
+    cache: PathBuf,
+    /// Search results, newest last, so a download can name an asset by the id a search gave
+    /// without the site being asked again.
+    found: Vec<LibraryAsset>,
+}
+
+impl std::fmt::Debug for Library {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Library")
+            .field("cache", &self.cache)
+            .field("found", &self.found.len())
+            .finish()
+    }
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            fetch: None,
+            cache: ackee_import::library::default_cache(),
+            found: Vec::new(),
+        }
+    }
+}
+
+/// How many search results a session remembers.
+const REMEMBERED: usize = 1000;
+
+impl Library {
+    /// What fetches a URL: the network, made the first time it is needed.
+    pub fn fetch(&mut self) -> &dyn Fetch {
+        &**self
+            .fetch
+            .get_or_insert_with(|| Box::new(HttpFetch::default()))
+    }
+
+    /// The folder downloads are kept in.
+    pub fn cache(&self) -> &Path {
+        &self.cache
+    }
+
+    /// Remembers what a search found, replacing older entries for the same assets.
+    pub fn remember(&mut self, assets: &[LibraryAsset]) {
+        self.found.retain(|old| {
+            !assets
+                .iter()
+                .any(|new| new.source == old.source && new.id == old.id && new.kind == old.kind)
+        });
+        self.found.extend(assets.iter().cloned());
+        let over = self.found.len().saturating_sub(REMEMBERED);
+        self.found.drain(..over);
+    }
+
+    /// An asset a search found earlier.
+    pub fn remembered(&self, source: Source, kind: AssetKind, id: &str) -> Option<&LibraryAsset> {
+        self.found
+            .iter()
+            .rev()
+            .find(|asset| asset.source == source && asset.kind == kind && asset.id == id)
     }
 }
 
@@ -72,6 +146,7 @@ impl Session {
         Ok(Self {
             editor: Some(editor),
             root,
+            library: Library::default(),
         })
     }
 
@@ -85,7 +160,26 @@ impl Session {
         Ok(Self {
             editor: None,
             root: project.dir,
+            library: Library::default(),
         })
+    }
+
+    /// Puts something else where the network was, and another folder where the cache was:
+    /// a recording, in the tests.
+    pub fn set_library(&mut self, fetch: Box<dyn Fetch>, cache: PathBuf) {
+        self.library = Library {
+            fetch: Some(fetch),
+            cache,
+            found: Vec::new(),
+        };
+    }
+
+    pub fn library(&self) -> &Library {
+        &self.library
+    }
+
+    pub fn library_mut(&mut self) -> &mut Library {
+        &mut self.library
     }
 
     /// Hands the session an editor for the round of calls that follows.

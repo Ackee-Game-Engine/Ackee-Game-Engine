@@ -13,10 +13,16 @@ ackee_character.workspace = true
 ackee_core.workspace = true
 ackee_editor_core.workspace = true
 ackee_engine.workspace = true
+# Import presets and the asset libraries, which the editor core does not wrap.
+ackee_import.workspace = true
 ackee_project.workspace = true
 ron.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# Writing the images the import tests bring in.
+image.workspace = true
 
 [lints]
 workspace = true

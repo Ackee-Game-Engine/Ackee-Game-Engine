@@ -1277,6 +1277,102 @@ fn import_reports_what_a_character_is_made_of() {
     );
 }
 
+/// `ackee import --into` brings a model in and records how; `--preset` starts from a named
+/// preset; `--batch` does a folder, keeping its shape; `--reimport` does it again.
+#[test]
+fn import_into_a_project_with_presets_batches_and_reimport() {
+    use ackee_engine::asset::test_human::{TestHumanOptions, test_human_glb};
+
+    let dir = scratch("import_into");
+    let art = dir.join("art");
+    std::fs::create_dir_all(art.join("props")).unwrap();
+    let human = test_human_glb(TestHumanOptions {
+        joints: 20,
+        segments: 3,
+    });
+    std::fs::write(art.join("hero.glb"), &human).unwrap();
+    std::fs::write(art.join("props/crate.glb"), &human).unwrap();
+    std::fs::write(art.join("notes.txt"), "not a model").unwrap();
+
+    // One model, with a preset and a flag on top of it.
+    let out = ackee(
+        &[
+            "import",
+            "art/hero.glb",
+            "--into",
+            "assets/characters",
+            "--preset",
+            "houdini",
+            "--scale",
+            "0.5",
+        ],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("written"), "{}", text(&out));
+    let settings =
+        std::fs::read_to_string(dir.join("assets/characters/hero.glb.model.ron")).unwrap();
+    assert!(settings.contains("preset: Some(\"houdini\")"), "{settings}");
+    assert!(settings.contains("scale: 0.5"), "{settings}");
+    assert!(settings.contains("merge_meshes: true"), "{settings}");
+    let first = ackee(&["import", "assets/characters/hero.glb", "--json"], &dir);
+    let first: serde_json::Value = serde_json::from_slice(&first.stdout).expect("valid JSON");
+    let first_vertices = first[0]["primitives"][0]["vertices"].clone();
+
+    // An unknown preset names the ones there are.
+    let out = ackee(
+        &["import", "art/hero.glb", "--into", "x", "--preset", "nope"],
+        &dir,
+    );
+    assert!(!out.status.success());
+    assert!(text(&out).contains("maya_fbx"), "{}", text(&out));
+
+    // A folder: every model, in its own subfolder, and nothing else.
+    let out = ackee(
+        &[
+            "import",
+            "--batch",
+            "art",
+            "--into",
+            "assets/batch",
+            "--json",
+        ],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    assert_eq!(json.as_array().unwrap().len(), 2);
+    assert!(dir.join("assets/batch/props/crate.glb").is_file());
+    assert!(dir.join("assets/batch/hero.glb").is_file());
+
+    // The source changes and the model follows it.
+    std::fs::write(
+        art.join("hero.glb"),
+        test_human_glb(TestHumanOptions {
+            joints: 20,
+            segments: 6,
+        }),
+    )
+    .unwrap();
+    let out = ackee(
+        &[
+            "import",
+            "--reimport",
+            "assets/characters/hero.glb",
+            "--json",
+        ],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    // The reimported model has the new source's skeleton.
+    let source = ackee(&["import", "art/hero.glb", "--json"], &dir);
+    let source: serde_json::Value = serde_json::from_slice(&source.stdout).expect("valid JSON");
+    let vertices = &json[0]["primitives"][0]["vertices"];
+    assert_eq!(vertices, &source[0]["primitives"][0]["vertices"]);
+    assert_ne!(vertices, &first_vertices);
+}
+
 /// A skeleton over the limit is an import error, and the message says how many joints it has.
 #[test]
 fn import_fails_on_a_skeleton_over_the_joint_limit() {

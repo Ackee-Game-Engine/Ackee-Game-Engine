@@ -70,6 +70,10 @@ pub enum Command {
     EditorPreferences,
     ResetLayout,
     About,
+    /// Open the import dialog.
+    Import,
+    /// Reimport every model whose source changed.
+    ReimportChanged,
 }
 
 /// Every command, for the keymap: its name and its default shortcut.
@@ -86,7 +90,7 @@ pub(crate) fn command_names(command: Command) -> Option<(&'static str, &'static 
 }
 
 /// Every command: its name as typed, its default shortcut, and its icon.
-const COMMANDS: [(Command, &str, &str, Icon); 58] = [
+const COMMANDS: [(Command, &str, &str, Icon); 60] = [
     (Command::Save, "Save Scene", "Ctrl+S", Icon::File),
     (
         Command::SaveAs,
@@ -254,6 +258,13 @@ const COMMANDS: [(Command, &str, &str, Icon); 58] = [
         Icon::Wrench,
     ),
     (Command::ResetLayout, "Reset Layout", "", Icon::Grid),
+    (Command::Import, "Import Files...", "", Icon::Plus),
+    (
+        Command::ReimportChanged,
+        "Reimport Changed Sources",
+        "",
+        Icon::Refresh,
+    ),
     (Command::About, "About Ackee Editor", "", Icon::Info),
 ];
 

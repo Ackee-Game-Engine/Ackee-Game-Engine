@@ -12,3 +12,9 @@
 *.graph.ron text eol=lf
 *.tile binary
 *.terrain.ron text eol=lf
+# The import gallery's sources and what was imported from them are compared byte for byte:
+# each model's settings file records its source's hash, and a test imports the sources again
+# and matches every file written. Checked out exactly as written, whatever core.autocrlf says.
+samples/import_gallery_assets/source/** -text
+samples/import_gallery_assets/models/** -text
+samples/import_gallery_assets/textures/** -text

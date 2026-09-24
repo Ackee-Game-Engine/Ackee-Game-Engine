@@ -1020,6 +1020,12 @@ pub struct LodDesc {
     /// The fraction of the screen's height the model's bounding sphere covers, at or above
     /// which this level is used. Levels are written finest first, so this falls down the list.
     pub screen_size: f32,
+    /// Written by an import: a level the source carried by name (`_LOD1` onwards), one the
+    /// simplifier made, or the entry for the model itself that leads them. A reimport replaces
+    /// these and keeps every entry without the flag, which is how a level written by hand
+    /// survives it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub imported: bool,
 }
 
 /// `<model>.model.ron`: how a glTF file is cooked, beside the file it is about.
@@ -1053,6 +1059,205 @@ pub struct ModelSettings {
     /// above it trades detail for triangles, which is what a background model wants.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<f32>,
+    /// Where the model was imported from and how, for a model `ackee import` or the editor
+    /// wrote. Reimporting reads this and nothing else, so the settings file is the whole
+    /// recipe: commit it beside the model and anyone can rebuild the model from its source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import: Option<ImportSettings>,
+    /// The collision the model brings with it, for whoever places it: the editor gives an
+    /// entity that uses the model one child collider per entry, each at its `translation` and
+    /// `rotation`, so a rock dragged into a level is solid without anyone drawing its shape.
+    ///
+    /// An import writes this list from [`ImportSettings::collider`] and owns it: a reimport
+    /// replaces it. The shapes are in the model's own frame, in metres, as the importer
+    /// wrote the model: boxes and spheres from the source's `UBX_` and `USP_` meshes (or the
+    /// model's bounds), and hulls or triangle meshes naming a glTF beside the model
+    /// (`<model>_UCX0.glb`, `<model>_collision.glb`) or the model itself, relative to the
+    /// asset root like every other path in a scene. A mesh shape's file holds its triangles
+    /// already in the model's frame, so its entry has no offset.
+    ///
+    /// Nothing at run time reads this: a placed model's collider is a scene's
+    /// [`ColliderDesc`] like any other, so a level made before the model gained colliders is
+    /// unchanged by it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub colliders: Vec<ModelCollider>,
+    /// Attachment points the source named with Unreal's `SOCKET_` prefix, where the model has
+    /// no skeleton to carry them (the prefix is dropped: `SOCKET_Muzzle` is `Muzzle`).
+    ///
+    /// A skinned model keeps a socket node below a bone as a weightless joint of its skeleton,
+    /// which is what a socket is to the animation system and what a scene's
+    /// [`SocketDesc::joint`] can name. A static model has no skeleton and no animator, so its
+    /// sockets are written here instead, in the model's frame, for the editor and for
+    /// gameplay that looks them up by name. An import owns this list as it owns `colliders`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sockets: Vec<ModelSocket>,
+}
+
+/// One collider a model brings with it ([`ModelSettings::colliders`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelCollider {
+    pub shape: ShapeDesc,
+    /// Where the shape's centre sits in the model's frame, in metres.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub translation: [f32; 3],
+    /// How the shape is turned in the model's frame, a quaternion `[x, y, z, w]`.
+    #[serde(
+        default = "identity_quaternion",
+        skip_serializing_if = "is_identity_quaternion"
+    )]
+    pub rotation: [f32; 4],
+}
+
+/// A named attachment point of a static model ([`ModelSettings::sockets`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelSocket {
+    /// The node's name without its `SOCKET_` prefix.
+    pub name: String,
+    /// In the model's frame, in metres.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub translation: [f32; 3],
+    /// A quaternion, `[x, y, z, w]`.
+    #[serde(
+        default = "identity_quaternion",
+        skip_serializing_if = "is_identity_quaternion"
+    )]
+    pub rotation: [f32; 4],
+}
+
+fn identity_quaternion() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+fn is_identity_quaternion(rotation: &[f32; 4]) -> bool {
+    *rotation == identity_quaternion()
+}
+
+/// How a model was brought in from a source file (Phase 24): an FBX, an OBJ, a compressed
+/// glTF, or a glTF copied as it was.
+///
+/// The runtime never reads this. It is for the importer, which writes it beside the plain
+/// glTF it produces, and for reimporting when the source changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportSettings {
+    /// The source file: relative to the model's own directory with forward slashes where
+    /// that reaches it without leaving the project, and absolute otherwise.
+    pub source: String,
+    /// A hash of the source file's bytes when it was last imported, as sixteen hex digits,
+    /// so a changed source is noticed without trusting modification times.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source_hash: String,
+    /// The preset the settings came from, if any (`*.importpreset.ron`, by name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// A multiplier on top of the source's own units, which the importer converts to meters.
+    pub scale: f32,
+    /// Which way is up in the source. `Auto` trusts the file (FBX records it; glTF is Y-up
+    /// by definition; OBJ says nothing and is taken as Y-up).
+    #[serde(skip_serializing_if = "is_default")]
+    pub up_axis: UpAxis,
+    /// Merge every static primitive that shares a material into one.
+    #[serde(skip_serializing_if = "is_default")]
+    pub merge_meshes: bool,
+    /// Keep the source's tangents where it has them, or always rebuild them with MikkTSpace.
+    #[serde(skip_serializing_if = "is_default")]
+    pub tangents: TangentImport,
+    /// Imported material slots, by name, mapped onto existing `*.material.ron` files. A slot
+    /// that is not listed keeps the material the source gave it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub materials: BTreeMap<String, String>,
+    /// What becomes the model's collider when it is placed.
+    #[serde(skip_serializing_if = "is_default")]
+    pub collider: ColliderImport,
+    /// Coarser levels generated with the simplifier, written into the settings' `lods`
+    /// after any levels written by hand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lods: Option<AutoLods>,
+}
+
+impl Default for ImportSettings {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            source_hash: String::new(),
+            preset: None,
+            scale: 1.0,
+            up_axis: UpAxis::Auto,
+            merge_meshes: false,
+            tangents: TangentImport::Keep,
+            materials: BTreeMap::new(),
+            collider: ColliderImport::Convention,
+            lods: None,
+        }
+    }
+}
+
+impl ImportSettings {
+    /// Whether the settings change nothing about the source's geometry, so a glTF with
+    /// nothing to decode can be copied as it is rather than rewritten.
+    pub fn is_identity(&self) -> bool {
+        self.scale == 1.0
+            && self.up_axis == UpAxis::Auto
+            && !self.merge_meshes
+            && self.tangents == TangentImport::Keep
+            && self.materials.is_empty()
+            && self.lods.is_none()
+    }
+}
+
+/// Which way is up in an imported file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum UpAxis {
+    #[default]
+    Auto,
+    Y,
+    Z,
+}
+
+/// Whether an import keeps the source's tangents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TangentImport {
+    /// Keep them where the source has them and generate them where it does not.
+    #[default]
+    Keep,
+    /// Always generate them.
+    Regenerate,
+}
+
+/// What an import makes the model's collider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ColliderImport {
+    /// No collider.
+    None,
+    /// Meshes named after Unreal's convention (`UCX_`, `UBX_`, `USP_`) become the collider,
+    /// and a model without them gets none.
+    #[default]
+    Convention,
+    /// A box around the model.
+    Box,
+    /// The convex hull of the model.
+    Convex,
+    /// The model's own triangles, for static level geometry.
+    Mesh,
+}
+
+/// Levels of detail an import generates.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoLods {
+    /// How many coarser levels to make.
+    pub count: u32,
+    /// Each level keeps this fraction of the previous level's triangles.
+    pub ratio: f32,
+}
+
+impl Default for AutoLods {
+    fn default() -> Self {
+        Self {
+            count: 3,
+            ratio: 0.5,
+        }
+    }
 }
 
 /// The suffix of a model settings file.

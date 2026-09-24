@@ -15,6 +15,7 @@ ackee_editor_core.workspace = true
 ackee_mcp.workspace = true
 ackee_engine.workspace = true
 ackee_geometry.workspace = true
+ackee_import.workspace = true
 ackee_project.workspace = true
 # Whether this machine could run DLSS and its Ray Reconstruction in the player, asked of the
 # adapter without a device: the editor's own renderer never asks for DLSS.

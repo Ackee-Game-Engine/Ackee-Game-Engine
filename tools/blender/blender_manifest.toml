@@ -8,8 +8,8 @@ schema_version = "1.0.0"
 
 id = "ackee_character"
 name = "Ackee Character"
-version = "1.0.0"
-tagline = "Export characters and side-cars for the Ackee engine"
+version = "1.1.0"
+tagline = "Export models and characters for the Ackee engine, live"
 maintainer = "Ackee Engine <ackee@example.invalid>"
 type = "add-on"
 
@@ -20,7 +20,9 @@ blender_version_min = "4.2.0"
 
 tags = ["Import-Export", "Rigging", "Pipeline"]
 
-# The add-on reads and writes files beside the .glb it exports, and nothing else:
-# no network, no subprocesses.
+# The add-on reads and writes files beside the .glb it exports, and the live link
+# talks to an Ackee editor on this machine only (127.0.0.1): no internet, no
+# subprocesses.
 [permissions]
 files = "Write the exported glTF and its side-car files"
+network = "Send models to an Ackee editor running on this computer (localhost only)"

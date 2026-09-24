@@ -5,6 +5,8 @@
 //! The `ackee_editor` crate puts an egui interface on top. Keeping the logic here means it
 //! is tested without a window and builds with the same Rust version as the runtime.
 
+mod asset_commands;
+pub mod asset_inspector;
 pub mod asset_ops;
 pub mod assets;
 mod autosave;
@@ -18,7 +20,10 @@ pub mod gizmos;
 pub mod graph_debug;
 pub mod graph_editor;
 pub mod history;
+pub mod import;
 pub mod level_tools;
+pub mod library;
+pub mod live_link;
 pub mod material_editor;
 pub mod model_inspector;
 pub mod picking;
@@ -32,7 +37,7 @@ pub use camera::{EditorCamera, ViewAngle};
 pub use character_creator::{CreatorSession, CreatorState};
 pub use editor::{
     ComponentView, DropTarget, Editor, EditorOptions, EntityKind, HierarchyRow, PlayState, Preset,
-    PresetCategory, PropertyRow, transform_desc,
+    PresetCategory, PropertyRow, collider_children, transform_desc,
 };
 pub use history::{Edit, EntityPath, History};
 pub use level_tools::{CameraBookmark, Matching, SceneViewState};

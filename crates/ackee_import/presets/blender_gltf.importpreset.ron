@@ -1,0 +1,9 @@
+// Blender's bundled glTF exporter (File > Export > glTF 2.0), which is also what the Ackee
+// add-on's Export to Ackee and live link use. glTF is meters and Y up by definition, so
+// nothing needs converting: a plain file is copied as it is.
+(
+    name: "Blender (glTF)",
+    description: "Blender's glTF 2.0 exporter: meters, Y up, OpenGL normal maps. Nothing to convert.",
+    formats: ["gltf", "glb"],
+    settings: (),
+)

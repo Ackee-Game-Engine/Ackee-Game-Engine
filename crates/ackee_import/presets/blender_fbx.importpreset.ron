@@ -1,0 +1,9 @@
+// Blender's FBX exporter. It writes its unit scale and axes into the file, which the
+// importer honours, and names collision and levels of detail however the artist named the
+// objects, so Unreal's conventions (UCX_, _LOD1) work from Blender too.
+(
+    name: "Blender (FBX)",
+    description: "Blender's FBX exporter: units and axes from the file, Unreal's naming conventions for collision and levels of detail.",
+    formats: ["fbx"],
+    settings: (collider: Convention),
+)

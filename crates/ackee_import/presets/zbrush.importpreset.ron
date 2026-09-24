@@ -1,0 +1,10 @@
+// ZBrush sculpts, exported as FBX or OBJ, usually through Blender or Maya after Decimation
+// Master. A sculpt is millions of triangles in one piece, so the model gets four generated
+// levels of detail; mark it virtual geometry in its settings instead when it is a hero asset
+// seen up close.
+(
+    name: "ZBrush (decimated sculpt)",
+    description: "A decimated ZBrush sculpt via FBX or OBJ: tangents rebuilt, four generated levels of detail.",
+    formats: ["fbx", "obj"],
+    settings: (tangents: Regenerate, lods: Some((count: 4, ratio: 0.5))),
+)

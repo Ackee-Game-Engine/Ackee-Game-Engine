@@ -606,7 +606,7 @@ pub struct Editor {
     /// Selected entities, in the order they were selected; the last is the primary one.
     selection: Vec<Entity>,
     state: PlayState,
-    bounds: MeshBounds,
+    pub(crate) bounds: MeshBounds,
     audio: bool,
     input_map: Option<PathBuf>,
     /// Play mode: the gameplay systems (rebuilt when play starts).
@@ -636,6 +636,8 @@ pub struct Editor {
     pub(crate) view_state: crate::level_tools::SceneViewState,
     /// Meshes' triangles, for surface and vertex snapping and wireframes.
     pub(crate) geometry: crate::geometry::GeometryCache,
+    /// The sources imported models came from, watched for changes (see `crate::import`).
+    pub(crate) sources: crate::import::SourceWatch,
 }
 
 impl std::fmt::Debug for Editor {
@@ -736,6 +738,7 @@ impl Editor {
             preview: None,
             view_state: Default::default(),
             geometry: Default::default(),
+            sources: Default::default(),
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -1570,6 +1573,9 @@ impl Editor {
         {
             return self.apply_terrain_patch(terrain, *tile, *rect, after);
         }
+        if let Edit::Import { record, present } = edit {
+            return self.apply_import(record, *present);
+        }
         if let Edit::File { path, after, .. } = edit {
             let full = self.asset_root.join(path);
             match after {
@@ -1639,6 +1645,7 @@ impl Editor {
             }
             Edit::Batch(_) => unreachable!("batches are applied edit by edit"),
             Edit::File { .. }
+            | Edit::Import { .. }
             | Edit::Graph { .. }
             | Edit::Recipe { .. }
             | Edit::TerrainPatch { .. } => {
@@ -1993,6 +2000,11 @@ impl Editor {
             // A model marked virtual is placed as virtual geometry: that is what the mark is
             // for, and placing it the ordinary way would put millions of triangles on the
             // vertex path.
+            //
+            // The colliders its settings file lists come with it, one child entity each: a
+            // scene describes one shape per entity, and a child collider joins the body of the
+            // nearest ancestor that has one (or stands fixed without), so a rock dragged in is
+            // solid, and stays solid when someone gives it a rigid body later.
             kind @ (crate::assets::AssetKind::Model | crate::assets::AssetKind::VirtualMesh) => {
                 EntityDesc {
                     name: Some(stem),
@@ -2001,6 +2013,7 @@ impl Editor {
                         false => MeshDesc::Gltf(relative),
                     }),
                     transform,
+                    children: collider_children(asset),
                     ..Default::default()
                 }
             }
@@ -3502,4 +3515,45 @@ pub fn transform_desc(previous: &TransformDesc, transform: &Transform) -> Transf
         desc.look_at = None;
     }
     desc
+}
+
+/// The child entities that give a placed model the colliders its `<model>.model.ron` lists
+/// ([`ackee_engine::scene::format::ModelSettings::colliders`]), each at its place in the
+/// model's frame. None for a model without a settings file or without colliders.
+pub fn collider_children(model: &Path) -> Vec<EntityDesc> {
+    use ackee_engine::scene::format::{ColliderDesc, ModelSettings, ShapeDesc};
+    let path = ModelSettings::path_for(model);
+    let Some(settings) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| ModelSettings::parse(&text, &path).ok())
+    else {
+        return Vec::new();
+    };
+    settings
+        .colliders
+        .into_iter()
+        .map(|collider| {
+            let name = match &collider.shape {
+                ShapeDesc::ConvexHull { .. } => "Convex Collider",
+                ShapeDesc::TriMesh { .. } => "Mesh Collider",
+                ShapeDesc::Cuboid { .. } | ShapeDesc::RoundCuboid { .. } => "Box Collider",
+                ShapeDesc::Ball { .. } => "Sphere Collider",
+                _ => "Collider",
+            };
+            let placement = Transform {
+                translation: Vec3::from(collider.translation),
+                rotation: Quat::from_array(collider.rotation).normalize(),
+                scale: Vec3::ONE,
+            };
+            EntityDesc {
+                name: Some(name.to_owned()),
+                transform: TransformDesc::from_transform(&placement),
+                collider: Some(ColliderDesc {
+                    shape: collider.shape,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+        })
+        .collect()
 }

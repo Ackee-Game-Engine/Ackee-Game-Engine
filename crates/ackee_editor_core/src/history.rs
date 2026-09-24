@@ -78,6 +78,14 @@ pub enum Edit {
         before: crate::terrain::TerrainPatchData,
         after: crate::terrain::TerrainPatchData,
     },
+    /// Files an import brought into the asset directory (`crate::import`). With `present`
+    /// the files are there: applying it imports again from the recorded sources. Without, it
+    /// takes them away, putting back whatever the import wrote over. The scene itself doesn't
+    /// change; an entity placed from the import is an [`Edit::Insert`] beside this one.
+    Import {
+        record: std::sync::Arc<crate::import::ImportRecord>,
+        present: bool,
+    },
     /// Several edits applied in order, undone as one step.
     Batch(Vec<Edit>),
 }
@@ -189,6 +197,10 @@ impl Edit {
                 before: after,
                 after: before,
             },
+            Self::Import { record, present } => Self::Import {
+                record,
+                present: !present,
+            },
             Self::Batch(edits) => Self::Batch(edits.iter().rev().map(Self::inverse).collect()),
         }
     }
@@ -240,6 +252,7 @@ impl Edit {
             // recipe edits belong to their own documents, and terrain patches to the
             // editor's terrains.
             Self::File { .. }
+            | Self::Import { .. }
             | Self::Graph { .. }
             | Self::Recipe { .. }
             | Self::TerrainPatch { .. } => {}
@@ -271,7 +284,7 @@ impl Edit {
             Self::Graph { before, after, .. } => before == after,
             Self::Recipe { before, after, .. } => before == after,
             Self::TerrainPatch { before, after, .. } => before == after,
-            Self::Insert { .. } | Self::Remove { .. } => false,
+            Self::Insert { .. } | Self::Remove { .. } | Self::Import { .. } => false,
             Self::Batch(edits) => edits.iter().all(Self::is_noop),
         }
     }

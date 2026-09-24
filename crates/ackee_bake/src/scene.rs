@@ -475,10 +475,20 @@ impl Gathered {
                     return Ok(());
                 }
                 let [r, g, b, _] = gltf.base_color_factor;
-                Material {
-                    albedo: Vec3::new(r, g, b),
-                    emissive: Vec3::from(gltf.emissive_factor),
-                    double_sided: gltf.double_sided,
+                if gltf.unlit && gltf.alpha_mode == AlphaMode::Opaque {
+                    // Drawn with the unlit template, as the engine draws it: its colour is
+                    // light it gives, not light it bounces.
+                    Material {
+                        albedo: Vec3::ZERO,
+                        emissive: Vec3::new(r, g, b),
+                        double_sided: gltf.double_sided,
+                    }
+                } else {
+                    Material {
+                        albedo: Vec3::new(r, g, b),
+                        emissive: Vec3::from(gltf.emissive_factor),
+                        double_sided: gltf.double_sided,
+                    }
                 }
             }
             (None, None) => {

@@ -22,6 +22,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Character studio | `samples/character_rust` | `samples/character_cpp` | A skinned figure under portrait lighting: a procedural body and face with baked base colour, normal, roughness and occlusion maps, alpha-cut hair, image-based lighting from a studio HDR, three shadowing spot lights, ambient occlusion and TAA, and a turntable camera |
 | Portrait (digital humans) | `samples/portrait_rust` | `samples/portrait_cpp` | A character built in the creator and baked into the repository: a synthesised facial performance, a look-at that keeps her head and eyes on the lens, a wardrobe of material variants, a stroll onto a sloped lawn with foot IK and footstep notifies, strand hair simulated on the CPU, a cloth-painted dress and a ragdoll knockdown that ends in a get-up |
 | Seasons (weather and time of day) | `samples/seasons_rust` | `samples/seasons_cpp` | A day on an island at sixty times: a scripted forecast of clear, rain, storm, clearing and snow through the `*.weather.ron` presets, a sun and a moon turned by the clock, keyframed light probes blended across the day, volumetric rain and snow, wet ground and settling snow, a wind field with a lee behind the hut that the hair and the skirt drop in, seeded bolts with thunder delayed by distance, looping ambience beds driven by the state, and footsteps chosen by what is underfoot |
+| Import gallery (asset import) | `samples/import_gallery_rust` | `samples/import_gallery_cpp` | A small gallery built from files other tools wrote and the import pipeline brought in: an FBX plinth in centimetres with Z up carrying a `UCX_` hull and a `_LOD1`, an OBJ with a PBR MTL, a meshopt-compressed glTF, and a Poly Haven texture set with a DirectX normal map made into a material; the sources and what the import wrote committed side by side |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
 
 ## Demo
@@ -537,6 +538,66 @@ Two things the sample does not do yet, written down rather than hidden:
 
 Components: `DayCycle`, `Forecast`, `Walker`, `Lightning`, `SeasonsHud`.
 Assets: `samples/seasons_assets`.
+
+## Import gallery
+
+```bash
+target/debug/ackee run samples/import_gallery_rust
+```
+
+![The import gallery](images/import_gallery.png)
+
+Nothing to press. Three plinths stand in a dark room under a spot each, the camera sweeps slowly
+round them and back, the gold knot and the glazed vase turn, and a stone ball dropped on the
+right-hand plinth lands and stays there. It is a sample about the door rather than the room:
+everything on the plinths, the plinths themselves and the floor came in from a file some other
+tool would have written, through `ackee import`.
+
+`samples/import_gallery_assets` keeps both halves. `source/` holds what came from outside, and
+`models/` and `textures/` what the import pipeline wrote from it; the scene names only the second,
+and the cook leaves the model sources out of the pack because each model's settings file names
+the file it was made from.
+
+- **An FBX in centimetres with Z up.** `source/plinth.fbx` is written the way 3ds Max and
+  Blender write one, with 3ds Max's physical materials. It arrives a metre and six high and
+  standing up because ufbx converted both, and it names two things by Unreal's conventions:
+  `Plinth_LOD1`, a coarser level without the mouldings, which the plinths further from the camera
+  are drawn with; and `UCX_Plinth_00`, a convex hull, which became `models/plinth_UCX0.glb` and a
+  `colliders` entry in `models/plinth.glb.model.ron`. The level gives each plinth that collider as
+  a child, the way the editor places an imported model, and the ball landing on it at 1.26 m is
+  what shows the hull is the plinth's shape and in the plinth's place. The import merges the
+  plinth's blocks by material (`--merge`), which is also what bakes the file's turn from Z up into
+  the vertices.
+- **An OBJ with an MTL.** `source/knot.obj` is positions and faces and nothing else, as exporters
+  often leave it; the importer makes smooth normals with a crease angle. Its MTL uses the PBR
+  extension, `Pm 1.0` and `Pr 0.24`, so the gold arrives as a metal rather than as Phong's nearest
+  guess. It named no levels of detail, so the import made two with the simplifier
+  (`import.lods: (count: 2, ratio: 0.5)`).
+- **A compressed glTF.** `source/vase.glb` needs `EXT_meshopt_compression` and
+  `KHR_mesh_quantization`, as gltf-transform's `meshopt` command leaves a file. The engine's loader
+  refuses it and says to run `ackee import`; the import decodes it into the plain
+  `models/vase.glb`.
+- **A texture set.** `source/tiles/` holds five maps in Poly Haven's naming (`_diff`, `_nor_dx`,
+  `_rough`, `_ao`, `_disp`), which `ackee_import::texture_set` made into
+  `textures/gallery_tiles.material.ron`: roughness and occlusion packed into one
+  `_orm` texture, the height map walked by parallax on the Full tier, and the DirectX normal map
+  copied as it is with a `.texture.ron` side-car that sets `flip_green`, rather than rewritten.
+
+Every file here was generated for the repository and is CC0; nothing was downloaded:
+
+```bash
+cargo run --release -p ackee_import --example make_import_gallery_assets
+```
+
+writes the sources and then imports them, the way a developer would with `ackee import --into`.
+[`samples/import_gallery_assets/LICENSES.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/samples/import_gallery_assets/LICENSES.md)
+lists every file, and `ackee import` on any of the models reports it as credited there.
+`cargo test -p ackee_import --test import_gallery` imports the committed sources again and
+requires every committed model, level, hull, texture and settings file to come out byte for
+byte, so what is committed is what the pipeline makes.
+
+Components: `Orbit`, `Turntable`.
+Assets: `samples/import_gallery_assets`.
 
 ## Breachline
 

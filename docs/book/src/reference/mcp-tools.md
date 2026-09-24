@@ -90,6 +90,139 @@ Permission: `edit`
 
 Returns: the path written, its kind and its size.
 
+### `assets.import`
+
+Imports models and images into a folder under the asset root, as one undo step.
+
+Models (glTF, GLB, FBX, OBJ) are written as the glTF the engine loads with a `<model>.model.ron` recording the source and settings; images are copied, and two or more maps named as one texture set (`rock_diff.png`, `rock_nor_gl.png`) become a material. A source is relative to the project, or an absolute path anywhere on disk; one outside the project has to be a model or an image that reads as one. A file that fails is named with why and the rest go on. `scene.undo` takes back the files, the `LICENSES.md` line and any entity placed, together.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `sources` | array<string> | required | The files to import: relative to the project, or absolute |
+| `into` | path | optional | The folder under the asset root; `imported` when there is one, the asset root otherwise |
+| `name` | string | optional | The name the file gets, without an extension; only for one source |
+| `preset` | string | optional | An import preset's key from `assets.presets`, which the settings start from |
+| `settings` | object | optional | Import settings over the preset's or the defaults |
+| `licence` | object | optional | Who made the files and on what terms, written as a `LICENSES.md` line |
+| `place_at` | array<number> | optional | Place the models imported here in the open scene, side by side, as [x, y, z] |
+| `overwrite` | bool | optional | Write over a file at the destination that another source made |
+
+Returns: one entry per source with the asset it became, every file written, whether it was copied as it was and its warnings, or why it failed; the materials made from texture sets, the `LICENSES.md` written, the ids of the entities placed and the undo step's label.
+
+### `assets.reimport`
+
+Imports a model again from the source and settings its settings file records.
+
+The model keeps its path, so every entity drawing it stays where it is. With `all_changed` every model whose source changed since it was imported is reimported, as one undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `model` | path | optional | The model, under the asset root |
+| `all_changed` | bool | optional | Reimport every model whose source changed, instead of one model |
+
+Returns: one entry per model with its source, the files written and its warnings, or why it failed, and the undo step's label.
+
+### `assets.settings_get`
+
+Returns a model's or a texture's settings side-car as JSON.
+
+A model's is its `<model>.model.ron` (`ModelSettings`), with the `import` section that records its source and how it was imported; a texture's is its `<texture>.texture.ron` (`TextureSettings`). A file with no side-car has the defaults. The path may also name the side-car itself.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The model or texture, under the asset root |
+
+Returns: the kind (`model` or `texture`), the side-car's path and whether it exists, and the settings; for an imported model also its source and whether that changed since.
+
+### `assets.settings_set`
+
+Changes a model's or a texture's settings side-car, as one undo step.
+
+`settings` is merged into the current settings as `assets.settings_get` returns them: an object merges key by key, anything else replaces, and null puts a field back to its default. The result is checked by the same parser the cook uses before it is written. When a model's `import` section changes, the model is imported again with it, in the same undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The model or texture, under the asset root |
+| `settings` | any | required | The fields to change, shaped as `assets.settings_get` returns them |
+
+Returns: the settings as written, whether the model was imported again, and the undo step's label.
+
+### `assets.report`
+
+Reports on a model, a texture or a source file, with what it costs.
+
+For a model under the asset root, the report `ackee import --json` prints with the asset inspector's figures: its cooked size, its levels of detail and their triangles, and its texture memory on each tier. For a source file not yet imported, the report on what an import with `preset` and `settings` would bring in, without writing anything. For a texture, its size, format and block-compressed cost on each tier. Give `path` or `source`, not both.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | optional | A model or texture under the asset root |
+| `source` | string | optional | A source file: relative to the project, or absolute |
+| `preset` | string | optional | For a source, the import preset to read it with |
+| `settings` | object | optional | For a source, import settings over the preset's or the defaults |
+
+Returns: the import report (primitives, materials, morphs, animations, textures, licence and warnings) and the costs: cooked bytes, texture bytes on the Full and Downlevel tiers and each level of detail's triangles; for a texture its size, format and cost on each tier.
+
+### `assets.presets`
+
+Lists the import presets: the engine's, one per tool, and the project's own.
+
+A project adds or replaces presets with `*.importpreset.ron` files in an `import_presets` folder beside `ackee.toml` or in the asset root.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `format` | string | optional | Only presets meant for this kind of file, by extension (`fbx`, `obj`) |
+
+Returns: each preset's key, name, description, formats, settings, normal-map convention and file, and the preset files that do not parse.
+
+### `assets.library_search`
+
+Searches Poly Haven and ambientCG for CC0 models, texture sets and skies.
+
+Reaches the internet, so it needs `network` in `[mcp] allow`, which only the person running the server can give. Without words it lists the most popular. Everything both libraries publish is CC0-1.0.
+
+Permission: `network`, with `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `kind` | model \| texture \| hdri | required | Models, texture sets or HDRI skies |
+| `text` | string | optional | Words to look for; the most popular when left out |
+| `source` | polyhaven \| ambientcg | optional | One library; both when left out |
+| `limit` | int | optional | Return at most this many from each library (20 when left out) |
+
+Returns: each asset's source, id, name, kind, authors, page, thumbnail and the resolutions it comes in, which `assets.library_download` takes, and any library that could not be reached.
+
+### `assets.library_download`
+
+Downloads a library asset and imports it into the project, as one undo step.
+
+Needs `network` beside `edit`. The import is the editor Library tab's own. The files are cached per user, so a second download of the same asset reads the cache. A model is imported through the pipeline, a texture set becomes a material and a sky is copied as its `.hdr`, each named after the asset's id, with a `LICENSES.md` line giving the author, the library, the page and CC0-1.0. Downloading an asset again replaces what the last download wrote. `scene.undo` takes it all back, a placed model or a new sky included.
+
+Permission: `network`, with `edit`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `source` | polyhaven \| ambientcg | required | The library the asset is in |
+| `kind` | model \| texture \| hdri | required | What the asset is, as it was searched for |
+| `id` | string | required | The asset's id, as `assets.library_search` gave it |
+| `resolution` | string | optional | One of the asset's resolutions (`1k`, `2K-JPG`); the smallest when left out |
+| `into` | path | optional | The folder under the asset root; `imported` when there is one, the asset root otherwise |
+| `place_at` | array<number> | optional | Place a model in the open scene here, as [x, y, z] |
+| `set_sky` | bool | optional | Make an HDRI the open scene's sky |
+
+Returns: the asset and the resolution downloaded, and what the import did: the file a scene uses (the model, the material or the sky), every file written, the credit, the `LICENSES.md` written, any entity placed, whether the sky changed and the undo step's label.
+
 ## `scene`
 
 ### `scene.hierarchy`

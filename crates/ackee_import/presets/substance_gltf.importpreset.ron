@@ -1,0 +1,10 @@
+// Adobe Substance 3D Painter's "glTF PBR Metal Roughness" export preset: base colour, a packed
+// occlusion-roughness-metallic map in glTF's channel order and an OpenGL normal map, which
+// is exactly what the engine's materials read.
+(
+    name: "Substance 3D Painter (glTF PBR)",
+    description: "Substance Painter's glTF PBR Metal Roughness preset: packed ORM, OpenGL normal maps.",
+    formats: ["gltf", "glb", "fbx", "obj"],
+    settings: (),
+    normal_maps: OpenGl,
+)

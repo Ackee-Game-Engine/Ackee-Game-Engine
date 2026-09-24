@@ -1,0 +1,10 @@
+// Marmoset Toolbag bakes. Toolbag bakes in MikkTSpace, which is what the engine generates,
+// so tangents are rebuilt to match the bake exactly. Its normal maps are OpenGL (+Y) unless
+// the bake was set to Unreal's orientation; pick the Unreal preset for those.
+(
+    name: "Marmoset Toolbag (bakes)",
+    description: "Marmoset Toolbag bakes: MikkTSpace tangents rebuilt to match, OpenGL normal maps.",
+    formats: ["fbx", "obj", "gltf", "glb"],
+    settings: (tangents: Regenerate),
+    normal_maps: OpenGl,
+)

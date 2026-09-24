@@ -549,6 +549,9 @@ fn scene_pane(
         None => rect,
     };
     let pixels_per_point = ui.ctx().pixels_per_point();
+    if main && crate::import::files_hovering(ui.ctx()) {
+        crate::import::drop_highlight(ui, rect, "Drop to import and place here");
+    }
     if main {
         state.viewport_pixels = Some([
             (rect.width() * pixels_per_point).round().max(1.0) as u32,

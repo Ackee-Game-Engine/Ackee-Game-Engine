@@ -169,17 +169,31 @@ as it is everywhere else.
 - **Content:** the asset directory: its folders as a tree down the left, and the open folder
   as tiles colored by kind, with the path above them and chips that narrow the folder to
   models, textures, materials, prefabs, scenes, graphs or sounds (folders always show). A
-  texture's tile is the texture itself; thumbnails are made off the UI thread and remade when
-  the file changes. Open scenes, place prefabs and models, and drag textures onto
-  material or sprite texture fields.
+  texture's tile is the texture itself, and a model's or a material's is a drawing of it,
+  rendered offscreen one at a time and kept in `<project>/.ackee/thumbnails` under a hash of
+  the file, so it is drawn once and again only when the file changes. Click a tile to show the
+  asset in the inspector (see [Importing assets](#importing-assets) below). Open scenes, place
+  prefabs and models, and drag textures onto material or sprite texture fields. Drop files
+  from Explorer on the panel to import them into the folder it shows.
   - **Search assets** looks through every folder under the open one, by name.
   - Right-click a tile to open it, show it in the file manager, copy its path, **Find
     References** (every file, and every entity of the open scene, that names it), **Rename**
     (every scene, prefab and asset that refers to it is rewritten; the open scene in memory, as
     an undo step, so its unsaved edits stay), **Duplicate**, or **Delete**, which says what
     still uses it and moves it into `<project>/.ackee/trash` rather than deleting it.
-    Right-click between the tiles for **New Folder** or **New Material**; a material or a
-    texture's menu also has **Assign to Selection**.
+    Right-click between the tiles for **Import Files Here...**, **New Folder** or **New
+    Material**; a material or a texture's menu also has **Assign to Selection**, and an
+    imported model's has **Reimport** and **Open Source File**.
+- **Preview:** the asset clicked in the content browser on its own (the inspector's
+  **Preview** opens it beside the inspector). A model is orbited (drag, and the wheel to come
+  closer) over the scene's sky or any `.hdr` in the project, **Lit**, **Unlit**, as a
+  **Wireframe**, as its **Normals** or as its **UV** layout, with a slider through its levels
+  of detail and their triangle counts; a texture is shown a channel at a time (**RGBA**, **R**,
+  **G**, **B**, **A**), which is how a packed occlusion-roughness-metallic map is read; a
+  material is shown on a sphere.
+- **Library:** Poly Haven and ambientCG, searched and imported from without leaving the
+  editor; see [The asset library](#the-asset-library) below. Off until **Online asset
+  library** is turned on.
 - **Material:** double-click a material file to edit it here: the material on a sphere, a cube
   or a plane in a preview of its own (lit by the scene's sky and a sun; drag it to turn it),
   and every property below. The preview changes as you edit; **Save** writes the file as an
@@ -190,7 +204,11 @@ as it is everywhere else.
   a count, and the filter narrows by text.
 - **Problems:** what is wrong, in a list that stays: the compile errors and warnings of every
   open graph (a graph is compiled when it is saved, and **Compile open graphs** does them
-  all), each a link to its node, and the latest errors the log has seen.
+  all), each a link to its node; imported models whose source has changed, each with
+  **Reimport** and **Dismiss**; the warnings of this session's imports and what a walk of the
+  asset directory finds — an imported model no `LICENSES.md` names, a texture too large for a
+  tier or not a multiple of four, a material naming a map that is not there — each a link to
+  its asset; and the latest errors the log has seen.
 - **History:** the scene's undo steps, newest first, with undone steps above the current one.
   Click a step to undo or redo as far as it. Steps an attached
   [assistant](assistants.md) made carry its mark, and the menu bar shows when one is
@@ -239,8 +257,10 @@ between sessions without showing up in the scene file.
 ## Preferences, recent scenes and autosave
 
 **Edit > Editor Preferences** sets how often the scene is autosaved, the snap sizes, the
-camera's speed and field of view, the grid's spacing and what the scene view shows, and, on its
-Keyboard page, every shortcut. They are kept per project in `<project>/.ackee/editor.ron`, and the
+camera's speed and field of view, the grid's spacing and what the scene view shows, whether
+imported models are reimported as soon as their sources change (**Auto reimport**), whether the
+Library tab may use the network (**Online asset library**, off until you turn it on), whether the
+editor listens for Blender (**Live link**), and, on its Keyboard page, every shortcut. They are kept per project in `<project>/.ackee/editor.ron`, and the
 toolbar's and the view's settings are saved there when the editor closes, so it opens the way
 it was left.
 
@@ -249,6 +269,174 @@ autosaved every five minutes (or as often as the preferences say; 0 turns it off
 `<project>/.ackee/autosave/`. If the editor closes without saving them, the next time the
 scene opens the editor says so, and **File > Recover Autosave** brings the edits back as
 unsaved changes of that scene; saving keeps them.
+
+## Importing assets
+
+Models and images come into the project through the import dialog. Drag files from Explorer
+onto the Content panel to import them into the folder it shows, or onto the scene view to
+import them into that folder and place each model where it lands (several side by side);
+either one lights up while files are dragged over the window. **File > Import...** (or
+**Import Files** in the command palette, or **Import Files Here...** on a folder) opens the
+same dialog on an empty batch, to which files are added by path or through the small browser
+beside the field — there is no system file dialog.
+
+![The import dialog](images/editor_import_dialog.png)
+
+The dialog lists the batch down the left: each file with its format and what reading it found
+(read on a worker thread, so a large FBX never stalls the window). The selected file shows:
+
+- **What it holds:** primitives, triangles, vertices, materials, images, joints and clips for a
+  model, the size for an image, and the importer's warnings. A glTF that needs nothing changed
+  is copied as it is, with every buffer and image it names.
+- **Name** and **Overwrite:** the name it arrives as, and whether it may write over a file of
+  that name that another source made.
+- **Settings**, for a model: scale (on top of the source's own units, which become metres),
+  up axis, merging meshes, keeping or regenerating tangents, the collider (none, by Unreal's
+  `UCX_`/`UBX_`/`USP_` names, a box, a convex hull or the triangles) and generated levels of
+  detail. **Apply to all** gives every model in the batch the same.
+- **Licence:** author, an SPDX licence (`CC0-1.0`, `CC-BY-4.0`, ...) and the source URL. They
+  write the file's line in the nearest `LICENSES.md` above the destination (a new one at the
+  asset root when there is none), which is the file `ackee import` reads to tell whether a
+  model is credited. **Apply to all** fills every file's.
+
+**Into** is the destination folder under the asset directory (a folder that does not exist yet
+is made). **Import** brings the batch in as **one undo step**: Ctrl+Z takes away every file it
+wrote, the `LICENSES.md` lines and the entities placed from it, and puts back anything it wrote
+over; Ctrl+Y imports again from the same sources. A file that fails does not stop the others:
+it stays in the dialog with the reason, and the rest are in. Every import warning goes to the
+Problems panel.
+
+Each model imported this way records where it came from and how in the `import` section of its
+`<model>.model.ron`. The editor watches those sources, inside the project or outside it, every
+couple of seconds; when one changes the bell says so and the Problems panel offers
+**Reimport**. With **Auto reimport** on (**Edit > Editor Preferences**) it reimports at once.
+A reimport writes the same files at the same paths, so every entity that draws the model keeps
+its place, its material overrides and its references, and the scene view picks the new model up
+by itself. **Reimport Changed Sources** in the command palette does them all.
+
+A model whose import gave it colliders — from Unreal's `UCX_`, `UBX_` and `USP_` names, or the
+box, convex hull or triangles the **Collider** setting asks for — is solid wherever it is
+placed: dropped on the scene view, dragged from the Content panel, placed from the library or
+the live link. Each collider its `<model>.model.ron` lists becomes a child entity of the placed
+model with a `collider` component, at its place in the model's frame (a hull or a triangle mesh
+names the file written beside the model, `<model>_UCX0.glb` or `<model>_collision.glb`). The
+scene describes one shape per entity, and a child's collider joins the body of the nearest
+ancestor that has one, so giving the model a rigid body later makes the whole compound move;
+without one it stands fixed. The children belong to the placement's undo step. A level placed
+before the model had colliders is not changed by a reimport: the colliders come with a
+placement, and nothing at run time reads the settings file.
+
+`SOCKET_` nodes on a static model are listed in its Model Settings, by name and position, for
+gameplay to read from the settings file. They are not attached to anything: a scene's `socket`
+component rides on a joint of the parent's skeleton (or a socket its character names), and a
+static model has no skeleton. On a skinned model a `SOCKET_` node below a bone is a joint, and
+a `socket` component can name it.
+
+### The asset inspector
+
+Click an asset in the Content panel and the inspector shows it, until an entity is selected
+again (or its close button is pressed). **Reimport**, **Open Source File** (in the program the
+system gives its kind) or **Open**, **References** and **Preview** sit at the top.
+
+![A model in the inspector](images/editor_asset_model.png)
+
+For a model:
+
+- **Model Settings:** its `<model>.model.ron` as a form — virtual geometry, the crossover
+  between levels, each level's screen size and the import settings — with the colliders a
+  placement gives it and the sockets it names. **Apply** saves the file as an undo step and,
+  when the import settings changed, reimports the model with them in the same step; **Revert**
+  goes back to the file.
+- **Cost:** triangles and vertices per level of detail, the cooked size as `ackee cook` writes
+  it, and the model's textures with their block format and memory on each tier: the Full tier
+  block-compressed (BC7, or BC5 for a normal map, and RGBA8 for a size that is not a multiple
+  of four), and the Downlevel tier at no more than 2048 on a side and decoded to RGBA8, as a
+  WebGL2-class GPU takes it.
+- **Import Report:** the same report the entity's Model section and `ackee import` show:
+  joints, primitives, materials and clips, whether a `LICENSES.md` credits it, and its
+  warnings.
+
+A texture shows its size, its format, its size on disk, what its name says it is used as (a
+colour, normal or data map, by the suffixes texture sets use) and the same per-tier table, as
+its settings file makes it. Under it is **Texture Settings**, its `<texture>.texture.ron` as a
+form:
+
+![A texture's settings in the inspector](images/editor_texture_settings.png)
+
+- **Largest on Full** and **Largest on Downlevel:** the most either side may be on each tier. A
+  larger texture loses its top mip levels until it fits, so it is halved, never resampled;
+  Downlevel is never more than 2048 whatever this says.
+- **Colour space:** as the material slot using it says (sRGB for base colour and emissive,
+  linear for the rest), or sRGB or linear whatever the slot.
+- **Compression:** Auto (BC5 for a normal map, BC6H for an opaque HDR picture, BC7 for the
+  rest), or BC7, BC5, BC6H or none.
+- **Mip filter:** Box averages, Nearest keeps the top-left texel, for masks and pixel art.
+- **DirectX normal map:** turns green over, for maps Unreal's and Substance's DirectX presets
+  write.
+- **Channels:** where each of red, green, blue and alpha comes from (a channel, one minus a
+  channel, 0 or 1), for a map packed in another order than glTF's occlusion, roughness and
+  metallic: a Unity mask map, say.
+
+While the form differs from the file, the cost it would have is shown under it; a combination
+the cook would refuse (BC5 as sRGB, Downlevel larger than Full) says why and cannot be applied.
+**Apply** saves the file as one undo step, **Revert** goes back to it and **Remove** deletes it,
+also as an undo step. A texture without one has **Create Settings**, which writes an empty file
+to fill in. The table above, the Preview tab's channel viewer and the scene view all follow the
+saved file: the preview shows the channels moved and green turned over, and a loose run applies
+the settings as the cook does.
+
+### The asset library
+
+The **Library** tab (**Window > Library**, or *Library* in the command palette; it opens beside
+the Content panel) searches two free libraries, **Poly Haven** and **ambientCG**, for models,
+texture sets and HDRIs. Everything on both is CC0, and neither needs an account.
+
+![The Library tab](images/editor_library.png)
+
+It is off until **Online asset library** is turned on in the preferences, or with the button the
+tab shows until then; before that nothing in the editor reaches the network. Once it is on:
+
+- The toggle at the top picks the library, by name, and the chips the kind: **Models**,
+  **Textures** or **HDRIs**. The tab lists the most popular at first; type words and press
+  Enter to search.
+- Each result is a tile with its thumbnail and the library it comes from. Thumbnails are fetched
+  one after another on a worker thread and kept in the per-user cache, under `thumbs/`, so a
+  second look costs nothing.
+- Click a tile for its name, its authors, its page (a link), its licence and the resolutions
+  it comes in, from 1K up.
+- **Download and Import** downloads it at the resolution picked into the per-user cache
+  (`%LOCALAPPDATA%\Ackee\library` on Windows, shared by every project), and imports it into
+  the folder the Content panel shows: a model through the same pipeline as the import dialog,
+  a texture set as a `*.material.ron` with its maps, an HDRI copied as its `.hdr`. **Place in
+  front of the camera** places a model as it arrives, and **Use as the scene's sky** makes an
+  HDRI the environment's sky; afterwards **Place in Scene** and **Use as Sky** do the same for
+  the last one imported.
+
+The search, the thumbnails and the download each run on a worker thread; only the import runs
+on the editor's, between frames. The import, its `LICENSES.md` line (the asset's authors,
+`CC0-1.0` and its page), the placed model or the new sky are **one undo step**: Ctrl+Z takes it
+all back, and Ctrl+Y imports it again from the cache. Downloading the same asset again at
+another resolution writes over the first, and undoing that puts the first back.
+
+### The live link
+
+With **Live link** on in the preferences, or for one session with `ackee edit --live-link`, the
+editor listens on a port of `127.0.0.1` for Blender's Ackee add-on (`tools/blender/`) and
+writes where it listens, and a token, into `<project>/.ackee/livelink.json`, which is removed
+when it stops. The status bar says so, with the port. The add-on's **Export to Ackee** sends the
+selection as a `.glb` with its side-car files; the editor keeps what arrived under
+`<project>/.ackee/livelink/<name>/` and imports it into the folder the add-on names
+(`live_link` unless it says otherwise), as one undo step:
+
+- The first send of a name imports `<folder>/<name>.glb`, copies the side-cars beside it, and,
+  when the add-on asks, places it in front of the camera.
+- Every later send of the same name is a reimport with the settings its `<name>.glb.model.ron`
+  holds then: the entities that draw it keep their place and overrides, and the scene view
+  shows the new mesh at once.
+
+The live link needs a project, since the add-on finds it through the project's folder. The
+protocol, which the add-on and the editor are each written from, is in
+[Live link protocol](reference/live-link.md).
 
 ## Weather
 

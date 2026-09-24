@@ -1,0 +1,11 @@
+(
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("textures/gallery_tiles_diff.png"),
+    metallic: 0.0,
+    roughness: 1.0,
+    emissive: (0.0, 0.0, 0.0),
+    normal_map: Some("textures/gallery_tiles_nor_dx.png"),
+    metallic_roughness_map: Some("textures/gallery_tiles_orm.png"),
+    occlusion_map: Some("textures/gallery_tiles_orm.png"),
+    height_map: Some("textures/gallery_tiles_disp.png"),
+)

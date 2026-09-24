@@ -8,6 +8,7 @@
 //! `ackee edit <project>`.
 
 mod app;
+mod asset;
 mod character;
 mod console;
 mod content;
@@ -17,9 +18,11 @@ mod graph;
 mod hierarchy;
 mod history;
 pub mod icons;
+mod import;
 mod inspector;
 mod keymap;
 mod level;
+mod library;
 mod material;
 mod model;
 mod network;
@@ -40,9 +43,10 @@ use std::time::Duration;
 
 pub use app::{ClientView, Dialog, EditorApp, GizmoKind, PendingAction, Tab, ViewCamera};
 pub use graph::{GraphTab, GraphTabs, View as GraphView};
+pub use library::{LibraryPanel, SharedFetch};
 pub use palette::{Action as PaletteAction, Command, Palette};
 pub use viewport::ViewLayout;
-pub use window::{run, run_with_mcp};
+pub use window::{Launch, run, run_with_launch, run_with_mcp};
 
 use ackee_editor_core::{Editor, EditorOptions};
 use ackee_engine::asset::ImageData;

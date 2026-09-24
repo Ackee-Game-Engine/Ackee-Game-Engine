@@ -30,6 +30,11 @@ use crate::viewport::AssetPayload;
 use crate::widgets;
 
 pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
+    // An asset clicked in the content browser, until the entity selection changes.
+    if let Some(path) = crate::asset::selected(editor, state) {
+        crate::asset::inspector(ui, editor, state, &path);
+        return;
+    }
     let Some(entity) = editor.selection() else {
         widgets::empty_state(
             ui,

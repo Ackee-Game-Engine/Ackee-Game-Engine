@@ -34,6 +34,9 @@ pub enum Tab {
     Place,
     /// A material file with a preview.
     Material,
+    /// The asset selected in the content browser on its own: a model orbited, a texture a
+    /// channel at a time, a material on a sphere.
+    Preview,
     /// The character creator: the pack's sliders, skin, eyes, hair and outfits.
     Character,
     /// The scene's undo steps, the assistant's among them.
@@ -42,6 +45,8 @@ pub enum Tab {
     Debugger,
     /// Compile problems in the open graphs, and the errors the log has seen.
     Problems,
+    /// Poly Haven and ambientCG, searched and imported from (Phase 24i).
+    Library,
     /// A client world's view in networked play (opened by Play, closed by Stop).
     Client(u8),
     /// A graph open in the graph editor, by its id in `UiState::graphs`.
@@ -50,13 +55,15 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
         Self::Material,
+        Self::Preview,
         Self::Inspector,
         Self::Content,
+        Self::Library,
         Self::Console,
         Self::Scene,
         Self::Profiler,
@@ -81,10 +88,12 @@ impl Tab {
             Self::Terrain => "Terrain",
             Self::Place => "Place Actors",
             Self::Material => "Material",
+            Self::Preview => "Preview",
             Self::Character => "Character",
             Self::History => "History",
             Self::Debugger => "Debugger",
             Self::Problems => "Problems",
+            Self::Library => "Library",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
         }
@@ -167,6 +176,8 @@ pub enum PendingAction {
     OpenModel(PathBuf),
     /// Open a material file in the Material tab.
     OpenMaterial(PathBuf),
+    /// Show an asset: its folder in the content browser, and itself in the inspector.
+    ShowAsset(PathBuf),
     /// Bring a panel forward, opening it if it was closed.
     ShowTab(Tab),
     /// Show a node (or just a section) of a graph that is open in a tab.
@@ -347,8 +358,24 @@ pub struct UiState {
     pub content_listing: Option<(PathBuf, Instant, Vec<AssetEntry>)>,
     /// The asset directory's folders, for the content browser's tree: depth, path and name.
     pub content_tree: Option<(Instant, Vec<crate::content::Folder>)>,
-    /// Thumbnails of the textures the content browser has shown.
+    /// Thumbnails of the textures, models and materials the content browser has shown.
     pub thumbnails: crate::thumbnails::Thumbnails,
+    /// Where the content browser was drawn last frame, for files dropped on it.
+    pub content_rect: Option<egui::Rect>,
+    /// The import dialog, while it is open.
+    pub import: Option<crate::import::ImportDialog>,
+    /// Files dropped on the window, waiting to learn where.
+    pub pending_drop: Option<crate::import::PendingDrop>,
+    /// The warnings of the imports made this session, with the asset each is about, for the
+    /// Problems panel.
+    pub import_warnings: Vec<(PathBuf, String)>,
+    /// The asset clicked in the content browser, which the inspector shows while the entity
+    /// selection stays what it was then.
+    pub asset_selection: Option<(PathBuf, Option<Entity>)>,
+    /// The asset inspector's and the Preview tab's state.
+    pub asset: crate::asset::AssetPanel,
+    /// The Library tab's searches, results and downloads.
+    pub library: crate::library::LibraryPanel,
     pub hierarchy_filter: String,
     /// The primary selection the hierarchy last scrolled to: when the selection changes
     /// (a click in the scene view), the hierarchy opens the entity's parents and shows it.
@@ -509,6 +536,10 @@ pub struct EditorApp {
     pub ui: UiState,
     /// Set by `ackee edit --mcp`: a socket an assistant can attach to.
     assistant: Option<Assistant>,
+    /// The Blender live link, while it listens.
+    live_link: Option<ackee_editor_core::live_link::LiveLink>,
+    /// `ackee edit --live-link` asked for it, whatever the preference says.
+    live_link_forced: bool,
 }
 
 impl EditorApp {
@@ -516,6 +547,8 @@ impl EditorApp {
         let mut app = Self {
             editor: EditorSlot(Some(editor)),
             assistant: None,
+            live_link: None,
+            live_link_forced: false,
             dock: default_layout(),
             ui: UiState {
                 gizmo: transform_gizmo_egui::Gizmo::default(),
@@ -565,6 +598,13 @@ impl EditorApp {
                 content_listing: None,
                 content_tree: None,
                 thumbnails: Default::default(),
+                content_rect: None,
+                import: None,
+                pending_drop: None,
+                import_warnings: Vec::new(),
+                asset_selection: None,
+                asset: Default::default(),
+                library: Default::default(),
                 hierarchy_filter: String::new(),
                 hierarchy_follow: None,
                 hierarchy_scroll: None,
@@ -625,6 +665,77 @@ impl EditorApp {
         self.ui.layout = prefs.layout;
         self.editor.camera.speed = prefs.camera_speed;
         self.editor.camera.fov_y_degrees = prefs.camera_fov;
+        self.sync_live_link();
+    }
+
+    /// Turns the live link on for this session, as `ackee edit --live-link` does, whatever
+    /// the preference says. Returns the port it listens on.
+    pub fn force_live_link(&mut self) -> Result<u16, String> {
+        self.live_link_forced = true;
+        self.sync_live_link();
+        self.live_link_port()
+            .ok_or_else(|| "the live link could not start; see the log".to_owned())
+    }
+
+    /// The port the live link listens on, while it does.
+    pub fn live_link_port(&self) -> Option<u16> {
+        self.live_link.as_ref().map(|link| link.port())
+    }
+
+    /// Starts or stops the live link to match the preference (or the command line). It needs
+    /// a project, since the add-on finds it through the project's `.ackee/livelink.json`.
+    fn sync_live_link(&mut self) {
+        let wanted = self.ui.prefs.live_link || self.live_link_forced;
+        match (wanted, self.live_link.is_some()) {
+            (true, false) => {
+                let Some(project) = self.editor.project().map(|p| p.dir.clone()) else {
+                    if self.live_link_forced {
+                        self.ui
+                            .error("the live link needs a project: open the editor on one");
+                    }
+                    return;
+                };
+                match ackee_editor_core::live_link::LiveLink::start(&project) {
+                    Ok(link) => self.live_link = Some(link),
+                    Err(error) => self
+                        .ui
+                        .error(format!("cannot start the live link: {error}")),
+                }
+            }
+            (false, true) => self.live_link = None,
+            _ => {}
+        }
+    }
+
+    /// Imports whatever the live link has received, between frames.
+    fn poll_live_link(&mut self) {
+        let Some(link) = self.live_link.as_mut() else {
+            return;
+        };
+        for received in link.poll(&mut self.editor) {
+            match received.result {
+                Ok(done) => {
+                    let verb = if done.reimported {
+                        "Updated"
+                    } else {
+                        "Imported"
+                    };
+                    self.ui
+                        .notify(format!("Live link: {verb} {}", done.model_reference));
+                    for warning in done.warnings {
+                        self.ui.import_warnings.push((done.model.clone(), warning));
+                    }
+                    self.ui.content_listing = None;
+                    self.ui.content_tree = None;
+                    if let Some(preview) = &mut self.ui.asset.preview {
+                        preview.reload();
+                    }
+                }
+                Err(error) => self
+                    .ui
+                    .error(format!("Live link: {} was refused: {error}", received.name)),
+            }
+        }
     }
 
     /// Takes what the toolbar and the view were last set to into the preferences and saves
@@ -921,9 +1032,14 @@ impl EditorApp {
     /// Advances the editor (gameplay while playing) and collects build output.
     pub fn update(&mut self, delta: Duration) {
         self.poll_mcp();
+        self.poll_live_link();
+        crate::library::finish_download(&mut self.editor, &mut self.ui);
         self.autosave();
         self.ui.frame_time = delta;
         self.editor.update(delta.min(Duration::from_millis(100)));
+        // The sources imported models came from, a couple of times a second at most.
+        let changes = self.editor.poll_source_changes();
+        crate::asset::sources_changed(&mut self.editor, &mut self.ui, changes);
         self.poll_bake();
         if let Some(job) = &mut self.ui.build {
             for event in job.poll() {
@@ -998,6 +1114,7 @@ impl EditorApp {
         self.sync_client_tabs();
         self.follow_graph_pause();
         self.shortcuts(ui.ctx());
+        crate::import::handle_drops(ui.ctx(), &mut self.editor, &mut self.ui);
 
         let window = ui.max_rect();
         let bar = |fill: egui::Color32, vertical: i8| {
@@ -1066,6 +1183,7 @@ impl EditorApp {
         }
         self.advance_ragdoll_preview();
         self.dialogs(ui.ctx());
+        crate::import::show(ui.ctx(), &mut self.editor, &mut self.ui);
 
         if !ui.ctx().input(|i| i.pointer.any_down()) {
             self.editor.end_interaction();
@@ -1083,6 +1201,14 @@ impl EditorApp {
                     .error(format!("the material preview failed: {error}"));
             }
         }
+        // The Preview tab's picture, while the tab is open.
+        if self.dock.find_tab(&Tab::Preview).is_some()
+            && let Err(error) = self.ui.asset.render_preview()
+        {
+            self.ui.error(format!("the asset preview failed: {error}"));
+        }
+        // One model or material thumbnail at a time, after the scene.
+        self.ui.thumbnails.render_next(&self.editor);
         let game_view = self.ui.view == ViewCamera::Game && self.editor.has_game_camera();
         let scene_camera = (self.editor.camera.transform(), self.editor.camera.camera());
         let orthographic = self.editor.camera.render_orthographic();
@@ -1188,6 +1314,13 @@ impl EditorApp {
                 view.texture = texture;
             }
         }
+        self.ui.asset.preview_texture = self
+            .ui
+            .asset
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.renderer())
+            .and_then(|renderer| painter.asset_texture(renderer));
         self.ui.material.texture = self
             .ui
             .material
@@ -1330,6 +1463,13 @@ impl EditorApp {
                         self.show_tab(Tab::Material);
                     }
                 }
+            }
+            PendingAction::ShowAsset(path) => {
+                self.ui.content_dir = path.parent().map(std::path::Path::to_path_buf);
+                self.ui.content_listing = None;
+                crate::asset::select(&self.editor, &mut self.ui, path);
+                self.focus(Tab::Content);
+                self.focus(Tab::Inspector);
             }
             PendingAction::OpenModel(path) => {
                 let relative = path
@@ -1689,6 +1829,15 @@ impl EditorApp {
             }
             ui.separator();
             if ui
+                .button("Import...")
+                .on_hover_text("Bring models (glTF, FBX, OBJ) and images into the asset directory")
+                .clicked()
+            {
+                self.open_import(Vec::new(), None, None);
+                ui.close();
+            }
+            ui.separator();
+            if ui
                 .add_enabled(editing, egui::Button::new("Save").shortcut_text("Ctrl+S"))
                 .clicked()
             {
@@ -1860,7 +2009,9 @@ impl EditorApp {
                     .add_enabled(!open, egui::Button::new(tab.title()))
                     .clicked()
                 {
-                    self.dock.push_to_focused_leaf(tab);
+                    // Where the palette would open it: the library beside the content browser,
+                    // an editor of one thing beside the inspector, the rest where the focus is.
+                    self.show_tab(tab);
                 }
             }
             ui.separator();
@@ -1898,6 +2049,39 @@ impl EditorApp {
         crate::place::create_at(&mut self.editor, &mut self.ui, preset, point);
     }
 
+    /// Opens the import dialog on `files`, importing into `into` (the content browser's
+    /// folder without one) and placing the models at `place_at` when given. With the dialog
+    /// already open, the files join its batch.
+    pub fn open_import(
+        &mut self,
+        files: Vec<PathBuf>,
+        into: Option<PathBuf>,
+        place_at: Option<ackee_engine::core::math::Vec3>,
+    ) {
+        match &mut self.ui.import {
+            Some(dialog) => dialog.add(files, None),
+            None => {
+                let into =
+                    into.unwrap_or_else(|| crate::import::content_folder(&self.editor, &self.ui));
+                self.ui.import = Some(crate::import::ImportDialog::new(
+                    &self.editor,
+                    files,
+                    &into,
+                    place_at,
+                    None,
+                ));
+            }
+        }
+    }
+
+    /// Shows an asset in the inspector (and the Preview tab), reading it at once rather than
+    /// on a worker: what a click on its tile does, for scripts and screenshots.
+    pub fn select_asset(&mut self, path: PathBuf) {
+        let path = ackee_project::normalize(&path).unwrap_or(path);
+        self.ui.asset.load_now(&self.editor, &path);
+        crate::asset::select(&self.editor, &mut self.ui, path);
+    }
+
     /// Opens the command palette, or closes it.
     pub fn toggle_palette(&mut self) {
         self.ui.palette = match self.ui.palette {
@@ -1910,11 +2094,18 @@ impl EditorApp {
     pub fn show_tab(&mut self, tab: Tab) {
         if self.dock.find_tab(&tab).is_none() {
             // An editor of one thing opens beside the inspector, where there is height for it.
-            if tab == Tab::Material
+            if matches!(tab, Tab::Material | Tab::Preview)
                 && let Some(inspector) = self.dock.find_tab(&Tab::Inspector)
             {
                 self.dock
                     .set_focused_node_and_surface(inspector.node_path());
+            }
+            // The library is another place assets come from, so it sits with the content
+            // browser it imports into.
+            if tab == Tab::Library
+                && let Some(content) = self.dock.find_tab(&Tab::Content)
+            {
+                self.dock.set_focused_node_and_surface(content.node_path());
             }
             self.dock.push_to_focused_leaf(tab);
         }
@@ -1944,6 +2135,7 @@ impl EditorApp {
                     | Command::SnapToFloor
                     | Command::Group
                     | Command::Ungroup
+                    | Command::ReimportChanged
             ),
             _ => false,
         };
@@ -2059,6 +2251,15 @@ impl EditorApp {
                 Command::ProjectSettings => self.ui.dialog = Some(Dialog::ProjectSettings),
                 Command::EditorPreferences => self.ui.dialog = Some(Dialog::Preferences),
                 Command::ResetLayout => self.dock = default_layout(),
+                Command::Import => self.open_import(Vec::new(), None, None),
+                Command::ReimportChanged => {
+                    self.editor.check_source_changes();
+                    if self.editor.pending_source_changes().is_empty() {
+                        self.ui.notify("No imported model's source has changed");
+                    } else {
+                        crate::asset::reimport_all(&mut self.editor, &mut self.ui);
+                    }
+                }
                 Command::About => self.ui.dialog = Some(Dialog::About),
             },
         }
@@ -2558,6 +2759,13 @@ impl EditorApp {
                             "This GPU has no ray queries: reflections stay screen-space"
                         });
                 }
+                if let Some(port) = self.live_link_port() {
+                    ui.label(RichText::new(format!("Live link · {port}")).color(theme::OK))
+                        .on_hover_text(
+                            "Listening for Blender's Ackee add-on on this machine; \
+                             Edit > Preferences > Live link turns it off",
+                        );
+                }
                 if self.game_wants_input() {
                     ui.label(
                         RichText::new("Game has keyboard focus (Esc to release)")
@@ -2772,6 +2980,7 @@ impl TabViewer for Panels<'_> {
             Tab::Hierarchy => crate::hierarchy::show(ui, self.editor, self.ui),
             Tab::Place => crate::place::show(ui, self.editor, self.ui),
             Tab::Material => crate::material::show(ui, self.editor, self.ui),
+            Tab::Preview => crate::asset::preview_tab(ui, self.editor, self.ui),
             Tab::Inspector => crate::inspector::show(ui, self.editor, self.ui),
             Tab::Content => crate::content::show(ui, self.editor, self.ui),
             Tab::Console => crate::console::show(ui, self.ui),
@@ -2783,6 +2992,7 @@ impl TabViewer for Panels<'_> {
             Tab::History => crate::history::show(ui, self.editor, self.ui),
             Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),
             Tab::Problems => crate::problems::show(ui, self.editor, self.ui),
+            Tab::Library => crate::library::show(ui, self.editor, self.ui),
             Tab::Client(index) => {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }
@@ -2835,6 +3045,8 @@ impl TabViewer for Panels<'_> {
             | Tab::Console
             | Tab::History
             | Tab::Debugger
+            | Tab::Preview
+            | Tab::Library
             | Tab::Problems => [false, false],
             _ => [true, true],
         }

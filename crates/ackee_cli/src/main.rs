@@ -514,7 +514,12 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
         .filter(|(name, _)| name == "--module")
         .filter_map(|(_, value)| value.as_deref().map(PathBuf::from))
         .collect();
-    mcp::run(&dir, parsed.value("--scene"), parsed.value("--allow"), modules)
+    mcp::run(
+        &dir,
+        parsed.value("--scene"),
+        parsed.value("--allow"),
+        modules,
+    )
 }
 
 /// `ackee render`: the player, headless, keeping every frame.

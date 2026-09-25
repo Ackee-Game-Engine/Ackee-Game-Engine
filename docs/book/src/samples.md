@@ -24,6 +24,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Seasons (weather and time of day) | `samples/seasons_rust` | `samples/seasons_cpp` | A day on an island at sixty times: a scripted forecast of clear, rain, storm, clearing and snow through the `*.weather.ron` presets, a sun and a moon turned by the clock, keyframed light probes blended across the day, volumetric rain and snow, wet ground and settling snow, a wind field with a lee behind the hut that the hair and the skirt drop in, seeded bolts with thunder delayed by distance, looping ambience beds driven by the state, and footsteps chosen by what is underfoot |
 | Import gallery (asset import) | `samples/import_gallery_rust` | `samples/import_gallery_cpp` | A small gallery built from files other tools wrote and the import pipeline brought in: an FBX plinth in centimetres with Z up carrying a `UCX_` hull and a `_LOD1`, an OBJ with a PBR MTL, a meshopt-compressed glTF, and a Poly Haven texture set with a DirectX normal map made into a material; the sources and what the import wrote committed side by side |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
+| Fogbound (cel-shaded wave survival) | `samples/fogbound_rust` | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe and six throwables, perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
 
 ## Demo
 
@@ -671,6 +672,57 @@ not played through; and the level is primitives with materials on them, with no 
 
 Components: `Game`.
 Assets: `samples/breachline_assets`.
+
+## Fogbound
+
+```bash
+target/debug/ackee run samples/fogbound_rust
+```
+
+![Fogbound](images/fogbound.png)
+
+A first-person wave-survival game, and the sample for the look the engine's [toon shading and
+ink outlines](rendering.md) give. The fog has come down over Hollow Pines, a mill town on the
+north-west coast in late autumn, and the Hollow come out of it: creatures of bark, moss and
+lantern-light. Hold out wave after wave, earn scrap, buy guns off walls, drink tonics for perks,
+spend sparks on an upgrade tree at the workbench, and watch the weather turn.
+
+WASD and the mouse, Space to jump, Shift to sprint, C to crouch, Mouse 1 (or Left Ctrl) to fire,
+Mouse 2 to aim, R to reload, E to use, V for the axe, G to throw (hold to cook a frag), T for the
+next throwable, 1 2 3 and Q for weapons, F held to skip an intermission, Esc to pause. All but Esc
+are the player's to change.
+
+- **Three maps**, each a scene built in the editor through its MCP tools: Main Street (the town
+  square, the high street, the back alley and the gas station, at golden hour), Mill Yard (the
+  lumber mill on a misty river, on sculpted and painted terrain) and Lighthouse Point (a headland
+  at night under a turning beam). Each has three zones behind gates bought with scrap.
+- **Seven kinds of enemy** and a boss every fifth wave, each a rigged and animated Blender model
+  whose clip events time the hits; head hits follow the head bone. Enemies find their way on a
+  flow field over the map's walkable cells.
+- **Twelve guns, the fire axe and six throwables**, with first-person view models drawn in front
+  of the world (`view_model` materials), two upgrade marks each at the workbench.
+- **Perks** from tonic machines and a free pick of three after each boss; an **upgrade tree** of
+  four branches; **four difficulties**; records per map and difficulty.
+- **Weather that moves with the waves**: each map walks a schedule of `*.weather.ron` presets
+  from dusk to drizzle, downpour, storm and snow, the clock turns towards night, every fourth
+  wave is a fog wave that raises the weather's `fog_density`, and lightning makes the Hollow
+  flinch.
+- **Menus**: title, map and difficulty select, options with rebindable keys and graphics
+  (including toon shading and outlines on and off), records and a bestiary, pause, game over.
+
+The whole game is one component, `Fogbound`, on the player; the stations the level designer
+places (`WallBuy`, `TonicMachine`, `GrenadeLocker`, `Workbench`, `AmmoCrate`, `Gate`,
+`EnemySpawn`) are data components whose properties are set in the editor. Every asset is made by
+the Blender scripts in `tools/blender_art/fogbound/` and brought in with the engine's importer;
+`samples/fogbound_assets/DESIGN.md` is the contract all of it is built to. A dev-mode playtest bot
+(`fb_dev_bot`) plays a run through the player's own actions, which is how the difficulties were
+balanced, and `crates/ackee_engine/tests/fogbound.rs` plays two waves on every map.
+
+It is in Rust only so far, so it is not yet in `samples/parity.toml`.
+
+Components: `Fogbound`, `EnemySpawn`, `WallBuy`, `TonicMachine`, `GrenadeLocker`, `Workbench`,
+`AmmoCrate`, `Gate`, `Enemy`.
+Assets: `samples/fogbound_assets`.
 
 ## Watching a recorded run
 

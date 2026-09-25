@@ -1504,6 +1504,22 @@ pub struct MaterialDesc {
     /// cloak is already being moved by cloth and a skeleton.
     #[serde(skip_serializing_if = "is_default")]
     pub sway: bool,
+    /// Whether this surface casts shadows: into the sun's cascades, spot and point light
+    /// shadows, the rain occlusion map and the coloured-shadow layer. `None` -- the default --
+    /// casts, as every material always has; `Some(false)` is for a surface that is a light
+    /// rather than a thing light falls on (a neon tube, a muzzle flash, a lamp's glass) or
+    /// that should not throw a shadow for any other reason. `Transparent` materials cast only
+    /// into the coloured-shadow layer, and only where it is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(label = "Cast shadows")]
+    pub cast_shadows: Option<bool>,
+    /// A first-person view model: a gun or the hands parented to the camera, drawn in front of
+    /// the world so that a wall the player walks into never cuts through them (see the
+    /// rendering chapter). It casts no shadow whatever `cast_shadows` says, and takes no
+    /// decals and no weather; it is still lit, toon-shaded and outlined where it really is.
+    #[serde(skip_serializing_if = "is_default")]
+    #[reflect(label = "View model")]
+    pub view_model: bool,
     /// Whether the scene's toon shading (`environment.toon`) draws this surface. `None`
     /// follows the scene, `Some(false)` keeps this material physically shaded in a toon scene
     /// -- a screen, a lamp's glass, a character's eyes. Skin, eyes, teeth and hair are always
@@ -2065,6 +2081,8 @@ impl Default for MaterialDesc {
             weather: true,
             porosity: 0.5,
             sway: false,
+            cast_shadows: None,
+            view_model: false,
             toon: None,
             base_color_parameter: None,
             roughness_parameter: None,
@@ -4917,6 +4935,54 @@ mod tests {
             ),
             (0.05, 8.0, 0.0),
             "the renderer's own defaults, and a detail normal off until it is asked for",
+        );
+    }
+
+    /// A view model and a surface that casts no shadow: both flags read back, survive a trip
+    /// to disk, and a material that says neither writes neither -- so every material written
+    /// before they existed still round-trips to its own text.
+    #[test]
+    fn a_material_can_be_a_view_model_and_turn_its_shadow_off() {
+        let path = Path::new("gun.material.ron");
+        let gun = MaterialDesc::parse(
+            "(view_model: true, cast_shadows: Some(false), metallic: 1.0, roughness: 1.0)",
+            path,
+        )
+        .unwrap();
+        assert!(gun.view_model);
+        assert_eq!(gun.cast_shadows, Some(false));
+        let text = gun.to_ron();
+        assert!(
+            text.contains("view_model: true") && text.contains("cast_shadows: Some(false)"),
+            "{text}"
+        );
+        assert_eq!(MaterialDesc::parse(&text, path).unwrap(), gun);
+
+        let lamp = MaterialDesc::parse("(cast_shadows: Some(true))", path).unwrap();
+        assert_eq!(lamp.cast_shadows, Some(true));
+        assert!(!lamp.view_model);
+        assert_eq!(MaterialDesc::parse(&lamp.to_ron(), path).unwrap(), lamp);
+
+        let plain = MaterialDesc::parse("(roughness: 0.9)", path).unwrap();
+        assert_eq!((plain.cast_shadows, plain.view_model), (None, false));
+        let text = plain.to_ron();
+        assert!(
+            !text.contains("view_model") && !text.contains("cast_shadows"),
+            "{text}"
+        );
+
+        // And inline, on an entity in a scene.
+        let scene = SceneFile::parse(
+            r#"(entities: [(name: Some("Gun"), material: Some((view_model: true)))])"#,
+            Path::new("level.ron"),
+        )
+        .unwrap();
+        let material = scene.entities[0].material.as_ref().expect("a material");
+        assert!(material.view_model);
+        assert_eq!(material.cast_shadows, None);
+        assert_eq!(
+            SceneFile::parse(&scene.to_ron(), Path::new("level.ron")).unwrap(),
+            scene
         );
     }
 

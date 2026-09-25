@@ -326,6 +326,24 @@ pub struct MaterialDesc {
     /// fight both. The GPU-driven meshlet and virtual-geometry paths do not sway either, so a
     /// swaying mesh is drawn the classic way (`MeshRenderer`).
     pub sway: bool,
+    /// A first-person view model: the gun and the hands a camera carries, drawn in front of
+    /// the world whatever the world has between them and the eye.
+    ///
+    /// The vertex stage squeezes the surface's depth into the first [`VIEW_MODEL_DEPTH`] of
+    /// the depth range, so it wins the depth test against everything the world draws (which
+    /// is only ever further than the near plane) and still tests against itself, so a
+    /// magazine stays behind the hand that holds it. The pre-pass writes the surface's *true*
+    /// depth into the depth texture the screen-space passes read: ambient occlusion, contact
+    /// shadows, reflections, the ink outline, the temporal filter and the rain all see the
+    /// gun where it is, half a metre from the eye, and not squashed against the near plane.
+    ///
+    /// A view model is also kept out of everything that would treat it as part of the world:
+    /// it casts no shadow into any shadow view (whatever [`MaterialDesc::cast_shadows`]
+    /// says), is not in the rain occlusion map, the voxel clipmap or the ray-traced scene,
+    /// takes no decals and no weather. It is lit, toon-shaded, outlined and fogged by where
+    /// it really is. Like a swaying material it takes the classic vertex path (the GPU-driven
+    /// cull has no material to ask); virtual geometry ignores the flag.
+    pub view_model: bool,
     /// Linear RGBA multiplier for the base color texture.
     pub base_color: [f32; 4],
     /// sRGB color.
@@ -439,6 +457,7 @@ impl Default for MaterialDesc {
             double_sided: false,
             cast_shadows: true,
             sway: false,
+            view_model: false,
             base_color: [1.0; 4],
             base_color_texture: None,
             metallic: 0.0,
@@ -583,6 +602,16 @@ pub const WIND_MAX_SCALE: f32 = 2.0;
 /// not this. It reaches the shaders in the object's own data, not as a shader constant, so a
 /// later milestone that wants a slider has somewhere to put one.
 pub const SWAY_AMPLITUDE: f32 = 0.1;
+
+/// The share of the depth range a [`MaterialDesc::view_model`] surface is squeezed into,
+/// nearest the camera.
+///
+/// With the depth running 0 at the near plane to 1 at the far one, the world at a distance `d`
+/// sits at about `1 - near / d`, so anything more than a ninth of the near distance past the
+/// near plane is already deeper than a tenth -- behind every view model. A tenth of a 24-bit
+/// depth buffer is still over a million steps for the gun to order its own parts in. Must
+/// match `common/object.wgsl`.
+pub const VIEW_MODEL_DEPTH: f32 = 0.1;
 
 /// The wind a frame is drawn in: what foliage, swaying materials and particles all follow.
 ///
@@ -1234,7 +1263,7 @@ struct MaterialUniform {
     /// x: 1 with a normal map; y: a bit per map (in [`MaterialDesc::maps`] order) that uses
     /// the second UV set
     maps: [u32; 4],
-    /// x: alpha cutoff
+    /// x: alpha cutoff, y: 1 for a first-person view model ([`MaterialDesc::view_model`])
     alpha: [f32; 4],
     /// The global material parameters this material multiplies by, as slot + 1 (0: none):
     /// x base colour, y roughness, z emissive.
@@ -1400,6 +1429,17 @@ struct Draw {
     sway: bool,
     /// Whether this draw goes into the shadow views at all ([`MaterialDesc::cast_shadows`]).
     cast_shadows: bool,
+    /// Whether this is a first-person view model ([`MaterialDesc::view_model`]).
+    view_model: bool,
+}
+
+impl Draw {
+    /// Whether the material asks for something only the classic vertex path does: a sway, a
+    /// mesh left out of the shadow views, or a view model's squeezed depth. The GPU-driven
+    /// path emits its vertices and picks its casters without a material to ask.
+    fn needs_vertex_path(&self) -> bool {
+        self.sway || !self.cast_shadows || self.view_model
+    }
 }
 
 /// What forward draws must share to be one instanced draw.
@@ -7068,7 +7108,12 @@ impl Renderer {
                     ],
                     emissive: [desc.emissive[0], desc.emissive[1], desc.emissive[2], 0.0],
                     maps: [u32::from(maps[1].is_some()), uv1_maps, 0, 0],
-                    alpha: [desc.alpha_cutoff, 0.0, 0.0, 0.0],
+                    alpha: [
+                        desc.alpha_cutoff,
+                        f32::from(u8::from(desc.view_model)),
+                        0.0,
+                        0.0,
+                    ],
                     parameters: [
                         crate::parameters::slot_code(desc.base_color_parameter),
                         crate::parameters::slot_code(desc.roughness_parameter),
@@ -7152,8 +7197,11 @@ impl Renderer {
                         // negative for a surface it does not touch at all. A face is never
                         // weathered whatever it asked for -- skin under rain is a thing the
                         // skin shading does, not a thing a wet pavement does -- and the shader
-                        // enforces that as well, so neither side can forget.
+                        // enforces that as well, so neither side can forget. Nor is a view model:
+                        // the surface state under it is whatever the gun is poking through, and
+                        // snow settling on a rifle's receiver indoors is not weather.
                         match desc.weather
+                            && !desc.view_model
                             && desc.surface_kind == crate::faces::SurfaceKind::Standard
                         {
                             true => desc.porosity.clamp(0.0, 1.0),
@@ -9220,6 +9268,9 @@ impl Renderer {
         // same shape of reason: which casters a cascade draws is decided on the GPU, from the
         // arena, where there is no material to ask. Keeping such a draw on the vertex path is
         // what makes leaving it out of the caster lists below the whole answer.
+        //
+        // Nor, last, is a view model ([`MaterialDesc::view_model`]): its depth is squeezed in
+        // the vertex stage from a flag in its object, and the meshlet shaders do not read it.
         let driven_path = self.gpu_driven();
         let meshlet_path = move |classic: bool,
                                  key: PipelineKey,
@@ -9483,11 +9534,15 @@ impl Renderer {
                 fade,
                 sway: desc.sway,
                 cast_shadows: desc.cast_shadows,
+                view_model: desc.view_model,
             };
             let transparent_template = desc.template == MaterialTemplate::Transparent;
             // Skinned meshes stand still in the clipmap: the voxelizer reads a mesh's vertices
             // as they were uploaded, without its joints.
-            if voxelize && !transparent_template && skin.is_none() {
+            // A view model is not part of the world the light bounces around: it is half a
+            // metre from the eye wherever the eye goes, and poking through whatever wall that
+            // is. Nothing sees it but the camera.
+            if voxelize && !transparent_template && skin.is_none() && !desc.view_model {
                 voxel_objects.push(VoxelObject {
                     mesh,
                     model: *model,
@@ -9498,6 +9553,7 @@ impl Renderer {
             }
             if ray_traced
                 && !transparent_template
+                && !desc.view_model
                 && within_ray_distance(model, &bounds, camera.position, ray_distance)
             {
                 let instance = RayInstance {
@@ -9545,12 +9601,7 @@ impl Renderer {
             // meshlets in the arena describe the mesh as it was uploaded, and the copy is the
             // same mesh somewhere else in a different shape.
             let driven = draw.posed.is_none()
-                && meshlet_path(
-                    draw.sway || !draw.cast_shadows,
-                    draw.key,
-                    mesh,
-                    &self.meshes,
-                );
+                && meshlet_path(draw.needs_vertex_path(), draw.key, mesh, &self.meshes);
             if driven || camera_frustum.intersects(model, &bounds) {
                 if let (Some(key), Some(pass)) = (posed_key, self.skinning.as_mut()) {
                     pass.request(key);
@@ -9572,15 +9623,14 @@ impl Renderer {
             }
             // A material that has asked not to cast is in neither list: not in the cascades,
             // not in the rain occlusion map and not in the coloured-shadow layer, which is
-            // every shadow view there is.
-            if !shadow_views.is_empty() && !transparent_template && desc.cast_shadows {
+            // every shadow view there is. Nor is a view model, whatever it asked: a gun's
+            // shadow on the far wall is a shadow of something that is not there, and a gun in
+            // the rain occlusion map is a roof that follows the player about.
+            let casts = desc.cast_shadows && !desc.view_model;
+            if !shadow_views.is_empty() && !transparent_template && casts {
                 shadow_candidates.push((draw, bounds));
             }
-            if coloured_shadows
-                && transparent_template
-                && desc.cast_shadows
-                && !shadow_views.is_empty()
-            {
+            if coloured_shadows && transparent_template && casts && !shadow_views.is_empty() {
                 tint_candidates.push((draw, bounds));
             }
         }
@@ -9616,7 +9666,7 @@ impl Renderer {
                     .filter(|(d, _)| {
                         !(driven
                             && d.posed.is_none()
-                            && meshlet_path(d.sway || !d.cast_shadows, d.key, d.mesh, &self.meshes))
+                            && meshlet_path(d.needs_vertex_path(), d.key, d.mesh, &self.meshes))
                     })
                     .filter(|(d, _)| {
                         !static_only || (!d.key.skinned && !d.key.morphing && d.posed.is_none())
@@ -9710,12 +9760,7 @@ impl Renderer {
         // and its block of the visible list is a prefix sum.
         let (driven, on_foot): (Vec<Draw>, Vec<Draw>) = opaque.into_iter().partition(|draw| {
             draw.posed.is_none()
-                && meshlet_path(
-                    draw.sway || !draw.cast_shadows,
-                    draw.key,
-                    draw.mesh,
-                    &self.meshes,
-                )
+                && meshlet_path(draw.needs_vertex_path(), draw.key, draw.mesh, &self.meshes)
         });
         let meshlet_count = driven.len();
         let mut meshlet_buckets: Vec<(PipelineKey, Handle<Material>)> = Vec::new();
@@ -9920,7 +9965,7 @@ impl Renderer {
         let objects: Vec<ObjectUniform> = forward
             .iter()
             .chain(shadow_casters.iter().flatten())
-            .map(|d| ObjectUniform::faded(&d.model, d.fade, sway(d)))
+            .map(|d| ObjectUniform::drawn(&d.model, d.fade, sway(d), d.view_model))
             .chain(tint_models.iter().map(ObjectUniform::new))
             .chain(virtual_models.iter().map(ObjectUniform::new))
             .collect();

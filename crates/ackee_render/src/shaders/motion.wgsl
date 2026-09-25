@@ -72,6 +72,7 @@ struct MotionOut {
 };
 
 fn motion_out(
+    object: Object,
     world: vec4<f32>,
     previous_world: vec4<f32>,
     uv: vec2<f32>,
@@ -81,7 +82,10 @@ fn motion_out(
     fade: f32,
 ) -> MotionOut {
     var out: MotionOut;
-    out.clip_position = view.view_proj * world;
+    // A view model's depth is squeezed exactly as the forward pass squeezes it, so the two
+    // agree on which surface won. `current` keeps the true depth, which is what the depth
+    // target gets (motion_targets).
+    out.clip_position = view_model_clip(object, view.view_proj * world);
     out.current = view.current * world;
     out.previous = view.previous * previous_world;
     out.uv = uv;
@@ -134,6 +138,7 @@ fn vs_motion(
     let placed = object.model * local;
     let placed_before = previous_model(instance) * local;
     return motion_out(
+        object,
         vec4<f32>(
             wind_sway(object, placed.xyz, view.wind, view.wind_time.x),
             placed.w,
@@ -166,6 +171,7 @@ fn vs_motion_skinned(
     let previous_deform = previous_skin_deform(influences);
     let posed = object.model * deform;
     return motion_out(
+        object,
         posed * local,
         previous_model(instance) * previous_deform * local,
         uv,
@@ -195,6 +201,7 @@ fn vs_motion_morphed(
     let previous_delta = previous_morph_delta(morph_row);
     let local = vec4<f32>(position + delta.position, 1.0);
     return motion_out(
+        object,
         object.model * local,
         previous_model(instance) * vec4<f32>(position + previous_delta.position, 1.0),
         uv,
@@ -223,6 +230,7 @@ fn vs_motion_skinned_morphed(
     let previous_deform = previous_skin_deform(influences);
     let posed = object.model * deform;
     return motion_out(
+        object,
         posed * vec4<f32>(position + delta.position, 1.0),
         previous_model(instance)
             * previous_deform
@@ -251,6 +259,7 @@ fn vs_motion_posed(
 ) -> MotionOut {
     let object = objects[instance];
     return motion_out(
+        object,
         object.model * vec4<f32>(position, 1.0),
         previous_model(instance) * vec4<f32>(previous_position, 1.0),
         uv,
@@ -304,7 +313,16 @@ fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
     var out: MotionTargets;
     let motion = in.current.xy / in.current.w - in.previous.xy / in.previous.w;
     out.velocity = vec4<f32>(motion, 0.0, 1.0);
-    out.depth = pack_depth(in.clip_position.z);
+    // The depth buffer's value -- except under a view model, where the buffer holds the
+    // squeezed depth that let it win and the screen-space passes are given the true one
+    // instead: the unjittered clip position's depth, which the jitter never touches. Ambient
+    // occlusion, contact shadows, reflections, the outline and the rain then see the gun half
+    // a metre from the eye, where it is lit, rather than flattened against the near plane.
+    var depth = in.clip_position.z;
+    if material_is_view_model() {
+        depth = clamp(in.current.z / in.current.w, 0.0, 1.0);
+    }
+    out.depth = pack_depth(depth);
     // The map is white where the material has none, so this is the factor either way.
     let roughness = material_roughness_factor()
         * material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, in.uv, in.uv1).g;

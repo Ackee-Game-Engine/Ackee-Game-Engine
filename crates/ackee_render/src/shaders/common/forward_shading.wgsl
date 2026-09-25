@@ -404,8 +404,10 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
 
 #ifdef TIER_FULL
     // The decals whose box holds this fragment, painted onto it before anything is lit: a
-    // decal is a change to the surface, not a layer of paint over the light on it.
-    if frame.light_counts.z > 0u {
+    // decal is a change to the surface, not a layer of paint over the light on it. A view
+    // model takes none: it is wherever the eye is, which is often inside the wall the decal
+    // was painted on.
+    if frame.light_counts.z > 0u && !material_is_view_model() {
         let painted = apply_decals(
             in.clip_position,
             in.world_position,

@@ -48,8 +48,17 @@ impl ObjectUniform {
     /// per object rather than per material: the shadow pass binds a material only for the
     /// masked casters, and a banner has to bend in its own cascade.
     pub fn faded(model: &Mat4, fade: f32, sway: f32) -> Self {
+        Self::drawn(model, fade, sway, false)
+    }
+
+    /// The same, and whether the object is a first-person view model
+    /// ([`MaterialDesc::view_model`](crate::MaterialDesc::view_model)), whose vertex stages
+    /// squeeze its depth towards the near plane. It rides in the third component of the same
+    /// column, for the same reasons, and is zero -- the column it always was -- for everything
+    /// else.
+    pub fn drawn(model: &Mat4, fade: f32, sway: f32, view_model: bool) -> Self {
         let mut normal_matrix = model.inverse().transpose().to_cols_array_2d();
-        normal_matrix[3] = [fade, sway, 0.0, 1.0];
+        normal_matrix[3] = [fade, sway, f32::from(u8::from(view_model)), 1.0];
         Self {
             model: model.to_cols_array_2d(),
             normal_matrix,

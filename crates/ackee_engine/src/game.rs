@@ -4323,6 +4323,8 @@ fn build_material_desc(
             porosity: m.porosity,
             toon: m.toon.unwrap_or(true),
             sway: m.sway,
+            cast_shadows: m.cast_shadows.unwrap_or(true),
+            view_model: m.view_model,
             base_color: m.base_color,
             metallic: m.metallic,
             roughness: m.roughness,

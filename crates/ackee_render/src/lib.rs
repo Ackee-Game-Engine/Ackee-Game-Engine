@@ -133,8 +133,8 @@ pub use precipitation::{
 pub use ray_reconstruction::RayReconstructionGuideImages;
 pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLECTION_PROBE_SIZE};
 pub use renderer::{
-    DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, WIND_MAX_SCALE, WIND_REFERENCE_SPEED,
-    WindFrame,
+    DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,
+    WIND_REFERENCE_SPEED, WindFrame,
 };
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,

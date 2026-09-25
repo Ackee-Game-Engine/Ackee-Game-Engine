@@ -26,6 +26,28 @@ fn object_sway(object: Object) -> f32 {
     return object.normal_matrix[3].y;
 }
 
+// The share of the depth range a first-person view model is squeezed into, nearest the
+// camera (VIEW_MODEL_DEPTH in renderer.rs).
+const VIEW_MODEL_DEPTH: f32 = 0.1;
+
+// Whether this object is a first-person view model: 1 in the column's third component, 0 for
+// everything else (ObjectUniform::drawn in gpu_scene.rs).
+fn object_is_view_model(object: Object) -> bool {
+    return object.normal_matrix[3].z > 0.5;
+}
+
+// Where a vertex lands in clip space, with a view model's depth squeezed into the first
+// VIEW_MODEL_DEPTH of the range. Scaling z and not w leaves the position on the screen alone
+// and keeps the depth monotonic, so the gun still depth-tests against itself; and since the
+// world is never nearer than the near plane (depth 0), everything it draws is behind the gun.
+// Every other object comes back exactly as it went in.
+fn view_model_clip(object: Object, clip: vec4<f32>) -> vec4<f32> {
+    if object_is_view_model(object) {
+        return vec4<f32>(clip.xy, clip.z * VIEW_MODEL_DEPTH, clip.w);
+    }
+    return clip;
+}
+
 // The wind speed a sway amplitude is quoted at, and how far past it the wind can push
 // (WIND_REFERENCE_SPEED and WIND_MAX_SCALE in renderer.rs).
 const WIND_REFERENCE_SPEED: f32 = 10.0;

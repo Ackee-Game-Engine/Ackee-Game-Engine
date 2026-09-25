@@ -294,6 +294,76 @@ A swaying material stays on the classic vertex path: skinned and morphing meshes
 the [GPU-driven path](gpu-driven.md) or as [virtual geometry](virtual-geometry.md). A banner is
 a handful of triangles, so that costs nothing worth measuring. Both tiers sway alike.
 
+### First-person view models
+
+A first-person game parents the gun and the hands to the camera, half a metre in front of the
+eye. Walk up to a wall and the wall is nearer than the barrel: drawn like the rest of the world,
+the gun disappears into it. `view_model: true` draws the surface in front of everything the
+world draws:
+
+```ron
+// prefabs/viewmodels/coachgun.ron -- parented to Player/Camera/Viewmodel by gameplay
+(
+    name: Some("Coachgun"),
+    mesh: Some(Gltf("models/weapons/coachgun_view.glb")),
+    material: Some((view_model: true, metallic: 1.0, roughness: 1.0)),
+)
+```
+
+The vertex stage squeezes the surface's depth into the tenth of the depth range nearest the
+camera (`VIEW_MODEL_DEPTH`). The world is never nearer than the near plane, so every wall,
+crate and enemy loses the depth test to the gun; the gun's own parts still test against each
+other, so the magazine stays behind the hand that holds it. Keep the camera's `near` at or
+below the nearest point of the model — a view model is clipped by the near plane like
+anything else.
+
+The rest of the frame sees the gun where it really is:
+
+- **Lighting, toon shading and fog** use its true position, so it is lit and banded like
+  everything else and is not fogged by the distance of the wall behind it.
+- **The pre-pass depth** — what ambient occlusion, contact shadows, screen-space and ray-traced
+  reflections, the ink outline, the temporal filter and the rain read — holds the gun's true
+  depth, not the squeezed one. The outline is a clean line around the gun where the depth jumps
+  from it to the world, and its internal creases come from the normals as usual.
+- **Motion vectors** come from the gun's own last-frame transform, like any mesh with an entity.
+  A gun parented to the camera stays still on the screen when the camera turns, and the
+  temporal filter leaves it sharp.
+
+Because those passes see the true depth, a wall that is actually *nearer* than the gun — the
+case the flag exists for — is nearer in their eyes too: the ink line around the gun lands on the
+wall's side of the edge rather than the gun's, and while the camera turns the temporal filter
+takes the wall's motion for the gun's outermost pixel and softens it by about a pixel. Inside
+its silhouette the gun is unaffected.
+- **It is not part of the world.** A view model casts no shadow into any shadow view (whatever
+  `cast_shadows` says) and is not in the rain occlusion map, so the player does not carry a roof
+  through the rain. It is left out of the voxel clipmap and the ray-traced scene, so it lights
+  and reflects nothing but the camera's own view, and it takes no decals and no weather — the
+  wall it is poking through is not where the gun is. It still receives the world's shadows at
+  its true position.
+
+A view model stays on the classic vertex path, like a swaying material, and works on both
+tiers, skinned (arms) or not. [Virtual geometry](virtual-geometry.md) ignores the flag, so keep
+view models out of `virtual: true`.
+
+A scene material on a glTF mesh replaces the glTF material's factors (see
+[Materials](#materials)): a model whose metallic-roughness map carries the values wants
+`metallic: 1.0, roughness: 1.0` (the glTF defaults), and one with an emissive colour or
+`KHR_materials_emissive_strength` restates `emissive` (and `layers: (emissive_strength: …)`).
+Its maps still come from the file.
+
+### How a material is drawn
+
+Besides how it shades, a material says how it takes part in the frame:
+
+| Field | Default | What it does |
+|---|---|---|
+| `double_sided` | `false` | Draws back faces too, shaded as if they faced the camera |
+| `cast_shadows` | `None` (casts) | `Some(false)` leaves every shadow view: cascades, local-light shadows, the rain occlusion map and the coloured-shadow layer ([A surface that casts nothing](#a-surface-that-casts-nothing)) |
+| `sway` | `false` | Leans in the wind ([Swaying in the wind](#swaying-in-the-wind)) |
+| `view_model` | `false` | Draws in front of the world, casts nothing ([First-person view models](#first-person-view-models)) |
+| `toon` | `None` (follows the scene) | `Some(false)` keeps the surface physically shaded in a toon scene |
+| `weather` | `true` | Rain wets it, water pools on it, snow settles on it ([Surface state](#surface-state)) |
+
 ### Material files
 
 Put a material in its own `*.material.ron` file to share it. The file holds the same fields as
@@ -699,11 +769,17 @@ what light through glass does.
 
 #### A surface that casts nothing
 
-A material can leave the shadow views altogether — the cascades, the rain occlusion map and the
-coloured-shadow layer — with `cast_shadows: false` on its `MaterialDesc`. It is for a surface
-that is a *light source* rather than a thing light falls on: a lightning bolt, a neon tube, a
-muzzle flash. An emissive mesh in a cascade is a hole in the daylight the shape of the lamp,
-which is the opposite of what it is there for.
+A material can leave the shadow views altogether — the cascades, spot and point light shadows,
+the rain occlusion map and the coloured-shadow layer:
+
+```ron
+material: Some((template: Unlit, emissive: (6.0, 5.0, 3.0), cast_shadows: Some(false))),
+```
+
+(`cast_shadows: false` on the renderer's own `MaterialDesc`). It is for a surface that is a
+*light source* rather than a thing light falls on: a lightning bolt, a neon tube, a muzzle
+flash. An emissive mesh in a cascade is a hole in the daylight the shape of the lamp, which is
+the opposite of what it is there for. `None`, the default, casts.
 
 A material that turns it off takes the classic vertex path even where its mesh carries meshlets,
 for the same reason a swaying one does: the GPU-driven cull picks its casters from the arena and

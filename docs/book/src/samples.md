@@ -709,6 +709,12 @@ are the player's to change.
   flinch.
 - **Menus**: title, map and difficulty select, options with rebindable keys and graphics
   (including toon shading and outlines on and off), records and a bestiary, pause, game over.
+- **Saved games**: five slots to save to from the pause menu between rounds (each says its map,
+  difficulty, waves cleared, scrap, sparks, tonics and time played, read with `save_peek`), an
+  autosave every fifth wave cleared, and Continue, Load Game and "Load last save" on the title,
+  pause and game-over screens. A save is the whole scene, so one made on another map loads that
+  map; the run itself is written into globals just before `save_game` and read back when the
+  loaded scene begins play (`saves.rs`).
 
 The whole game is one component, `Fogbound`, on the player; the stations the level designer
 places (`WallBuy`, `TonicMachine`, `GrenadeLocker`, `Workbench`, `AmmoCrate`, `Gate`,
@@ -716,7 +722,8 @@ places (`WallBuy`, `TonicMachine`, `GrenadeLocker`, `Workbench`, `AmmoCrate`, `G
 the Blender scripts in `tools/blender_art/fogbound/` and brought in with the engine's importer;
 `samples/fogbound_assets/DESIGN.md` is the contract all of it is built to. A dev-mode playtest bot
 (`fb_dev_bot`) plays a run through the player's own actions, which is how the difficulties were
-balanced, and `crates/ackee_engine/tests/fogbound.rs` plays two waves on every map.
+balanced, and `crates/ackee_engine/tests/fogbound.rs` plays two waves on every map and saves,
+loads and continues through the menus.
 
 It is in Rust only so far, so it is not yet in `samples/parity.toml`.
 

@@ -209,9 +209,16 @@ fn contact_shadows_darken_the_gap_a_cascade_cannot_resolve() {
         return;
     };
     let floor = floor_assets(&mut renderer);
-    // A slab a few centimetres off the floor. The shadow map's bias is wider than the gap, so
-    // the cascade loses the contact; the screen-space march is looking for exactly this.
-    let mean = |renderer: &mut Renderer, contact: bool| {
+    // A slab a few centimetres off the floor, kept out of the cascades so that whatever
+    // shadow it throws is the march's alone: the line along its edge, where a cascade's bias
+    // is as wide as the gap and loses the contact.
+    let slab = renderer.create_material(MaterialDesc {
+        base_color: [0.8, 0.8, 0.8, 1.0],
+        roughness: 1.0,
+        cast_shadows: false,
+        ..Default::default()
+    });
+    let frame = |renderer: &mut Renderer, contact: bool| {
         renderer.set_shadow_settings(ShadowSettings {
             contact,
             ..Default::default()
@@ -221,28 +228,37 @@ fn contact_shadows_darken_the_gap_a_cascade_cannot_resolve() {
             Transform::from_xyz(0.0, 0.06, 0.0).with_scale(Vec3::new(2.0, 0.04, 2.0)),
             MeshRenderer {
                 mesh: floor.cube,
-                material: floor.grey,
+                material: slab,
             },
         ));
-        let image = render(renderer, &world);
-        let mut total = 0.0;
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                total += luma(&image, x, y);
-            }
-        }
-        total / (WIDTH * HEIGHT) as f32
+        render(renderer, &world)
     };
 
-    let plain = mean(&mut renderer, false);
-    let marched = mean(&mut renderer, true);
+    let plain = frame(&mut renderer, false);
+    let marched = frame(&mut renderer, true);
+    let mut darkened = 0;
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let (before, after) = (luma(&plain, x, y), luma(&marched, x, y));
+            assert!(
+                after <= before + 1e-3,
+                "the contact march only ever takes light away: ({x}, {y}) {before} -> {after}"
+            );
+            if after < before - 0.1 {
+                darkened += 1;
+            }
+        }
+    }
+    // The line along the slab's edge: its two metres are about forty pixels of the frame.
     assert!(
-        marched < plain,
-        "the contact march only ever takes light away: {plain} -> {marched}"
+        darkened >= 20,
+        "the march finds the gap along the slab: {darkened} pixels darkened"
     );
+    // And nothing else. The open floor and the slab's top face the sun with nothing between,
+    // and a march that set off into the floor under it would darken all of them.
     assert!(
-        plain - marched > 0.002,
-        "and it finds the gap under the slab: {plain} -> {marched}"
+        darkened < (WIDTH * HEIGHT / 50) as usize,
+        "the march darkens the line and not the open floor: {darkened} pixels"
     );
 }
 

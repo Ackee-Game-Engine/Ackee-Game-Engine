@@ -7,6 +7,7 @@
 use ackee_asset::{ImageData, MeshData};
 use ackee_core::math::Vec3;
 use ackee_ecs::World;
+use ackee_render::shadows::ShadowSettings;
 use ackee_render::{
     Camera, DirectionalLight, Exposure, MaterialDesc, MeshRenderer, OutlineSettings, PostSettings,
     RenderError, Renderer, Tier, ToonSettings,
@@ -190,6 +191,116 @@ fn a_material_can_keep_its_physical_shading() {
         opted_out, physical,
         "a material with toon off is not banded"
     );
+}
+
+/// A floor under a sun nine degrees up -- golden hour, n.l about 0.16 -- seen from straight
+/// above, and a box two metres tall off the left of the frame whose shadow runs twelve metres
+/// across it. No ambient light, so a toon floor is one flat colour wherever the sun reaches it.
+fn low_sun_world(renderer: &mut Renderer, with_box: bool) -> World {
+    let floor = renderer.upload_mesh(&MeshData::plane(400.0, 1.0));
+    let cube = renderer.upload_mesh(&MeshData::cube(1.0));
+    let grey = renderer.create_material(MaterialDesc {
+        base_color: [0.6, 0.6, 0.6, 1.0],
+        roughness: 0.9,
+        ..Default::default()
+    });
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(6.0, 5.0, 0.0).looking_to(Vec3::NEG_Y, Vec3::NEG_Z),
+        Camera {
+            near: 0.1,
+            far: 100.0,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    let elevation = 9.0f32.to_radians();
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(elevation.cos(), -elevation.sin(), 0.0), Vec3::Y),
+        DirectionalLight {
+            color: [1.0; 3],
+            intensity: 1.0,
+            ambient: [0.0; 3],
+            shadows: true,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default(),
+        MeshRenderer {
+            mesh: floor,
+            material: grey,
+        },
+    ));
+    if with_box {
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 1.0, 0.0).with_scale(Vec3::new(1.0, 2.0, 1.0)),
+            MeshRenderer {
+                mesh: cube,
+                material: grey,
+            },
+        ));
+    }
+    world
+}
+
+#[test]
+fn a_low_sun_casts_shadows_on_a_toon_floor() {
+    let _guard = gpu_lock();
+    for tier in [Tier::Full, Tier::Downlevel] {
+        let Some(mut renderer) = headless_renderer(tier) else {
+            continue;
+        };
+        renderer.set_toon(Some(two_bands()));
+        // The plain cascades on both tiers, and on Full the soft filter and the contact march
+        // too: each of them has to leave the floor alone where the sun reaches it.
+        let mut settings = vec![ShadowSettings::default()];
+        if tier == Tier::Full {
+            settings.push(ShadowSettings {
+                soft: true,
+                contact: true,
+                ..Default::default()
+            });
+        }
+        for shadows in settings {
+            renderer.set_shadow_settings(shadows);
+            let world = low_sun_world(&mut renderer, false);
+            let open = render(&mut renderer, &world);
+            let lit = luma(open.pixel(SIZE / 2, SIZE / 2));
+            // Nothing stands between the floor and the sun, and a flat floor under a grazing
+            // sun must not shadow itself: one colour, edge to edge.
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    let value = luma(open.pixel(x, y));
+                    assert!(
+                        value.abs_diff(lit) <= 6,
+                        "{tier:?} {shadows:?}: the open floor is not flat at ({x}, {y}): \
+                         {value} against {lit}"
+                    );
+                }
+            }
+            // The box's shadow is a band a metre wide across the middle of the frame, on
+            // the tinted floor of the side the sun misses.
+            let world = low_sun_world(&mut renderer, true);
+            let shaded = render(&mut renderer, &world);
+            let dark = (0..SIZE)
+                .flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+                .filter(|&(x, y)| luma(shaded.pixel(x, y)) * 10 < lit * 6)
+                .count();
+            let share = dark as f32 / (SIZE * SIZE) as f32;
+            assert!(
+                share > 0.08,
+                "{tier:?} {shadows:?}: the box casts its shadow on the floor ({:.1} % dark)",
+                share * 100.0
+            );
+            let middle = luma(shaded.pixel(SIZE / 2, SIZE / 2));
+            assert!(
+                middle * 10 < lit * 6 && middle > 0,
+                "{tier:?} {shadows:?}: the shadow is the tinted floor, neither lit nor black: \
+                 {middle} against {lit}"
+            );
+        }
+    }
 }
 
 /// Whether a pixel is the red test ink.

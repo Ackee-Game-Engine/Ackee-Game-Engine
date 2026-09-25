@@ -2,10 +2,10 @@
 //!
 //! **Toon shading** is a change to the lit shading every opaque, masked and transparent path
 //! shares (`shade_lit` in `common/forward_shading.wgsl`, and the terrain's own): each light's
-//! n.l times its shadow is cut into [`ToonSettings::bands`] soft-edged steps, the side a light
-//! does not reach keeps a tinted fraction of it instead of going black, the ambient light is
-//! left as it is, a rim lights the silhouette and the specular lobe becomes one hard
-//! highlight. It is scene-wide -- three vectors in the frame uniform -- so it costs no
+//! n.l is cut into [`ToonSettings::bands`] soft-edged steps and its shadow into one more, the
+//! side a light does not reach keeps a tinted fraction of it instead of going black, the
+//! ambient light is left as it is, a rim lights the silhouette and the specular lobe becomes
+//! one hard highlight. It is scene-wide -- three vectors in the frame uniform -- so it costs no
 //! pipeline, and a scene without it has zeros there and takes exactly the branch it always
 //! took. A material opts out with [`crate::MaterialDesc::toon`].
 //!
@@ -30,7 +30,8 @@ use bytemuck::{Pod, Zeroable};
 pub struct ToonSettings {
     /// How many steps the light is cut into, from the unlit side to full light: 2 or more.
     pub bands: u32,
-    /// How wide the edge between two bands is, as a fraction of the light.
+    /// How wide the edge between two bands is, as a fraction of the light. A shadow's edge
+    /// is the middle of its penumbra four times this wide, so 0 is hard shadows too.
     pub softness: f32,
     /// The colour a light leaves on the side it does not reach, as a multiplier of it.
     pub shadow_tint: [f32; 3],

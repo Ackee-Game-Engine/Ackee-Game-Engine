@@ -2289,7 +2289,7 @@ pub struct ToonDesc {
     #[reflect(range(2, 6))]
     pub bands: u32,
     /// How soft the edge between two bands is, as a fraction of the light: 0 is a hard line,
-    /// a twentieth is a painted edge.
+    /// a twentieth is a painted edge. A shadow's edge follows it: 0 is a hard shadow too.
     #[reflect(range(0.0, 0.3), step = 0.005)]
     pub softness: f32,
     /// The colour a light leaves on the side of a surface turned away from it or in its

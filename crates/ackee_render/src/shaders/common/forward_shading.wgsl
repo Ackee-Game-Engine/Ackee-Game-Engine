@@ -525,13 +525,13 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     var toon_visibility = 1.0;
     var direct: vec3<f32>;
     if toon {
-        // Looked up a little further out along the normal than the physical shading does: a
-        // band has a hard edge, and the self-shadowing a cascade leaves near the terminator,
-        // which the n.l hides under a lobe, would draw the map's texels along it.
-        let texel = frame.cascade_params[min(cascade_index(view_depth), 3u)].y;
-        let main_shadow = main_light_shadow(
+        // Looked up a little further out along the normal than the physical shading does
+        // (`toon_main_light_shadow`), and believed as far as the triangle under the pixel is
+        // sure to face the light (`toon_shadow_trust`).
+        let lean = toon_facet_lean(in.world_position, geometry_normal);
+        let main_shadow = toon_main_light_shadow(
             in.clip_position,
-            in.world_position + geometry_normal * (texel * 2.0),
+            in.world_position,
             geometry_normal,
             n_dot_l,
             view_depth,
@@ -546,6 +546,8 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
             metallic,
             shading_roughness,
             main_shadow,
+            geometry_normal,
+            lean,
         );
     } else if layered {
         direct = layered_light_contribution(surface, v, l, frame.light_color.rgb)

@@ -758,7 +758,9 @@ where it meets the thing casting it and soft a few metres away, which is what a 
 
 `contact: true` adds a short screen-space march towards the light for the dark line where an
 object meets the floor. A cascade covering eighty metres has nothing like the resolution for
-that, and without it everything looks very slightly as though it is floating.
+that, and without it everything looks very slightly as though it is floating. The march sets off
+a little above the surface, more the more edge-on the camera sees it, so a floor seen at a
+grazing angle under a low sun does not find itself in the way.
 
 **Both default off**, so a scene that says nothing about shadows gets exactly the cascades it
 always had. Turn them on in a volume to pay for them only where the camera can see the
@@ -1617,7 +1619,7 @@ fog costs nothing for it.
 
 A cel-shaded game wants two things from the renderer that a physical one does not: light cut
 into a few flat bands rather than rolled across a surface, and ink along the silhouettes. Both
-are scene-wide switches in the `environment`, and both are off by default â€” a scene that says
+are scene-wide switches in the `environment`, and both are off by default — a scene that says
 nothing renders exactly the frame it always did.
 
 ```ron
@@ -1649,16 +1651,21 @@ with nothing tuned.
 ### The bands
 
 Toon shading changes the direct light, one light at a time. How squarely a light meets the
-surface â€” nÂ·l â€” is cut into `bands` steps, the first just past the terminator where a painter
+surface — n·l — is cut into `bands` steps, the first just past the terminator where a painter
 puts the core shadow and the rest spread evenly up to full light, each edge `softness` wide. The
 shadow is a step of its own on top: where the sun's shadow falls, the surface takes the darkest
-band whatever its nÂ·l. The darkest band is not black: the sun and the other directional lights
-leave `shadow_tint Ã— shadow_floor` of themselves there, a cool painted shadow side, before the
-sky's light is added. Lamps do not â€” a lamp's unlit side is the ambient light alone, or it would
-glow through the wall it is behind â€” and a lamp's falloff with distance stays smooth, so a pool
+band whatever its n·l, and the shadow's edge is as soft as the bands' (`softness: 0` gives hard
+shadows too). That holds however low the sun is: a street at golden hour takes the long shadows
+of the buildings and cars on it. The one place a shadow is let go of is where a rounded,
+smooth-shaded surface turns away from the light, just short of its terminator: there the
+triangles it is made of shadow each other in steps, and the darkest band paints the core shadow
+instead. The darkest band is not black: the sun and the other directional lights leave
+`shadow_tint × shadow_floor` of themselves there, a cool painted shadow side, before the sky's
+light is added. Lamps do not — a lamp's unlit side is the ambient light alone, or it would
+glow through the wall it is behind — and a lamp's falloff with distance stays smooth, so a pool
 of lamplight is banded by how it meets a surface and not in rings.
 
-The **ambient light** â€” the sky, the probes, the dynamic GI and the reflections â€” is left as it
+The **ambient light** — the sky, the probes, the dynamic GI and the reflections — is left as it
 is: it is already soft, and flattening it is what makes a toon scene look like flat colour
 rather than paint. The **rim** is a thin band of `rim_color` along the silhouette, strongest on
 the side the sun is on and in the light; it is only drawn where the geometry curves away, so a
@@ -1667,13 +1674,13 @@ place of the lobe, scaled by the square of the surface's smoothness: a painted p
 roughness 0.85 has next to none, and wet stone or brass has one. Metals keep a little over half
 their colour in the bands, so a brass lamp is brass-coloured and not a black mirror.
 
-It applies to every lit material on every path â€” meshes, skinned characters, meshlets, virtual
-geometry, masked and transparent surfaces, foliage and terrain â€” on both tiers. Skin, eyes,
+It applies to every lit material on every path — meshes, skinned characters, meshlets, virtual
+geometry, masked and transparent surfaces, foliage and terrain — on both tiers. Skin, eyes,
 teeth and hair keep their own shading. Rect and disc lights keep their physical shading too: a
 shape of light has no one direction to band. Weather, surface state, decals, fog and haze all go
 on working, because they change the surface or the air and not the light model.
 
-A material that should stay physical in a toon scene â€” a screen, a lamp's glass â€” says so:
+A material that should stay physical in a toon scene — a screen, a lamp's glass — says so:
 
 ```ron
 material: Some((base_color: (0.2, 0.25, 0.3, 1.0), toon: Some(false))),
@@ -1694,17 +1701,17 @@ as ambient occlusion does) and inks two kinds of edge:
   changes. The jump is measured relative to the nearer surface, so a line is as likely at 50 m as
   at 5, and the sky counts as infinitely far, so everything against it is outlined.
   `depth_threshold` is how big a relative jump counts.
-- **Creases**, where the normal turns one way across a pixel and not the other â€” the edge of a
+- **Creases**, where the normal turns one way across a pixel and not the other — the edge of a
   box, the line where a wall meets the ground. A sphere's limb turns as fast as any edge but
   evenly, and is not a crease. `normal_threshold` is one minus the cosine of the fold that
-  counts (0.3 is about 45Â°).
+  counts (0.3 is about 45°).
 
-A line narrower than two pixels goes on the near side of a silhouette first â€” the object's own
-edge, where a painter's line sits â€” so a thin line is ink rather than a grey smear.
+A line narrower than two pixels goes on the near side of a silhouette first — the object's own
+edge, where a painter's line sits — so a thin line is ink rather than a grey smear.
 
 The ink's `color` is what the screen shows: the exposure (the metered one where the scene is
 metered), the white balance and the tonemapper are undone for it each frame, so it stays the
-same near-black in a bright noon and a dim interior. The grade after the curve is not undone â€”
+same near-black in a bright noon and a dim interior. The grade after the curve is not undone —
 a grade is a look, and the ink takes it like everything else. The line then goes through the
 same fog and haze as the surface it is drawn on and fades out between `fade_start` and
 `fade_end`, so a street in the fog loses its lines with its colours.
@@ -1717,7 +1724,7 @@ a pixel; the WebGL2-class tier draws it the same way.
 ### Per volume, and from gameplay
 
 Both can be overridden in a [render volume](#volumes-and-profiles), with the three states every
-effect has â€” `toon: Some(Off)` draws a gallery physically inside a toon scene, and
+effect has — `toon: Some(Off)` draws a gallery physically inside a toon scene, and
 `toon: Some(On((bands: 2)))` changes the look there. Where both sides have it the numbers blend
 and the band count switches halfway.
 

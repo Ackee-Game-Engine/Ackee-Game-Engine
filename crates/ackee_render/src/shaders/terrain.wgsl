@@ -305,11 +305,22 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     var direct: vec3<f32>;
     if toon_on() {
         // The scene's toon shading, as the meshes on the ground take it (`toon_direct` in
-        // common/lighting.wgsl), with the shadow looked up a little further out along the
-        // normal for the same reason theirs is.
-        let texel = frame.cascade_params[min(cascade_index(view_depth), 3u)].y;
-        let shadow = shadow_factor(position + geometry_normal * (texel * 2.0), geometry_normal, n_dot_l, view_depth);
-        direct = toon_direct(in.clip_position, position, n, v, albedo, metallic, roughness, vec3<f32>(shadow));
+        // common/lighting.wgsl), with the shadow looked up and believed the way theirs is. The
+        // lean is between the height field's normal and the triangle of it that was drawn.
+        let lean = toon_lean(cross(dx, dy), geometry_normal);
+        let shadow = toon_shadow_factor(position, geometry_normal, n_dot_l, view_depth);
+        direct = toon_direct(
+            in.clip_position,
+            position,
+            n,
+            v,
+            albedo,
+            metallic,
+            roughness,
+            vec3<f32>(shadow),
+            geometry_normal,
+            lean,
+        );
     } else {
         direct = light_contribution(n, v, l, frame.light_color.rgb, albedo, metallic, roughness, f0)
             * shadow_factor(position, geometry_normal, n_dot_l, view_depth);

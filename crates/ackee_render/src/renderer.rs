@@ -10056,10 +10056,13 @@ impl Renderer {
                     .prepare_ao(&self.queue, &camera.projection, settings);
             }
             if contact_shadows {
+                // The view itself (world to view), which turns the light's direction into the
+                // space the march walks in -- not its inverse, the camera's own transform,
+                // which the cascades take and which would turn it the wrong way.
                 self.screen_space.prepare_contact(
                     &self.queue,
                     &camera.projection,
-                    &view_proj_view(camera).inverse(),
+                    &view_proj_view(camera),
                     light_transform.forward(),
                     shadow_settings,
                 );

@@ -28,11 +28,36 @@ eyes and teeth keep their own shading.
 
 Each light is banded on its own: n·l cut into `bands` steps with `softness`-wide smoothstep
 edges, the first just past the terminator (0.1) and the rest spread evenly up to 0.85. The
-shadow is **not** multiplied into the value that is banded. It is a step of its own
-(`smoothstep(0.3, 0.7)` of the filtered shadow), ignored where n·l is below 0.1–0.4 and looked up
-two cascade texels further out along the normal. Banding n·l·shadow drew the cascade's texels
-along every sphere's core shadow: near the terminator a shadow map is least sure of itself, and a
-hard band edge shows exactly the self-shadowing a PBR lobe hides.
+shadow is **not** multiplied into the value that is banded. Banding n·l·shadow drew the cascade's
+texels along every sphere's core shadow: near the terminator a shadow map is least sure of
+itself, and a hard band edge shows exactly the self-shadowing a PBR lobe hides. It is a step of
+its own instead — the middle of the filtered penumbra, four times `softness` wide (0.3–0.7 at the
+default), so a hard toon look has hard shadows — looked up 3.5 texels of whichever cascade it
+reads out along the normal (the physical shading's 1.5 plus two).
+
+Where the shadow is believed is decided by the triangle, not by n·l. What draws a stair along a
+core shadow is a smooth-shaded surface near its terminator: a facet there already faces away
+from the light while the interpolated normal it is shaded with still faces it, and the map puts
+the facet in shadow facet by facet. The shader measures how far that normal leans from the
+facet it is drawn on (the facet's normal is the cross product of the position's screen
+derivatives), and lets the shadow go below a geometric n·l equal to the lean, believing it fully
+0.1 past it. A facet is sure to face the light past that point, so a convex surface cannot
+shadow itself there; everything the gate drops is in the darkest band anyway. A flat receiver
+leans nowhere and takes cast shadows at any n·l the sun reaches.
+
+*Revised the same day.* The first version ignored the shadow wherever n·l was below 0.1 and only
+partly believed it up to 0.4. Under a golden-hour sun nine degrees up a street has n·l ≈ 0.16,
+so buildings, trees and cars cast nothing on the ground — the most characterful thing about a
+low sun. Part of what that fade had been hiding was not the cascades but the contact march,
+which had two bugs of its own, fixed with it: its light direction was turned into view space by
+the camera's transform rather than the view (so on a turned camera it marched the wrong way,
+shadowing the lit side of rounded objects, and on some views all of the floor), and it set off
+from the depth buffer's own surface, so on a floor seen at a grazing angle under a low sun it
+found the floor in front of itself and shadowed everything past a few metres. It now starts
+lifted along a normal rebuilt from the depth, by half a pixel's width plus a pixel's width times
+how edge-on the surface is seen. The contact test in `tests/soft_shadows.rs` had been passing
+on the first bug — the whole floor went dark, which a mean brightness reads as a found gap — and
+now keeps its slab out of the cascades and asks for a line along its edge and nothing else.
 
 The unlit side of a directional light keeps `shadow_tint × shadow_floor` of the light; a lamp's
 keeps nothing, or it would light the far side of the wall it is behind. A lamp's range window

@@ -1690,10 +1690,14 @@ material: Some((base_color: (0.2, 0.25, 0.3, 1.0), toon: Some(false))),
 
 ### The ink
 
-Outlines are a pass of their own over the lit frame, after the transparent surfaces and the rain
-and before the temporal filter, so TAA and the upscalers resolve the ink the way they resolve
-every other edge. It reads the depth and normal pre-pass (asking for the pre-pass turns it on,
-as ambient occlusion does) and inks two kinds of edge:
+Outlines are a pass of their own over the opaque scene: after the opaque surfaces and the sky,
+and before anything that blends over them — transparent surfaces, sprites, particles, the rain
+and the hair. Those are drawn over the ink, so glass, smoke, a flame or a spore cloud in front of
+a wall covers the wall's lines exactly as much as it covers the wall. It is still before the
+temporal filter, so TAA and the upscalers resolve the ink the way they resolve every other edge,
+and an upscaler takes it as part of the surface it is drawn on. It reads the depth and normal
+pre-pass (asking for the pre-pass turns it on, as ambient occlusion does) and inks two kinds of
+edge:
 
 - **Silhouettes**, where the depth jumps. They are found on the inverse depth, which a
   perspective projection keeps linear across the screen: on any plane its second difference is
@@ -1708,6 +1712,12 @@ as ambient occlusion does) and inks two kinds of edge:
 
 A line narrower than two pixels goes on the near side of a silhouette first — the object's own
 edge, where a painter's line sits — so a thin line is ink rather than a grey smear.
+
+The pre-pass holds opaque surfaces only, so only they are inked: a transparent surface, a
+particle or a strand of hair has no line of its own. And since whatever blends is drawn over the
+ink, the part of a line wider than a pixel that lies on the far side of a silhouette is covered
+by smoke between the object and what is behind it, as that background is — at the default
+thickness the line is mostly on the object's own side and keeps its weight.
 
 The ink's `color` is what the screen shows: the exposure (the metered one where the scene is
 metered), the white balance and the tonemapper are undone for it each frame, so it stays the
@@ -2178,7 +2188,8 @@ Why the renderer is built the way it is, including what was tried and did not wo
 - [ADR 0047](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0047-temporal-upscalers.md) — why the frame changes size at one pass,
   and what runs on each side of it.
 - [ADR 0053](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0053-toon-shading-and-outlines.md) — why the bands are cut
-  per light and the ink is found on the inverse depth, and why it goes in before the temporal filter.
+  per light and the ink is found on the inverse depth, and why it goes in between the opaque
+  scene and what blends over it, before the temporal filter.
 - [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md) — what the samples measure.
 - [The samples](samples.md) — `villa_rust` and `villa_cpp` are the scene most of this chapter
   describes.

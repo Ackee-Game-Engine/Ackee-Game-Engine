@@ -9,8 +9,9 @@
 //! pipeline, and a scene without it has zeros there and takes exactly the branch it always
 //! took. A material opts out with [`crate::MaterialDesc::toon`].
 //!
-//! **Outlines** are a pass of their own (`outline.wgsl`), drawn over the lit frame after the
-//! transparent surfaces and before the temporal filter: from the depth and normal pre-pass,
+//! **Outlines** are a pass of their own (`outline.wgsl`), drawn over the lit opaque scene and
+//! its sky, under everything that blends (transparent surfaces, particles, rain, hair) and
+//! before the temporal filter: from the depth and normal pre-pass,
 //! a silhouette where the second difference of the inverse depth jumps (which is zero on any
 //! plane, however grazing the view) and a crease where the normal turns. The ink is blended
 //! over the scene through the same fog and haze the surface under it was, and its colour is

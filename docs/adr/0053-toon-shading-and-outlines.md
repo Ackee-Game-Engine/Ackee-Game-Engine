@@ -81,11 +81,29 @@ far the normal turns towards the two neighbours: a cube's edge turns one way onl
 limb turns as fast but evenly, and only the first is ink. A line narrower than two pixels goes on
 the near side of a silhouette first, since two half-covered pixels read as grey.
 
-### The ink goes in before the temporal filter, in scene light
-The pass blends into the HDR target after the transparent surfaces, the rain, the hair and the
-upscalers' reactive mask, and before TAA or the upscale. The jittered ink then sits under the
-same jitter as the geometry it traces, and the filter resolves it like any other edge; drawn
-after the resolve from jittered depth, a 1.6 px line moved by up to half a pixel a frame.
+### The ink goes in over the opaque scene, before the temporal filter, in scene light
+The pass blends into the HDR target between the opaque scene and everything that blends over
+it: the forward pass draws the opaque surfaces and the sky and ends, the outlines are drawn, and
+a second forward pass draws the transparent surfaces, the sprites and the particles over the
+ink, with the rain and the hair after it as before. An upscaler keeps its copy of the opaque
+scene at the start of that second pass, ink included. All of it is before TAA or the upscale.
+The jittered ink then sits under the same jitter as the geometry it traces, and the filter
+resolves it like any other edge; drawn after the resolve from jittered depth, a 1.6 px line
+moved by up to half a pixel a frame.
+
+*Revised 2026-09-25.* The pass first went in after the transparent surfaces, the rain and the
+hair, reading only the opaque pre-pass, so the ink of an opaque surface was drawn over whatever
+blended in front of it: in Fogbound the edges of the buildings showed through a flamethrower's
+flame, explosion smoke, spore clouds, glass and fog-volume particles. It now sits between the
+opaque and blended halves of the frame, where each blended thing covers the ink behind it by
+its own alpha — exactly what it does to the surface the ink is on. The other way to get that,
+keeping the order and weighting the ink by one minus a transparent coverage every blended pass
+would also have to write, costs a target and a blend state on each of those passes and still
+gets additive particles wrong (they add light, they have no coverage); the cut was already made
+for the upscalers' reactive mask. Nothing about the jitter changes: both halves are before the
+temporal filter. The fog is unchanged too, since the ink is fogged in its own shader at the
+nearest tap's distance, and so are view models: they are opaque and inked with the rest of the
+opaque scene, and a world surface that blends is drawn behind them by the depth test.
 
 The price is that the ink passes through the exposure, the white balance and the tonemapper. It
 is pre-inverted for them on the CPU each frame — the display colour, through Newton steps on
@@ -110,9 +128,12 @@ over the blend like `ambient_occlusion`.
   flag is the zero it was, and the pass is not in the graph.
 - Measured at 1080p on an RTX 4070 (Vulkan): the outline pass costs about 0.10 ms, and toon
   shading adds under 0.01 ms to the forward pass. Vulkan and D3D12 agree to 2/255.
-- Outlines are drawn after transparent surfaces, so an object behind glass or smoke is inked
-  over it. Drawing them between the opaque and transparent passes would need the forward pass cut
-  in two, which only the upscalers' frames do today.
+- With outlines the forward pass is cut in two, around the outline pass, as it is for an
+  upscaler's reactive mask; without them it is the one pass it was.
+- Only opaque surfaces are inked (the pre-pass has nothing else), and whatever blends is drawn
+  over the ink. Where a line is wider than a pixel, the part on the far side of a silhouette
+  lies on the background, and smoke between the object and that background covers it with the
+  background. At the default 1.6 px the line is mostly on the object's own side.
 - The ink is correct for SDR output. On an HDR display the tonemapper runs over the headroom and
   the ink is inverted for the SDR curve, so it comes out a little lighter.
 - The bands are per light, so two suns of equal strength give four tones rather than three. A

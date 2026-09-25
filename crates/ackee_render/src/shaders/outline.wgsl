@@ -1,6 +1,7 @@
-// Ink outlines (toon.rs): lines over the lit frame where the depth jumps or the surface folds,
-// from the depth and normal pre-pass, before the temporal filter so that it resolves them with
-// everything else.
+// Ink outlines (toon.rs): lines over the lit opaque scene where the depth jumps or the surface
+// folds, from the depth and normal pre-pass. Drawn before anything that blends, which then
+// covers the ink as it covers the surface under it, and before the temporal filter so that it
+// resolves them with everything else.
 //
 // **Silhouettes** are found on the inverse depth, 1/z, which is what a perspective projection
 // keeps linear across the screen: on any plane -- a floor seen at a grazing angle included --

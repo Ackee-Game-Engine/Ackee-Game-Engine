@@ -11892,30 +11892,63 @@ impl Renderer {
             });
             field
         });
-        let forward_writes: Vec<_> = [hdr, depth]
-            .into_iter()
-            .chain(upscale_ids.map(|(opaque, ..)| opaque))
-            .collect();
-        graph.add_pass("forward pass", &forward_reads, &forward_writes, |ctx| {
-            let (color, depth) = (ctx.view(hdr), ctx.view(depth));
-            // Virtual geometry cleared both and drew into them; without it this is the first
-            // pass to touch them, and the frame is what it always was.
-            let clear = (!virtual_drew).then_some(wgpu::Color {
-                r: clear_color[0],
-                g: clear_color[1],
-                b: clear_color[2],
-                a: clear_color[3],
-            });
-            let mut pass =
-                begin_forward_pass(ctx.encoder, "ackee forward pass", color, depth, clear);
-            // With an upscaler, the pass is cut in two after the opaque scene and its sky, and
-            // what it has drawn so far is kept for the reactive mask: everything drawn after it
-            // is what has no motion vectors of its own. Without one it is one pass, as always.
-            let mut opaque_kept = opaque_copy.is_none();
+        // Ink outlines go in between the opaque scene and everything that blends over it: after
+        // the sky, which would otherwise paint over the ink against it, and before the
+        // transparent surfaces, the particles, the rain and the hair, so that each of them
+        // covers the ink behind it by as much as it covers the surface the ink is on. Still
+        // before the temporal filter, which resolves the lines like every other edge.
+        let outline_pass = outline_gpu
+            .as_ref()
+            .filter(|_| outline_frame.is_some())
+            .zip(motion_targets.map(|(scene_depth, _, normals, _)| (scene_depth, normals)));
+        // Where the opaque batches end: the first transparent one, sorted after them all.
+        let first_blended = forward_batches
+            .iter()
+            .position(|b| b.key.0.template == MaterialTemplate::Transparent)
+            .unwrap_or(forward_batches.len());
+        let draw_batches = |pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<usize>| {
+            let mut current = None;
+            for i in range {
+                let b = &forward_batches[i];
+                let (key, material, handle, skin, posed, morph) = b.key;
+                if current != Some(key) {
+                    pass.set_pipeline(if overdraw {
+                        scene.overdraw(key.skinned, key.morphing)
+                    } else {
+                        &scene.forward[&key]
+                    });
+                    pass.set_bind_group(0, frame_bind_group, &[]);
+                    current = Some(key);
+                }
+                let mesh = meshes.get(handle).expect("filtered above");
+                let material = materials.get(material).expect("filtered above");
+                pass.set_bind_group(1, &material.bind_group, &[]);
+                let (offset, instance) = objects.locate(b.first);
+                pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                bind_draw_vertices(pass, mesh, posed, arena);
+                if let Some(skin) = skin.filter(|_| !key.morphing) {
+                    pass.set_bind_group(3, skin_bind_group, &[skin]);
+                    let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
+                    pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                }
+                if key.morphing {
+                    bind_morphing_draw(pass, morph_groups, mesh, handle, key.skinned, skin, morph);
+                }
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                if indirect {
+                    pass.draw_indexed_indirect(indirect_buffer, i as u64 * 20);
+                } else {
+                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+                }
+            }
+        };
+        // The opaque scene: the terrain, the foliage, the GPU-driven buckets and the opaque
+        // batches, and then the sky.
+        let draw_opaque = |pass: &mut wgpu::RenderPass<'_>| {
             if !overdraw {
-                terrain.draw_forward(&mut pass, frame_bind_group, terrains, &terrain_draws);
+                terrain.draw_forward(pass, frame_bind_group, terrains, &terrain_draws);
                 foliage.draw_forward(
-                    &mut pass,
+                    pass,
                     frame_bind_group,
                     foliage_sets,
                     &foliage_frame,
@@ -11960,79 +11993,24 @@ impl Renderer {
                             phase,
                             bucket as u32,
                         );
-                        meshlets.draw_bucket(&mut pass, entry, tasks);
+                        meshlets.draw_bucket(pass, entry, tasks);
                     }
                 }
             }
-            let mut current = None;
+            draw_batches(pass, 0..first_blended);
             // The sky goes after opaque geometry (so depth rejects most of it) and before
             // transparent geometry (which blends over it).
-            let mut sky_drawn = !environment.present && !atmosphere_sky;
-            let draw_sky = |pass: &mut wgpu::RenderPass<'_>| match atmosphere_sky {
-                true => atmosphere_gpu.draw_background(pass),
-                false => environment.draw_sky(pass),
-            };
-            for (i, b) in forward_batches.iter().enumerate() {
-                let (key, material, handle, skin, posed, morph) = b.key;
-                if !sky_drawn && key.template == MaterialTemplate::Transparent {
-                    draw_sky(&mut pass);
-                    sky_drawn = true;
-                    current = None;
-                }
-                if let (false, Some((targets, scene))) = (
-                    opaque_kept || key.template != MaterialTemplate::Transparent,
-                    opaque_copy,
-                ) {
-                    drop(pass);
-                    pass = keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth);
-                    opaque_kept = true;
-                    current = None;
-                }
-                if current != Some(key) {
-                    pass.set_pipeline(if overdraw {
-                        scene.overdraw(key.skinned, key.morphing)
-                    } else {
-                        &scene.forward[&key]
-                    });
-                    pass.set_bind_group(0, frame_bind_group, &[]);
-                    current = Some(key);
-                }
-                let mesh = meshes.get(handle).expect("filtered above");
-                let material = materials.get(material).expect("filtered above");
-                pass.set_bind_group(1, &material.bind_group, &[]);
-                let (offset, instance) = objects.locate(b.first);
-                pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                bind_draw_vertices(&mut pass, mesh, posed, arena);
-                if let Some(skin) = skin.filter(|_| !key.morphing) {
-                    pass.set_bind_group(3, skin_bind_group, &[skin]);
-                    let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
-                    pass.set_vertex_buffer(1, skin_buffer.slice(..));
-                }
-                if key.morphing {
-                    bind_morphing_draw(
-                        &mut pass,
-                        morph_groups,
-                        mesh,
-                        handle,
-                        key.skinned,
-                        skin,
-                        morph,
-                    );
-                }
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                if indirect {
-                    pass.draw_indexed_indirect(indirect_buffer, i as u64 * 20);
-                } else {
-                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+            if environment.present || atmosphere_sky {
+                match atmosphere_sky {
+                    true => atmosphere_gpu.draw_background(pass),
+                    false => environment.draw_sky(pass),
                 }
             }
-            if !sky_drawn {
-                draw_sky(&mut pass);
-            }
-            if let (false, Some((targets, scene))) = (opaque_kept, opaque_copy) {
-                drop(pass);
-                pass = keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth);
-            }
+        };
+        // Everything that blends over the opaque scene: the transparent batches, back to
+        // front, then the sprites and the particles.
+        let draw_blended = |pass: &mut wgpu::RenderPass<'_>| {
+            draw_batches(pass, first_blended..forward_batches.len());
             if !sprite_batches.is_empty() {
                 pass.set_pipeline(&overlay.sprite_pipeline);
                 pass.set_bind_group(0, &overlay.view_bind_group, &[]);
@@ -12057,7 +12035,80 @@ impl Renderer {
                     pass.draw(0..6, batch.instances.clone());
                 }
             }
+        };
+        let forward_writes: Vec<_> = [hdr, depth]
+            .into_iter()
+            .chain(upscale_ids.map(|(opaque, ..)| opaque))
+            .collect();
+        // With outlines the forward pass is the opaque scene alone, and the ink and what
+        // blends over it are passes of their own after it.
+        let opaque_writes: &[crate::graph::TextureId] = match outline_pass {
+            Some(_) => &[hdr, depth],
+            None => &forward_writes,
+        };
+        graph.add_pass("forward pass", &forward_reads, opaque_writes, |ctx| {
+            let (color, depth) = (ctx.view(hdr), ctx.view(depth));
+            // Virtual geometry cleared both and drew into them; without it this is the first
+            // pass to touch them, and the frame is what it always was.
+            let clear = (!virtual_drew).then_some(wgpu::Color {
+                r: clear_color[0],
+                g: clear_color[1],
+                b: clear_color[2],
+                a: clear_color[3],
+            });
+            let mut pass =
+                begin_forward_pass(ctx.encoder, "ackee forward pass", color, depth, clear);
+            draw_opaque(&mut pass);
+            if outline_pass.is_some() {
+                return;
+            }
+            // With an upscaler, the pass is cut in two after the opaque scene and its sky, and
+            // what it has drawn so far is kept for the reactive mask: everything drawn after it
+            // is what has no motion vectors of its own. Without one it is one pass, as always.
+            if let Some((targets, scene)) = opaque_copy {
+                drop(pass);
+                pass = keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth);
+            }
+            draw_blended(&mut pass);
         });
+        if let Some((outline_gpu, (scene_depth, normals))) = outline_pass {
+            // The ink over the opaque scene, from the pre-pass. Not in the graph at all
+            // without outlines.
+            graph.add_pass(
+                "outlines",
+                &[hdr, scene_depth, normals],
+                &[hdr],
+                move |ctx| {
+                    outline_gpu.record(ctx.encoder, &post.hdr_view, frame_bind_group);
+                },
+            );
+            // Then everything that blends, over the inked scene. An upscaler keeps the scene
+            // here, ink and all: the ink is part of the surface it is drawn on and moves with
+            // it, and is not something the reactive mask should call reactive.
+            let mut reads = forward_reads.clone();
+            reads.extend([hdr, depth]);
+            graph.add_pass(
+                "forward pass over the ink",
+                &reads,
+                &forward_writes,
+                |ctx| {
+                    let (color, depth) = (ctx.view(hdr), ctx.view(depth));
+                    let mut pass = match opaque_copy {
+                        Some((targets, scene)) => {
+                            keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth)
+                        }
+                        None => begin_forward_pass(
+                            ctx.encoder,
+                            "ackee forward pass over the ink",
+                            color,
+                            depth,
+                            None,
+                        ),
+                    };
+                    draw_blended(&mut pass);
+                },
+            );
+        }
         // Rain and snow over the lit frame, and the splashes over them. After the opaque pass
         // and before the temporal filter, exactly where the particles are: a drop is a
         // transparent thing at a depth, and it should go out of focus, motion-blur and be
@@ -12176,23 +12227,6 @@ impl Renderer {
                         &post.hdr_view,
                         render_size,
                     );
-                },
-            );
-        }
-        // Ink outlines over the lit frame: after the transparent surfaces, the rain and the hair
-        // (the reactive mask has already been made without them, so an upscaler takes the ink
-        // as part of the surface it is on) and before the temporal filter, which resolves the
-        // lines the way it resolves every other edge. Not in the graph at all without outlines.
-        if let (Some(outline_gpu), Some((scene_depth, _, normals, _))) = (
-            outline_gpu.as_ref().filter(|_| outline_frame.is_some()),
-            motion_targets,
-        ) {
-            graph.add_pass(
-                "outlines",
-                &[hdr, scene_depth, normals],
-                &[hdr],
-                move |ctx| {
-                    outline_gpu.record(ctx.encoder, &post.hdr_view, frame_bind_group);
                 },
             );
         }

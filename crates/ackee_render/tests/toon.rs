@@ -9,10 +9,11 @@ use ackee_core::math::Vec3;
 use ackee_ecs::World;
 use ackee_render::shadows::ShadowSettings;
 use ackee_render::{
-    Camera, DirectionalLight, Exposure, MaterialDesc, MeshRenderer, OutlineSettings, PostSettings,
-    RenderError, Renderer, Tier, ToonSettings,
+    Camera, DirectionalLight, Exposure, MaterialDesc, MaterialTemplate, MeshRenderer,
+    OutlineSettings, ParticleEmitter, PostSettings, RenderError, Renderer, Tier, ToonSettings,
 };
 use ackee_scene::Transform;
+use ackee_scene::format::ParticlesDesc;
 
 fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -354,5 +355,190 @@ fn outlines_ink_a_silhouette_and_leave_a_grazing_floor_alone() {
             again.rgba8 == plain.rgba8,
             "{tier:?}: no outlines, no change"
         );
+    }
+}
+
+/// What stands between the camera and the inked box in [`covered_box_world`].
+#[derive(Debug, Clone, Copy)]
+enum Cover {
+    Nothing,
+    /// A transparent surface of this alpha.
+    Glass(f32),
+    /// One particle as wide as the frame, white and fully opaque, blended or added.
+    Particle {
+        additive: bool,
+    },
+}
+
+/// A box seen from straight above against the black sky, and, three metres above it, what
+/// `cover` says: something that blends over the whole frame.
+fn covered_box_world(renderer: &mut Renderer, cover: Cover) -> World {
+    let cube = renderer.upload_mesh(&MeshData::cube(1.0));
+    let grey = renderer.create_material(MaterialDesc {
+        base_color: [0.6, 0.6, 0.6, 1.0],
+        roughness: 0.9,
+        ..Default::default()
+    });
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 6.0, 0.0).looking_to(Vec3::NEG_Y, Vec3::NEG_Z),
+        Camera {
+            near: 0.1,
+            far: 100.0,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(0.2, -1.0, 0.1), Vec3::Y),
+        DirectionalLight {
+            color: [1.0; 3],
+            intensity: 1.0,
+            ambient: [0.0; 3],
+            shadows: false,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().with_scale(Vec3::splat(1.5)),
+        MeshRenderer {
+            mesh: cube,
+            material: grey,
+        },
+    ));
+    let above = Transform::from_xyz(0.0, 3.0, 0.0);
+    match cover {
+        Cover::Nothing => {}
+        Cover::Glass(alpha) => {
+            let plane = renderer.upload_mesh(&MeshData::plane(40.0, 1.0));
+            let glass = renderer.create_material(MaterialDesc {
+                template: MaterialTemplate::Transparent,
+                base_color: [0.2, 0.4, 0.9, alpha],
+                roughness: 0.9,
+                ..Default::default()
+            });
+            world.spawn_bundle((
+                above,
+                MeshRenderer {
+                    mesh: plane,
+                    material: glass,
+                },
+            ));
+        }
+        Cover::Particle { additive } => {
+            let white = renderer.upload_texture(&ImageData {
+                width: 1,
+                height: 1,
+                rgba8: vec![255; 4],
+            });
+            let mut emitter = ParticleEmitter::new(
+                ParticlesDesc {
+                    rate: 0.0,
+                    burst: 1,
+                    max_particles: 1,
+                    lifetime: [100.0, 100.0],
+                    speed: [0.0, 0.0],
+                    gravity: [0.0; 3],
+                    size: [40.0, 40.0],
+                    color_start: [1.0; 4],
+                    color_end: [1.0; 4],
+                    additive,
+                    ..Default::default()
+                },
+                Some(white),
+                7,
+            );
+            emitter.update(1.0 / 60.0, &above);
+            assert_eq!(emitter.particles.len(), 1, "the burst is in the air");
+            world.spawn_bundle((above, emitter));
+        }
+    }
+    world
+}
+
+/// An sRGB-encoded pixel, back to linear.
+fn linear(pixel: [u8; 4]) -> [f32; 3] {
+    std::array::from_fn(|i| {
+        let c = f32::from(pixel[i]) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
+/// How much the ink changed the pixels at `where_inked`, summed in linear light.
+fn ink_amount(outlined: &ImageData, plain: &ImageData, where_inked: &[(u32, u32)]) -> f32 {
+    where_inked
+        .iter()
+        .map(|&(x, y)| {
+            let (a, b) = (linear(outlined.pixel(x, y)), linear(plain.pixel(x, y)));
+            (0..3).map(|i| (a[i] - b[i]).abs()).sum::<f32>()
+        })
+        .sum()
+}
+
+/// The ink is drawn over the opaque scene and under everything that blends: a box's outline
+/// behind a sheet of glass shows through it by as much as the box itself does, and behind a
+/// particle that hides the box it is hidden too.
+#[test]
+fn what_blends_in_front_of_the_ink_covers_it() {
+    let _guard = gpu_lock();
+    let outline = OutlineSettings {
+        thickness: 12.0,
+        color: [1.0, 0.0, 0.0],
+        fade_start: 100.0,
+        fade_end: 200.0,
+        ..Default::default()
+    };
+    for tier in [Tier::Full, Tier::Downlevel] {
+        let Some(mut renderer) = headless_renderer(tier) else {
+            continue;
+        };
+        // A frame with the cover and without the ink, and one with both: the difference
+        // between them is what the ink did to the frame.
+        let frames = |renderer: &mut Renderer, cover: Cover| {
+            let world = covered_box_world(renderer, cover);
+            renderer.set_outline(None);
+            let plain = render(renderer, &world);
+            renderer.set_outline(Some(outline));
+            render(renderer, &world);
+            let outlined = render(renderer, &world);
+            (plain, outlined)
+        };
+        let (plain, outlined) = frames(&mut renderer, Cover::Nothing);
+        // Without a cover the box is outlined: a ring of red around the top face.
+        let where_inked: Vec<(u32, u32)> = (0..SIZE)
+            .flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+            .filter(|&(x, y)| inked(outlined.pixel(x, y)))
+            .collect();
+        assert!(
+            where_inked.len() > 200,
+            "{tier:?}: the box is outlined ({} inked pixels)",
+            where_inked.len()
+        );
+        let bare = ink_amount(&outlined, &plain, &where_inked);
+        for alpha in [0.25, 0.5, 0.75] {
+            let (plain, outlined) = frames(&mut renderer, Cover::Glass(alpha));
+            let seen = ink_amount(&outlined, &plain, &where_inked) / bare;
+            // The glass lets 1 - alpha of what is behind it through, the ink included. Drawn
+            // over the glass, the ink would change these pixels by nearly all of `bare`.
+            assert!(
+                (seen - (1.0 - alpha)).abs() < 0.06,
+                "{tier:?}: behind glass of alpha {alpha}, {seen:.3} of the ink shows, not \
+                 {:.3}",
+                1.0 - alpha
+            );
+        }
+        for additive in [false, true] {
+            let (plain, outlined) = frames(&mut renderer, Cover::Particle { additive });
+            let seen = ink_amount(&outlined, &plain, &where_inked) / bare;
+            assert!(
+                seen < 0.02,
+                "{tier:?}: behind an opaque-looking particle (additive: {additive}), {seen:.3} \
+                 of the ink shows"
+            );
+        }
     }
 }

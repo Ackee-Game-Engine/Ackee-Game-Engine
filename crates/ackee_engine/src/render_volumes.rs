@@ -235,6 +235,18 @@ pub fn blended_settings_at(world: &World, viewpoint: Option<Vec3>) -> Option<Act
             settings = blended;
             sources.extend(weather_sources);
         }
+        // Then the weather's own fog, *added* to whatever fog the scene, the volumes and the
+        // preset's look left in force. The field is the eased one, so a fog rolling in thickens
+        // over its transition rather than switching at the half-way mark the way a profile's
+        // whole `fog` does. It is a density and nothing else: the height, falloff, colour and
+        // anisotropy are that fog's -- the scene's section, or its defaults where it has none,
+        // or a preset's `fog` once that has taken over. Zero adds nothing, so a scene whose
+        // weather has no fog of its own is the frame it drew before this was read.
+        let fog = weather.fog_density();
+        if fog > 0.0 && fog.is_finite() {
+            settings.fog.density += fog;
+            sources.insert("fog_density", "Weather".to_owned());
+        }
         // And the sky flash, last of all and as a multiplier rather than a value. A bolt has
         // to be brighter than whatever the storm preset had already pulled the sky down to,
         // not brighter than a clear noon, and it lasts two ticks -- so it multiplies the

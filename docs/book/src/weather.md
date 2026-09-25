@@ -69,7 +69,7 @@ weather, so adding the section and changing nothing else changes nothing else.
 | `precipitation` | `(kind: Rain, intensity: 0.0)` | The kind is a switch, the intensity is a dial. |
 | `wetness` | 0.0 | A scene can start in the puddles an hour of rain left. |
 | `snow_cover` | 0.0 | |
-| `fog_density` | 0.0 | Added over whatever the `fog` section and the volumes already say. |
+| `fog_density` | 0.0 | Added over whatever the `fog` section, the volumes and the preset's look already say. See [Fog](#fog). |
 | `wind` | `(direction: 0, speed: 0, gustiness: 0)` | A bearing clockwise from north of where it blows *towards*; metres a second; how much the gusts add on top, at most. |
 | `storm.lightning_rate` | 0.0 | Strikes a minute, around the camera. |
 | `temperature` | 15.0 | °C. Snow settles below zero and melts above it. |
@@ -99,7 +99,7 @@ what the frame should look like while it holds.
         sky_intensity: Some(0.3),
         exposure: Some(0.7),
         bloom_intensity: Some(0.5),
-        fog: Some((density: 0.025, height: 12.0, falloff: 0.12, albedo: (0.42, 0.45, 0.5), anisotropy: 0.45)),
+        fog: Some((density: 0.005, height: 12.0, falloff: 0.12, albedo: (0.42, 0.45, 0.5), anisotropy: 0.45)),
     ),
 )
 ```
@@ -125,6 +125,31 @@ the `.weather.ron` suffix is a path relative to the asset directory, taken liter
 
 > **Shipping.** The cook packs the asset directory only, and the search above goes *outside* it.
 > A game that ships presets needs a `content/weather` of its own **inside** its assets.
+
+## Fog
+
+The fog a frame is drawn with is built in layers, and the weather's `fog_density` is the last of
+them: the scene's `fog` section, then the render volumes around the camera, then the preset's
+`profile.fog`, and then the weather's `fog_density` **added** to the density that came out. Only
+gameplay's graphics overrides come after it. So gameplay raising `fog_density` with `set_weather`,
+`scene.weather_set` over MCP, or the slider in the editor thickens whatever fog is already there —
+the scene's haze, an interior volume's smoke, a storm's look — rather than replacing it, and on
+both tiers: the froxels on Full, the analytic height fog on Downlevel.
+
+It is a density and nothing else. The height, falloff, colour and anisotropy are the fog's it
+is added to: the scene's `fog` section, or that section's defaults (`height: 0.0`,
+`falloff: 0.1`, white, `anisotropy: 0.3`) where the scene has none, or a preset's `fog` once
+its look has taken over. The defaults hang the fog from `y = 0`, so a scene whose ground is
+well above that and wants weather fog should give it a `fog` section, even one with a density
+of zero, to say how high the fog sits.
+
+The field and the look do different jobs, and a preset uses both. A look's `fog` replaces the
+fog whole and switches half-way through the transition, like every setting a volume blends as
+one; the field **eases** from where it was, so a fog bank rolling in thickens the whole way
+rather than jumping at the half-way mark. The engine's presets therefore carry their shape and
+colour, and at most a little haze, in the look, and put the density that should roll in in
+`fog_density`: `storm` above draws `0.005 + 0.02`. A `fog_density` of zero adds nothing, and
+the frame is the one the scene drew before the field was read.
 
 ## The clock, the sun and the moon
 

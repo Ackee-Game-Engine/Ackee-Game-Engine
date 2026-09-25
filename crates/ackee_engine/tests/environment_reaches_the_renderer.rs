@@ -168,3 +168,41 @@ fn a_scenes_toon_shading_and_outlines_reach_the_renderer() {
     assert!(plain.toon().is_none(), "no toon section, no toon shading");
     assert!(plain.outline().is_none(), "no outline section, no outlines");
 }
+
+/// The weather's `fog_density` is added over the scene's fog on its way to the renderer, which
+/// is what the weather chapter promises and what a fog wave raising it relies on. Without a
+/// `fog` section the rest of the fog is the section's defaults; with one, it is the section's.
+#[test]
+fn the_weathers_fog_density_is_added_to_the_scenes_on_the_renderer() {
+    let Some(renderer) = headless_renderer() else {
+        return;
+    };
+    let mut world = World::new();
+    world.insert_resource(renderer);
+
+    load(&mut world, "weather: Some((fog_density: 0.03))");
+    let fog = world.resource::<Renderer>().expect("a renderer").fog();
+    assert_eq!(fog.density, 0.03, "no fog section: the weather's alone");
+    let defaults = ackee_engine::scene::format::FogDesc::default();
+    assert_eq!(fog.height, defaults.height, "and the section's defaults");
+    assert_eq!(fog.falloff, defaults.falloff);
+    assert_eq!(fog.albedo, defaults.albedo);
+    assert_eq!(fog.anisotropy, defaults.anisotropy);
+
+    load(
+        &mut world,
+        "fog: (density: 0.045, height: 1.2, falloff: 0.22, albedo: (1.0, 0.94, 0.86), anisotropy: 0.55),          weather: Some((fog_density: 0.03))",
+    );
+    let fog = world.resource::<Renderer>().expect("a renderer").fog();
+    assert_eq!(fog.density, 0.045 + 0.03, "the two, summed");
+    assert_eq!(fog.height, 1.2, "in the scene's fog's shape");
+    assert_eq!(fog.albedo, [1.0, 0.94, 0.86]);
+
+    // And a weather with no fog of its own leaves the scene's exactly as it was.
+    load(
+        &mut world,
+        "fog: (density: 0.045, height: 1.2, falloff: 0.22, albedo: (1.0, 0.94, 0.86), anisotropy: 0.55),          weather: Some(())",
+    );
+    let fog = world.resource::<Renderer>().expect("a renderer").fog();
+    assert_eq!(fog.density.to_bits(), 0.045f32.to_bits());
+}

@@ -24,6 +24,6 @@
         sky_intensity: Some(0.3),
         exposure: Some(0.7),
         bloom_intensity: Some(0.5),
-        fog: Some((density: 0.025, height: 12.0, falloff: 0.12, albedo: (0.42, 0.45, 0.5), anisotropy: 0.45)),
+        fog: Some((density: 0.005, height: 12.0, falloff: 0.12, albedo: (0.42, 0.45, 0.5), anisotropy: 0.45)),
     ),
 )

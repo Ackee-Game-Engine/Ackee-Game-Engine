@@ -707,6 +707,17 @@ are the player's to change.
   from dusk to drizzle, downpour, storm and snow, the clock turns towards night, every fourth
   wave is a fog wave that raises the weather's `fog_density`, and lightning makes the Hollow
   flinch.
+- **Your survivor**: a character creator over its own small scene (`wardrobe.ron`, a corner
+  of Main Street at golden hour lit by a shop window), where the player's survivor stands and
+  idles in the same painted, inked style as the town. Male or female, five heritages with two
+  face designs each, three hair styles per body, twenty-four outfits, and a palette each for
+  the hair and the cloth: the survivor is separate skinned pieces on one rig, spawned together
+  so their idles stay in step, and the two colours are global material parameters
+  (`fb_hair_color`, `fb_outfit_color`) that tint the light-grey hair and cloth without
+  respawning anything. Arrow keys or the mouse step each row; Q and E or a drag turn the
+  survivor, Z eases the camera to the face, Randomize rolls someone new. The first launch opens
+  the creator before the title (and a random survivor to start from); after that it is the
+  title's Character item. The choice is kept in the player settings (`chr_*`), not in saves.
 - **Menus**: title, map and difficulty select, options with rebindable keys and graphics
   (including toon shading and outlines on and off), records and a bestiary, pause, game over.
 - **Saved games**: five slots to save to from the pause menu between rounds (each says its map,
@@ -722,8 +733,9 @@ places (`WallBuy`, `TonicMachine`, `GrenadeLocker`, `Workbench`, `AmmoCrate`, `G
 the Blender scripts in `tools/blender_art/fogbound/` and brought in with the engine's importer;
 `samples/fogbound_assets/DESIGN.md` is the contract all of it is built to. A dev-mode playtest bot
 (`fb_dev_bot`) plays a run through the player's own actions, which is how the difficulties were
-balanced, and `crates/ackee_engine/tests/fogbound.rs` plays two waves on every map and saves,
-loads and continues through the menus.
+balanced, and `crates/ackee_engine/tests/fogbound.rs` plays two waves on every map, saves,
+loads and continues through the menus, and makes, keeps and cancels a survivor in the
+character creator.
 
 It is in Rust only so far, so it is not yet in `samples/parity.toml`.
 

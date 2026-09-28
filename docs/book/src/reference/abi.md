@@ -29,6 +29,12 @@ Minor versions only ever *append* functions to the end of the table and never ch
 ones, so modules built against earlier minors keep working with a newer engine. A test module
 written against the frozen 1.1 layouts (`test_modules/probe_abi_1_1`) checks this.
 
+Key codes (`ACKEE_KEY_*`) are appended the same way, without a minor of their own: an engine
+that does not know a code reports that key as never down or pressed. Codes 52 to 56 (`Backquote`,
+the key left of 1, then `Minus`, `Equal`, `Period` and `F1`) came during 1.16, for a text line
+typed a key at a time such as a game's developer console. Keys are physical: `Backquote` is the
+key in that place whatever the layout prints on it.
+
 The data a module hands back (its description, components and fields) can't grow the same way,
 because the module owns those arrays. Their 1.2 layout is frozen. Since 1.3 the module
 description ends with a pointer to extension tables that record their own sizes, and new module

@@ -219,6 +219,12 @@ pub const ACKEE_KEY_CONTROL_LEFT: u32 = 48;
 pub const ACKEE_KEY_CONTROL_RIGHT: u32 = 49;
 pub const ACKEE_KEY_ALT_LEFT: u32 = 50;
 pub const ACKEE_KEY_ALT_RIGHT: u32 = 51;
+/// The key left of 1 (` and ~ on a US layout): where games put a developer console.
+pub const ACKEE_KEY_BACKQUOTE: u32 = 52;
+pub const ACKEE_KEY_MINUS: u32 = 53;
+pub const ACKEE_KEY_EQUAL: u32 = 54;
+pub const ACKEE_KEY_PERIOD: u32 = 55;
+pub const ACKEE_KEY_F1: u32 = 56;
 
 pub const ACKEE_MOUSE_LEFT: u32 = 1;
 pub const ACKEE_MOUSE_RIGHT: u32 = 2;

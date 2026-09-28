@@ -46,6 +46,8 @@ enum class Key : std::uint32_t {
     ShiftLeft = ACKEE_KEY_SHIFT_LEFT, ShiftRight = ACKEE_KEY_SHIFT_RIGHT,
     ControlLeft = ACKEE_KEY_CONTROL_LEFT, ControlRight = ACKEE_KEY_CONTROL_RIGHT,
     AltLeft = ACKEE_KEY_ALT_LEFT, AltRight = ACKEE_KEY_ALT_RIGHT,
+    Backquote = ACKEE_KEY_BACKQUOTE, Minus = ACKEE_KEY_MINUS, Equal = ACKEE_KEY_EQUAL,
+    Period = ACKEE_KEY_PERIOD, F1 = ACKEE_KEY_F1,
 };
 
 enum class MouseButton : std::uint32_t {

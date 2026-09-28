@@ -601,6 +601,11 @@ fn key_code(key: u32) -> Option<KeyCode> {
         ACKEE_KEY_CONTROL_RIGHT => ControlRight,
         ACKEE_KEY_ALT_LEFT => AltLeft,
         ACKEE_KEY_ALT_RIGHT => AltRight,
+        ACKEE_KEY_BACKQUOTE => Backquote,
+        ACKEE_KEY_MINUS => Minus,
+        ACKEE_KEY_EQUAL => Equal,
+        ACKEE_KEY_PERIOD => Period,
+        ACKEE_KEY_F1 => F1,
         _ => return None,
     })
 }
@@ -615,6 +620,12 @@ mod tests {
         assert_eq!(key_code(ACKEE_KEY_Z), Some(KeyCode::KeyZ));
         assert_eq!(key_code(ACKEE_KEY_DIGIT_7), Some(KeyCode::Digit7));
         assert_eq!(key_code(ACKEE_KEY_ALT_RIGHT), Some(KeyCode::AltRight));
+        assert_eq!(key_code(ACKEE_KEY_BACKQUOTE), Some(KeyCode::Backquote));
+        assert_eq!(key_code(ACKEE_KEY_MINUS), Some(KeyCode::Minus));
+        assert_eq!(key_code(ACKEE_KEY_EQUAL), Some(KeyCode::Equal));
+        assert_eq!(key_code(ACKEE_KEY_PERIOD), Some(KeyCode::Period));
+        assert_eq!(key_code(ACKEE_KEY_F1), Some(KeyCode::F1));
+        assert_eq!(key_code(ACKEE_KEY_F1 + 1), None);
         assert_eq!(key_code(ACKEE_KEY_UNKNOWN), None);
         assert_eq!(key_code(999), None);
     }

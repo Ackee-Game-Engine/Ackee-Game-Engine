@@ -253,6 +253,17 @@
 
 #define ACKEE_KEY_ALT_RIGHT 51
 
+// The key left of 1 (` and ~ on a US layout): where games put a developer console.
+#define ACKEE_KEY_BACKQUOTE 52
+
+#define ACKEE_KEY_MINUS 53
+
+#define ACKEE_KEY_EQUAL 54
+
+#define ACKEE_KEY_PERIOD 55
+
+#define ACKEE_KEY_F1 56
+
 #define ACKEE_MOUSE_LEFT 1
 
 #define ACKEE_MOUSE_RIGHT 2

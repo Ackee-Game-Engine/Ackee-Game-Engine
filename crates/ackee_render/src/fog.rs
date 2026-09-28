@@ -15,6 +15,14 @@
 //! they came in, which is the same air, byte for byte, as adding up every one of them. A froxel
 //! the grid does not cover -- past the camera's far plane, where the fog still reaches -- and
 //! every froxel under an orthographic camera add up every volume, as they always did.
+//!
+//! Three compute passes fill the volume: this frame's scattering, then the resolve that blends
+//! it with last frame's -- the history clamped to this frame's neighbourhood, so a light that
+//! moves or goes out takes its glow with it instead of leaving a trail -- then the integration
+//! along the view. A fourth pass, after the surfaces, draws the shafts of the spot lights the
+//! frame hands it ([`FogBeam`]) per pixel instead of through the froxels, which are ten pixels
+//! across and draw a narrow cone's edge as a staircase. `fog.wgsl`'s head says why each is
+//! there, and ADR 0054 why the spot lights went that way.
 
 use std::borrow::Cow;
 
@@ -43,6 +51,12 @@ const HISTORY_BLEND: f32 = 0.9;
 /// frame's order. Past this the ones nearest the camera are kept, in the frame's order, and
 /// the renderer says so once.
 pub const MAX_FOG_VOLUMES: usize = 256;
+
+/// Spot lights whose shafts a frame draws per pixel ([`FogBeam`]); past this the rest go
+/// through the froxels as they always did. The nearest to the camera are the ones kept. Eight
+/// is a scene with every lamp in a street pointed down into the mist, and a pixel pays for one
+/// only where its view ray passes through the cone.
+pub const MAX_FOG_BEAMS: usize = 8;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -106,6 +120,8 @@ struct Params {
     albedo: [f32; 4],
     jitter: [f32; 4],
     counts: [u32; 4],
+    /// Per beam: x the light's index, y the cosine of its outer half-angle as bits.
+    beams: [[u32; 4]; MAX_FOG_BEAMS],
 }
 
 #[repr(C)]
@@ -191,36 +207,161 @@ pub(crate) struct FogFrame<'a> {
     /// The frame counter, which the jitter is a function of: a replay of the same frames gives
     /// the same fog.
     pub frame: u32,
+    /// The spot lights whose shafts are drawn per pixel, at most [`MAX_FOG_BEAMS`].
+    pub beams: &'a [FogBeam],
 }
 
-/// The froxel volumes and the two compute passes that fill them.
+/// A spot light whose shaft through the fog is worked out per pixel rather than read from the
+/// froxels (`fs_beams` in `fog.wgsl`). The froxels skip it: the renderer flags it in the light's
+/// own uniform, so a shaft is never counted twice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FogBeam {
+    /// Its index in the frame's local lights.
+    pub light: u32,
+    /// The cosine of its cone's outer half-angle, which is where the shaft ends sideways.
+    pub cos_outer: f32,
+}
+
+/// The froxel volumes, the three compute passes that fill them, and the pass that draws the
+/// beams.
 pub(crate) struct FogGpu {
     params: wgpu::Buffer,
     volumes: wgpu::Buffer,
     integrated: wgpu::TextureView,
-    scatter_groups: [wgpu::BindGroup; 2],
+    scatter_group: wgpu::BindGroup,
+    resolve_groups: [wgpu::BindGroup; 2],
     integrate_groups: [wgpu::BindGroup; 2],
-    scatter_pipeline: wgpu::ComputePipeline,
-    integrate_pipeline: wgpu::ComputePipeline,
+    pipelines: FogPipelines,
     /// Bound as group 0 while the integration runs. The frame group holds the integrated
     /// volume as a texture to read, and a dispatch may not both read a texture and write it;
     /// the integration does not need the frame group anyway, so it is given nothing.
     empty_group: wgpu::BindGroup,
-    /// The layouts the two pipelines were built against, kept so they can be rebuilt when
-    /// the tier or the shader changes without touching the volumes. Rebuilding those would
-    /// leave every bind group that holds them -- the frame's, the sky's -- pointing at a
-    /// texture nothing writes any more.
-    scatter_layout: wgpu::BindGroupLayout,
-    integrate_layout: wgpu::BindGroupLayout,
-    empty_layout: wgpu::BindGroupLayout,
+    /// The layouts the pipelines were built against, kept so they can be rebuilt when the tier
+    /// or the shader changes without touching the volumes. Rebuilding those would leave every
+    /// bind group that holds them -- the frame's, the sky's -- pointing at a texture nothing
+    /// writes any more.
+    layouts: FogLayouts,
     /// Which of the two the last frame wrote.
     parity: usize,
     /// Whether a history worth reading exists.
     history: bool,
+    /// How many beams this frame draws.
+    beams: u32,
     /// Whether the scene has any fog at all.
     pub enabled: bool,
     /// Whether a frame has had more than [`MAX_FOG_VOLUMES`], which is said once.
     warned: bool,
+}
+
+struct FogLayouts {
+    scatter: wgpu::BindGroupLayout,
+    resolve: wgpu::BindGroupLayout,
+    integrate: wgpu::BindGroupLayout,
+    beams: wgpu::BindGroupLayout,
+    empty: wgpu::BindGroupLayout,
+}
+
+struct FogPipelines {
+    scatter: wgpu::ComputePipeline,
+    resolve: wgpu::ComputePipeline,
+    integrate: wgpu::ComputePipeline,
+    beams: wgpu::RenderPipeline,
+}
+
+impl FogPipelines {
+    fn new(
+        device: &wgpu::Device,
+        frame_layout: &wgpu::BindGroupLayout,
+        layouts: &FogLayouts,
+        shader: &str,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee fog shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shader)),
+        });
+        let layout =
+            |label: &str, first: &wgpu::BindGroupLayout, second: &wgpu::BindGroupLayout| {
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(label),
+                    bind_group_layouts: &[Some(first), Some(second)],
+                    immediate_size: 0,
+                })
+            };
+        let compute = |label: &str,
+                       first: &wgpu::BindGroupLayout,
+                       second: &wgpu::BindGroupLayout,
+                       entry_point: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout(label, first, second)),
+                module: &module,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache,
+            })
+        };
+        let beams = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee fog beams"),
+            layout: Some(&layout("ackee fog beams", frame_layout, &layouts.beams)),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_beams"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_beams"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    // Added to what the surfaces left: the shaft is light the air sends the
+                    // camera on top of whatever is behind it, already dimmed by the air in
+                    // front of it.
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache,
+        });
+        Self {
+            scatter: compute(
+                "ackee fog scattering",
+                frame_layout,
+                &layouts.scatter,
+                "cs_scatter",
+            ),
+            resolve: compute(
+                "ackee fog resolve",
+                frame_layout,
+                &layouts.resolve,
+                "cs_resolve",
+            ),
+            integrate: compute(
+                "ackee fog integration",
+                &layouts.empty,
+                &layouts.integrate,
+                "cs_integrate",
+            ),
+            beams,
+        }
+    }
 }
 
 impl FogGpu {
@@ -256,8 +397,10 @@ impl FogGpu {
             volume("ackee fog scattering a"),
             volume("ackee fog scattering b"),
         ];
+        let current_texture = volume("ackee fog scattering this frame");
         let integrated_texture = volume("ackee fog integrated");
         let scatter = [view(&scatter_textures[0]), view(&scatter_textures[1])];
+        let current = view(&current_texture);
         let integrated = view(&integrated_texture);
 
         let params = device.create_buffer(&wgpu::BufferDescriptor {
@@ -283,9 +426,10 @@ impl FogGpu {
         });
 
         let compute = wgpu::ShaderStages::COMPUTE;
-        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+        let fragment = wgpu::ShaderStages::FRAGMENT;
+        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: compute,
+            visibility,
             ty,
             count: None,
         };
@@ -309,52 +453,97 @@ impl FogGpu {
             has_dynamic_offset: false,
             min_binding_size: None,
         };
-        // Two layouts, because a pass may not read the volume it is writing: the first fills
-        // the scattering volume from last frame's, the second reads it and writes the
-        // integrated one.
-        let scatter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ackee fog scattering"),
-            entries: &[
-                entry(0, uniform),
-                entry(1, storage_buffer),
-                entry(2, storage_texture),
-                entry(3, sampled_3d),
-                entry(
-                    4,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                ),
-            ],
-        });
-        let integrate_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ackee fog integration"),
-            entries: &[
-                entry(0, uniform),
-                entry(5, storage_texture),
-                entry(6, sampled_3d),
-            ],
-        });
+        // A layout per pass, because a pass may not read the volume it is writing: the first
+        // writes this frame's scattering, the second reads it and last frame's and writes the
+        // blend, the third reads that and writes the integrated volume. The beams read the
+        // integrated volume through the frame group, and the scene's depth through their own.
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries,
+            })
+        };
+        let layouts = FogLayouts {
+            scatter: layout(
+                "ackee fog scattering",
+                &[
+                    entry(0, compute, uniform),
+                    entry(1, compute, storage_buffer),
+                    entry(7, compute, storage_texture),
+                ],
+            ),
+            resolve: layout(
+                "ackee fog resolve",
+                &[
+                    entry(0, compute, uniform),
+                    entry(8, compute, sampled_3d),
+                    entry(2, compute, storage_texture),
+                    entry(3, compute, sampled_3d),
+                    entry(
+                        4,
+                        compute,
+                        wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    ),
+                ],
+            ),
+            integrate: layout(
+                "ackee fog integration",
+                &[
+                    entry(0, compute, uniform),
+                    entry(5, compute, storage_texture),
+                    entry(6, compute, sampled_3d),
+                ],
+            ),
+            beams: layout(
+                "ackee fog beams",
+                &[
+                    entry(0, fragment, uniform),
+                    entry(1, fragment, storage_buffer),
+                    entry(
+                        9,
+                        fragment,
+                        wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                    ),
+                ],
+            ),
+            empty: layout("ackee fog (nothing)", &[]),
+        };
 
-        let scatter_groups = std::array::from_fn(|i| {
+        let texture = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        let scatter_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee fog scattering"),
+            layout: &layouts.scatter,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: volumes.as_entire_binding(),
+                },
+                texture(7, &current),
+            ],
+        });
+        let resolve_groups = std::array::from_fn(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("ackee fog scattering"),
-                layout: &scatter_layout,
+                label: Some("ackee fog resolve"),
+                layout: &layouts.resolve,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
                         resource: params.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: volumes.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&scatter[i]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&scatter[1 - i]),
-                    },
+                    texture(8, &current),
+                    texture(2, &scatter[i]),
+                    texture(3, &scatter[1 - i]),
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: wgpu::BindingResource::Sampler(&sampler),
@@ -365,79 +554,35 @@ impl FogGpu {
         let integrate_groups = std::array::from_fn(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ackee fog integration"),
-                layout: &integrate_layout,
+                layout: &layouts.integrate,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
                         resource: params.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&integrated),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(&scatter[i]),
-                    },
+                    texture(5, &integrated),
+                    texture(6, &scatter[i]),
                 ],
             })
         });
-
-        let empty_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ackee fog (nothing)"),
-            entries: &[],
-        });
         let empty_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee fog (nothing)"),
-            layout: &empty_layout,
+            layout: &layouts.empty,
             entries: &[],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("ackee fog shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(shader)),
-        });
-        let pipeline = |label: &str,
-                        first: &wgpu::BindGroupLayout,
-                        layout: &wgpu::BindGroupLayout,
-                        entry_point: &str| {
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[Some(first), Some(layout)],
-                immediate_size: 0,
-            });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                module: &module,
-                entry_point: Some(entry_point),
-                compilation_options: Default::default(),
-                cache,
-            })
-        };
         Self {
-            scatter_pipeline: pipeline(
-                "ackee fog scattering",
-                frame_layout,
-                &scatter_layout,
-                "cs_scatter",
-            ),
-            integrate_pipeline: pipeline(
-                "ackee fog integration",
-                &empty_layout,
-                &integrate_layout,
-                "cs_integrate",
-            ),
+            pipelines: FogPipelines::new(device, frame_layout, &layouts, shader, cache),
             empty_group,
-            scatter_layout,
-            integrate_layout,
-            empty_layout,
+            layouts,
             params,
             volumes,
             integrated,
-            scatter_groups,
+            scatter_group,
+            resolve_groups,
             integrate_groups,
             parity: 0,
             history: false,
+            beams: 0,
             enabled: false,
             warned: false,
         }
@@ -464,8 +609,8 @@ impl FogGpu {
         })
     }
 
-    /// Rebuilds the two compute pipelines, for a shader reload or a change of tier. The
-    /// volumes and every group that holds them are left alone.
+    /// Rebuilds the pipelines, for a shader reload or a change of tier. The volumes and every
+    /// group that holds them are left alone.
     pub fn rebuild_pipelines(
         &mut self,
         device: &wgpu::Device,
@@ -473,40 +618,7 @@ impl FogGpu {
         shader: &str,
         cache: Option<&wgpu::PipelineCache>,
     ) {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("ackee fog shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(shader)),
-        });
-        let build = |label: &str,
-                     first: &wgpu::BindGroupLayout,
-                     layout: &wgpu::BindGroupLayout,
-                     entry_point: &str| {
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[Some(first), Some(layout)],
-                immediate_size: 0,
-            });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                module: &module,
-                entry_point: Some(entry_point),
-                compilation_options: Default::default(),
-                cache,
-            })
-        };
-        self.scatter_pipeline = build(
-            "ackee fog scattering",
-            frame_layout,
-            &self.scatter_layout,
-            "cs_scatter",
-        );
-        self.integrate_pipeline = build(
-            "ackee fog integration",
-            &self.empty_layout,
-            &self.integrate_layout,
-            "cs_integrate",
-        );
+        self.pipelines = FogPipelines::new(device, frame_layout, &self.layouts, shader, cache);
         // A change of tier changes what the frame group means, and a history from the other
         // tier is not this one's.
         self.history = false;
@@ -556,7 +668,9 @@ impl FogGpu {
                     false => 0.0,
                 },
             ],
-            jitter: [jitter[0], jitter[1], jitter[2], 0.0],
+            // Where this frame's samples along a beam sit in their steps: the pixel moves them
+            // about too, and the frame counter moves every pixel's from one frame to the next.
+            jitter: [jitter[0], jitter[1], jitter[2], halton(frame.frame + 1, 7)],
             counts: [
                 frame.volumes.len().min(MAX_FOG_VOLUMES) as u32,
                 u32::from(self.history),
@@ -564,9 +678,16 @@ impl FogGpu {
                 // texel it already has, read as it is (`fog.wgsl` says why this is not left to
                 // the reprojection).
                 u32::from(frame.previous_view_proj == Some(frame.camera_view_proj)),
-                0,
+                frame.beams.len().min(MAX_FOG_BEAMS) as u32,
             ],
+            beams: std::array::from_fn(|i| {
+                frame
+                    .beams
+                    .get(i)
+                    .map_or([0; 4], |beam| [beam.light, beam.cos_outer.to_bits(), 0, 0])
+            }),
         };
+        self.beams = params.counts[3];
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
         // Only the volumes there are: the shader reads no further than the count above, and
@@ -599,21 +720,79 @@ impl FogGpu {
         self.history = true;
     }
 
-    /// Fills the froxels and integrates them.
+    /// Fills the froxels, blends them with last frame's and integrates them.
     pub fn record(&self, encoder: &mut wgpu::CommandEncoder, frame_bind_group: &wgpu::BindGroup) {
         let groups = (FROXELS.0.div_ceil(8), FROXELS.1.div_ceil(8));
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee fog"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&self.scatter_pipeline);
+        pass.set_pipeline(&self.pipelines.scatter);
         pass.set_bind_group(0, frame_bind_group, &[]);
-        pass.set_bind_group(1, &self.scatter_groups[self.parity], &[]);
+        pass.set_bind_group(1, &self.scatter_group, &[]);
         pass.dispatch_workgroups(groups.0, groups.1, 1);
-        pass.set_pipeline(&self.integrate_pipeline);
+        pass.set_pipeline(&self.pipelines.resolve);
+        pass.set_bind_group(1, &self.resolve_groups[self.parity], &[]);
+        pass.dispatch_workgroups(groups.0, groups.1, FROXELS.2.div_ceil(4));
+        pass.set_pipeline(&self.pipelines.integrate);
         pass.set_bind_group(0, &self.empty_group, &[]);
         pass.set_bind_group(1, &self.integrate_groups[self.parity], &[]);
         pass.dispatch_workgroups(groups.0, groups.1, 1);
+    }
+
+    /// Adds the beams' shafts to `target`, in front of the scene whose depth is `depth`. After
+    /// [`FogGpu::record`], whose integrated volume they are dimmed by.
+    pub fn record_beams(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        frame_bind_group: &wgpu::BindGroup,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) {
+        if self.beams == 0 {
+            return;
+        }
+        // The depth target is the frame graph's and can change from one frame to the next, so
+        // the group that holds it is made where it is used.
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee fog beams"),
+            layout: &self.layouts.beams,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.volumes.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(depth),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ackee fog beams"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipelines.beams);
+        pass.set_bind_group(0, frame_bind_group, &[]);
+        pass.set_bind_group(1, &group, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
 

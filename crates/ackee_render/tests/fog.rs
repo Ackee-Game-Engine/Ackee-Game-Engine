@@ -334,3 +334,447 @@ fn taking_the_fog_away_gives_back_the_frame_it_had() {
         );
     }
 }
+
+/// A renderer of any size, set up like [`headless_renderer`]'s.
+fn sized_renderer(width: u32, height: u32, tier: Tier) -> Option<Renderer> {
+    match pollster::block_on(Renderer::headless(width, height)) {
+        Ok(mut renderer) => {
+            if let Err(message) = renderer.set_tier(tier) {
+                eprintln!("skipping: {message}");
+                return None;
+            }
+            renderer.set_post_settings(PostSettings {
+                bloom_intensity: 0.0,
+                tonemapping: false,
+                exposure: Exposure::Manual(1.0),
+                ..Default::default()
+            });
+            Some(renderer)
+        }
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            None
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    }
+}
+
+/// The linear light at a pixel, all three channels added.
+fn light_at(image: &ImageData, x: u32, y: u32) -> f32 {
+    let pixel = image.pixel(x, y);
+    (0..3)
+        .map(|i| {
+            let c = f32::from(pixel[i]) / 255.0;
+            match c <= 0.04045 {
+                true => c / 12.92,
+                false => ((c + 0.055) / 1.055).powf(2.4),
+            }
+        })
+        .sum()
+}
+
+fn save(image: &ImageData, name: &str) {
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        image
+            .save_png(std::path::PathBuf::from(dir).join(name))
+            .unwrap();
+    }
+}
+
+/// Uniform white fog and nothing else: no sun, no ambient, a black sky. What is left in the
+/// frame is the light the fog scatters from the lamps.
+fn lamp_fog() -> FogSettings {
+    FogSettings {
+        density: 0.02,
+        falloff: 0.0,
+        albedo: [1.0; 3],
+        anisotropy: 0.0,
+        ..Default::default()
+    }
+}
+
+fn dark_world(camera_far: f32) -> World {
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::NEG_Z, Vec3::Y),
+        Camera {
+            near: 0.1,
+            far: camera_far,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::NEG_Y, Vec3::Z),
+        DirectionalLight {
+            intensity: 0.0,
+            ambient: [0.0; 3],
+            shadows: false,
+            ..Default::default()
+        },
+    ));
+    world
+}
+
+/// Where a column's profile is half its peak above and below the peak, between pixels, and the
+/// peak.
+fn half_max_edges(values: &[f32]) -> (f32, f32, f32) {
+    let (peak_row, peak) =
+        values.iter().enumerate().fold(
+            (0, 0.0f32),
+            |best, (i, &v)| if v > best.1 { (i, v) } else { best },
+        );
+    let half = peak * 0.5;
+    let mut top = peak_row;
+    while top > 0 && values[top - 1] >= half {
+        top -= 1;
+    }
+    let mut bottom = peak_row;
+    while bottom + 1 < values.len() && values[bottom + 1] >= half {
+        bottom += 1;
+    }
+    let cross = |inside: usize, outside: usize| {
+        let (a, b) = (values[inside], values[outside]);
+        inside as f32 + (outside as f32 - inside as f32) * (a - half) / (a - b).max(1e-6)
+    };
+    let upper = if top > 0 { cross(top, top - 1) } else { 0.0 };
+    let lower = if bottom + 1 < values.len() {
+        cross(bottom, bottom + 1)
+    } else {
+        values.len() as f32
+    };
+    (upper, lower, peak)
+}
+
+/// A lighthouse's beam, seen from the side: a 4.5-degree cone forty metres out, pointing across
+/// the view. The camera's far plane -- and so the light clusters' -- is at twenty metres, so the
+/// whole shaft is past the grid the froxels read their lamps from; the froxels used to light
+/// such a shaft only in the blocks of whichever clusters the last slice's lists happened to
+/// hold, and drew its edge as a staircase of froxels wherever they did. Drawn per pixel, the
+/// shaft has to be a cone: one unbroken band that widens in step with the distance from the
+/// lamp, with edges that are straight lines.
+#[test]
+fn a_narrow_spot_lights_a_clean_cone_past_the_cluster_grid() {
+    let _guard = gpu_lock();
+    const WIDTH: u32 = 640;
+    const HEIGHT: u32 = 360;
+    let apex = Vec3::new(-14.0, 0.0, -40.0);
+    let beam = |world: &mut World| {
+        world.spawn_bundle((
+            Transform::from_translation(apex).looking_to(Vec3::X, Vec3::Y),
+            SpotLight {
+                color: [1.0; 3],
+                intensity: 2.0e7,
+                range: 70.0,
+                inner_angle: 1.6f32.to_radians(),
+                outer_angle: 4.5f32.to_radians(),
+                ..Default::default()
+            },
+        ));
+    };
+    // The Downlevel tier has no froxels and draws no shaft (a lamp lights no cone there): it
+    // has only to draw the frame.
+    if let Some(mut renderer) = sized_renderer(WIDTH, HEIGHT, Tier::Downlevel) {
+        let mut world = dark_world(20.0);
+        beam(&mut world);
+        renderer.set_fog(lamp_fog());
+        render(&mut renderer, &world);
+    }
+    let Some(mut renderer) = sized_renderer(WIDTH, HEIGHT, Tier::Full) else {
+        return;
+    };
+    let mut world = dark_world(20.0);
+    beam(&mut world);
+    renderer.set_fog(lamp_fog());
+    for _ in 0..8 {
+        render(&mut renderer, &world);
+    }
+    let image = render(&mut renderer, &world);
+    save(&image, "fog_beam_side.png");
+
+    // Where a point at the beam's depth lands across the frame: sixty degrees down, so
+    // tan(30) * 40 metres either side of the middle row, and 16:9 of that across.
+    let half_height = 40.0 * 30f32.to_radians().tan();
+    let pixels_per_metre = HEIGHT as f32 / (2.0 * half_height);
+    let column =
+        |along: f32| (WIDTH as f32 * 0.5 + (apex.x + along) * pixels_per_metre).round() as u32;
+    let profile = |x: u32| -> Vec<f32> { (0..HEIGHT).map(|y| light_at(&image, x, y)).collect() };
+
+    // Conical: the width at half the peak grows in step with the distance from the lamp.
+    let mut ratios = Vec::new();
+    let mut last_width = 0.0;
+    for along in [8.0f32, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0] {
+        let values = profile(column(along));
+        let (upper, lower, peak) = half_max_edges(&values);
+        assert!(
+            peak > 0.02 && peak < 2.9,
+            "{along} m along: a peak of {peak} is either nothing or clipped"
+        );
+        let width = (lower - upper) / pixels_per_metre;
+        assert!(
+            width > last_width,
+            "{along} m along: the shaft is {width} m wide and was {last_width} m nearer the lamp"
+        );
+        last_width = width;
+        ratios.push(width / along);
+        // One band, not a row of blocks: nothing lit away from it.
+        let middle = (upper + lower) * 0.5;
+        let reach = ((lower - upper) * 1.5).max(6.0);
+        for (row, &v) in values.iter().enumerate() {
+            if (row as f32 - middle).abs() > reach {
+                assert!(
+                    v < peak * 0.05,
+                    "{along} m along: row {row} is lit ({v} of a peak of {peak}) well outside \
+                     the cone"
+                );
+            }
+        }
+    }
+    let mean = ratios.iter().sum::<f32>() / ratios.len() as f32;
+    for (i, ratio) in ratios.iter().enumerate() {
+        assert!(
+            (ratio - mean).abs() < mean * 0.2,
+            "the shaft's width over its distance from the lamp should hold steady, and is \
+             {ratios:?} (sample {i})"
+        );
+    }
+
+    // Unbroken and straight-edged: along the whole shaft, column by column, the peak changes
+    // smoothly and the upper edge stays on one straight line -- where the froxels drew it in
+    // steps four pixels wide at this size.
+    let (first, last) = (column(10.0), column(40.0));
+    let mut edges = Vec::new();
+    let mut previous_peak = None;
+    for x in first..=last {
+        let (upper, _, peak) = half_max_edges(&profile(x));
+        if let Some(previous) = previous_peak {
+            assert!(
+                peak > previous * 0.8 && peak < previous * 1.25,
+                "column {x}: the shaft's brightness jumps from {previous} to {peak}"
+            );
+        }
+        previous_peak = Some(peak);
+        edges.push((x as f32, upper));
+    }
+    let n = edges.len() as f32;
+    let (sx, sy) = edges
+        .iter()
+        .fold((0.0, 0.0), |(sx, sy), &(x, y)| (sx + x, sy + y));
+    let (mx, my) = (sx / n, sy / n);
+    let slope = edges.iter().map(|&(x, y)| (x - mx) * (y - my)).sum::<f32>()
+        / edges.iter().map(|&(x, _)| (x - mx) * (x - mx)).sum::<f32>();
+    let worst = edges
+        .iter()
+        .map(|&(x, y)| (y - (my + slope * (x - mx))).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        worst < 0.75,
+        "the shaft's upper edge strays {worst} pixels from a straight line"
+    );
+}
+
+/// The light a lamp scatters into the fog round `centre` on the screen, as a sum over a box
+/// `half` pixels either side.
+fn glow(image: &ImageData, centre: (u32, u32), half: u32) -> f32 {
+    let mut total = 0.0;
+    for y in centre.1 - half..=centre.1 + half {
+        for x in centre.0 - half..=centre.0 + half {
+            total += light_at(image, x, y);
+        }
+    }
+    total
+}
+
+/// A lamp that moves through fog takes its light with it. The camera stays where it is -- the
+/// case where each froxel's history is read in place -- the lamp settles at one place, and then
+/// jumps twelve metres to another. Two frames later nothing of it is left where it was.
+/// Without the neighbourhood clamp the froxels kept nine tenths of the old light a frame:
+/// eighty-one per cent of it two frames on, and still forty-three per cent eight frames on.
+///
+/// Where it went, the glow comes up faster than it did, though not at once: the rim of a glow
+/// is next to froxels with nothing in them, so this frame's neighbourhood there cannot tell new
+/// light from jitter and the history is blended as ever. Without the clamp it had nineteen per
+/// cent of the new light two frames on and fifty-seven eight frames on; the clamp lifts the
+/// rest of the glow from the first frame.
+///
+/// Both kinds of lamp: a point light, which the froxels draw, and a spot light, which is drawn
+/// per pixel and keeps no history at all, so all of it moves in the one frame.
+#[test]
+fn a_lamp_that_moves_through_fog_leaves_no_trail() {
+    let _guard = gpu_lock();
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 180;
+    let Some(mut renderer) = sized_renderer(WIDTH, HEIGHT, Tier::Full) else {
+        return;
+    };
+    renderer.set_fog(lamp_fog());
+    // A black wall behind everything, so every pixel has a surface to carry the fog.
+    let wall = renderer.upload_mesh(&MeshData::plane(200.0, 1.0));
+    let black = renderer.create_material(MaterialDesc {
+        base_color: [0.0, 0.0, 0.0, 1.0],
+        roughness: 1.0,
+        ..Default::default()
+    });
+    // Twelve metres apart, fifteen out: far enough that neither lamp reaches the other's box.
+    let (here, there) = (Vec3::new(-6.0, 0.0, -15.0), Vec3::new(6.0, 0.0, -15.0));
+    let half_height = 15.0 * 30f32.to_radians().tan();
+    let pixels_per_metre = HEIGHT as f32 / (2.0 * half_height);
+    let on_screen = |p: Vec3| {
+        (
+            (WIDTH as f32 * 0.5 + p.x * pixels_per_metre).round() as u32,
+            HEIGHT / 2,
+        )
+    };
+    let half = (1.5 * pixels_per_metre) as u32;
+    for spot in [false, true] {
+        let mut world = dark_world(100.0);
+        world.spawn_bundle((
+            Transform {
+                translation: Vec3::new(0.0, 0.0, -40.0),
+                rotation: ackee_core::math::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                ..Default::default()
+            },
+            MeshRenderer {
+                mesh: wall,
+                material: black,
+            },
+        ));
+        // Pointing up, so a spot light's cone is a column through its own box.
+        let lift = if spot { Vec3::Y * 2.0 } else { Vec3::ZERO };
+        let placed = |at: Vec3| Transform::from_translation(at - lift).looking_to(Vec3::Y, Vec3::Z);
+        let lamp = match spot {
+            false => world.spawn_bundle((
+                placed(here),
+                ackee_render::PointLight {
+                    color: [1.0; 3],
+                    intensity: 40000.0,
+                    range: 5.0,
+                    ..Default::default()
+                },
+            )),
+            true => world.spawn_bundle((
+                placed(here),
+                SpotLight {
+                    color: [1.0; 3],
+                    intensity: 400000.0,
+                    range: 5.0,
+                    inner_angle: 10f32.to_radians(),
+                    outer_angle: 20f32.to_radians(),
+                    ..Default::default()
+                },
+            )),
+        };
+        for _ in 0..30 {
+            render(&mut renderer, &world);
+        }
+        let settled = render(&mut renderer, &world);
+        let before = glow(&settled, on_screen(here), half);
+        let empty = glow(&settled, on_screen(there), half);
+        assert!(
+            before > empty * 10.0 + 1.0,
+            "spot {spot}: the lamp lights its own box ({before}) and not the other ({empty})"
+        );
+        if let Some(t) = world.get_mut::<Transform>(lamp) {
+            t.translation = there - lift;
+        }
+        let lit = before - empty;
+        // What is left where it was, and what has come up where it went, some frames after it
+        // moved.
+        let mut moved = settled;
+        let mut after = |frames: usize, least_arrived: f32| {
+            for _ in 0..frames {
+                moved = render(&mut renderer, &world);
+            }
+            let left = glow(&moved, on_screen(here), half) - empty;
+            let arrived = glow(&moved, on_screen(there), half) - empty;
+            assert!(
+                left <= lit * 0.02,
+                "spot {spot}: after the lamp left, {left} of its {lit} is still where it was"
+            );
+            let least = if spot { 0.98 } else { least_arrived };
+            assert!(
+                arrived >= lit * least,
+                "spot {spot}: after the lamp arrived, only {arrived} of its {lit} is there"
+            );
+            moved.clone()
+        };
+        after(2, 0.4);
+        let moved = after(6, 0.85);
+        save(
+            &moved,
+            &format!(
+                "fog_moved_lamp_{}.png",
+                ["point", "spot"][usize::from(spot)]
+            ),
+        );
+    }
+}
+
+/// The same frames twice, from two renderers, are the same bytes: the resolve's clamp and the
+/// beams' sample offsets are functions of the frame and nothing else. A spot light sweeping
+/// through fog beside a point light, with the camera still for the first half (the history
+/// read in place) and then turning (the history reprojected).
+#[test]
+fn fog_with_a_sweeping_beam_repeats_byte_for_byte() {
+    let _guard = gpu_lock();
+    let run = || -> Option<Vec<Vec<u8>>> {
+        let mut renderer = sized_renderer(160, 90, Tier::Full)?;
+        renderer.set_fog(lamp_fog());
+        let mut world = World::new();
+        let camera = world.spawn_bundle((
+            Transform::default().looking_to(Vec3::NEG_Z, Vec3::Y),
+            Camera {
+                near: 0.1,
+                far: 100.0,
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+        ));
+        let lamp = world.spawn_bundle((
+            Transform::from_xyz(0.0, 2.0, -20.0),
+            SpotLight {
+                color: [1.0; 3],
+                intensity: 1.0e6,
+                range: 60.0,
+                inner_angle: 2f32.to_radians(),
+                outer_angle: 5f32.to_radians(),
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 0.5, -12.0),
+            ackee_render::PointLight {
+                color: [1.0, 0.8, 0.6],
+                intensity: 300.0,
+                range: 6.0,
+                ..Default::default()
+            },
+        ));
+        let mut frames = Vec::new();
+        for frame in 0..16 {
+            if let Some(t) = world.get_mut::<Transform>(lamp) {
+                t.rotation = ackee_core::math::Quat::from_rotation_y(
+                    frame as f32 * 0.05 - std::f32::consts::FRAC_PI_2,
+                );
+            }
+            if frame >= 8
+                && let Some(t) = world.get_mut::<Transform>(camera)
+            {
+                t.rotation = ackee_core::math::Quat::from_rotation_y((frame - 7) as f32 * 0.01);
+            }
+            frames.push(render(&mut renderer, &world).rgba8);
+        }
+        Some(frames)
+    };
+    let Some(first) = run() else {
+        return;
+    };
+    let second = run().unwrap();
+    for (i, (a, b)) in first.iter().zip(&second).enumerate() {
+        assert!(
+            a == b,
+            "frame {i} differs between two runs of the same frames"
+        );
+    }
+    assert_ne!(first[0], first[15], "and the beam did sweep");
+}

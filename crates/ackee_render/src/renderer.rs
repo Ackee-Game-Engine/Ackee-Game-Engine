@@ -8531,6 +8531,39 @@ impl Renderer {
             uniforms[i].spot[2] = (first + 1) as f32;
             uniforms[i].spot[3] = texel;
         }
+        // The spot lights whose shafts the fog works out per pixel rather than through its
+        // froxels, which draw a narrow cone's edge as a staircase (fog.rs, `fog.wgsl`): the
+        // nearest few, flagged in their own uniform so the froxels leave them out. The Full
+        // tier's, where there is fog to draw them in.
+        let fog_beams: Vec<crate::fog::FogBeam> =
+            match self.caps.tier == Tier::Full && self.fog.is_some() && self.fog_settings.any() {
+                true => {
+                    let mut spots: Vec<usize> = (0..local_lights.len())
+                        .filter(|&i| {
+                            local_lights[i].kind == LightKind::Spot
+                                && local_lights[i].intensity > 0.0
+                        })
+                        .collect();
+                    spots.sort_by(|&a, &b| {
+                        let distance =
+                            |i: usize| local_lights[i].position.distance_squared(camera_position);
+                        distance(a).total_cmp(&distance(b)).then(a.cmp(&b))
+                    });
+                    spots.truncate(crate::fog::MAX_FOG_BEAMS);
+                    spots
+                        .into_iter()
+                        .map(|i| {
+                            // A spot light has no area axes; `axis_y.w` is the flag.
+                            uniforms[i].axis_y[3] = 1.0;
+                            crate::fog::FogBeam {
+                                light: i as u32,
+                                cos_outer: local_lights[i].cone.map_or(-1.0, |(_, outer)| outer),
+                            }
+                        })
+                        .collect()
+                }
+                false => Vec::new(),
+            };
         let mut local_matrices =
             vec![[[0.0f32; 4]; 4]; self.shadow_maps.local_lights * LOCAL_SHADOW_LAYERS_PER_LIGHT];
         for &(layer, view_proj, _) in &local_views {
@@ -8983,6 +9016,7 @@ impl Renderer {
                     previous_view_proj: self.screen_space.history.view_proj,
                     camera: camera_position,
                     frame: self.screen_space.frame_counter(),
+                    beams: &fog_beams,
                 },
             );
         }
@@ -10783,12 +10817,24 @@ impl Renderer {
         // The UI is laid out in, and drawn at, the output's size.
         let size = (self.output_width, self.output_height);
         let native_scale = size == (self.width, self.height);
+        // The fog's beams stop where the scene does, which they read from the depth target
+        // itself (`fs_beams` in `fog.wgsl`). Drawn in the frame and in the fog's own debug view,
+        // which is the air's light and nothing else; every other view is something else.
+        let fog_beams_drawn = fog_on
+            && self.caps.tier == Tier::Full
+            && !fog_beams.is_empty()
+            && matches!(self.debug_view, DebugView::None | DebugView::Fog);
         let depth_desc = TextureDesc {
             label: "ackee depth",
             width: self.width,
             height: self.height,
             format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: match fog_beams_drawn {
+                true => {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                }
+                false => wgpu::TextureUsages::RENDER_ATTACHMENT,
+            },
         };
         let mut encoder = self
             .device
@@ -11307,8 +11353,10 @@ impl Renderer {
         // The fog's froxels: what scatters in each one, then the march along the view. It
         // reads the shadow maps and the cluster lists through the frame group, which is why it
         // comes after them and before the forward pass.
+        let mut fog_froxels = None;
         if let (Some(fog), true) = (fog.as_ref(), fog_on && self.caps.tier == Tier::Full) {
             let froxels = graph.declare("fog froxels");
+            fog_froxels = Some(froxels);
             let mut reads = vec![shadow_map, local_shadow_maps, light_clusters];
             // The froxels dim the sun by the cloud shadow too (`shadow_factor` in
             // `common/lighting.wgsl` is what they call), so a beam under a cloud is a beam
@@ -12106,6 +12154,25 @@ impl Renderer {
                         ),
                     };
                     draw_blended(&mut pass);
+                },
+            );
+        }
+        // The fog's beams over the lit frame (fog.rs): after everything the forward pass and the
+        // ink drew, whose depth is where each view ray stops, and before the rain, the hair and
+        // the temporal filter, which take them as light at the depth it scattered from.
+        if let (Some(fog), Some(froxels), true) = (fog.as_ref(), fog_froxels, fog_beams_drawn) {
+            graph.add_pass(
+                "fog beams",
+                &[hdr, depth, froxels, local_shadow_maps, light_clusters],
+                &[hdr],
+                move |ctx| {
+                    fog.record_beams(
+                        device,
+                        ctx.encoder,
+                        frame_bind_group,
+                        ctx.view(hdr),
+                        ctx.view(depth),
+                    );
                 },
             );
         }

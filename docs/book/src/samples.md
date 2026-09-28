@@ -24,7 +24,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Seasons (weather and time of day) | `samples/seasons_rust` | `samples/seasons_cpp` | A day on an island at sixty times: a scripted forecast of clear, rain, storm, clearing and snow through the `*.weather.ron` presets, a sun and a moon turned by the clock, keyframed light probes blended across the day, volumetric rain and snow, wet ground and settling snow, a wind field with a lee behind the hut that the hair and the skirt drop in, seeded bolts with thunder delayed by distance, looping ambience beds driven by the state, and footsteps chosen by what is underfoot |
 | Import gallery (asset import) | `samples/import_gallery_rust` | `samples/import_gallery_cpp` | A small gallery built from files other tools wrote and the import pipeline brought in: an FBX plinth in centimetres with Z up carrying a `UCX_` hull and a `_LOD1`, an OBJ with a PBR MTL, a meshopt-compressed glTF, and a Poly Haven texture set with a DirectX normal map made into a material; the sources and what the import wrote committed side by side |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
-| Fogbound (cel-shaded wave survival) | `samples/fogbound_rust` | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe and six throwables, perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
+| Fogbound (cel-shaded wave survival) | `samples/fogbound_rust` | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
 
 ## Demo
 
@@ -688,7 +688,7 @@ lantern-light. Hold out wave after wave, earn scrap, buy guns off walls, drink t
 spend sparks on an upgrade tree at the workbench, and watch the weather turn.
 
 WASD and the mouse, Space to jump, Shift to sprint, C to crouch, Mouse 1 (or Left Ctrl) to fire,
-Mouse 2 to aim, R to reload, E to use, V for the axe, G to throw (hold to cook a frag), T for the
+Mouse 2 to aim (a wonder weapon's alt fire), R to reload, E to use, V for the axe, G to throw (hold to cook a frag), T for the
 next throwable, 1 2 3 and Q for weapons, F held to skip an intermission, Esc to pause. All but Esc
 are the player's to change.
 
@@ -701,6 +701,21 @@ are the player's to change.
   flow field over the map's walkable cells.
 - **Twelve guns, the fire axe and six throwables**, with first-person view models drawn in front
   of the world (`view_model` materials), two upgrade marks each at the workbench.
+- **Six wonder weapons**, ids 12 to 17 in the same weapon tables: the Tolling (a bronze bell
+  that tolls a shockwave and rings the Hollow), the Widowmaker (saw blades that ricochet off the
+  world and come back, and a grinder), the Keeper's Lens (a beam that burns hotter the longer it
+  holds and pushes the fog back, and a lance), the Stormcatcher (chain lightning, and a strike
+  called down in a thunderstorm), the Grovecaller (seeds that turn a Hollow on its own kind, and
+  a thorn thicket) and the Sugarbush (boiling sap that leaves pools the Hollow are encased in and
+  the player slides on). Each has one upgrade, **Attuned**, bought with sparks; three of them
+  then kill whatever they touch, all but the Old Growth, which loses exactly a tenth of its
+  health a shot (a quarter in its heart).
+- **Map quests** that earn the first three: three brass clappers for the gazebo's bell on Main
+  Street (one on the post office roof, up a fire escape), three breaker boxes held on for the
+  Mill Yard's saw, three fuel cans carried up to the lighthouse to relight its lamp, then the
+  fog bell. And the **Lost & Found crate**, a chained steamer trunk at one of each map's spots
+  that gives a weapon for 950 scrap (the other three wonder weapons among them) until the moths
+  carry it off somewhere else.
 - **Perks** from tonic machines and a free pick of three after each boss; an **upgrade tree** of
   four branches; **four difficulties**; records per map and difficulty.
 - **Weather that moves with the waves**: each map walks a schedule of `*.weather.ron` presets
@@ -734,13 +749,16 @@ the Blender scripts in `tools/blender_art/fogbound/` and brought in with the eng
 `samples/fogbound_assets/DESIGN.md` is the contract all of it is built to. A dev-mode playtest bot
 (`fb_dev_bot`) plays a run through the player's own actions, which is how the difficulties were
 balanced, and `crates/ackee_engine/tests/fogbound.rs` plays two waves on every map, saves,
-loads and continues through the menus, and makes, keeps and cancels a survivor in the
-character creator.
+loads and continues through the menus, makes, keeps and cancels a survivor in the
+character creator, holds every view model's muzzle to its model's socket, and puts the wonder
+weapons, the quests and the crate through their rules. Its dev hooks (`fb_dev_quest`,
+`fb_dev_crate`, `fb_dev_attuned`, a waypoint walker `fb_dev_walk_*`) are how the maps' quest
+pieces were checked to be reachable on foot.
 
 It is in Rust only so far, so it is not yet in `samples/parity.toml`.
 
 Components: `Fogbound`, `EnemySpawn`, `WallBuy`, `TonicMachine`, `GrenadeLocker`, `Workbench`,
-`AmmoCrate`, `Gate`, `Enemy`.
+`AmmoCrate`, `Gate`, `Enemy`, `LostFoundSpot`, `QuestPiece`, `QuestGoal`.
 Assets: `samples/fogbound_assets`.
 
 ## Watching a recorded run

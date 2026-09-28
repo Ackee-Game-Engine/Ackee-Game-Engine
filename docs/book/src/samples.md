@@ -707,7 +707,8 @@ are the player's to change.
   holds and pushes the fog back, and a lance), the Stormcatcher (chain lightning, and a strike
   called down in a thunderstorm), the Grovecaller (seeds that turn a Hollow on its own kind, and
   a thorn thicket) and the Sugarbush (boiling sap that leaves pools the Hollow are encased in and
-  the player slides on). Each has one upgrade, **Attuned**, bought with sparks; three of them
+  the player slides on). Each has one upgrade, **Attuned**, bought with sparks, which refills it
+  and gives it an awakened look (its own view model, glow and icon); three of them
   then kill whatever they touch, all but the Old Growth, which loses exactly a tenth of its
   health a shot (a quarter in its heart).
 - **Map quests** that earn the first three: three brass clappers for the gazebo's bell on Main

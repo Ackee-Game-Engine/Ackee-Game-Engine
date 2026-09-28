@@ -741,6 +741,34 @@ are the player's to change.
   pause and game-over screens. A save is the whole scene, so one made on another map loads that
   map; the run itself is written into globals just before `save_game` and read back when the
   loaded scene begins play (`saves.rs`).
+- **A developer console** for play-testing: the key left of 1 (\` or ~ on a US keyboard) or F1
+  opens it over the top half of the screen while the game goes on behind it, with every key
+  its own (Esc closes it rather than pausing). Built from key presses, as the engine has no text
+  input, with a caret, history on Up and Down and Tab completion. Any command that changes the
+  run marks it as cheated: a CHEATS tag on the HUD, no record kept, and the flag in its saves.
+  One switch, `DEV_CONSOLE` in `tuning.rs`, turns it off for a release.
+
+The console's commands:
+
+| Command | What it does |
+|---|---|
+| `give <weapon> [slot]`, `give all_wonder` | any weapon, full, in the slot in hand or 1–3; every slot a wonder weapon, the next ones each time |
+| `attune`, `unattune <weapon\|all>` | a wonder weapon Attuned or not |
+| `ammo`, `infammo`, `grenades` | everything full; a reserve that never runs down; every throwable |
+| `god`, `heal` | nothing hurts (no auto-aim); health, armour and stamina full |
+| `scrap`, `sparks <n\|+n\|-n>` | set, add or take |
+| `perk <name\|all>` | a tonic, or all ten |
+| `wave <n>`, `skip`, `killall` | jump to a wave and start it; end the break or kill the wave; kill what is out |
+| `spawn <enemy> [count]` | Hollow in front of you on walkable ground |
+| `weather <preset\|auto>`, `fog <0..1>` | hold a preset (a thunderstorm for the Stormcatcher's strike) or a fog; hand it back |
+| `quest complete\|step n\|reset` | this map's quest to its reward, to a step, or back |
+| `crate here\|moths\|give <weapon>` | the Lost & Found beside you; its next pull the moths, or the weapon named |
+| `timescale <0.1..4>`, `restart`, `map <name> [difficulty]` | the run slower or faster; start again; another map |
+| `help [command]`, `clear` | the list, one command's usage; an empty console |
+
+Names are the design's ids or short forms (`lens`, `storm`, `grove`, `sugar`, `widow`,
+`bell`, `boss`), case-insensitive. The key codes it needed (`Backquote`, `Minus`, `Equal`,
+`Period`, `F1`) were added to the engine for it.
 
 The whole game is one component, `Fogbound`, on the player; the stations the level designer
 places (`WallBuy`, `TonicMachine`, `GrenadeLocker`, `Workbench`, `AmmoCrate`, `Gate`,
@@ -751,7 +779,9 @@ the Blender scripts in `tools/blender_art/fogbound/` and brought in with the eng
 balanced, and `crates/ackee_engine/tests/fogbound.rs` plays two waves on every map, saves,
 loads and continues through the menus, makes, keeps and cancels a survivor in the
 character creator, holds every view model's muzzle to its model's socket, and puts the wonder
-weapons, the quests and the crate through their rules. Its dev hooks (`fb_dev_quest`,
+weapons, the quests and the crate through their rules, and types into the console a key at a
+time (a wonder weapon given, a wave jumped to, the keys kept from the game, the cheated flag
+through a save and no record kept). Its dev hooks (`fb_dev_quest`,
 `fb_dev_crate`, `fb_dev_attuned`, a waypoint walker `fb_dev_walk_*`) are how the maps' quest
 pieces were checked to be reachable on foot.
 

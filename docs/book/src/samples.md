@@ -700,7 +700,11 @@ are the player's to change.
   whose clip events time the hits; head hits follow the head bone. Enemies find their way on a
   flow field over the map's walkable cells.
 - **Twelve guns, the fire axe and six throwables**, with first-person view models drawn in front
-  of the world (`view_model` materials), two upgrade marks each at the workbench.
+  of the world (`view_model` materials), two upgrade marks each at the workbench. The view
+  model is the weapon alone: the hands and sleeves on it are the player's own survivor's, spawned
+  as its children (`prefabs/arms/<grip>_hands_<body>` in the face's skin, `fb_skin_color`, and
+  `<grip>_sleeve_<body>_<style>` in the outfit's cut and colour, `fb_outfit_color`; a bare-armed
+  outfit has no sleeve), so they follow every recoil, reload, swap and axe swing.
 - **Six wonder weapons**, ids 12 to 17 in the same weapon tables: the Tolling (a bronze bell
   that tolls a shockwave and rings the Hollow), the Widowmaker (saw blades that ricochet off the
   world and come back, and a grinder), the Keeper's Lens (a beam that burns hotter the longer it
@@ -733,7 +737,9 @@ are the player's to change.
   respawning anything. Arrow keys or the mouse step each row; Q and E or a drag turn the
   survivor, Z eases the camera to the face, Randomize rolls someone new. The first launch opens
   the creator before the title (and a random survivor to start from); after that it is the
-  title's Character item. The choice is kept in the player settings (`chr_*`), not in saves.
+  title's Character item. The choice is kept in the player settings (`chr_*`), not in saves, and
+  a run (a loaded save too) reads it when it begins: the survivor is seen in the game as their
+  own hands and sleeves on every weapon.
 - **Menus**: title, map and difficulty select, options with rebindable keys and graphics
   (including toon shading and outlines on and off), records and a bestiary, pause, game over.
 - **Saved games**: five slots to save to from the pause menu between rounds (each says its map,

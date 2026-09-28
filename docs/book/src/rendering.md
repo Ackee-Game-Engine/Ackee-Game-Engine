@@ -1585,6 +1585,19 @@ integrated along the view. That is where the shafts come from — a column betwe
 terrace shadows the *air*, not only the floor. It applies to opaque surfaces, transparent ones,
 particles and the sky alike.
 
+Spot lights are the exception. A froxel is ten pixels across at 1600 x 900, too coarse for the
+edge of a narrow cone -- a lighthouse's, a torch's -- which it would draw as a staircase of
+squares. So the nearest eight spot lights in the fog have their shafts worked out per pixel
+instead: where each view ray enters and leaves the cone, and the light scattered along that
+stretch through the same air, shadow map and fog. A shaft is a clean cone at any distance out to
+the light's range, with edges as soft as its `inner_angle` and `outer_angle` make them. It is
+added over everything the scene drew, so glass or smoke in front of a beam does not dim it.
+
+The volume keeps nine tenths of each froxel from the frame before, which is what hides the
+jitter that hides the grid. That history is clamped to what the froxels around it hold this
+frame, so a lamp that moves, turns or goes out takes its glow with it rather than leaving a
+trail; where it arrives, the rim of its glow fades in over a few frames.
+
 WebGL2-class GPUs get analytic height fog with a single scattering term for the sun: the same
 fog with no shadows in it. No shafts, and a lamp lights no cone.
 
@@ -2190,6 +2203,9 @@ Why the renderer is built the way it is, including what was tried and did not wo
 - [ADR 0053](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0053-toon-shading-and-outlines.md) — why the bands are cut
   per light and the ink is found on the inverse depth, and why it goes in between the opaque
   scene and what blends over it, before the temporal filter.
+- [ADR 0054](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0054-spot-light-beams-and-fog-history-clamp.md) — why a spot
+  light's shaft is drawn per pixel rather than through the froxels, and why the fog's history is
+  clamped.
 - [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md) — what the samples measure.
 - [The samples](samples.md) — `villa_rust` and `villa_cpp` are the scene most of this chapter
   describes.

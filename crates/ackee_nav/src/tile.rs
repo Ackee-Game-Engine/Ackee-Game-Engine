@@ -140,6 +140,16 @@ pub fn cell_to_world(origin: f32, cell: i32, cs: f32) -> f32 {
 
 /// The triangles touching each tile (with `margin` cells around it), in input order.
 pub fn tile_triangles(input: &NavInput, settings: &BakeSettings, margin: i32) -> Vec<Vec<u32>> {
+    tile_triangles_where(input, settings, margin, |_| true)
+}
+
+/// The same, listing only the tiles `wanted` says yes to (the rest are left empty): a rebake's.
+pub fn tile_triangles_where(
+    input: &NavInput,
+    settings: &BakeSettings,
+    margin: i32,
+    wanted: impl Fn(usize) -> bool,
+) -> Vec<Vec<u32>> {
     let (tw, td) = tile_counts(settings);
     let mut lists = vec![Vec::new(); (tw * td) as usize];
     let cs = settings.cell_size;
@@ -165,7 +175,10 @@ pub fn tile_triangles(input: &NavInput, settings: &BakeSettings, margin: i32) ->
         let tz1 = cz1.div_euclid(ts).min(td - 1);
         for tz in tz0..=tz1 {
             for tx in tx0..=tx1 {
-                lists[(tx + tz * tw) as usize].push(t as u32);
+                let tile = (tx + tz * tw) as usize;
+                if wanted(tile) {
+                    lists[tile].push(t as u32);
+                }
             }
         }
     }

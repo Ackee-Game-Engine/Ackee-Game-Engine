@@ -5,7 +5,9 @@ use glam::Vec3;
 use crate::config::{AgentType, BakeSettings, NavInput, input_hash};
 use crate::fly::FlyGrid;
 use crate::navmesh::NavMesh;
-use crate::tile::{AgentCells, NavTile, bake_tile, tile_counts, tile_triangles};
+use crate::tile::{
+    AgentCells, NavTile, bake_tile, tile_counts, tile_triangles, tile_triangles_where,
+};
 
 /// One agent type's navigation.
 #[derive(Debug, Clone)]
@@ -116,8 +118,7 @@ impl NavData {
     /// were rebaked.
     pub fn rebake(&mut self, input: &NavInput, min: Vec3, max: Vec3, version: u64) -> usize {
         let settings = self.settings.clone();
-        let lists = tile_triangles(input, &settings, margin(&settings, &self.agents));
-        let (tw, _) = tile_counts(&settings);
+        let (tw, td) = tile_counts(&settings);
         let mut jobs = Vec::new();
         for (a, nav) in self.navs.iter().enumerate() {
             if let AgentNav::Walk(mesh) = nav {
@@ -129,6 +130,13 @@ impl NavData {
                 }
             }
         }
+        let mut wanted = vec![false; (tw * td).max(0) as usize];
+        for &(_, t) in &jobs {
+            wanted[t as usize] = true;
+        }
+        let lists = tile_triangles_where(input, &settings, margin(&settings, &self.agents), |t| {
+            wanted[t]
+        });
         let agents = &self.agents;
         let tiles = ackee_core::tasks::par_map(jobs.clone(), |(a, t)| {
             bake_tile(
@@ -147,11 +155,13 @@ impl NavData {
                 mesh.versions[t as usize] = version;
             }
         }
-        for (a, nav) in self.navs.iter_mut().enumerate() {
+        for nav in &mut self.navs {
             match nav {
                 AgentNav::Walk(mesh) => mesh.connect(&input.links),
                 AgentNav::Fly(grid) => {
-                    *grid = FlyGrid::build(input, &settings, &self.agents[a]);
+                    // Its columns over the region, a cell wider.
+                    let pad = Vec3::new(1.0, 0.0, 1.0) * grid.cell;
+                    grid.rebuild_region(input, min - pad, max + pad);
                     grid.version = version;
                 }
             }

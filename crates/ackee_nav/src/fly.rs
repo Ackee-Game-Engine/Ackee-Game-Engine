@@ -41,44 +41,99 @@ impl FlyGrid {
             ((ext.y / cell).ceil() as i32).max(1),
             ((ext.z / cell).ceil() as i32).max(1),
         );
-        let origin = settings.bounds_min;
-        let bmax = origin + dims.as_vec3() * cell;
-        let ch = cell * 0.5;
-        let mut hf = Heightfield::new(dims.x, dims.z, origin, bmax, cell, ch);
+        let count = (dims.x * dims.y * dims.z) as usize;
+        let mut grid = Self {
+            origin: settings.bounds_min,
+            cell,
+            dims,
+            solid: vec![0; count.div_ceil(64)],
+            version: 0,
+        };
+        let hf = grid.heightfield(input, None);
+        for z in 0..dims.z {
+            for x in 0..dims.x {
+                grid.fill_column(&hf, x, z);
+            }
+        }
+        grid
+    }
+
+    /// Builds the columns over `min`..`max` (seen from above) again from `input` and leaves
+    /// the rest as they were: what a rebake round a gate needs, for a fraction of a whole
+    /// build. The columns come out as a whole build makes them, because the heightfield is
+    /// the whole grid's and every triangle that reaches a column is rasterized into it.
+    pub fn rebuild_region(&mut self, input: &NavInput, min: Vec3, max: Vec3) {
+        let lo = self.cell_of(min);
+        let hi = self.cell_of(max);
+        let (x0, x1) = (lo.x.max(0), hi.x.min(self.dims.x - 1));
+        let (z0, z1) = (lo.z.max(0), hi.z.min(self.dims.z - 1));
+        if x0 > x1 || z0 > z1 {
+            return;
+        }
+        // The region's columns, a cell wider, from above: the triangles that can reach them.
+        let reach = (
+            self.origin + Vec3::new((x0 - 1) as f32, 0.0, (z0 - 1) as f32) * self.cell,
+            self.origin + Vec3::new((x1 + 2) as f32, 0.0, (z1 + 2) as f32) * self.cell,
+        );
+        let hf = self.heightfield(input, Some(reach));
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                for y in 0..self.dims.y {
+                    let i = self.index(IVec3::new(x, y, z));
+                    self.solid[i / 64] &= !(1 << (i % 64));
+                }
+                self.fill_column(&hf, x, z);
+            }
+        }
+    }
+
+    /// The scene rasterized over the whole grid at its cell size: every triangle, or those
+    /// whose box from above meets `only`.
+    fn heightfield(&self, input: &NavInput, only: Option<(Vec3, Vec3)>) -> Heightfield {
+        let bmax = self.origin + self.dims.as_vec3() * self.cell;
+        let mut hf = Heightfield::new(
+            self.dims.x,
+            self.dims.z,
+            self.origin,
+            bmax,
+            self.cell,
+            self.cell * 0.5,
+        );
         for tri in &input.triangles {
             let v = [
                 input.vertices[tri[0] as usize],
                 input.vertices[tri[1] as usize],
                 input.vertices[tri[2] as usize],
             ];
-            hf.rasterize_triangle(v, AREA_WALKABLE, 0);
-        }
-        let count = (dims.x * dims.y * dims.z) as usize;
-        let mut grid = Self {
-            origin,
-            cell,
-            dims,
-            solid: vec![0; count.div_ceil(64)],
-            version: 0,
-        };
-        for z in 0..dims.z {
-            for x in 0..dims.x {
-                let mut first = true;
-                for s in hf.column(x, z) {
-                    let lo = if first {
-                        0
-                    } else {
-                        (s.smin as f32 * ch / cell).floor() as i32
-                    };
-                    first = false;
-                    let hi = ((s.smax as f32 * ch / cell).ceil() as i32).min(dims.y);
-                    for y in lo.max(0)..hi.max(lo.max(0) + 1).min(dims.y) {
-                        grid.set_solid(IVec3::new(x, y, z));
-                    }
+            if let Some((rmin, rmax)) = only {
+                let tmin = v[0].min(v[1]).min(v[2]);
+                let tmax = v[0].max(v[1]).max(v[2]);
+                if tmax.x < rmin.x || tmin.x > rmax.x || tmax.z < rmin.z || tmin.z > rmax.z {
+                    continue;
                 }
             }
+            hf.rasterize_triangle(v, AREA_WALKABLE, 0);
         }
-        grid
+        hf
+    }
+
+    /// One column's cells from the heightfield: solid through every span, and everything
+    /// under the lowest.
+    fn fill_column(&mut self, hf: &Heightfield, x: i32, z: i32) {
+        let ch = self.cell * 0.5;
+        let mut first = true;
+        for s in hf.column(x, z) {
+            let lo = if first {
+                0
+            } else {
+                (s.smin as f32 * ch / self.cell).floor() as i32
+            };
+            first = false;
+            let hi = ((s.smax as f32 * ch / self.cell).ceil() as i32).min(self.dims.y);
+            for y in lo.max(0)..hi.max(lo.max(0) + 1).min(self.dims.y) {
+                self.set_solid(IVec3::new(x, y, z));
+            }
+        }
     }
 
     fn index(&self, c: IVec3) -> usize {
@@ -397,6 +452,19 @@ mod tests {
             .unwrap();
         assert!(!path.partial);
         assert!(path.points.iter().all(|p| p.pos.y < 3.0));
+    }
+
+    #[test]
+    fn a_region_rebuilt_matches_a_whole_build() {
+        let (mut input, settings) = world();
+        let before = FlyGrid::build(&input, &settings, &flyer());
+        // A pillar goes up by the wall; the region round it is rebuilt.
+        input.add_box(Vec3::new(3.0, 0.0, 3.0), Vec3::new(4.0, 8.0, 4.0));
+        let whole = FlyGrid::build(&input, &settings, &flyer());
+        assert_ne!(before, whole);
+        let mut rebuilt = before.clone();
+        rebuilt.rebuild_region(&input, Vec3::new(2.5, 0.0, 2.5), Vec3::new(4.5, 0.0, 4.5));
+        assert_eq!(rebuilt, whole);
     }
 
     #[test]

@@ -13548,6 +13548,45 @@ impl Renderer {
         Some(positions)
     }
 
+    /// The index run every terrain tile's ray-traced grid shares, read back out of the
+    /// geometry arena. `None` before a traced frame has met a terrain tile.
+    ///
+    /// It waits for the GPU and is here for the tests: the run is shared by every tile and
+    /// written once, so a test checks that nothing else in the arena has written over it.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_ray_terrain_indices(&self) -> Option<Vec<u32>> {
+        let range = self.ray_scene.as_ref()?.terrain_indices()?;
+        let arena = self.geometry.as_ref()?;
+        let bytes = u64::from(range.index_count) * 4;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee terrain index readback"),
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee terrain index readback"),
+            });
+        encoder.copy_buffer_to_buffer(
+            arena.index_buffer(),
+            u64::from(range.index_offset) * 4,
+            &staging,
+            0,
+            bytes,
+        );
+        self.queue.submit([encoder.finish()]);
+        staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let view = staging.slice(..).get_mapped_range().ok()?;
+        let indices = bytemuck::cast_slice::<u8, u32>(&view).to_vec();
+        drop(view);
+        staging.unmap();
+        Some(indices)
+    }
+
     /// Where one entity's hair guides ended up, in world space, after the last frame.
     ///
     /// The Full tier steps the guides in a compute pass and nothing else reads them back, so

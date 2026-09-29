@@ -795,6 +795,11 @@ impl RayScene {
         self.forced_instance_limit = limit;
     }
 
+    /// The index run every terrain tile's grid shares, once the first tile has been met.
+    pub fn terrain_indices(&self) -> Option<ArenaRange> {
+        self.terrain_indices
+    }
+
     /// Forgets every BLAS, so the next frame builds them again. Called when the arena moves or
     /// a mesh is replaced under a handle that already has one.
     pub fn invalidate_mesh(&mut self, mesh: Handle<GpuMesh>) {
@@ -1097,8 +1102,10 @@ impl RayScene {
                 .get(&tile.key)
                 .is_none_or(|grid| grid.version != tile.version);
             if stale {
+                // A grid's range carries the index run every tile shares, which is not the
+                // grid's to give back: only its vertices were reserved.
                 if let Some(grid) = self.terrain.remove(&tile.key) {
-                    arena.remove(grid.vertices);
+                    arena.remove_reserved(grid.vertices);
                 }
                 let indices = self.terrain_indices.expect("written above");
                 let range = arena.reserve(
@@ -1186,7 +1193,7 @@ impl RayScene {
             .collect();
         for key in stale {
             let grid = self.terrain.remove(&key).expect("listed above");
-            arena.remove(grid.vertices);
+            arena.remove_reserved(grid.vertices);
         }
     }
 

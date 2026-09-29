@@ -8,6 +8,7 @@ pub mod character;
 pub mod format;
 pub mod hierarchy;
 pub mod ids;
+pub mod navigation;
 pub mod reflected;
 pub mod texture_settings;
 pub mod ui;

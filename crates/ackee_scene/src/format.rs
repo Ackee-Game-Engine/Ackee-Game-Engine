@@ -183,6 +183,11 @@ pub struct EnvironmentDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, [f32; 4]>,
+    /// Navigation meshes for the scene's agents (see [`crate::navigation`]). Left out, the
+    /// scene has no navigation, which is what every scene written before there was any is.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub navigation: Option<crate::navigation::NavigationDesc>,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
 }
@@ -723,6 +728,7 @@ impl Default for EnvironmentDesc {
             weather: None,
             volumetric_clouds: None,
             parameters: BTreeMap::new(),
+            navigation: None,
             seed: 1,
         }
     }
@@ -885,6 +891,14 @@ pub struct EntityDesc {
     /// [`WindZoneDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wind_zone: Option<WindZoneDesc>,
+    /// An off-mesh navigation link from the entity to a point in its frame: a jump, a drop,
+    /// a ladder, a lift (see [`crate::navigation::NavLinkDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nav_link: Option<crate::navigation::NavLinkDesc>,
+    /// A box that paints a navigation area onto the floor inside it (see
+    /// [`crate::navigation::NavAreaDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nav_area: Option<crate::navigation::NavAreaDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -4637,7 +4651,9 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         cloth,
         ragdoll,
         replicated,
-        wind_zone
+        wind_zone,
+        nav_link,
+        nav_area
     );
     for component in &instance.components {
         match merged
@@ -6019,6 +6035,8 @@ mod tests {
             fog_volume: Some(FogVolumeDesc::default()),
             decal: Some(DecalDesc::default()),
             wind_zone: Some(WindZoneDesc::default()),
+            nav_link: Some(crate::navigation::NavLinkDesc::default()),
+            nav_area: Some(crate::navigation::NavAreaDesc::default()),
             ..Default::default()
         };
         let merged = merge_prefab(template, &instance);

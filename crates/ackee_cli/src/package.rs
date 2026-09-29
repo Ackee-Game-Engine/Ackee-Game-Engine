@@ -491,8 +491,13 @@ pub fn summary(report: &CookReport, pack: &Path) -> String {
         0 => String::new(),
         n => format!(", {n} sky-exposure map{}", if n == 1 { "" } else { "s" }),
     };
+    // And baked navigation, named only for a game that has any.
+    let navigation = match report.count(CookKind::Navigation) {
+        0 => String::new(),
+        n => format!(", {n} navigation mesh{}", if n == 1 { "" } else { "es" }),
+    };
     format!(
-        "{} files ({}, {}, {}{characters}{exposure}{meshlets}{clusters}): {} -> {} in {}",
+        "{} files ({}, {}, {}{characters}{exposure}{navigation}{meshlets}{clusters}): {} -> {} in {}",
         report.files.len(),
         count(CookKind::Model, "model"),
         count(CookKind::Texture, "texture"),

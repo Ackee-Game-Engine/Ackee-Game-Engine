@@ -233,5 +233,5 @@ fn golden_hashes() {
     assert_eq!(flat, GOLDEN_FLAT, "flat {flat:#018x}");
 }
 
-const GOLDEN_TWO_STOREY: u64 = 0x15bc5229daaf81df;
-const GOLDEN_FLAT: u64 = 0xffa2ac4aa405a43f;
+const GOLDEN_TWO_STOREY: u64 = 0x6de8b6896f7950c0;
+const GOLDEN_FLAT: u64 = 0x70e1504af9c50953;

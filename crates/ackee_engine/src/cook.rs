@@ -157,6 +157,9 @@ pub enum CookKind {
     /// A terrain's baked sky-exposure and puddle map (`<terrain>.expo`), built by the cook
     /// rather than found on disk.
     SkyExposure,
+    /// A scene's baked navigation (`<scene>.nav`), built by the cook rather than found on
+    /// disk.
+    Navigation,
     Lut,
     InputMap,
     Font,
@@ -195,6 +198,7 @@ impl CookKind {
             Self::Terrain => "terrain",
             Self::TerrainTile => "terrain tile",
             Self::SkyExposure => "sky exposure",
+            Self::Navigation => "navigation",
             Self::InputMap => "input map",
             Self::Font => "font",
             Self::Data => "data",
@@ -300,6 +304,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
     let hulls = hull_models(&entities, root);
     let geometry = virtual_models(&entities, &names, root)?;
     let exposure = sky_exposure_maps(options, &names);
+    let navigation = navigation_maps(options, &names);
     let context = CookContext {
         options,
         root,
@@ -308,6 +313,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
         hulls: &hulls,
         geometry: &geometry,
         exposure: &exposure,
+        navigation: &navigation,
         scene_name: &scene_name,
         input_name: &input_name,
     };
@@ -353,6 +359,8 @@ struct CookContext<'a> {
     geometry: &'a HashSet<String>,
     /// Baked sky-exposure maps, by the pack name of the terrain manifest they belong to.
     exposure: &'a [(String, Vec<u8>)],
+    /// Baked navigation, by the pack name of the scene it belongs to.
+    navigation: &'a [(String, Vec<u8>)],
     scene_name: &'a Option<String>,
     input_name: &'a Option<String>,
 }
@@ -719,6 +727,18 @@ fn cook_one(
             (CookKind::Data, bytes, true)
         }
     };
+    if let Some((_, nav)) = context.navigation.iter().find(|(scene, _)| scene == name) {
+        // Before the scene, as the hull goes before its model.
+        out.push(CookedEntry {
+            name: navigation_name(name),
+            kind: CookKind::Navigation,
+            source_size: 0,
+            data: nav.clone(),
+            compress: true,
+            meshlets: (0, 0),
+            clusters: (0, 0),
+        });
+    }
     out.push(CookedEntry {
         name: name.to_owned(),
         kind,
@@ -1018,6 +1038,81 @@ fn sky_exposure_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Ve
         out.push((placement.name, data));
     }
     out
+}
+
+/// The pack name of a scene's navigation: `main_street.ron` gives `main_street.nav`.
+pub fn navigation_name(scene: &str) -> String {
+    match scene.rsplit_once('.') {
+        Some((stem, _)) => format!("{stem}.nav"),
+        None => format!("{scene}.nav"),
+    }
+}
+
+/// Bakes the navigation of every scene in the asset set that has a `navigation` section.
+///
+/// Each scene is spawned into a world of its own and its input collected there -- the same
+/// function the player runs when it loads the scene -- so the file's input hash is the one the
+/// player will compute, and a loose run and a packaged one navigate the same mesh. Baked files
+/// are cached by that hash and, like the sky-exposure maps, also written beside the scene on
+/// disk. A scene that will not spawn is left to its own cook to report.
+fn navigation_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Vec<u8>)> {
+    let root = &options.root;
+    let scenes: Vec<(String, SceneFile)> = names
+        .iter()
+        .filter(|name| name.ends_with(".ron") && !name.starts_with("prefabs/"))
+        .filter_map(|name| {
+            let text = std::fs::read_to_string(root.join(name)).ok()?;
+            if !text.contains("navigation") {
+                return None;
+            }
+            let scene = SceneFile::parse(&text, &root.join(name)).ok()?;
+            scene
+                .environment
+                .navigation
+                .is_some()
+                .then(|| (name.clone(), scene))
+        })
+        .collect();
+    let baked = ackee_core::tasks::par_map(scenes, |(name, scene)| {
+        let desc = scene.environment.navigation.clone()?;
+        let mut world = ackee_ecs::World::new();
+        if let Err(error) = crate::game::spawn_scene(&mut world, &scene, root) {
+            ackee_core::log::warn!(%error, scene = %name, "cannot spawn a scene to bake its navigation");
+            return None;
+        }
+        let input = crate::navigation::collect_input(&mut world, &desc);
+        let settings = crate::navigation::bake_settings(&desc, &input);
+        let agents = crate::navigation::agent_types(&desc);
+        let key = format!(
+            "{:016x}-nav{}",
+            ackee_nav::input_hash(&input, &settings, &agents),
+            ackee_nav::FORMAT_VERSION
+        );
+        let cached = options
+            .cache
+            .as_deref()
+            .and_then(|cache| std::fs::read(cache.join(&key)).ok())
+            .filter(|bytes| ackee_nav::format::read(bytes).is_ok());
+        let bytes = match cached {
+            Some(bytes) => bytes,
+            None => {
+                let data = ackee_nav::bake(&input, &settings, &agents);
+                let bytes = ackee_nav::format::write(&data);
+                if let Some(cache) = options.cache.as_deref()
+                    && std::fs::create_dir_all(cache).is_ok()
+                {
+                    let _ = std::fs::write(cache.join(&key), &bytes);
+                }
+                bytes
+            }
+        };
+        let file = navigation_name(&name);
+        if let Err(error) = std::fs::write(root.join(&file), &bytes) {
+            ackee_core::log::warn!(%error, file, "cannot write a scene's navigation");
+        }
+        Some((name, bytes))
+    });
+    baked.into_iter().flatten().collect()
 }
 
 /// Every terrain in a resolved scene, with its world position.
@@ -1410,6 +1505,8 @@ fn collect(
                 files.push((name, path));
             } else if extension == ackee_asset::cooked::SKY_EXPOSURE_EXTENSION {
                 skipped.push((name, "sky exposure is baked by the cook"));
+            } else if extension == "nav" {
+                skipped.push((name, "navigation is baked by the cook"));
             } else if extension == "bin" {
                 skipped.push((name, "glTF buffers are part of the cooked models"));
             } else {

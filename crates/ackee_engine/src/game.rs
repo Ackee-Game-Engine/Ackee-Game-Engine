@@ -229,6 +229,9 @@ pub mod labels {
     pub const PROBE_KEYFRAMES: &str = "probe keyframes";
     /// Post-update: writes the weather's global material parameters to the renderer.
     pub const SURFACE_PARAMETERS: &str = "surface parameters";
+    /// Post-update, before transforms: rebuilds the navigation tiles gameplay asked for this
+    /// frame, after its despawns (see [`crate::navigation`]).
+    pub const NAVIGATION: &str = "navigation";
     /// Post-update: recomputes `GlobalTransform` of entities in hierarchies.
     pub const TRANSFORMS: &str = "transforms";
     /// Post-update, after transforms: blends the render volumes the camera is inside.
@@ -649,6 +652,21 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         system(crate::surface::feed_surface_parameters)
             .label(SURFACE_PARAMETERS)
             .before(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(|world: &mut World| {
+            crate::navigation::serve_rebuilds(world);
+        })
+        .label(NAVIGATION)
+        .before(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(|world: &mut World| {
+            crate::navigation::draw_navigation_debug(world);
+        })
+        .after(NAVIGATION),
     );
     schedule.add_system(
         Stage::PostUpdate,
@@ -1191,6 +1209,7 @@ pub fn spawn_scene(
         .expect("inserted above")
         .0
         .extend(scene.globals.clone());
+    let navigation = scene.environment.navigation.clone();
     apply_environment_in(world, scene.environment, asset_root);
     // Reserve the scene's runtime ids first, so entities spawned before the ones that
     // carry them don't take them.
@@ -1215,6 +1234,12 @@ pub fn spawn_scene(
         })
         .collect();
     finish_entity_refs(world);
+    // Navigation last: it is collected from the colliders the entities just brought. The
+    // cooked file is the loaded scene's, when there is a loaded scene to name it.
+    let nav_file = world
+        .resource::<GameAssets>()
+        .map(|assets| crate::navigation::nav_file_for(&assets.scene));
+    crate::navigation::build_navigation(world, navigation.as_ref(), nav_file.as_deref());
     Ok(entities)
 }
 
@@ -2128,6 +2153,12 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     if let Some(zone) = &desc.wind_zone {
         let _ = world.insert(entity, crate::wind::WindZone::from_desc(zone));
+    }
+    if let Some(link) = &desc.nav_link {
+        let _ = world.insert(entity, crate::navigation::NavLink(link.clone()));
+    }
+    if let Some(area) = &desc.nav_area {
+        let _ = world.insert(entity, crate::navigation::NavArea(area.clone()));
     }
     if let Some(sky) = &desc.sky_atmosphere
         && let Some(renderer) = world.resource_mut::<ackee_render::Renderer>()

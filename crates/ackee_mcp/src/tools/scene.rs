@@ -76,6 +76,8 @@ pub const SECTIONS: &[&str] = &[
     "ragdoll",
     "replicated",
     "wind_zone",
+    "nav_link",
+    "nav_area",
 ];
 
 pub const TOOLS: &[ToolDesc] = &[
@@ -1599,6 +1601,7 @@ fn environment_fields() -> Vec<String> {
         weather: Some(ackee_engine::scene::format::WeatherDesc::default()),
         volumetric_clouds: Some(ackee_engine::scene::format::VolumetricCloudsDesc::default()),
         parameters: std::collections::BTreeMap::from([("probe".to_owned(), [1.0; 4])]),
+        navigation: Some(ackee_engine::scene::navigation::NavigationDesc::default()),
         seed: 1,
     };
     serde_json::to_value(&probe)

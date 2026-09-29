@@ -1038,6 +1038,8 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         ragdoll,
         replicated,
         wind_zone,
+        nav_link,
+        nav_area,
         components,
         children,
     );

@@ -436,6 +436,7 @@ impl Fnv {
 }
 
 /// A hash of everything a bake depends on, stored in the baked file so a stale one is noticed.
+/// Links are left out: they are connected at load, not baked.
 pub fn input_hash(input: &NavInput, settings: &BakeSettings, agents: &[AgentType]) -> u64 {
     let mut h = Fnv::default();
     h.u32(crate::FORMAT_VERSION);
@@ -483,17 +484,9 @@ pub fn input_hash(input: &NavInput, settings: &BakeSettings, agents: &[AgentType
         h.vec3(v.half_extents);
         h.bytes(&[v.area]);
     }
-    h.u32(input.links.len() as u32);
-    for l in &input.links {
-        h.vec3(l.start);
-        h.vec3(l.end);
-        h.f32(l.radius);
-        h.bytes(&[l.bidirectional as u8, l.kind as u8, l.area]);
-        h.f32(l.cost);
-        h.u64(l.agents);
-        h.u64(l.id);
-        h.bytes(&[l.enabled as u8]);
-    }
+    // Links are not baked -- they are joined to the mesh when it is loaded, from the scene as
+    // it is -- and their ids are entity ids, which differ between two worlds holding the same
+    // scene. So they are not part of what makes a baked file current.
     h.0
 }
 

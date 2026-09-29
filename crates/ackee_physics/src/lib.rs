@@ -244,6 +244,21 @@ pub fn convex_hull(points: &[Vec3]) -> Vec<Vec3> {
     }
 }
 
+/// The convex hull of `points` as triangles (vertices and indices), for tools that need its
+/// faces rather than its corners -- navigation bakes one for every [`ShapeDesc::ConvexHull`]
+/// collider. Empty when the points span no volume.
+pub fn convex_hull_triangles(points: &[Vec3]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    if points.len() < 4 {
+        return (Vec::new(), Vec::new());
+    }
+    let (vertices, indices) = rapier3d::parry::transformation::convex_hull(points);
+    if has_volume(&vertices) {
+        (vertices, indices)
+    } else {
+        (Vec::new(), Vec::new())
+    }
+}
+
 /// Whether some four of the points span a volume (they aren't all on one plane).
 fn has_volume(points: &[Vec3]) -> bool {
     let Some(&origin) = points.first() else {

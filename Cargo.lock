@@ -188,6 +188,7 @@ dependencies = [
  "ackee_ecs",
  "ackee_geometry",
  "ackee_graph",
+ "ackee_nav",
  "ackee_net",
  "ackee_physics",
  "ackee_platform",

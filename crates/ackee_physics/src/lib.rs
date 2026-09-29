@@ -368,6 +368,9 @@ pub struct Physics {
     rewound: Vec<(Entity, Vec3, Quat)>,
     /// Terrain tile colliders by terrain entity and tile.
     terrain_tiles: HashMap<(Entity, (u32, u32)), terrain::TerrainTileRecord>,
+    /// The world's change tick at the last [`Physics::sync`]: only bodies under a transform
+    /// changed since then can have been teleported. `None` checks every body.
+    synced_tick: Option<u64>,
 }
 
 impl std::fmt::Debug for Physics {
@@ -451,6 +454,7 @@ impl Physics {
             bone_by_collider: HashMap::new(),
             rewound: Vec::new(),
             terrain_tiles: HashMap::new(),
+            synced_tick: None,
         }
     }
 
@@ -696,8 +700,18 @@ impl Physics {
 
         self.sync_joints(world);
 
-        // Teleports: a world transform that differs from what physics last wrote.
+        // Teleports: a world transform that differs from what physics last wrote. Only a body
+        // whose own transform or an ancestor's changed since the last sync can have moved, so
+        // the rest -- in a level, nearly every body is a fixed collider nothing moves -- are
+        // not walked up their hierarchies again.
+        // (A tick ahead of the world's is another world's: every body is checked then.)
+        let now = world.change_tick();
+        let since = self.synced_tick.replace(now).filter(|&since| since <= now);
+        let moved = since.map(|since| moved_since(world, since));
         for (entity, record) in &mut self.records {
+            if moved.as_ref().is_some_and(|moved| !moved.contains(entity)) {
+                continue;
+            }
             let Some(transform) = world_transform(world, *entity) else {
                 continue;
             };
@@ -1023,6 +1037,8 @@ impl Physics {
         self.world.ccd_solver = CCDSolver::new();
         self.records = s.records;
         self.attached = s.attached;
+        // The restored records' last poses are the snapshot's: check every body again.
+        self.synced_tick = None;
         self.entity_by_collider = s.entity_by_collider;
         self.joints = s.joints;
         self.world_anchor = s.world_anchor;
@@ -1101,11 +1117,14 @@ impl Physics {
 
     fn write_back(&mut self, world: &mut World) {
         // Parents before children: a child body's local transform is taken relative to its
-        // parent's pose, so the parent must already be in place.
+        // parent's pose, so the parent must already be in place. Fixed bodies never move, so
+        // only the others are ordered (and written).
+        let bodies = &self.world.bodies;
         let mut order: Vec<(usize, Entity)> = self
             .records
-            .keys()
-            .map(|&entity| {
+            .iter()
+            .filter(|(_, record)| bodies.get(record.body).is_some_and(|body| !body.is_fixed()))
+            .map(|(&entity, _)| {
                 let mut depth = 0;
                 let mut current = entity;
                 while let Some(parent) = world.get::<Parent>(current) {
@@ -1658,6 +1677,29 @@ fn unlocked(velocity: Vec3, locks: AxisLocks) -> Vec3 {
 /// with (rapier's group test would also require the collider to collide with the query).
 fn on_layers(mask: LayerMask) -> impl Fn(ColliderHandle, &rapier3d::geometry::Collider) -> bool {
     move |_, collider| collider.collision_groups().memberships.bits() & mask.0 != 0
+}
+
+/// Every entity whose world transform may have changed since the change tick `since`: those
+/// whose `Transform` or `Parent` was written at or after it, and their descendants.
+///
+/// At or after, not after: without a schedule to advance the tick, a change made in the same
+/// tick as the last sync would otherwise go unseen. That only ever checks a body too many.
+fn moved_since(world: &mut World, since: u64) -> HashSet<Entity> {
+    let last = world.last_change_tick();
+    world.set_last_change_tick(since.saturating_sub(1));
+    let roots: Vec<Entity> = world
+        .query_ref_filtered::<Entity, ackee_ecs::Changed<Transform>>()
+        .chain(world.query_ref_filtered::<Entity, ackee_ecs::Changed<Parent>>())
+        .collect();
+    world.set_last_change_tick(last);
+    let mut moved = HashSet::with_capacity(roots.len());
+    for root in roots {
+        if moved.contains(&root) {
+            continue;
+        }
+        moved.extend(ackee_scene::hierarchy::with_descendants(world, root));
+    }
+    moved
 }
 
 /// The nearest ancestor of `entity` with a `RigidBody`.

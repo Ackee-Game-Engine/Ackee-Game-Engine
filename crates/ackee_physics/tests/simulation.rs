@@ -436,3 +436,65 @@ fn nested_dynamic_bodies_write_back_parents_first() {
         }
     }
 }
+
+/// A fixed collider under a group, as a level's pieces are: moving the group (or the piece)
+/// moves the collider at the next sync, whether or not anything advances the world's change
+/// tick in between, and a piece nothing moved stays where it is.
+#[test]
+fn fixed_colliders_follow_their_group_whatever_the_change_tick() {
+    use ackee_scene::hierarchy::set_parent;
+    for advance_ticks in [false, true] {
+        let mut world = World::new();
+        let mut physics = Physics::new(Vec3::ZERO, FRAME);
+        let group = world.spawn_bundle((Transform::default(),));
+        let wall = |world: &mut World, x: f32| {
+            let piece = world.spawn_bundle((
+                Transform::from_xyz(x, 0.0, 0.0),
+                Collider(ColliderDesc {
+                    shape: ShapeDesc::Cuboid {
+                        half_extents: [0.5, 2.0, 2.0],
+                    },
+                    ..Default::default()
+                }),
+            ));
+            set_parent(world, piece, Some(group), false).unwrap();
+            piece
+        };
+        let near = wall(&mut world, 5.0);
+        let far = wall(&mut world, 20.0);
+        let hit = |physics: &Physics| {
+            physics
+                .raycast(Vec3::ZERO, Vec3::X, 100.0, None)
+                .map(|hit| (hit.entity, hit.point.x))
+        };
+        let tick = |world: &mut World| {
+            if advance_ticks {
+                world.increment_change_tick();
+            }
+        };
+        physics.step(&mut world, FRAME);
+        assert_eq!(hit(&physics).map(|h| h.0), Some(near));
+        // Syncs with nothing moved leave the pieces alone.
+        for _ in 0..3 {
+            tick(&mut world);
+            physics.step(&mut world, FRAME);
+        }
+        let (entity, x) = hit(&physics).unwrap();
+        assert_eq!(entity, near);
+        assert!((x - 4.5).abs() < 1e-3, "{x}");
+        // The group moves up out of the ray's way: both pieces go with it.
+        tick(&mut world);
+        world.get_mut::<Transform>(group).unwrap().translation.y = 10.0;
+        tick(&mut world);
+        physics.step(&mut world, FRAME);
+        assert_eq!(hit(&physics), None, "ticks advanced: {advance_ticks}");
+        // One piece comes back down on its own.
+        tick(&mut world);
+        world.get_mut::<Transform>(far).unwrap().translation.y = -10.0;
+        tick(&mut world);
+        physics.step(&mut world, FRAME);
+        let (entity, x) = hit(&physics).unwrap();
+        assert_eq!(entity, far, "ticks advanced: {advance_ticks}");
+        assert!((x - 19.5).abs() < 1e-3, "{x}");
+    }
+}

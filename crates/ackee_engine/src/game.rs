@@ -205,6 +205,9 @@ pub mod labels {
     pub const AUDIO_DELAYED: &str = "audio delayed";
     /// Fixed update, after the delayed sounds: starts, fades and stops the ambience beds.
     pub const AMBIENCE: &str = "ambience";
+    /// Fixed update, after the ambience: blends the reverb zones at the listener into the
+    /// `sfx` and `ambience` buses' reverb.
+    pub const REVERB_ZONES: &str = "reverb zones";
     /// Update: gameplay `on_begin_play` / `on_tick` callbacks (and module hot reload).
     pub const SCRIPTS: &str = "scripts";
     /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
@@ -534,6 +537,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .after(AUDIO_DELAYED),
         )
         .add_system(
+            Stage::FixedUpdate,
+            system(crate::reverb_zones::update_reverb_zones)
+                .label(REVERB_ZONES)
+                .after(AMBIENCE),
+        )
+        .add_system(
             Stage::Update,
             system(move |world: &mut World| {
                 if world.resource::<ScriptHost>().is_some() {
@@ -828,6 +837,7 @@ impl GamePlugin {
         });
         world.insert_resource(crate::audio::DelayedSounds::default());
         world.insert_resource(crate::audio::Ambience::default());
+        world.insert_resource(crate::reverb_zones::BusReverbs::default());
         world.insert_resource(Globals::default());
         world.insert_resource(EngineRequests::default());
         world.insert_resource(save_peeker(self.assets.clone()));
@@ -2159,6 +2169,9 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     if let Some(area) = &desc.nav_area {
         let _ = world.insert(entity, crate::navigation::NavArea(area.clone()));
+    }
+    if let Some(zone) = &desc.reverb_zone {
+        let _ = world.insert(entity, crate::reverb_zones::ReverbZone::from_desc(zone));
     }
     if let Some(sky) = &desc.sky_atmosphere
         && let Some(renderer) = world.resource_mut::<ackee_render::Renderer>()

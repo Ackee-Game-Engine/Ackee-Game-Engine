@@ -525,6 +525,96 @@ impl Default for WindZoneDesc {
     }
 }
 
+/// The shape of a [`ReverbZoneDesc`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum ReverbZoneShapeDesc {
+    /// A box of [`ReverbZoneDesc::half_extents`], centred on the entity and turned and scaled
+    /// with it.
+    #[default]
+    Box,
+    /// A sphere of [`ReverbZoneDesc::radius`], centred on the entity.
+    Sphere,
+}
+
+/// What a [`ReverbZoneDesc`] sounds like: one of the engine's presets, or its own numbers.
+///
+/// The presets are `ackee_audio::ReverbPreset`'s, in its order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum ReverbPresetDesc {
+    /// A drift or a corridor: close walls, short and dull.
+    #[default]
+    Tunnel,
+    /// A timbered room: a lift station, a landing.
+    Station,
+    /// A big room of rock: a stope, a hall.
+    Stope,
+    /// A small stone room with a high roof.
+    Chapel,
+    /// Far walls and a long, bright tail.
+    Cavern,
+    /// The zone's own `mix`, `feedback`, `damping` and `pre_delay`.
+    Custom,
+}
+
+/// A `reverb_zone` entity section: what the world sounds like while the listener (the active
+/// camera) is inside it.
+///
+/// The zones the listener stands in are blended into the reverb of the `sfx` and `ambience`
+/// buses; the music is left dry. A zone is at full strength `blend` metres in from its face
+/// and fades to nothing at the face, so walking out of a room crossfades into the tunnel
+/// outside. Where zones overlap, the higher `priority` takes as much of the blend as its
+/// weight gives it and the lower ones share what is left: a station inside a mine-wide
+/// tunnel zone is the station in the middle and the tunnel at its doors. Outside every zone
+/// there is no reverb. Gameplay can override a bus's reverb outright (`sound_set_reverb`,
+/// ABI 1.19) and hand it back to the zones.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct ReverbZoneDesc {
+    pub shape: ReverbZoneShapeDesc,
+    /// Half-extents in metres, in the entity's local frame (so its scale scales the box). A
+    /// sphere ignores it.
+    pub half_extents: [f32; 3],
+    /// Radius in metres. A box ignores it.
+    #[reflect(range(0.0, 500.0), step = 0.5)]
+    pub radius: f32,
+    pub preset: ReverbPresetDesc,
+    /// Dry to wet, 0 to 1 ([`ReverbPresetDesc::Custom`] only).
+    #[reflect(range(0.0, 1.0), step = 0.01)]
+    pub mix: f32,
+    /// The decay: 0.5 is a short corridor, 0.9 a cavern ([`ReverbPresetDesc::Custom`] only).
+    #[reflect(range(0.0, 0.98), step = 0.01)]
+    pub feedback: f32,
+    /// How much faster the highs die, 0 to 1 ([`ReverbPresetDesc::Custom`] only).
+    #[reflect(range(0.0, 1.0), step = 0.01)]
+    pub damping: f32,
+    /// Seconds before the reverb starts ([`ReverbPresetDesc::Custom`] only).
+    #[reflect(range(0.0, 0.25), step = 0.001)]
+    pub pre_delay: f32,
+    /// Metres in from the face over which the zone fades in, in the world whatever the
+    /// entity's scale. Zero is a hard edge.
+    #[reflect(range(0.0, 50.0), step = 0.25)]
+    pub blend: f32,
+    /// Where zones overlap, the higher priority wins the middle.
+    pub priority: i32,
+}
+
+impl Default for ReverbZoneDesc {
+    fn default() -> Self {
+        Self {
+            shape: ReverbZoneShapeDesc::Box,
+            half_extents: [5.0, 3.0, 5.0],
+            radius: 5.0,
+            preset: ReverbPresetDesc::Station,
+            mix: 0.3,
+            feedback: 0.7,
+            damping: 0.5,
+            pre_delay: 0.01,
+            blend: 1.0,
+            priority: 0,
+        }
+    }
+}
+
 /// The storm: for now, how often it strikes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
@@ -899,6 +989,10 @@ pub struct EntityDesc {
     /// [`crate::navigation::NavAreaDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nav_area: Option<crate::navigation::NavAreaDesc>,
+    /// A box or a sphere whose reverb the listener hears while inside it (see
+    /// [`ReverbZoneDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reverb_zone: Option<ReverbZoneDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -4660,7 +4754,8 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         replicated,
         wind_zone,
         nav_link,
-        nav_area
+        nav_area,
+        reverb_zone
     );
     for component in &instance.components {
         match merged
@@ -6065,6 +6160,7 @@ mod tests {
             wind_zone: Some(WindZoneDesc::default()),
             nav_link: Some(crate::navigation::NavLinkDesc::default()),
             nav_area: Some(crate::navigation::NavAreaDesc::default()),
+            reverb_zone: Some(ReverbZoneDesc::default()),
             ..Default::default()
         };
         let merged = merge_prefab(template, &instance);

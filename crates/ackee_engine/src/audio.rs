@@ -18,6 +18,12 @@
 //! request is made, from the counter inside [`ackee_audio::Audio`] — the one place that hands
 //! out ids, so that ids stay a single run of numbers whether the loop was started through the
 //! queue or directly — and travels in the request.
+//!
+//! # Reverb
+//!
+//! [`set_bus_reverb`] and [`clear_bus_reverb`] go through the queue too, and reach the scene's
+//! reverb zones ([`crate::reverb_zones`]) as well as the audio: a bus gameplay has set is one the
+//! zones leave alone until it is handed back.
 
 use std::path::Path;
 
@@ -154,16 +160,71 @@ pub fn set_bus_volume(world: &mut World, bus: Bus, volume: f32) {
     );
 }
 
+/// Takes a bus's reverb from the scene's reverb zones and sends it towards `reverb` over
+/// `seconds` (ABI 1.19's `sound_set_reverb`). The zones leave the bus alone until
+/// [`clear_bus_reverb`] hands it back. [`ReverbSettings::OFF`] silences the reverb and keeps
+/// the bus.
+pub fn set_bus_reverb(world: &mut World, bus: Bus, reverb: ReverbSettings, seconds: f32) {
+    request(
+        world,
+        AudioRequest::BusReverb {
+            bus: bus.index(),
+            mix: reverb.mix,
+            feedback: reverb.feedback,
+            damping: reverb.damping,
+            pre_delay: reverb.pre_delay,
+            seconds,
+        },
+    );
+}
+
+/// Hands a bus's reverb back to the scene's reverb zones, easing to what they give it over
+/// `seconds`. A bus the zones do not drive (`master`, `music`) eases to no reverb.
+pub fn clear_bus_reverb(world: &mut World, bus: Bus, seconds: f32) {
+    request(
+        world,
+        AudioRequest::ClearBusReverb {
+            bus: bus.index(),
+            seconds,
+        },
+    );
+}
+
 /// Applies a frame's audio requests, in order. Called by `process_requests` after the
 /// one-shots, so that a loop started in the same frame as a one-shot is recorded after it.
 pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest>) {
-    if requests.is_empty() {
+    if requests.is_empty() || world.resource::<Audio>().is_none() {
         return;
     }
-    let Some(audio) = world.resource_mut::<Audio>() else {
-        return;
-    };
     for request in requests {
+        // The reverb requests reach the zones' state as well as the audio.
+        let request = match request {
+            AudioRequest::BusReverb {
+                bus,
+                mix,
+                feedback,
+                damping,
+                pre_delay,
+                seconds,
+            } => {
+                let reverb = ReverbSettings {
+                    mix,
+                    feedback,
+                    damping,
+                    pre_delay,
+                };
+                crate::reverb_zones::override_bus(world, Bus::from_index(bus), reverb, seconds);
+                continue;
+            }
+            AudioRequest::ClearBusReverb { bus, seconds } => {
+                crate::reverb_zones::clear_bus(world, Bus::from_index(bus), seconds);
+                continue;
+            }
+            request => request,
+        };
+        let Some(audio) = world.resource_mut::<Audio>() else {
+            return;
+        };
         match request {
             AudioRequest::Loop {
                 handle,
@@ -192,6 +253,7 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
             AudioRequest::BusVolume { bus, volume } => {
                 audio.set_bus_volume(Bus::from_index(bus), volume);
             }
+            AudioRequest::BusReverb { .. } | AudioRequest::ClearBusReverb { .. } => {}
         }
     }
 }

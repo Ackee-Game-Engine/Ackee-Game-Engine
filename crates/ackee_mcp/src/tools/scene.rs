@@ -78,6 +78,7 @@ pub const SECTIONS: &[&str] = &[
     "wind_zone",
     "nav_link",
     "nav_area",
+    "reverb_zone",
 ];
 
 pub const TOOLS: &[ToolDesc] = &[

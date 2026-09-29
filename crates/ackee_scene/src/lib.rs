@@ -121,6 +121,19 @@ pub enum AudioRequest {
     Stop { handle: u32, seconds: f32 },
     /// Set a bus's volume.
     BusVolume { bus: u8, volume: f32 },
+    /// Send a bus's reverb towards new settings over a time, overriding whatever the scene's
+    /// reverb zones give it until [`AudioRequest::ClearBusReverb`] (ABI 1.19).
+    BusReverb {
+        bus: u8,
+        mix: f32,
+        feedback: f32,
+        damping: f32,
+        pre_delay: f32,
+        seconds: f32,
+    },
+    /// Hand a bus's reverb back to the scene's reverb zones, easing to what they give it over
+    /// a time.
+    ClearBusReverb { bus: u8, seconds: f32 },
 }
 
 /// Numbers a game keeps between runs, apart from any save (ABI 1.13): its options.

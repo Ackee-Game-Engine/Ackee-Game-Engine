@@ -37,6 +37,7 @@ pub mod netplay;
 pub mod probe_keyframes;
 pub mod render_volumes;
 pub mod replication;
+pub mod reverb_zones;
 pub mod rigs;
 mod runner;
 pub mod schedule;

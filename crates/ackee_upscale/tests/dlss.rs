@@ -879,3 +879,176 @@ fn a_game_names_its_own_project_id() {
         gpu.info.name
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The model: Transformer or CNN.
+
+/// Every model in every mode NGX offers at 1080p. Each creation carries its mode's preset
+/// (`active_preset`), which only shows in what NGX then allocates: the Transformer model asks
+/// for NGX's own default presets, so it allocates exactly what Auto does, and a CNN preset NGX
+/// took allocates about two thirds of that -- in the mode's own hint, or it would have fallen
+/// back to the default and matched. A CNN request NGX did not take is reported as the
+/// Transformer model, with the Transformer's allocation.
+fn models_in_every_mode(gpu: &Gpu) {
+    use dlss::DlssModel;
+    let scene = Scene::new(&gpu.device);
+    let mut dlss = Dlss::new(&gpu.device, &gpu.queue).unwrap();
+    for quality in Quality::ALL {
+        let Some(render) = dlss.optimal_render_size(OUTPUT, quality) else {
+            eprintln!("NGX does not offer {} at {OUTPUT:?}", quality.label());
+            continue;
+        };
+        dlss.set_quality(quality);
+        let mut bytes = [0u64; 3];
+        let mut active = [DlssModel::Auto; 3];
+        for model in DlssModel::ALL {
+            dlss.set_model(model);
+            let colour = run(gpu, &scene, &mut dlss, render, AS_DOCUMENTED, 0..2);
+            assert!(
+                colour.iter().flatten().all(|v| v.is_finite()),
+                "{} with the {model:?} model wrote non-finite values",
+                quality.label()
+            );
+            assert_eq!(
+                dlss.active_preset(),
+                Some(model.super_resolution_preset(quality)),
+                "the feature carries the model's preset for {}",
+                quality.label()
+            );
+            let Some(allocated) = dlss.vram_bytes() else {
+                eprintln!("NGX reports no DLSS memory here: the presets cannot be told apart");
+                return;
+            };
+            let index = model.index() as usize;
+            bytes[index] = allocated;
+            active[index] = dlss.active_model().expect("a feature after a frame");
+            eprintln!(
+                "{:?} {} at {render:?}, {model:?} (preset {}): runs {:?}, {:.1} MB",
+                gpu.info.backend,
+                quality.label(),
+                dlss::model::preset::letter(model.super_resolution_preset(quality))
+                    .map_or_else(|| "default".to_owned(), String::from),
+                active[index],
+                allocated as f64 / 1e6
+            );
+        }
+        let [auto, transformer, cnn] = bytes;
+        assert_eq!(
+            active[0],
+            DlssModel::Transformer,
+            "Auto reads as Transformer"
+        );
+        assert_eq!(active[1], DlssModel::Transformer);
+        assert_eq!(
+            auto,
+            transformer,
+            "{}: the Transformer model's preset should be NGX's default, and allocate as much",
+            quality.label()
+        );
+        match active[2] {
+            DlssModel::Cnn => assert!(
+                cnn * 10 < transformer * 9,
+                "{}: a CNN feature allocated {cnn} bytes against the Transformer's {transformer}",
+                quality.label()
+            ),
+            DlssModel::Transformer => {
+                assert!(
+                    !required(),
+                    "NGX did not take the CNN preset in {}",
+                    quality.label()
+                );
+                assert_eq!(
+                    cnn, transformer,
+                    "an untaken preset falls back to the default"
+                );
+            }
+            DlssModel::Auto => unreachable!("the model in use is never Auto"),
+        }
+    }
+}
+
+/// Switching the model while frames are drawn: each switch recreates the feature in the next
+/// frame (one frame, its history reset), the model in use follows, and every model's output is
+/// closer to the supersampled truth than a bilinear stretch.
+fn models_switch_while_drawing(gpu: &Gpu) {
+    use dlss::DlssModel;
+    let scene = Scene::new(&gpu.device);
+    let truth = luma(&truth(gpu, &scene));
+    let render = [1280, 720];
+    let mut bilinear = Bilinear::new(&gpu.device);
+    let reference = score(
+        &luma(&run(
+            gpu,
+            &scene,
+            &mut bilinear,
+            render,
+            AS_DOCUMENTED,
+            FRAMES - 1..FRAMES,
+        )),
+        &truth,
+    );
+    let mut dlss = Dlss::new(&gpu.device, &gpu.queue).unwrap();
+    dlss.set_quality(Quality::Quality);
+    assert_eq!(
+        dlss.model(),
+        DlssModel::Auto,
+        "NGX's default until one is chosen"
+    );
+    assert_eq!(dlss.active_model(), None, "no feature before a frame");
+    for model in [
+        DlssModel::Transformer,
+        DlssModel::Cnn,
+        DlssModel::Transformer,
+        DlssModel::Cnn,
+        DlssModel::Auto,
+    ] {
+        dlss.set_model(model);
+        let started = std::time::Instant::now();
+        run(gpu, &scene, &mut dlss, render, AS_DOCUMENTED, 0..1);
+        let switched = started.elapsed();
+        let started = std::time::Instant::now();
+        run(gpu, &scene, &mut dlss, render, AS_DOCUMENTED, 0..1);
+        let steady = started.elapsed();
+        let colour = run(gpu, &scene, &mut dlss, render, AS_DOCUMENTED, 0..FRAMES);
+        let ours = score(&luma(&colour), &truth);
+        let active = dlss.active_model().expect("a feature after a frame");
+        eprintln!(
+            "{:?} switched to {model:?}, runs {active:?}: the switching frame took {:.1} ms \
+             against {:.1} ms (both with a readback), SSIM {:.4} against bilinear {:.4}",
+            gpu.info.backend,
+            switched.as_secs_f64() * 1e3,
+            steady.as_secs_f64() * 1e3,
+            ours.whole,
+            reference.whole
+        );
+        match model {
+            DlssModel::Cnn => assert!(
+                active == DlssModel::Cnn || !required(),
+                "NGX did not take the CNN preset"
+            ),
+            _ => assert_eq!(active, DlssModel::Transformer),
+        }
+        assert!(
+            ours.whole > reference.whole,
+            "the {model:?} model ({:.4}) should beat bilinear ({:.4})",
+            ours.whole,
+            reference.whole
+        );
+    }
+}
+
+#[test]
+fn dlss_models_on_d3d12() {
+    let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(gpu) = d3d12_gpu() else { return };
+    models_in_every_mode(&gpu);
+    models_switch_while_drawing(&gpu);
+}
+
+#[test]
+fn dlss_models_on_vulkan() {
+    let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(gpu) = vulkan_gpu() else { return };
+    models_in_every_mode(&gpu);
+    models_switch_while_drawing(&gpu);
+}

@@ -24,6 +24,9 @@ pub(crate) const FG_INTERFACE: u32 = 3;
 /// The shim interface that added the game's own NGX project id.
 const PROJECT_ID_INTERFACE: u32 = 4;
 
+/// The shim interface that added Super Resolution render presets and NGX's memory statistic.
+pub(crate) const PRESET_INTERFACE: u32 = 5;
+
 const OK: i32 = 0;
 const UNAVAILABLE: i32 = 1;
 
@@ -245,6 +248,32 @@ pub(crate) struct FgEntryPoints {
     vulkan_release: Release,
 }
 
+type D3d12CreateDlssPreset = unsafe extern "C" fn(
+    *mut c_void,
+    *const DlssCreate,
+    u32,
+    *mut *mut c_void,
+    *mut c_char,
+    usize,
+) -> i32;
+type VulkanCreateDlssPreset = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *const DlssCreate,
+    u32,
+    *mut *mut c_void,
+    *mut c_char,
+    usize,
+) -> i32;
+type DlssVram = unsafe extern "C" fn(*mut c_void, *mut u64, *mut c_char, usize) -> i32;
+
+/// The Super Resolution preset entry points of an interface-5 shim.
+struct PresetEntryPoints {
+    d3d12_create: D3d12CreateDlssPreset,
+    vulkan_create: VulkanCreateDlssPreset,
+    vram: DlssVram,
+}
+
 type Version = unsafe extern "C" fn() -> u32;
 type SetProjectId = unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> i32;
 type RrAvailable = unsafe extern "C" fn(*mut c_void, *mut c_char, usize) -> i32;
@@ -395,6 +424,8 @@ pub(crate) struct Shim {
     fg: Option<FgEntryPoints>,
     /// `ackee_ngx_set_project_id`, when the shim speaks [`PROJECT_ID_INTERFACE`] or later.
     set_project_id: Option<SetProjectId>,
+    /// The preset entry points, when the shim speaks [`PRESET_INTERFACE`] or later.
+    presets: Option<PresetEntryPoints>,
 }
 
 impl std::fmt::Debug for Shim {
@@ -540,6 +571,16 @@ fn open(path: &Path) -> Result<Shim, UpscaleError> {
         // An older shim initialises NGX with the project id Ackee was built with.
         set_project_id: if version >= PROJECT_ID_INTERFACE {
             Some(symbol!(b"ackee_ngx_set_project_id\0"))
+        } else {
+            None
+        },
+        // An older shim creates every feature with NGX's default preset.
+        presets: if version >= PRESET_INTERFACE {
+            Some(PresetEntryPoints {
+                d3d12_create: symbol!(b"ackee_ngx_d3d12_create_dlss_preset\0"),
+                vulkan_create: symbol!(b"ackee_ngx_vulkan_create_dlss_preset\0"),
+                vram: symbol!(b"ackee_ngx_dlss_vram\0"),
+            })
         } else {
             None
         },
@@ -696,7 +737,15 @@ impl Shim {
         Ok(context)
     }
 
-    /// Creates a DLSS feature on a D3D12 context.
+    /// Whether the shim sets Super Resolution render presets (interface 5); an older one creates
+    /// every feature with NGX's default and ignores the preset it is given.
+    pub fn sets_presets(&self) -> bool {
+        self.presets.is_some()
+    }
+
+    /// Creates a DLSS feature on a D3D12 context with the Super Resolution render preset
+    /// `preset` for its quality mode (0 is NGX's default). A shim without presets
+    /// ([`Shim::sets_presets`]) creates it with the default.
     ///
     /// # Safety
     ///
@@ -705,13 +754,39 @@ impl Shim {
         &self,
         context: *mut c_void,
         desc: &DlssCreate,
+        preset: u32,
     ) -> Result<*mut c_void, UpscaleError> {
         let mut feature = std::ptr::null_mut();
-        call("ackee_ngx_d3d12_create_dlss", |err, len| {
-            // SAFETY: the caller promises a live context; the description and outputs are ours.
-            unsafe { (self.d3d12_create_dlss)(context, desc, &mut feature, err, len) }
-        })?;
+        if let Some(presets) = &self.presets {
+            call("ackee_ngx_d3d12_create_dlss_preset", |err, len| {
+                // SAFETY: the caller promises a live context; the description and outputs are
+                // ours.
+                unsafe { (presets.d3d12_create)(context, desc, preset, &mut feature, err, len) }
+            })?;
+        } else {
+            call("ackee_ngx_d3d12_create_dlss", |err, len| {
+                // SAFETY: as above.
+                unsafe { (self.d3d12_create_dlss)(context, desc, &mut feature, err, len) }
+            })?;
+        }
         Ok(feature)
+    }
+
+    /// The video memory NGX's DLSS Super Resolution library has allocated in this process, in
+    /// bytes, or `None` where the shim or the library cannot say.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a live context from this shim.
+    pub unsafe fn dlss_vram(&self, context: *mut c_void) -> Option<u64> {
+        let presets = self.presets.as_ref()?;
+        let mut bytes = 0u64;
+        call("ackee_ngx_dlss_vram", |err, len| {
+            // SAFETY: the caller promises a live context; the output is ours.
+            unsafe { (presets.vram)(context, &mut bytes, err, len) }
+        })
+        .ok()?;
+        Some(bytes)
     }
 
     /// Evaluates DLSS on a D3D12 context's queue.
@@ -869,7 +944,8 @@ impl Shim {
         Ok(context)
     }
 
-    /// Records a DLSS feature's creation into a Vulkan command buffer.
+    /// Records a DLSS feature's creation into a Vulkan command buffer, with the Super Resolution
+    /// render preset `preset` as for [`Shim::d3d12_create_dlss`].
     ///
     /// # Safety
     ///
@@ -880,14 +956,32 @@ impl Shim {
         context: *mut c_void,
         command_buffer: *mut c_void,
         desc: &DlssCreate,
+        preset: u32,
     ) -> Result<*mut c_void, UpscaleError> {
         let mut feature = std::ptr::null_mut();
-        call("ackee_ngx_vulkan_create_dlss", |err, len| {
-            // SAFETY: as the caller promises; the description and outputs are ours.
-            unsafe {
-                (self.vulkan_create_dlss)(context, command_buffer, desc, &mut feature, err, len)
-            }
-        })?;
+        if let Some(presets) = &self.presets {
+            call("ackee_ngx_vulkan_create_dlss_preset", |err, len| {
+                // SAFETY: as the caller promises; the description and outputs are ours.
+                unsafe {
+                    (presets.vulkan_create)(
+                        context,
+                        command_buffer,
+                        desc,
+                        preset,
+                        &mut feature,
+                        err,
+                        len,
+                    )
+                }
+            })?;
+        } else {
+            call("ackee_ngx_vulkan_create_dlss", |err, len| {
+                // SAFETY: as above.
+                unsafe {
+                    (self.vulkan_create_dlss)(context, command_buffer, desc, &mut feature, err, len)
+                }
+            })?;
+        }
         Ok(feature)
     }
 

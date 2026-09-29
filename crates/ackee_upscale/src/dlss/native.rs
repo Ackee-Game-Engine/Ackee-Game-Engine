@@ -8,6 +8,7 @@ use std::ffi::c_void;
 use ash::vk::Handle as _;
 use windows_core::Interface as _;
 
+use super::model::{self, DlssModel, preset};
 use super::shim::{self, DlssCreate, DlssFrame, OptimalSettings, Shim};
 use crate::{Quality, UpscaleError, UpscaleInputs};
 
@@ -31,11 +32,23 @@ struct FeatureKey {
     /// The render size the feature was created at (NGX's optimal size for the mode).
     render: [u32; 2],
     quality: Quality,
+    /// The Super Resolution render preset asked for ([`DlssModel::super_resolution_preset`]),
+    /// which NGX reads only at creation: a new model is a new feature.
+    preset: u32,
+}
+
+impl FeatureKey {
+    /// What the CNN check's answer depends on: the sizes and the mode, not the preset.
+    fn sizes(&self) -> ([u32; 2], [u32; 2], Quality) {
+        (self.output, self.render, self.quality)
+    }
 }
 
 struct Feature {
     handle: *mut c_void,
     key: FeatureKey,
+    /// The model the feature runs ([`super::Dlss::active_model`]).
+    model: DlssModel,
 }
 
 /// The pass that puts DLSS's inputs and output in the states NGX expects.
@@ -51,6 +64,10 @@ pub(super) struct Inner {
     context: *mut c_void,
     feature: Option<Feature>,
     pub(super) quality: Quality,
+    pub(super) model: DlssModel,
+    /// Whether NGX took the CNN preset, per feature size and mode, so switching back and forth
+    /// checks once.
+    cnn_honoured: HashMap<([u32; 2], [u32; 2], Quality), bool>,
     prepare: Prepare,
     exposure: wgpu::Texture,
     /// NGX's answers per output size and mode, which do not change for a device.
@@ -193,6 +210,8 @@ impl Inner {
             context,
             feature: None,
             quality: Quality::default(),
+            model: DlssModel::default(),
+            cnn_honoured: HashMap::new(),
             prepare: Prepare::new(device),
             exposure,
             settings: HashMap::new(),
@@ -269,6 +288,13 @@ impl Inner {
         .map(Some)
     }
 
+    /// The model the live feature runs, and the preset it was created with.
+    pub(super) fn active(&self) -> Option<(DlssModel, u32)> {
+        self.feature
+            .as_ref()
+            .map(|feature| (feature.model, feature.key.preset))
+    }
+
     pub(super) fn backend(&self) -> wgpu::Backend {
         match self.api {
             Api::D3d12 => wgpu::Backend::Dx12,
@@ -340,6 +366,7 @@ impl Inner {
                 output,
                 render: output,
                 quality: Quality::Native,
+                preset: self.model.super_resolution_preset(Quality::Native),
             };
         }
         let chosen = if self.quality == Quality::Native {
@@ -361,6 +388,7 @@ impl Inner {
                     output,
                     render: [settings.render_width, settings.render_height],
                     quality,
+                    preset: self.model.super_resolution_preset(quality),
                 };
             }
         }
@@ -368,6 +396,7 @@ impl Inner {
             output,
             render,
             quality: chosen,
+            preset: self.model.super_resolution_preset(chosen),
         }
     }
 
@@ -375,17 +404,165 @@ impl Inner {
         let Some(feature) = self.feature.take() else {
             return;
         };
+        self.release_handle(feature.handle);
+    }
+
+    fn release_handle(&self, handle: *mut c_void) {
         match self.api {
             // SAFETY: the feature belongs to the context; the shim waits for its own queue
             // work before releasing it.
-            Api::D3d12 => unsafe { self.shim.d3d12_release_dlss(self.context, feature.handle) },
+            Api::D3d12 => unsafe { self.shim.d3d12_release_dlss(self.context, handle) },
             Api::Vulkan => {
                 // The feature's last evaluation must have executed.
                 let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
                 // SAFETY: the feature belongs to the context and the device is idle.
-                unsafe { self.shim.vulkan_release_dlss(self.context, feature.handle) }
+                unsafe { self.shim.vulkan_release_dlss(self.context, handle) }
             }
         }
+    }
+
+    /// Creates a feature with `preset` for its mode, waiting until NGX has made it.
+    fn create_handle(
+        &self,
+        queue: &wgpu::Queue,
+        desc: &DlssCreate,
+        preset: u32,
+    ) -> Result<*mut c_void, UpscaleError> {
+        match self.api {
+            // SAFETY: the context is live; the shim executes the creation on wgpu's queue and
+            // waits for it.
+            Api::D3d12 => unsafe { self.shim.d3d12_create_dlss(self.context, desc, preset) },
+            Api::Vulkan => {
+                let mut encoder =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("ackee dlss create"),
+                        });
+                let (shim, context) = (self.shim, self.context);
+                // SAFETY: the encoder is fresh and used only raw; NGX records into its command
+                // buffer, which wgpu ends at `finish`, and nothing else touches it meanwhile.
+                let handle = unsafe {
+                    encoder.as_hal_mut::<Vulkan, _, _>(|encoder| {
+                        let encoder = encoder.ok_or_else(|| {
+                            UpscaleError::Failed("the DLSS encoder is not a Vulkan encoder".into())
+                        })?;
+                        shim.vulkan_create_dlss(
+                            context,
+                            vk_pointer(encoder.raw_handle()),
+                            desc,
+                            preset,
+                        )
+                    })
+                }?;
+                queue.submit([encoder.finish()]);
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                Ok(handle)
+            }
+        }
+    }
+
+    /// NGX's DLSS video memory in this process ([`Shim::dlss_vram`]).
+    pub(super) fn vram_bytes(&self) -> Option<u64> {
+        // SAFETY: the context is live for as long as `self`.
+        unsafe { self.shim.dlss_vram(self.context) }
+    }
+
+    /// The model the feature just created for `key` runs. A preset of the Transformer model or
+    /// NGX's default runs the Transformer model (NGX's defaults in the SDK Ackee builds against
+    /// are all Transformer presets). A CNN preset is checked, once per size and mode, since NGX
+    /// cannot be asked which preset it used ([`Inner::check_cnn`]); the check may create the
+    /// feature again, so `handle` is the feature's afterwards.
+    fn model_in_use(
+        &mut self,
+        queue: &wgpu::Queue,
+        key: FeatureKey,
+        desc: &DlssCreate,
+        handle: &mut *mut c_void,
+    ) -> Result<DlssModel, UpscaleError> {
+        if !matches!(key.preset, preset::E | preset::F) {
+            return Ok(DlssModel::Transformer);
+        }
+        if !self.shim.sets_presets() {
+            tracing::warn!(
+                shim = %self.shim.path.display(),
+                "this ackee_ngx.dll predates render presets; DLSS runs NGX's default model"
+            );
+            return Ok(DlssModel::Transformer);
+        }
+        let honoured = match self.cnn_honoured.get(&key.sizes()) {
+            Some(honoured) => *honoured,
+            None => {
+                let honoured = match self.check_cnn(queue, desc, key.preset, handle)? {
+                    Some((cnn, transformer)) => {
+                        let honoured = model::cnn_honoured(cnn, transformer);
+                        tracing::info!(
+                            quality = ?key.quality,
+                            output = ?key.output,
+                            render = ?key.render,
+                            preset = %preset::letter(key.preset).unwrap_or('?'),
+                            cnn_bytes = cnn,
+                            transformer_bytes = transformer,
+                            honoured,
+                            "DLSS CNN model check"
+                        );
+                        if !honoured {
+                            tracing::warn!(
+                                "NGX did not take the DLSS CNN preset: the DLSS library has no \
+                                 CNN model, or a driver-side override (the NVIDIA app's DLSS \
+                                 model presets) replaces it; DLSS runs the Transformer model"
+                            );
+                        }
+                        honoured
+                    }
+                    None => {
+                        // Nothing to measure by: the library that has the preset is the one
+                        // that honours it, so it is taken at its word.
+                        tracing::info!(
+                            "NGX reports no DLSS memory; the CNN preset is taken as honoured"
+                        );
+                        true
+                    }
+                };
+                self.cnn_honoured.insert(key.sizes(), honoured);
+                honoured
+            }
+        };
+        Ok(if honoured {
+            DlssModel::Cnn
+        } else {
+            DlssModel::Transformer
+        })
+    }
+
+    /// NGX's memory for the CNN feature `handle` alone, and for a Transformer (preset K)
+    /// feature of the same sizes created beside it and released again; `None` where NGX cannot
+    /// say. NGX keeps a released feature's memory until the next creation, so the CNN feature is
+    /// then created once more (into `handle`) rather than leave the probe's memory held for as
+    /// long as it draws.
+    fn check_cnn(
+        &self,
+        queue: &wgpu::Queue,
+        desc: &DlssCreate,
+        cnn_preset: u32,
+        handle: &mut *mut c_void,
+    ) -> Result<Option<(u64, u64)>, UpscaleError> {
+        let Some(cnn) = self.vram_bytes() else {
+            return Ok(None);
+        };
+        let probe = match self.create_handle(queue, desc, preset::K) {
+            Ok(probe) => probe,
+            Err(error) => {
+                tracing::warn!(%error, "the DLSS CNN check could not create its probe");
+                return Ok(None);
+            }
+        };
+        let both = self.vram_bytes();
+        self.release_handle(probe);
+        self.release_handle(std::mem::replace(handle, std::ptr::null_mut()));
+        *handle = self.create_handle(queue, desc, cnn_preset)?;
+        Ok(both
+            .and_then(|both| both.checked_sub(cnn))
+            .map(|transformer| (cnn, transformer)))
     }
 
     /// Makes sure the feature matches `key`, recreating it if not. Returns whether it did.
@@ -401,6 +578,8 @@ impl Inner {
         {
             return Ok(false);
         }
+        // The old feature goes first, so NGX's memory afterwards is the new one's alone (the
+        // CNN check reads it) and the two are never both held.
         self.release_feature();
         let desc = DlssCreate {
             render_width: key.render[0],
@@ -410,33 +589,17 @@ impl Inner {
             quality: ngx_quality(key.quality),
             flags: shim::FLAG_HDR | shim::FLAG_MV_LOW_RES,
         };
-        let handle = match self.api {
-            // SAFETY: the context is live; the shim executes the creation on wgpu's queue and
-            // waits for it.
-            Api::D3d12 => unsafe { self.shim.d3d12_create_dlss(self.context, &desc) }?,
-            Api::Vulkan => {
-                let mut encoder =
-                    self.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("ackee dlss create"),
-                        });
-                let (shim, context) = (self.shim, self.context);
-                // SAFETY: the encoder is fresh and used only raw; NGX records into its command
-                // buffer, which wgpu ends at `finish`, and nothing else touches it meanwhile.
-                let handle = unsafe {
-                    encoder.as_hal_mut::<Vulkan, _, _>(|encoder| {
-                        let encoder = encoder.ok_or_else(|| {
-                            UpscaleError::Failed("the DLSS encoder is not a Vulkan encoder".into())
-                        })?;
-                        shim.vulkan_create_dlss(context, vk_pointer(encoder.raw_handle()), &desc)
-                    })
-                }?;
-                queue.submit([encoder.finish()]);
-                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-                handle
+        let mut handle = self.create_handle(queue, &desc, key.preset)?;
+        let model = match self.model_in_use(queue, key, &desc, &mut handle) {
+            Ok(model) => model,
+            Err(error) => {
+                if !handle.is_null() {
+                    self.release_handle(handle);
+                }
+                return Err(error);
             }
         };
-        self.feature = Some(Feature { handle, key });
+        self.feature = Some(Feature { handle, key, model });
         Ok(true)
     }
 

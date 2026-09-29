@@ -70,6 +70,7 @@ pub mod virtual_geometry;
 mod virtual_geometry_cpu;
 mod virtual_raster;
 mod virtual_software;
+pub mod visibility;
 pub mod voxel;
 
 /// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).
@@ -158,6 +159,7 @@ pub use toon::{OutlineSettings, ToonSettings};
 pub use virtual_geometry::{
     PAGE_BYTES, PAGE_WORDS, StreamingSettings, VirtualMesh, VirtualSettings,
 };
+pub use visibility::Visibility;
 
 pub use ddgi::{
     PROBE_CASCADES, PROBE_COUNTS, PROBE_IRRADIANCE_SIZE, PROBE_MAX_OFFSET, PROBE_RAYS,

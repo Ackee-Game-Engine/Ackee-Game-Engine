@@ -1458,9 +1458,10 @@ pub struct AckeeApi {
     /// `upscaler_available_ray_reconstruction` are read-only: 1 where that feature runs as itself
     /// on this machine, 0 where asking for it falls back. So are `dlss_model_active` and
     /// `ray_reconstruction_model_active` (above), `frame_generation_available`, 1
-    /// where this host would generate frames (a window, on the Full tier), and
+    /// where this host would generate frames (a window, on the Full tier),
     /// `dynamic_resolution_scale`, the render scale in use: the controller's while it runs, and
-    /// the fixed scale everywhere else. An unknown name reads 0 and writes false, so a game built
+    /// the fixed scale everywhere else, and `tier`, the rendering tier: 2 Full, 1 Downlevel.
+    /// An unknown name reads 0 and writes false, so a game built
     /// against a later engine degrades rather than breaking.
     pub graphics_get:
         unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> f32,

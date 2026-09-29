@@ -1684,14 +1684,12 @@ fn on_layers(mask: LayerMask) -> impl Fn(ColliderHandle, &rapier3d::geometry::Co
 ///
 /// At or after, not after: without a schedule to advance the tick, a change made in the same
 /// tick as the last sync would otherwise go unseen. That only ever checks a body too many.
-fn moved_since(world: &mut World, since: u64) -> HashSet<Entity> {
-    let last = world.last_change_tick();
-    world.set_last_change_tick(since.saturating_sub(1));
+fn moved_since(world: &World, since: u64) -> HashSet<Entity> {
+    let after = since.saturating_sub(1);
     let roots: Vec<Entity> = world
-        .query_ref_filtered::<Entity, ackee_ecs::Changed<Transform>>()
-        .chain(world.query_ref_filtered::<Entity, ackee_ecs::Changed<Parent>>())
+        .query_ref_filtered_since::<Entity, ackee_ecs::Changed<Transform>>(after)
+        .chain(world.query_ref_filtered_since::<Entity, ackee_ecs::Changed<Parent>>(after))
         .collect();
-    world.set_last_change_tick(last);
     let mut moved = HashSet::with_capacity(roots.len());
     for root in roots {
         if moved.contains(&root) {

@@ -1945,8 +1945,17 @@ pub struct Renderer {
     /// Compiled pipelines kept between runs (Vulkan, when a directory is set).
     pipeline_cache: Option<crate::pipeline_cache::PipelineCacheFile>,
     debug_view: DebugView,
-    /// Entities left out of every frame: what an editor has hidden in its scene view.
+    /// Entities left out of this frame: what an editor has hidden in its scene view, and
+    /// what the world has switched off ([`crate::Visibility`]).
     hidden: std::collections::HashSet<Entity>,
+    /// What the editor hid ([`Renderer::set_hidden`]), which the switched-off entities are
+    /// added to each frame.
+    editor_hidden: std::collections::HashSet<Entity>,
+    /// Whether `hidden` holds switched-off entities, and so must be made again next frame
+    /// even if nothing is switched off then.
+    hidden_switched: bool,
+    /// The world's change tick when `hidden` was last made; `None` makes it again.
+    hidden_tick: Option<u64>,
     /// Draw a 3D camera orthographically, this many metres above and below its centre: an
     /// editor's Top, Front and Side views.
     orthographic: Option<f32>,
@@ -2934,6 +2943,9 @@ impl Renderer {
             gpu_driven: caps.gpu_driven,
             debug_view: DebugView::None,
             hidden: std::collections::HashSet::new(),
+            editor_hidden: std::collections::HashSet::new(),
+            hidden_switched: false,
+            hidden_tick: None,
             orthographic: None,
             ui,
             debug_lines,
@@ -3614,10 +3626,45 @@ impl Renderer {
     }
 
     /// Leaves these entities out of the frames drawn from now on: their meshes, sprites,
-    /// particles and local lights. For an editor hiding entities in its scene view; the
-    /// game never sets it.
+    /// particles, local lights and terrains. For an editor hiding entities in its scene view;
+    /// a game switches entities off with [`crate::Visibility`] instead, and both are left out.
     pub fn set_hidden(&mut self, hidden: std::collections::HashSet<Entity>) {
+        self.editor_hidden = hidden.clone();
         self.hidden = hidden;
+        // Whatever the world has switched off joins them again at the next frame.
+        self.hidden_switched = true;
+        self.hidden_tick = None;
+    }
+
+    /// Makes this frame's hidden set: the editor's, and whatever the world has switched off.
+    /// It is made again only when a switch or the hierarchy changed since it was last made
+    /// (at or after that tick, so a world nothing advances the tick of is never trusted), and
+    /// nothing is rebuilt while nothing is, or was, switched off.
+    fn refresh_hidden(&mut self, world: &World) {
+        let now = world.change_tick();
+        if let Some(tick) = self.hidden_tick.filter(|&tick| tick <= now) {
+            let after = tick.saturating_sub(1);
+            let changed = |any: &mut dyn Iterator<Item = Entity>| any.next().is_some();
+            use ackee_ecs::Changed;
+            use ackee_scene::hierarchy::{Children, Parent};
+            if !changed(
+                &mut world.query_ref_filtered_since::<Entity, Changed<crate::Visibility>>(after),
+            ) && !changed(&mut world.query_ref_filtered_since::<Entity, Changed<Parent>>(after))
+                && !changed(&mut world.query_ref_filtered_since::<Entity, Changed<Children>>(after))
+            {
+                return;
+            }
+        }
+        self.hidden_tick = Some(now);
+        let switched = crate::visibility::switched_off(world);
+        if switched.is_empty() && !self.hidden_switched {
+            return;
+        }
+        self.hidden_switched = !switched.is_empty();
+        self.hidden = match self.editor_hidden.is_empty() {
+            true => switched,
+            false => self.editor_hidden.union(&switched).copied().collect(),
+        };
     }
 
     /// Draws the 3D camera orthographically, `half_height` metres above and below the middle
@@ -7637,7 +7684,10 @@ impl Renderer {
             .resource::<ackee_core::Time>()
             .map_or(1.0 / 60.0, ackee_core::Time::delta_secs);
         self.frame_camera_physical = camera.and_then(|(_, camera)| camera.physical);
+        self.refresh_hidden(world);
+        let extract_scope = ackee_core::profile::scope("render extract");
         let packet = self.extract(world, camera);
+        drop(extract_scope);
         self.draw(
             &packet.camera,
             &packet.light_transform,
@@ -8115,16 +8165,19 @@ impl Renderer {
             local_lights,
             terrains: world
                 .query_ref::<(
+                    Entity,
                     &Transform,
                     Option<&GlobalTransform>,
                     Option<&Interpolated>,
                     &crate::terrain::TerrainRenderer,
                 )>()
-                .map(|(t, g, i, r)| (render_transform(t, g, i, alpha).translation, r.terrain))
+                .filter(|(e, ..)| !self.hidden.contains(e))
+                .map(|(_, t, g, i, r)| (render_transform(t, g, i, alpha).translation, r.terrain))
                 .collect(),
             foliage: world
-                .query_ref::<&crate::foliage::FoliageRenderer>()
-                .map(|renderer| renderer.foliage)
+                .query_ref::<(Entity, &crate::foliage::FoliageRenderer)>()
+                .filter(|(e, _)| !self.hidden.contains(e))
+                .map(|(_, renderer)| renderer.foliage)
                 .collect(),
             reflection_probes: world
                 .query_ref::<(
@@ -9438,6 +9491,9 @@ impl Renderer {
             pass.begin(self.frame_number);
         }
 
+        // The CPU's share of the frame, by what it scales with (`docs/perf.md`): the draw
+        // lists, the shadow views' casters and the objects grow with the meshes in the world.
+        let mut cpu_scope = ackee_core::profile::scope("render draw lists");
         // Draw lists. Meshes outside the camera's frustum are culled, skinned ones by the
         // bounds their palette gives them. Opaque meshes are sorted by pipeline, material
         // and mesh, so equal runs become instanced draws; transparent ones follow, back to
@@ -9865,6 +9921,8 @@ impl Renderer {
         opaque.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         transparent.sort_by(|a, b| b.0.total_cmp(&a.0));
         let masked = |d: &Draw| d.key.template == MaterialTemplate::Masked;
+        drop(cpu_scope);
+        cpu_scope = ackee_core::profile::scope("render shadow lists");
         // Each shadow view's casters: candidates in its frustum, sorted for batching. The
         // cascades come first, and each of them is a view the meshlet path culls for, so their
         // static casters are left out here and drawn from the arena instead. Spot and point
@@ -10177,6 +10235,8 @@ impl Renderer {
             self.ensure_morph_group(draw.0, draw.1);
         }
 
+        drop(cpu_scope);
+        cpu_scope = ackee_core::profile::scope("render objects");
         // Objects: the forward draws, then each shadow view's casters, then the coloured
         // shadow layer's, then the virtual models.
         //
@@ -11027,6 +11087,7 @@ impl Renderer {
                 false => wgpu::TextureUsages::RENDER_ATTACHMENT,
             },
         };
+        drop(cpu_scope);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -12982,7 +13043,11 @@ impl Renderer {
         {
             timer.finish(&self.device, &mut encoder, scale);
         }
-        self.queue.submit([encoder.finish()]);
+        {
+            // Where wgpu records the frame's passes for the GPU.
+            ackee_core::profile_scope!("render submit");
+            self.queue.submit([encoder.finish()]);
+        }
         if let Some(timer) = self.dynamic.timer.as_mut() {
             timer.submitted();
         }

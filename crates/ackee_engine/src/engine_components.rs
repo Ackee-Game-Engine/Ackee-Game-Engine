@@ -12,7 +12,7 @@ use ackee_reflect::{PropertyValue, Reflect};
 use ackee_render::animation::Animator;
 use ackee_render::{
     Camera, Camera2d, DirectionalLight, MaterialParameter, ParticleEmitter, PointLight, SpotLight,
-    Sprite,
+    Sprite, Visibility,
 };
 use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
@@ -46,7 +46,54 @@ pub fn engine_components() -> EngineComponents {
     registry.register(mirrored::<StreamingSource, StreamingSourceFields>(
         "StreamingSource",
     ));
+    registry.register(visibility());
     registry
+}
+
+/// The visibility switch (ADR 0062). Every entity has it, whether or not the component is
+/// there: one without reads `visible` true, and writing it adds the component, so a game can
+/// switch off a group the scene wrote as a plain entity.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct VisibilityFields {
+    visible: bool,
+}
+
+fn visibility() -> EngineComponent {
+    fn get(world: &World, entity: Entity) -> Option<PropertyValue> {
+        world.is_alive(entity).then(|| {
+            VisibilityFields {
+                visible: world.get::<Visibility>(entity).is_none_or(|v| v.visible),
+            }
+            .to_value()
+        })
+    }
+    fn set(world: &mut World, entity: Entity, value: &PropertyValue) -> Result<(), String> {
+        if !world.is_alive(entity) {
+            return Err("no such entity".into());
+        }
+        let mut fields = VisibilityFields {
+            visible: world.get::<Visibility>(entity).is_none_or(|v| v.visible),
+        };
+        fields.apply(value).map_err(|e| e.to_string())?;
+        match world.get_mut::<Visibility>(entity) {
+            Some(visibility) => visibility.visible = fields.visible,
+            None => {
+                let _ = world.insert(
+                    entity,
+                    Visibility {
+                        visible: fields.visible,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+    EngineComponent {
+        name: "Visibility",
+        ty: VisibilityFields::type_desc(),
+        get,
+        set: Some(set),
+    }
 }
 
 impl Mirror<Replicated> for ReplicatedDesc {
@@ -714,5 +761,57 @@ mod tests {
             panic!("{inner:?}");
         };
         assert!((inner - 5.0).abs() < 1e-4);
+    }
+
+    /// Any live entity reads `visible`, and writing it switches the entity (and so everything
+    /// under it) off and on again, adding the component the first time.
+    #[test]
+    fn visibility_is_a_field_of_every_entity() {
+        let registry = engine_components();
+        let mut world = World::new();
+        let group = world.spawn_bundle((Transform::default(),));
+        let piece = world.spawn_bundle((Transform::default(),));
+        ackee_scene::hierarchy::set_parent(&mut world, piece, Some(group), false).unwrap();
+        let visible =
+            |world: &World, entity| registry.get_field(world, entity, "Visibility", "visible");
+        assert_eq!(visible(&world, group), Some(PropertyValue::Bool(true)));
+        assert!(ackee_render::visibility::switched_off(&world).is_empty());
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Visibility",
+                "visible",
+                PropertyValue::Bool(false),
+            )
+            .unwrap();
+        assert_eq!(visible(&world, group), Some(PropertyValue::Bool(false)));
+        // The piece keeps its own switch (it has none) and is hidden with its group.
+        assert_eq!(visible(&world, piece), Some(PropertyValue::Bool(true)));
+        let off = ackee_render::visibility::switched_off(&world);
+        assert!(off.contains(&group) && off.contains(&piece) && off.len() == 2);
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Visibility",
+                "visible",
+                PropertyValue::Bool(true),
+            )
+            .unwrap();
+        assert!(ackee_render::visibility::switched_off(&world).is_empty());
+        world.despawn(piece);
+        assert_eq!(visible(&world, piece), None);
+        assert!(
+            registry
+                .set_field(
+                    &mut world,
+                    piece,
+                    "Visibility",
+                    "visible",
+                    PropertyValue::Bool(false)
+                )
+                .is_err()
+        );
     }
 }

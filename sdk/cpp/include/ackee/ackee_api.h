@@ -1166,9 +1166,10 @@ typedef struct {
     // `upscaler_available_ray_reconstruction` are read-only: 1 where that feature runs as itself
     // on this machine, 0 where asking for it falls back. So are `dlss_model_active` and
     // `ray_reconstruction_model_active` (above), `frame_generation_available`, 1
-    // where this host would generate frames (a window, on the Full tier), and
+    // where this host would generate frames (a window, on the Full tier),
     // `dynamic_resolution_scale`, the render scale in use: the controller's while it runs, and
-    // the fixed scale everywhere else. An unknown name reads 0 and writes false, so a game built
+    // the fixed scale everywhere else, and `tier`, the rendering tier: 2 Full, 1 Downlevel.
+    // An unknown name reads 0 and writes false, so a game built
     // against a later engine degrades rather than breaking.
     float (*graphics_get)(void *host, const char *name, size_t length);
     // Sets a named graphics setting. False if the name is unknown or read-only, the value is out

@@ -451,8 +451,8 @@ impl<'a> Context<'a> {
     /// `upscaler_available_fsr` (always 1), `upscaler_available_dlss`,
     /// `upscaler_available_ray_reconstruction` and `frame_generation_available` read 1 where that
     /// feature runs as itself here, and `dynamic_resolution_scale` reads the render scale in use
-    /// (the fixed one wherever the controller does not run); none of them can be written. An
-    /// unknown name reads 0.
+    /// (the fixed one wherever the controller does not run), and `tier` the rendering tier, 2
+    /// Full and 1 Downlevel; none of them can be written. An unknown name reads 0.
     pub fn graphics(&self, name: &str) -> f32 {
         // SAFETY: `name` is valid for its length.
         unsafe { (self.api().graphics_get)(self.raw.host, name.as_ptr().cast(), name.len()) }

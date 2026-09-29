@@ -505,6 +505,23 @@ impl World {
         unsafe { QueryIter::new(&self.archetypes, &self.components, self.ticks()) }
     }
 
+    /// Like [`World::query_ref_filtered`], with `Added` and `Changed` reporting what was
+    /// stamped after `last_run` rather than after the world's
+    /// [`last_change_tick`](World::last_change_tick): for code outside the schedule that keeps
+    /// its own tick, such as a physics sync or a renderer caching what it worked out from the
+    /// world. Pass the tick before the one you last looked at to see changes made in it too.
+    pub fn query_ref_filtered_since<Q: ReadOnlyQueryData, F: QueryFilter>(
+        &self,
+        last_run: u64,
+    ) -> QueryIter<'_, Q, F> {
+        let ticks = Ticks {
+            last_run,
+            this_run: self.change_tick,
+        };
+        // SAFETY: as `query_ref_filtered`: the query never writes.
+        unsafe { QueryIter::new(&self.archetypes, &self.components, ticks) }
+    }
+
     // ----- Resources ---------------------------------------------------------------------
 
     /// Inserts a global resource, returning the previous value of that type.

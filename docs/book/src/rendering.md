@@ -57,6 +57,27 @@ Virtual geometry ([GPU-driven rendering](gpu-driven.md)) needs none of this — 
 through its cluster DAG *is* the level of detail — so a model that is both keeps the DAG and
 ignores the list.
 
+### Switching things off
+
+The GPU culls what the camera cannot see, but the CPU builds the frame's draw lists, each shadow
+view's casters and the object buffer from every mesh in the world first. Where a game knows that
+a whole part of a level cannot be seen from where the player is — the other floors of a mine, the
+inside of a building from the street — it switches that part off, and it costs nothing:
+
+```rust
+// Level 2's groups, while the player is on Level 1.
+ctx.set_field(level_two, "Visibility", "visible", Value::Bool(false));
+```
+
+`Visibility.visible` is on every entity (one without the component reads `true`, and writing it
+adds it) and takes the entity's descendants with it: meshes, skinned and virtual meshes, sprites,
+hair, cloth, particles, local lights, terrains and their foliage — what an editor's hidden
+entities leave out. Physics, navigation and sound are untouched. It is not occlusion culling: a
+part switched off in view vanishes. Fogbound's Shaft Nine switches off the levels whose height
+band the eye is not in (`samples/fogbound_rust/src/sight.rs`); [ADR
+0062](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md)
+has the measurements behind it.
+
 ## Volumes and profiles
 
 A scene's `environment` sets every scene-wide rendering setting: the exposure, the fog, the
@@ -2255,6 +2276,8 @@ Why the renderer is built the way it is, including what was tried and did not wo
 - [ADR 0061](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0061-a-shaft-for-every-spot-light.md) — why every spot light
   in the fog is a shaft, how the screen's tiles list them, and why a lamp's toon highlight and the
   aerial perspective under a floor changed with them.
+- [ADR 0062](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md) — why a game can
+  switch a part of its level off, what it hides, and why the tier is readable by name.
 - [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md) — what the samples measure.
 - [The samples](samples.md) — `villa_rust` and `villa_cpp` are the scene most of this chapter
   describes.

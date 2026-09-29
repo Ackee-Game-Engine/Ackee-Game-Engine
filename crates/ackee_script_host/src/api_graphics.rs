@@ -138,6 +138,13 @@ fn get(world: &World, name: &str) -> f32 {
             .present_mode()
             .map_or(0.0, |mode| present_mode_index(mode) as f32),
         "display_refresh_rate" => renderer.display_refresh_rate(),
+        // Read-only: the rendering tier this machine runs, 2 Full and 1 Downlevel (ADR 0062),
+        // so a game can size what it asks for to it -- a shorter far plane, fewer lights. A host
+        // that does not know the name reads 0, which a game takes as "not told".
+        "tier" => match renderer.caps().tier {
+            ackee_render::Tier::Full => 2.0,
+            ackee_render::Tier::Downlevel => 1.0,
+        },
         _ => match name
             .strip_prefix("present_mode_available_")
             .and_then(presentation::present_mode_named)
@@ -207,7 +214,8 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "frame_generation_available"
         | "dynamic_resolution_scale"
         | "present_mode"
-        | "display_refresh_rate" => return false,
+        | "display_refresh_rate"
+        | "tier" => return false,
         _ if name.starts_with("present_mode_available_") => return false,
         // Written straight to the renderer, like frame generation: a window's surface takes
         // the present mode at once (ADR 0058), and any other renderer stores it.
@@ -632,6 +640,24 @@ mod tests {
         let renderer = world.resource::<Renderer>().unwrap();
         assert_eq!(renderer.render_size(), (192, 128));
         assert_eq!(get(&world, "render_scale"), 1.0);
+    }
+
+    /// The tier reads as the renderer's, 2 Full or 1 Downlevel, follows it when it changes,
+    /// and cannot be written.
+    #[test]
+    fn the_tier_is_read_only_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        let full = world.resource::<Renderer>().unwrap().caps().tier == ackee_render::Tier::Full;
+        assert_eq!(get(&world, "tier"), if full { 2.0 } else { 1.0 });
+        assert!(!set(&mut world, "tier", 1.0));
+        world
+            .resource_mut::<Renderer>()
+            .unwrap()
+            .set_tier(ackee_render::Tier::Downlevel)
+            .unwrap();
+        assert_eq!(get(&world, "tier"), 1.0);
     }
 
     /// Phase 22g: frame generation is written to the renderer and read back as written on

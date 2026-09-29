@@ -28,6 +28,10 @@ pub const MAX_MATERIAL_PARAMETERS: usize = 32;
 /// one. Its four numbers are [`WindFrame::packed`](crate::WindFrame::packed).
 pub const WIND_PARAMETER: &str = "wind";
 
+/// Every named parameter's value, by slot: what a frame is drawn with, while the names and
+/// their slots stay with the table.
+pub(crate) type MaterialParameterValues = [[f32; 4]; MAX_MATERIAL_PARAMETERS];
+
 /// The uniform the shaders read (`common/parameters.wgsl`).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -145,6 +149,20 @@ impl MaterialParameterTable {
             .iter()
             .enumerate()
             .map(|(slot, name)| (name.as_str(), self.values[slot]))
+    }
+
+    /// Every slot's value, for a frame to carry.
+    pub fn values(&self) -> MaterialParameterValues {
+        self.values
+    }
+
+    /// Sets every slot's value from a frame, marking the table for upload only where one
+    /// differs from what it holds.
+    pub fn set_values(&mut self, values: &MaterialParameterValues) {
+        if self.values != *values {
+            self.values = *values;
+            self.dirty = true;
+        }
     }
 
     /// Sets the texture mip bias every material samples with (see [`EngineParameters`]).

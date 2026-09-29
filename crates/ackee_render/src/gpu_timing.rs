@@ -154,8 +154,11 @@ impl GpuTimer {
         })
     }
 
-    /// After submitting: maps the readback so a later frame can read it.
-    pub fn submitted(&mut self, frame: PendingFrame) {
+    /// After submitting: maps the readback so a later frame can read it. `profiler_frame` is
+    /// the profiler's frame the timings are filed under: the one current when the frame was
+    /// read out of the world, which the draw is handed rather than asks for, since it may be
+    /// drawn after the profiler has moved on.
+    pub fn submitted(&mut self, frame: PendingFrame, profiler_frame: Option<u64>) {
         let state = Arc::new(AtomicU8::new(WAITING));
         let callback_state = state.clone();
         frame
@@ -167,7 +170,7 @@ impl GpuTimer {
             });
         self.pending.push(Readback {
             buffer: frame.buffer,
-            frame: profile::current_frame().unwrap_or(0),
+            frame: profiler_frame.unwrap_or(0),
             submitted: profile::now(),
             names: frame.names,
             state,

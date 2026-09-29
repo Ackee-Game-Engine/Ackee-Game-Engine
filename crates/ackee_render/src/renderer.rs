@@ -1534,6 +1534,49 @@ pub(crate) struct FramePacket {
     pub(crate) light_transform: Transform,
     pub(crate) light: DirectionalLight,
     pub(crate) content: FrameContent,
+    pub(crate) settings: FrameSettings,
+}
+
+/// What the schedule set for a frame, rather than what the world holds: copied out of the
+/// renderer when the frame is read, so the draw is handed every value it draws with.
+///
+/// The draw starts by writing these back over the renderer's own
+/// ([`Renderer::apply_frame_settings`]), which on one thread changes nothing; once the renderer
+/// is split in two (Phase 23, step 3) it is how the frame half hears what the world's half was
+/// told. The setters still do at once what must follow a change -- a resize, a new shadow
+/// atlas, a rebuilt bind group, an upload -- and moving that to the frame half is the split's
+/// work, not this one's. The colour grading and the surface-state image are not here yet: their
+/// setters upload as they are called, and they want shared (`Arc`) forms before a frame can
+/// carry them without copying a LUT or an image every frame.
+#[derive(Debug, Clone)]
+pub(crate) struct FrameSettings {
+    post: crate::post::PostSettings,
+    fog: crate::fog::FogSettings,
+    shadows: crate::shadows::ShadowSettings,
+    toon: Option<crate::toon::ToonSettings>,
+    outline: Option<crate::toon::OutlineSettings>,
+    atmosphere: Option<crate::atmosphere::AtmosphereSettings>,
+    environment_intensity: f32,
+    wind: WindFrame,
+    previous_wind_seconds: f32,
+    /// The material parameters' values; their slots stay with their names.
+    parameters: crate::parameters::MaterialParameterValues,
+    precipitation: Option<PrecipitationFrame>,
+    clouds: Option<crate::clouds::CloudsFrame>,
+    capture_jitter: Option<Vec2>,
+    hair: HairSettings,
+    virtual_geometry: VirtualSettings,
+    /// The lines drawn this frame, taken from the renderer's queue.
+    debug_lines: Vec<crate::DebugLine>,
+    /// What fixed ticks asked hair and cloth to advance by, taken from the accumulators.
+    hair_step: Option<f32>,
+    cloth_step: Option<f32>,
+    /// The world's step, which is what everything that adapts over time adapts by.
+    frame_delta: f32,
+    physical_camera: Option<crate::exposure::PhysicalCamera>,
+    /// The profiler's frame when the world was read, which is the frame the GPU's timings
+    /// are filed under.
+    profiler_frame: Option<u64>,
 }
 
 /// The packet can go to another thread, which is what it is owned for.
@@ -1802,6 +1845,8 @@ pub struct Renderer {
     pupil_radius: f32,
     /// The active camera's photographic settings this frame, for a physical exposure.
     frame_camera_physical: Option<crate::exposure::PhysicalCamera>,
+    /// The profiler's frame the frame being drawn was read in (see [`FrameSettings`]).
+    profiler_frame: Option<u64>,
 
     scene: ScenePipelines,
     /// The frame bind group layout per tier (Full only where the GPU has it).
@@ -2893,6 +2938,7 @@ impl Renderer {
             pupil_override: None,
             pupil_radius: 1.0,
             frame_camera_physical: None,
+            profiler_frame: None,
             frame_layout_full,
             frame_layout_downlevel,
             shadow_sampler,
@@ -7720,20 +7766,75 @@ impl Renderer {
         camera: Option<(Transform, Camera)>,
     ) -> Result<(), RenderError> {
         // What adapts over time adapts by the world's step, so a fixed-step replay repeats.
-        self.frame_delta = world
+        let frame_delta = world
             .resource::<ackee_core::Time>()
             .map_or(1.0 / 60.0, ackee_core::Time::delta_secs);
-        self.frame_camera_physical = camera.and_then(|(_, camera)| camera.physical);
+        let physical_camera = camera.and_then(|(_, camera)| camera.physical);
         self.refresh_hidden(world);
         let extract_scope = ackee_core::profile::scope("render extract");
-        let packet = self.extract(world, camera);
+        let settings = self.take_frame_settings(frame_delta, physical_camera);
+        let packet = self.extract(world, camera, settings);
         drop(extract_scope);
-        self.draw(
-            &packet.camera,
-            &packet.light_transform,
-            &packet.light,
-            packet.content,
-        )
+        self.draw(packet)
+    }
+
+    /// The frame's settings as the schedule left them, taking what accumulates between frames
+    /// (the debug lines and the simulations' steps) so the next frame starts from nothing.
+    fn take_frame_settings(
+        &mut self,
+        frame_delta: f32,
+        physical_camera: Option<crate::exposure::PhysicalCamera>,
+    ) -> FrameSettings {
+        FrameSettings {
+            post: self.post.settings,
+            fog: self.fog_settings,
+            shadows: self.shadow_settings,
+            toon: self.toon,
+            outline: self.outline,
+            atmosphere: self.atmosphere_settings,
+            environment_intensity: self.environment.intensity,
+            wind: self.wind,
+            previous_wind_seconds: self.previous_wind_seconds,
+            parameters: self.parameters.values(),
+            precipitation: self.precipitation.frame(),
+            clouds: self.clouds.frame(),
+            capture_jitter: self.capture_jitter,
+            hair: self.hair_settings,
+            virtual_geometry: self.virtual_settings,
+            debug_lines: std::mem::take(&mut self.queued_debug_lines),
+            hair_step: self.hair_step.take(),
+            cloth_step: self.cloth_step.take(),
+            frame_delta,
+            physical_camera,
+            profiler_frame: ackee_core::profile::current_frame(),
+        }
+    }
+
+    /// Writes a frame's settings over the renderer's own before the frame is drawn, so the
+    /// draw, and everything it calls, reads them where it always has.
+    fn apply_frame_settings(&mut self, settings: FrameSettings) {
+        self.post.settings = settings.post;
+        self.fog_settings = settings.fog;
+        self.shadow_settings = settings.shadows;
+        self.toon = settings.toon;
+        self.outline = settings.outline;
+        self.atmosphere_settings = settings.atmosphere;
+        self.environment.intensity = settings.environment_intensity;
+        self.wind = settings.wind;
+        self.previous_wind_seconds = settings.previous_wind_seconds;
+        self.parameters.set_values(&settings.parameters);
+        self.precipitation
+            .set_frame(&self.queue, settings.precipitation);
+        self.clouds.set(settings.clouds);
+        self.capture_jitter = settings.capture_jitter;
+        self.hair_settings = settings.hair;
+        self.virtual_settings = settings.virtual_geometry;
+        self.queued_debug_lines = settings.debug_lines;
+        self.hair_step = settings.hair_step;
+        self.cloth_step = settings.cloth_step;
+        self.frame_delta = settings.frame_delta;
+        self.frame_camera_physical = settings.physical_camera;
+        self.profiler_frame = settings.profiler_frame;
     }
 
     /// The draws one mesh turns into: itself, or the level of detail its size on screen
@@ -7821,6 +7922,7 @@ impl Renderer {
         &self,
         world: &World,
         camera: Option<(Transform, Camera)>,
+        settings: FrameSettings,
     ) -> FramePacket {
         let alpha = interpolation_alpha(world);
         // The main light casts the shadows and gives the ambient light: the first with
@@ -8082,6 +8184,7 @@ impl Renderer {
                     light_transform,
                     light,
                     content,
+                    settings,
                 };
             }
         };
@@ -8300,6 +8403,7 @@ impl Renderer {
             light_transform,
             light,
             content,
+            settings,
         }
     }
 
@@ -8678,13 +8782,16 @@ impl Renderer {
         }
     }
 
-    fn draw(
-        &mut self,
-        camera: &FrameCamera,
-        light_transform: &Transform,
-        light: &DirectionalLight,
-        mut content: FrameContent,
-    ) -> Result<(), RenderError> {
+    fn draw(&mut self, packet: FramePacket) -> Result<(), RenderError> {
+        let FramePacket {
+            camera,
+            light_transform,
+            light,
+            mut content,
+            settings,
+        } = packet;
+        let (camera, light_transform, light) = (&camera, &light_transform, &light);
+        self.apply_frame_settings(settings);
         // Earlier frames' GPU timings, if the GPU has reported them.
         if let Some(timer) = self.gpu_timer.as_mut() {
             timer.collect(&self.device);
@@ -13148,7 +13255,7 @@ impl Renderer {
         }
         self.precipitation.start_occlusion_readback();
         if let (Some(timer), Some(timestamps)) = (self.gpu_timer.as_mut(), timestamps) {
-            timer.submitted(timestamps);
+            timer.submitted(timestamps, self.profiler_frame);
         }
         drop(surface_view);
         let presented = match surface_texture {

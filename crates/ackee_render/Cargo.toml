@@ -39,5 +39,11 @@ glam.workspace = true
 # shaders on D3D12 without a GPU (or Windows) to hand.
 naga = { workspace = true, features = ["hlsl-out"] }
 
+# The DirectX 12 Ultimate probe (`examples/dx12_ultimate_probe.rs`) asks the raw D3D12 device
+# behind wgpu-hal what it supports. wgpu-hal 30's own `windows` (MIT or Apache-2.0), with the
+# D3D12 bindings it already enables, so it adds nothing to the build.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12"] }
+
 [lints]
 workspace = true

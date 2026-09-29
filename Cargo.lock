@@ -400,6 +400,7 @@ dependencies = [
  "pollster",
  "tracing",
  "wgpu",
+ "windows",
 ]
 
 [[package]]

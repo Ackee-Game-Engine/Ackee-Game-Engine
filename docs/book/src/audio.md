@@ -82,6 +82,83 @@ ambience.loops.rain = Some("sounds/rain.ogg".into());
 ambience.inputs.rain = 0.7;
 ```
 
+## Reverb
+
+Every bus carries a reverb, off until something turns it up. It is a Freeverb (eight comb
+filters and four all-passes a channel, with a pre-delay in front) written for the engine in plain
+Rust, and a bus whose reverb is off costs nothing at all: the audio goes through it untouched.
+Four numbers say what a space sounds like:
+
+| | | |
+|---|---|---|
+| `mix` | 0 to 1 | Dry to wet, crossfaded at equal power. 0 is no reverb. |
+| `feedback` | 0 to 0.98 | The decay: 0.55 rings for about 0.35 s, 0.88 for about 1.7 s. |
+| `damping` | 0 to 1 | How much sooner the high frequencies die than the low. |
+| `pre_delay` | 0 to 0.25 s | How long before the reverb starts: how far away the walls are. |
+
+The engine has five presets, which are also what a zone's `preset` names:
+
+| Preset | mix | feedback | damping | pre_delay | Decay |
+|---|---|---|---|---|---|
+| `tunnel` | 0.25 | 0.55 | 0.6 | 0.008 | 0.36 s |
+| `station` | 0.2 | 0.45 | 0.5 | 0.012 | 0.27 s |
+| `stope` | 0.35 | 0.75 | 0.4 | 0.025 | 0.75 s |
+| `chapel` | 0.4 | 0.85 | 0.5 | 0.02 | 1.3 s |
+| `cavern` | 0.45 | 0.88 | 0.3 | 0.045 | 1.7 s |
+
+Gameplay sets a bus's reverb outright and hands it back (ABI 1.19):
+
+```rust
+use ackee::{Bus, Reverb};
+
+ctx.set_bus_reverb(Bus::Sfx, Reverb::CAVERN, 0.5);                        // over half a second
+ctx.set_bus_reverb(Bus::Music, Reverb::new(0.2, 0.7, 0.5, 0.01), 0.0); // at once
+ctx.clear_bus_reverb(Bus::Sfx, 0.5);                                      // back to the zones
+```
+
+```cpp
+set_bus_reverb(ackee::Bus::Sfx, ackee::Reverb::cavern(), 0.5f);
+clear_bus_reverb(ackee::Bus::Sfx, 0.5f);
+```
+
+and native code does the same with `audio::set_bus_reverb(world, Bus::Sfx, settings, seconds)`
+and `audio::clear_bus_reverb`. A change eases linearly, sample by sample, over the time given, and
+a bus that gameplay holds is left alone by the zones until it is handed back. The reverb is
+deterministic: the same sounds through the same settings give the same samples, byte for byte,
+whatever size of buffer the device asks for.
+
+## Reverb zones
+
+A `reverb_zone` section makes an entity a place that sounds like something:
+
+```ron
+(name: Some("Station"), transform: (translation: (0.0, -40.0, 0.0), scale: (12.0, 4.0, 8.0)),
+ reverb_zone: Some((half_extents: (0.5, 0.5, 0.5), preset: Station, blend: 1.5, priority: 1))),
+(name: Some("Mine"), transform: (translation: (0.0, -80.0, 0.0)),
+ reverb_zone: Some((half_extents: (200.0, 70.0, 200.0), preset: Tunnel, blend: 0.0))),
+(name: Some("Cavern"), reverb_zone: Some((shape: Sphere, radius: 30.0, preset: Cavern, blend: 4.0))),
+```
+
+A box's `half_extents` are in the entity's frame, so its scale scales the box (a box of half
+extents 0.5 is exactly its scale); a sphere has a `radius`. The `blend` is metres in the world
+whatever the scale. `preset: Custom` uses the zone's own `mix`, `feedback`, `damping` and
+`pre_delay`.
+
+Once a fixed tick the zones around the listener — the active camera — are blended into one reverb
+for the `sfx` and `ambience` buses (the music is left dry: it is not in the room). A zone is heard
+in full `blend` metres in from its face and fades to nothing at the face. Where zones overlap the
+higher `priority` takes as much of the blend as its weight gives it and the lower ones share what
+is left, so a station inside a mine-wide tunnel zone is the station in its middle, both at its
+doors and the tunnel beyond them; zones of the same priority share by weight. The mix is the sum
+of the parts, so a listener half out of every zone hears half the reverb, while the decay, damping
+and pre-delay are their average, so a space keeps its character as it fades. Outside every zone
+there is no reverb.
+
+A change goes to the buses only when the blend has moved by 0.02 on some number (or turned on or
+off), eased over a quarter of a second, so walking through a doorway writes a handful of report
+lines rather than one a tick. The editor places zones from **Place Actors > Volumes** and draws
+them with their blend (see [The editor](editor.md)).
+
 ## Memory, and what the report says
 
 Decoded sounds are cached under a budget (64 MiB by default) and the entries that have gone
@@ -96,6 +173,13 @@ and appear in the game report's `sounds`, after the one-shot lines:
 ```text
 "sounds/pickup.wav", "loop 1 start ambience sounds/rain.ogg 0.5", "loop 1 volume 0.8",
 "loop 1 fade 0.2 2", "bus ambience 0.6", "loop 1 stop 1.5"
+```
+
+A reverb change is a line too — the bus, then `mix feedback damping pre_delay seconds`, or
+`off` and the seconds — whether gameplay or a zone made it:
+
+```text
+"bus sfx reverb 0.25 0.55 0.6 0.008 0.25", "bus sfx reverb off 0.5"
 ```
 
 A run with no loops writes exactly the sound lines it always did.

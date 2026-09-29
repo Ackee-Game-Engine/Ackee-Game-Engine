@@ -1786,3 +1786,52 @@ The difference is inside the run-to-run spread. The main thread on its own was n
 A rebake while the game runs: the cost above is paid inside the frame that serves it, in
 `PostUpdate`, so a gate opening on Lighthouse Point costs one frame about 10 ms. The Veilwood's
 city, seven times a current map, has not been built.
+
+## Bus reverb and lights that are off (Fogbound's Shaft Nine)
+
+Two engine features Shaft Nine asked for ([ADR 0060](adr/0060-bus-reverb-and-dark-lights.md)),
+measured 2026-09-29 on Windows 11 with a Ryzen 5 7600, an RTX 4070 and a release build. The
+machine was **not** quiet (other builds were running), so each number is the best of several
+runs, and the renderer's rows the best of ten batches.
+
+### The reverb's cost
+
+```bash
+cargo test -p ackee_audio --release -- --ignored --nocapture reverb_cost
+```
+
+A minute of stereo 48 kHz noise through the `cavern` preset, in buffers of 512 frames:
+
+| | Per second of audio | Share of one core |
+|---|---:|---:|
+| A bus with its reverb on | 2.2 ms | 0.22 % |
+| A bus with its reverb off | 0.5 µs | – |
+
+About 46 ns a stereo frame: sixteen combs and eight all-passes, a pre-delay and the per-sample
+easing. All four buses reverberating would be under 1 % of a core; Shaft Nine turns on two (the
+effects and the ambience), and everywhere above ground the reverb is off and costs nothing,
+because an idle reverb returns before it touches a sample.
+
+### A hundred lights that are off
+
+```bash
+cargo test -p ackee_render --release --test dark_lights -- --ignored --nocapture
+```
+
+A floor and a cube at 1280×720 lit by four lights (two shadowed spots, two points), the frame read
+back so the GPU's time is in it, with a hundred more lights of every kind — points and spots with
+shadows, rect and disc lights — nearer the camera than the lit four:
+
+| | Frame | Lights listed | Shadow slots | Shadow draws |
+|---|---:|---:|---:|---:|
+| The four lit lights alone | 0.28 ms | 4 | 2 | 4 |
+| **With a hundred at intensity 0** | **0.31 ms** | **4** | **2** | **4** |
+| With the hundred on, too dim to see (what they cost before) | 2.4 ms | 104 | 8 | 32 |
+
+The dark hundred cost the walk over their components and nothing else: the budget, the cluster
+lists, the shadow slots and the draws are the four lit lights', and the frame is the same frame
+byte for byte (`a_hundred_dark_lights_draw_the_same_frame_at_the_same_cost_as_none`). Before they
+were skipped a light at intensity 0 was the third row: it was listed and clustered, and the nearest
+eight shadowed ones took all eight shadow slots from the lights that were on. Switching a light on
+and off every frame allocates nothing (the buffers are sized for the budget) and draws exactly what
+it draws left on or left off.

@@ -298,9 +298,20 @@ fn sample_multiscatter(r: f32, mu_sun: f32) -> vec3<f32> {
 
 // The radiance arriving along `view` from a camera at radius `r`, for a sun of unit
 // irradiance: the same march `Atmosphere::radiance` takes.
-fn sky_radiance(r: f32, view: vec3<f32>, sun: vec3<f32>, steps: u32, max_distance: f32) -> vec4<f32> {
+//
+// `planet` is whether the planet's ground is there to stop the ray and light its end: it is for
+// the sky, whose rays below the horizon end on the ground the scene does not draw. It is not for
+// the aerial perspective, whose rays end on the scene's own surfaces: the table is the air in
+// front of them, and the planet's ground is not in front of anything. A camera at sea level --
+// every scene that leaves the altitude at zero -- stands on that ground, so a ray tipped below
+// the horizon meets it at a distance that is zero give or take the rounding in
+// `distance_to_ground`, a few metres either way from one texel to the next. Stopped there and
+// lit by the ground's own albedo, the table put the sunlit planet over half the texels of every
+// floor seen from above and nothing over the others: blotches the size of a table texel, which
+// show wherever the floor itself is dark (under a roof, in a mine) and hide in open sun.
+fn sky_radiance(r: f32, view: vec3<f32>, sun: vec3<f32>, steps: u32, max_distance: f32, planet: bool) -> vec4<f32> {
     let mu = view.y;
-    let ground = hits_ground(r, mu);
+    let ground = planet && hits_ground(r, mu);
     var distance = distance_to_top(r, mu);
     if ground {
         distance = distance_to_ground(r, mu);
@@ -401,7 +412,7 @@ fn sky_cloud_term(origin: vec3<f32>, view: vec3<f32>, sun_light: vec3<f32>) -> v
 fn fs_sky_view(in: FullscreenOut) -> @location(0) vec4<f32> {
     let r = planet_radius() + max(air.planet.z, 0.0);
     let view = sky_view_direction(in.uv);
-    let sky = sky_radiance(r, view, air.sun.xyz, SCATTERING_STEPS, 1e9);
+    let sky = sky_radiance(r, view, air.sun.xyz, SCATTERING_STEPS, 1e9, true);
     var colour = sky.rgb * air.sun_colour.rgb;
     // The moon's own scattering, so that a night sky is a night sky and not a black one.
     //
@@ -411,7 +422,7 @@ fn fs_sky_view(in: FullscreenOut) -> @location(0) vec4<f32> {
     // light has a zero colour here and the branch costs nothing.
     let moonlight = air.moon_colour.r + air.moon_colour.g + air.moon_colour.b;
     if moonlight > 0.0 {
-        let moon = sky_radiance(r, view, air.moon.xyz, SCATTERING_STEPS / 2u, 1e9);
+        let moon = sky_radiance(r, view, air.moon.xyz, SCATTERING_STEPS / 2u, 1e9, true);
         colour += moon.rgb * air.moon_colour.rgb;
     }
     if has_clouds(air.cloud_slab) {
@@ -431,7 +442,7 @@ fn fs_aerial(in: FullscreenOut) -> @location(0) vec4<f32> {
     let far = air.inverse_view_proj * vec4<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, 1.0, 1.0);
     let view = normalize(far.xyz / far.w - air.camera.xyz);
     let r = planet_radius() + max(air.planet.z, 0.0);
-    let sky = sky_radiance(r, view, air.sun.xyz, AERIAL_STEPS, distance);
+    let sky = sky_radiance(r, view, air.sun.xyz, AERIAL_STEPS, distance, false);
     return vec4<f32>(sky.rgb * air.sun_colour.rgb, sky.a);
 }
 #endif

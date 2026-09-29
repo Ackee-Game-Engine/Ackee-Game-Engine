@@ -76,6 +76,84 @@ pub struct SurfaceStateFrame<'a> {
     pub version: u64,
 }
 
+/// A surface-state image the renderer holds between the call that set it and the frames that
+/// draw with it (Phase 23, step 1): the planes copied out of the engine's loan once, into
+/// `Arc`s, so every frame's packet shares them rather than copying a quarter of a megabyte.
+///
+/// A new one is made only when the image is not the one already held -- a new version, a moved
+/// window, or a plane that arrived or went -- which is exactly when the GPU copy is written, so
+/// the copy costs nothing the upload did not already cost.
+#[derive(Debug)]
+pub(crate) struct SurfaceStateImage {
+    origin: [f32; 2],
+    cell_size: f32,
+    resolution: u32,
+    rgba: std::sync::Arc<[u8]>,
+    exposure: std::sync::Arc<[u8]>,
+    version: u64,
+}
+
+impl SurfaceStateImage {
+    /// The image a call hands in, if the shaders can use it: `held` again where it is the same
+    /// picture, a copy of it otherwise, and `None` (with a warning, as the upload used to give)
+    /// for one of the wrong size or with a window that is not finite and positive.
+    pub fn accept(
+        frame: SurfaceStateFrame<'_>,
+        held: Option<&std::sync::Arc<Self>>,
+    ) -> Option<std::sync::Arc<Self>> {
+        let texels = (SURFACE_RESOLUTION * SURFACE_RESOLUTION) as usize;
+        if frame.resolution != SURFACE_RESOLUTION || frame.rgba.len() != texels * 4 {
+            ackee_core::log::warn!(
+                resolution = frame.resolution,
+                bytes = frame.rgba.len(),
+                expected = SURFACE_RESOLUTION,
+                "a surface-state image has to be SURFACE_RESOLUTION square; it is ignored"
+            );
+            return None;
+        }
+        let window_is_finite = frame.origin[0].is_finite()
+            && frame.origin[1].is_finite()
+            && frame.cell_size.is_finite();
+        if !window_is_finite || frame.cell_size <= 0.0 {
+            ackee_core::log::warn!(
+                origin = ?frame.origin,
+                cell_size = frame.cell_size,
+                "a surface-state window has to be finite and positive; it is ignored"
+            );
+            return None;
+        }
+        let same = held.filter(|held| {
+            held.version == frame.version
+                && held.origin.map(f32::to_bits) == frame.origin.map(f32::to_bits)
+                && held.cell_size.to_bits() == frame.cell_size.to_bits()
+                && held.exposure.len() == frame.exposure.len()
+        });
+        if let Some(held) = same {
+            return Some(std::sync::Arc::clone(held));
+        }
+        Some(std::sync::Arc::new(Self {
+            origin: frame.origin,
+            cell_size: frame.cell_size,
+            resolution: frame.resolution,
+            rgba: std::sync::Arc::from(frame.rgba),
+            exposure: std::sync::Arc::from(frame.exposure),
+            version: frame.version,
+        }))
+    }
+
+    /// The image as the upload reads it.
+    pub fn frame(&self) -> SurfaceStateFrame<'_> {
+        SurfaceStateFrame {
+            origin: self.origin,
+            cell_size: self.cell_size,
+            resolution: self.resolution,
+            rgba: &self.rgba,
+            exposure: &self.exposure,
+            version: self.version,
+        }
+    }
+}
+
 /// What the last upload was of, to decide whether the next one is the same picture again.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Uploaded {
@@ -153,11 +231,6 @@ impl SurfaceStateGpu {
     /// across. All zero when there is no surface state, and `w == 0` is what the shaders test.
     pub fn window(&self) -> [f32; 4] {
         self.window
-    }
-
-    /// Whether a scene has fed any surface state.
-    pub fn present(&self) -> bool {
-        self.window[3] > 0.0
     }
 
     /// Takes the frame's image, uploading it only where it is not the one already there.

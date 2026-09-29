@@ -1588,9 +1588,9 @@ pub(crate) struct FramePacket {
 /// is split in two (Phase 23, step 3) it is how the frame half hears what the world's half was
 /// told. The setters still do at once what must follow a change -- a resize, a new shadow
 /// atlas, a rebuilt bind group, an upload -- and moving that to the frame half is the split's
-/// work, not this one's. The colour grading and the surface-state image are not here yet: their
-/// setters upload as they are called, and they want shared (`Arc`) forms before a frame can
-/// carry them without copying a LUT or an image every frame.
+/// work, not this one's. The colour grading and the surface-state image travel as `Arc`s the
+/// renderer holds until they are set again, so a frame carries them without copying a lookup
+/// table or an image, and they upload with the frame that first draws them.
 #[derive(Debug, Clone)]
 pub(crate) struct FrameSettings {
     post: crate::post::PostSettings,
@@ -1606,6 +1606,10 @@ pub(crate) struct FrameSettings {
     parameters: crate::parameters::MaterialParameterValues,
     precipitation: Option<PrecipitationFrame>,
     clouds: Option<crate::clouds::CloudsFrame>,
+    /// The grade, shared with the renderer's own until the schedule sets another.
+    grading: std::sync::Arc<crate::grading::ColorGrading>,
+    /// The surface-state image, likewise shared.
+    surface: Option<std::sync::Arc<crate::surface_state::SurfaceStateImage>>,
     capture_jitter: Option<Vec2>,
     hair: HairSettings,
     virtual_geometry: VirtualSettings,
@@ -2101,6 +2105,15 @@ pub struct Renderer {
     /// it and what has walked through it. Allocated with the renderer and zero until a scene
     /// feeds it ([`Renderer::set_surface_state`]).
     surface_state: crate::surface_state::SurfaceStateGpu,
+    /// The image the schedule last set, which every frame after draws with until it is set
+    /// again ([`Renderer::set_surface_state`]).
+    surface_image: Option<std::sync::Arc<crate::surface_state::SurfaceStateImage>>,
+    /// The grade the schedule last set ([`Renderer::set_grading`]); the post chain's own copy
+    /// is the one the frame last drew with.
+    grading: std::sync::Arc<crate::grading::ColorGrading>,
+    /// The grade the frame last drew with, by identity, so an unchanged one costs no
+    /// comparison of its lookup table.
+    drawn_grading: std::sync::Arc<crate::grading::ColorGrading>,
     terrains: Pool<crate::terrain::GpuTerrain>,
     foliage: crate::foliage::FoliageGpu,
     foliage_sets: Pool<crate::foliage::GpuFoliage>,
@@ -3180,6 +3193,9 @@ impl Renderer {
             soft_dot: Handle::from_raw_parts(u32::MAX, 0),
             terrain,
             surface_state,
+            surface_image: None,
+            grading: Default::default(),
+            drawn_grading: Default::default(),
             terrains: Pool::new(),
             foliage,
             foliage_sets: Pool::new(),
@@ -5740,12 +5756,16 @@ impl Renderer {
 
     /// Tonemapping, colour grading and the film effects.
     pub fn grading(&self) -> &crate::grading::ColorGrading {
-        &self.post.grading
+        &self.grading
     }
 
-    /// Sets the grade. A lookup table is uploaded here, so this is not a per-frame call.
+    /// Sets the grade. A lookup table is uploaded with the next frame, and a new grade is held
+    /// (in an `Arc` every frame shares) only when it differs from the last, so this is cheap to
+    /// call with the same grade and not a per-frame call with a new one.
     pub fn set_grading(&mut self, grading: crate::grading::ColorGrading) {
-        self.post.set_grading(&self.device, &self.queue, grading);
+        if *self.grading != grading {
+            self.grading = std::sync::Arc::new(grading);
+        }
     }
 
     /// The slot a global material parameter has, giving it one if it has none.
@@ -5916,16 +5936,15 @@ impl Renderer {
     /// drew before there was any surface state — the contract
     /// `crates/ackee_render/tests/surface_state.rs` checks. The renderer never sets it itself.
     pub fn set_surface_state(&mut self, state: Option<crate::SurfaceStateFrame<'_>>) {
-        self.surface_state.set(&self.queue, state);
-        // The terrain's own passes bind a light's or a view's uniform at group 0, so the
-        // window has to reach them through the terrain uniform as well, or the shadow of a
-        // footprint would be cast by ground that had not been pressed down.
-        self.terrain.set_surface_window(self.surface_state.window());
+        // Held until the frame uploads it; copied only where it is a new picture.
+        self.surface_image = state.and_then(|state| {
+            crate::surface_state::SurfaceStateImage::accept(state, self.surface_image.as_ref())
+        });
     }
 
     /// Whether a scene has fed any surface state.
     pub fn surface_state(&self) -> bool {
-        self.surface_state.present()
+        self.surface_image.is_some()
     }
 
     /// The frame uniform's `surface_weather`: the seconds the puddles ripple at, how hard it is
@@ -7938,6 +7957,8 @@ impl Renderer {
             parameters: self.parameters.values(),
             precipitation: self.precipitation.frame(),
             clouds: self.clouds.frame(),
+            grading: std::sync::Arc::clone(&self.grading),
+            surface: self.surface_image.clone(),
             capture_jitter: self.capture_jitter,
             hair: self.hair_settings,
             virtual_geometry: self.virtual_settings,
@@ -7966,6 +7987,23 @@ impl Renderer {
         self.precipitation
             .set_frame(&self.queue, settings.precipitation);
         self.clouds.set(settings.clouds);
+        // The grade and the surface state upload here, with the frame, where their setters
+        // used to upload as they were called: each only where it is not what the GPU has.
+        if !std::sync::Arc::ptr_eq(&self.drawn_grading, &settings.grading) {
+            if self.post.grading != *settings.grading {
+                self.post
+                    .set_grading(&self.device, &self.queue, (*settings.grading).clone());
+            }
+            self.drawn_grading = settings.grading;
+        }
+        self.surface_state.set(
+            &self.queue,
+            settings.surface.as_deref().map(|image| image.frame()),
+        );
+        // The terrain's own passes bind a light's or a view's uniform at group 0, so the
+        // window has to reach them through the terrain uniform as well, or the shadow of a
+        // footprint would be cast by ground that had not been pressed down.
+        self.terrain.set_surface_window(self.surface_state.window());
         self.capture_jitter = settings.capture_jitter;
         self.hair_settings = settings.hair;
         self.virtual_settings = settings.virtual_geometry;

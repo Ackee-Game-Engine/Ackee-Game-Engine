@@ -1,6 +1,7 @@
 //! A C shim over NVIDIA NGX (DLSS Super Resolution, DLAA and, from interface version 2, Ray
-//! Reconstruction, from interface version 3, Frame Generation, and from interface version 4,
-//! the game's own NGX project id), loaded at run time by
+//! Reconstruction, from interface version 3, Frame Generation, from interface version 4, the
+//! game's own NGX project id, and from interface version 5, Super Resolution render presets),
+//! loaded at run time by
 //! `ackee_upscale::dlss` (Phase 22).
 //!
 //! The work is in `src/shim.cpp`, which `build.rs` compiles against NVIDIA's DLSS SDK when
@@ -75,9 +76,10 @@ macro_rules! shim {
     };
 }
 
-/// The shim's interface version: 4 when built with the DLSS SDK, 0 without. Version 2 adds Ray
-/// Reconstruction to version 1, version 3 adds Frame Generation and version 4 the game's own
-/// project id, each changing nothing of the versions before it.
+/// The shim's interface version: 5 when built with the DLSS SDK, 0 without. Version 2 adds Ray
+/// Reconstruction to version 1, version 3 adds Frame Generation, version 4 the game's own
+/// project id and version 5 Super Resolution render presets and NGX's memory statistic, each
+/// changing nothing of the versions before it.
 #[unsafe(no_mangle)]
 pub extern "C" fn ackee_ngx_version() -> u32 {
     #[cfg(ackee_ngx_sdk)]
@@ -98,6 +100,36 @@ shim! {
     /// Names the game's NGX project id (interface 4).
     fn ackee_ngx_set_project_id => ackee_ngx_impl_set_project_id(
         project_id: *const c_char,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Creates a DLSS feature on D3D12 with a Super Resolution render preset (interface 5).
+    fn ackee_ngx_d3d12_create_dlss_preset => ackee_ngx_impl_d3d12_create_dlss_preset(
+        context: *mut c_void,
+        desc: *const c_void,
+        preset: u32,
+        out_feature: *mut *mut c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Records a DLSS feature's creation on Vulkan with a Super Resolution render preset
+    /// (interface 5).
+    fn ackee_ngx_vulkan_create_dlss_preset => ackee_ngx_impl_vulkan_create_dlss_preset(
+        context: *mut c_void,
+        command_buffer: *mut c_void,
+        desc: *const c_void,
+        preset: u32,
+        out_feature: *mut *mut c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// The video memory NGX's DLSS library has allocated, in bytes (interface 5).
+    fn ackee_ngx_dlss_vram => ackee_ngx_impl_dlss_vram(
+        context: *mut c_void,
+        out_bytes: *mut u64,
         err: *mut c_char,
         err_len: usize,
     ) -> i32 = unavailable(err, err_len);

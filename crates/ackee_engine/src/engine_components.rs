@@ -461,10 +461,15 @@ impl WritableMirror<ParticleEmitter> for EmitterFields {
     }
 }
 
+/// The animator's playback. `time` is seconds into the base layer's clip: a game that owns a
+/// clip's timing (a reload that lasts as long as the gameplay says) writes it every frame.
+/// `follow` is [`Animator::follow`].
 #[derive(Debug, Clone, Default, PartialEq, Reflect)]
 struct AnimatorFields {
     speed: f32,
     playing: bool,
+    time: f32,
+    follow: bool,
 }
 
 impl Mirror<Animator> for AnimatorFields {
@@ -472,6 +477,8 @@ impl Mirror<Animator> for AnimatorFields {
         Self {
             speed: a.speed,
             playing: a.playing,
+            time: a.time(),
+            follow: a.follow,
         }
     }
 }
@@ -480,6 +487,11 @@ impl WritableMirror<Animator> for AnimatorFields {
     fn write(self, a: &mut Animator) {
         a.speed = self.speed;
         a.playing = self.playing;
+        a.follow = self.follow;
+        // Writing another field writes back the time that was read, which changes nothing.
+        if self.time != a.time() {
+            a.set_time(self.time);
+        }
     }
 }
 
@@ -582,6 +594,69 @@ mod tests {
         ] {
             assert!(names.contains(&expected), "{names:?}");
         }
+    }
+
+    /// A game that owns a clip's timing writes the animator's `time`; writing another field
+    /// leaves the time where it was.
+    #[test]
+    fn an_animator_s_time_and_follow_are_fields() {
+        use ackee_asset::animation::{AnimationClip, Joint, JointPose, Skeleton};
+        use std::sync::Arc;
+        let skeleton = Skeleton {
+            joints: vec![Joint {
+                name: "root".into(),
+                parent: None,
+                rest: JointPose::default(),
+            }],
+            inverse_bind: vec![ackee_core::math::Mat4::IDENTITY],
+            root: ackee_core::math::Mat4::IDENTITY,
+        };
+        let clip = AnimationClip {
+            name: "Reload".into(),
+            duration: 2.0,
+            channels: Vec::new(),
+            morph_channels: Vec::new(),
+        };
+        let mut animator = Animator::new(Arc::new(skeleton), Arc::new(vec![clip]));
+        animator.play("Reload", 0.0, false);
+        let registry = engine_components();
+        let mut world = World::new();
+        let entity = world.spawn_bundle((animator,));
+        registry
+            .set_field(
+                &mut world,
+                entity,
+                "Animator",
+                "time",
+                PropertyValue::F32(1.25),
+            )
+            .unwrap();
+        assert_eq!(world.get::<Animator>(entity).unwrap().time(), 1.25);
+        registry
+            .set_field(
+                &mut world,
+                entity,
+                "Animator",
+                "speed",
+                PropertyValue::F32(0.5),
+            )
+            .unwrap();
+        let animator = world.get::<Animator>(entity).unwrap();
+        assert_eq!((animator.time(), animator.speed), (1.25, 0.5));
+        assert_eq!(
+            registry.get_field(&world, entity, "Animator", "time"),
+            Some(PropertyValue::F32(1.25))
+        );
+        registry
+            .set_field(
+                &mut world,
+                entity,
+                "Animator",
+                "follow",
+                PropertyValue::Bool(true),
+            )
+            .unwrap();
+        assert!(world.get::<Animator>(entity).unwrap().follow);
     }
 
     #[test]

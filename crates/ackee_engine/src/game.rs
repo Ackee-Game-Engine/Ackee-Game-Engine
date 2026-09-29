@@ -3742,6 +3742,7 @@ fn new_animator(
     }
     animator.speed = settings.speed;
     animator.playing = settings.playing;
+    animator.follow = settings.follow;
     animator
 }
 

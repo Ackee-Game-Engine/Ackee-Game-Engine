@@ -3422,6 +3422,12 @@ pub struct AnimatorDesc {
     /// before animation graphs existed keeps its bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<String>,
+    /// Take the pose of the nearest ancestor's animator instead of playing clips: each joint
+    /// the pose of the ancestor's joint with the same name (the pieces of one rig in separate
+    /// models: a first-person weapon and the arms and sleeves on it). Left out of a written scene
+    /// when false, as `graph` is when unset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow: bool,
 }
 
 impl Default for AnimatorDesc {
@@ -3432,6 +3438,7 @@ impl Default for AnimatorDesc {
             looping: true,
             playing: true,
             graph: None,
+            follow: false,
         }
     }
 }
@@ -4672,6 +4679,27 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `follow` is read where it is written and left out where it is false, so scenes written
+    /// before it keep their bytes.
+    #[test]
+    fn an_animator_that_follows_is_written_only_when_it_does() {
+        let scene = SceneFile::parse(
+            "(entities: [(animator: Some((follow: true))), (animator: Some((clip: Some(\"Idle\"))))])",
+            std::path::Path::new("pieces.ron"),
+        )
+        .unwrap();
+        let animators: Vec<&AnimatorDesc> = scene
+            .entities
+            .iter()
+            .filter_map(|e| e.animator.as_ref())
+            .collect();
+        assert!(animators[0].follow);
+        assert!(!animators[1].follow);
+        assert_eq!(animators[0].speed, 1.0, "the rest at their defaults");
+        let written = scene.to_ron();
+        assert_eq!(written.matches("follow").count(), 1, "{written}");
+    }
 
     /// The editor's environment panel is drawn from this description rather than written out
     /// by hand, which is how `tonemapping` and `seed` came to be in the scene format for

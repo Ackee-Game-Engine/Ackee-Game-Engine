@@ -1874,3 +1874,120 @@ almost nothing there (7.69 to 7.62 ms), because the cones really do overlap.
 ackee_player --scene <scene> --frames 360 --headless-size 1600x900 --profile <json> ...
 cargo test -p ackee_render --release --test fog      # what is drawn, and that it repeats
 ```
+
+## Shaft Nine's frame (Fogbound)
+
+Fogbound's fourth map against its budget (`samples/fogbound_assets/DESIGN.md` §5, *Performance
+budget*: a 12 ms median at 1600×900 on the reference machine, the main thread within 6.5 ms),
+measured 2026-09-29 on Windows 11 with a Ryzen 5 7600, an RTX 4070 (Vulkan) and release builds.
+*Before* is `bc87783`, *after* is `9fdd7d7` with the transform propagation below on top. The
+machine was **not** quiet: other agents' players, balance sweeps and builds ran the whole time
+(the GPU at 35–99 % before a run started), so a run's median moves by several milliseconds from
+one run to the next. Before and after ran one after the other for each view, twice where two
+numbers are given; the main thread's and the GPU's own times, from the profile, move much less.
+
+Each run is the game itself, in dev mode, on Shaft Nine at Survivor: wave 8 in progress (Shades
+and Lampmoths in it), the lamp on, the level's generator running, the player stood at the view
+(`fb_dev_at`), 600 frames with the first 240 left out:
+
+```bash
+ackee_player --module fogbound_rust.dll --scene <shaft_nine with dev globals> --frames 600 \
+    --headless-size 1600x900 --screenshot out.png --frame-times 240 --profile trace.json
+# globals: dev_mode 1, fb_boot 1, fb_map 3, fb_dev_wave 8, fb_dev_countdown 1,
+# fb_dev_flashlight 1, fb_dev_circuit <level>, fb_dev_at 2, fb_dev_x/_y/_z/_yaw <view>
+```
+
+`--frame-times` waits for the GPU at the end of every frame, so its median is the main thread
+*plus* the GPU's tail: the frame as the budget counts it. A window overlaps the two, so a game's
+frame is nearer the larger of them (the last column).
+
+| View | 1600×900 before | after | 1080p before | after | after: main thread / GPU (900) |
+|---|---:|---:|---:|---:|---:|
+| hf_start | 28.0/39.7 | 36.8/28.0 | 34.3 | 23.2 | 21.0 / 10.7 (before 17.1 / 10.9) |
+| hf_porch | 30.0/40.0 | 20.8/28.0 | 30.8 | 21.3 | 10.5 / 9.8 (before 18.6 / 11.1) |
+| hf_yard | 30.4 | 20.6 | 25.9 | 20.5 | 10.7 / 9.4 (before 19.5 / 10.8) |
+| hf_ridge | 29.3 | 19.4 | 23.7 | 18.1 | 10.4 / 8.6 (before 19.4 / 9.9) |
+| l1_station | 27.8 | 16.8 | 24.0 | 16.6 | 8.6 / 7.8 (before 17.7 / 10.0) |
+| l1_drive | 25.5/35.0 | 16.4/22.4 | 21.6 | 15.4 | 9.4 / 6.6 (before 17.1 / 8.3) |
+| l1_gs | 31.7 | 19.4 | 22.6 | 14.3 | 11.8 / 7.0 (before 23.5 / 8.0) |
+| l1_chapel | 28.8 | 16.9 | 19.9 | 12.3 | 11.6 / 4.7 (before 22.5 / 6.1) |
+| l2_station | 31.2 | 20.3 | 21.6 | 18.7 | 12.2 / 7.4 (before 23.1 / 8.0) |
+| l2_ws | 28.2/31.6 | 24.5/20.2 | 25.6 | 16.2 | 12.5 / 5.8 (before 21.9 / 6.2) |
+| l3_terrace | 27.1 | 18.0 | 27.3 | 17.4 | 11.2 / 6.4 (before 20.3 / 6.7) |
+| l3_cavern | 27.3 | 17.6 | 26.9 | 14.9 | 11.3 / 5.8 (before 21.1 / 6.2) |
+| main_street | 17.1 | 15.4 | 13.9 | 13.4 | 8.5 / 6.4 (before 9.7 / 6.9) |
+| mill_yard | 15.1 | 14.5 | 12.6 | 12.7 | 7.8 / 6.1 (before 8.3 / 6.2) |
+| lighthouse_point | 12.0 | 11.2 | 12.8 | 12.8 | 7.4 / 3.5 (before 8.2 / 3.5) |
+
+The views: the Headframe at the player's start, from the office porch, in the yard and from the
+ridge over the woods; Level 1's station, main drive, Great Stope and chapel; Level 2's station and
+West Stope; Level 3's terrace and Root Cavern. The other three maps are at their player start.
+The last column is from each view's first 1600×900 run; the Headframe start's *after* lost about
+9 ms of it to the machine (its profiled spans add up to 12 ms, and its 1080p run's main thread was
+10.3).
+
+### Where the time went
+
+Before, on Level 1's drive, the main thread's 17 ms were:
+
+| | Before | After |
+|---|---:|---:|
+| Physics: the fixed step's sync, and `move_character`'s | 2.5 + 2.4 ms | about 0.3 + 0.2 ms |
+| Physics: the write-back ordering every body | 0.8 ms | under 0.1 ms |
+| The renderer's lists: extract, draw lists, shadow casters, objects | 4.5 ms | 1.5 ms |
+| Transforms (`GlobalTransform` for every entity in a hierarchy) | 1.2 ms | 0.15 ms |
+| wgpu recording and submitting the frame (`render submit`) | 4–5.6 ms | 3.7–4.5 ms |
+| The game (`fogbound_rust.Fogbound`, less its physics syncs) | about 0.9 ms | about 0.9 ms |
+
+and the GPU's 8.3 ms were the forward pass (4.2), the cascades (1.1), the fog (0.55) and the
+lamp's shaft (0.5). Four changes:
+
+- **Physics syncs only what moved** (`ackee_physics`). A level is 5,917 fixed colliders nothing
+  moves; every sync walked each up its hierarchy for a teleport and sorted all of them by depth
+  to write back the few that move. A sync now checks only bodies under a `Transform` or `Parent`
+  written since the last one (the world's change tick), and write-back orders only the bodies that
+  are not fixed.
+- **The levels out of sight are switched off** (ADR 0062). The GPU's occlusion culling was already
+  hiding the other levels (89,000 of Level 1's 92,000 meshlets culled), but the CPU builds its
+  lists from every mesh first. `Visibility` takes an entity and its subtree out of every view;
+  Fogbound switches off the level groups whose band the eye is not in: Level 1's drive draws 1,566
+  meshes a frame rather than 4,327, the Headframe 2,081. On the GPU this saved 0.6–2 ms too
+  (fewer meshlets to cull and fewer casters in the cascades: 1.1 ms of cascades to 0.5 on Level 1).
+- **Transforms propagate only under what changed** (`ackee_scene`): the schedule's system walks
+  the subtrees under an entity whose `Transform`, `Parent` or `Children` changed since it last
+  ran, instead of every hierarchy every frame; the result is the full walk's (a test compares
+  them after moves, reparentings, a detach and a despawned parent).
+- **Levels of detail on the trees, bushes and rocks** (three levels, half the triangles each). The
+  picture over the woods is the same and so is the time: the forward pass there is the leaves'
+  alpha-tested pixels (a still from over the woods: 4.4 ms before, 4.3 after), not their 2,000
+  triangles.
+
+### Against the budget
+
+- **Measured as the budget counts it, no view is within 12 ms on this machine today** — but
+  neither is Main Street, whose 10.4 ms reference (the bot's run, *Fogbound's frame* above)
+  measured 15.4 ms the same afternoon. Shaft Nine's views went from 25–32 ms to 15–24 ms, and
+  its main thread and GPU are now each within a millisecond or two of Main Street's (Level 1's
+  drive 9.4 and 6.6 ms, Main Street 8.5 and 6.4). The quiet-machine median, the bot's run to wave
+  15 as §5 asks, is still to be taken.
+- **The main thread's 6.5 ms is not met** on any map: `render submit`, wgpu encoding the frame's
+  passes, is 3.7–4.5 ms on every map (Main Street's too), and is the largest single cost left.
+  It depends on the frame graph's passes more than on the scene.
+- **The Headframe is the heaviest**, on the GPU: the forward pass over the woods (4–5 ms) and the
+  headframe floods' and the lamp's shafts in the yard's fog (2.7–3.9 ms at the porch and the start).
+- **The other maps are not worse**: each is a little faster, from the physics sync and the
+  transforms.
+- **Downlevel**: underground the far plane is 80 m (`ctx.graphics("tier")`); on the same GPU with `ACKEE_RENDER_TIER=downlevel`, Level 1's drive went from 33.5 to 21.9 ms
+  (the main thread 27.9 to 17.2) and the office porch from 37.1 to 26.4. Downlevel draws on the
+  CPU's vertex path with no GPU culling, so the switched-off levels and the shorter far plane
+  save more there; its main thread is the budget's problem on that tier.
+- **Hitches**: a wave's first spawns still take one 70–110 ms frame each at the Headframe (the
+  enemies' prefabs instantiated in `engine requests`, and the renderer's first sight of them).
+  They are in the 99th percentiles above.
+
+```bash
+cargo test -p ackee_physics --release --test simulation fixed_colliders_follow_their_group
+cargo test -p ackee_scene --release propagating_only_what_changed_matches_the_full_walk
+cargo test -p ackee_render --release --test visibility     # the switch draws the frame without it
+cargo test -p fogbound_rust --release sight                 # the level bands and groups
+```

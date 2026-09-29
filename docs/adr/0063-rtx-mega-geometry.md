@@ -62,16 +62,26 @@ driver offers the cluster extension — carrying NGX's device extensions along w
 for too. Everywhere else the device is made exactly as it was, so no test, screenshot or parity
 run changes. Nothing is redistributed: the extensions are the driver's, so the Vulkan path adds
 no file to a packaged game and no licence to the redistribution list. **Today's ray scene stays
-the path on every other device** — AMD, Intel, older NVIDIA drivers, D3D12, the Downlevel tier —
-chosen once at device creation, and it is the reference the cluster path is tested against.
+the path on every other device** — AMD, Intel, older NVIDIA drivers, D3D12 until its path below
+lands, the Downlevel tier — chosen once at device creation, and it is the reference the cluster
+path is tested against.
 
-### D3D12 later: NVAPI or DXR's own operations, whichever is first
-NVAPI's cluster operations need NVAPI linked or its entry points resolved from the driver's
-`nvapi64.dll`, and the D3D12 command list and device wgpu-hal already exposes. NVAPI is MIT, so the
-review is lighter than DLSS's, but it is still an NVIDIA-only path with its own HLSL story
-(`ClusterID` through NVAPI's shader extension slot, which naga does not emit). DXR's clustered
-geometry needs a retail Agility SDK that wgpu's D3D12 backend can load. Neither is started; the
-Vulkan path proves the design first.
+### D3D12 next: NVAPI first, then DXR's own operations
+D3D12 is a planned deliverable of Phase 23, built after the Vulkan path proves the design (the
+roadmap gives it its own item and exit criterion). **First through NVAPI**:
+`NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation` builds the CLAS and the cluster BLAS,
+and NVAPI's partitioned TLAS takes the instances, with the entry points resolved at run time from
+the driver's `nvapi64.dll` and called on the D3D12 device and command list wgpu-hal exposes, in an
+encoder of their own as on Vulkan. NVAPI's headers and libraries are MIT-licensed and nothing of
+NVIDIA's is shipped. Its HLSL story is the one real difference: the `ClusterID` intrinsic goes
+through NVAPI's shader extension slot, which naga does not emit, so the traced shaders do without
+it — a hit names its cluster through the geometry index the CLAS is built with, as this prototype
+already does on Vulkan — and anything that still needs the intrinsic is a small DXC-compiled
+hit-lookup shader (DXC already sits beside the binary for D3D12 ray tracing), not naga output.
+**Then DXR's own clustered geometry and partitioned TLAS** (published by Microsoft in March 2026)
+replace the NVAPI calls once a retail Agility SDK ships them and wgpu's D3D12 backend can load it,
+which makes the path cross-vendor. It is tested on the RTX 4070 with the same exact-hit comparison
+as `tests/mega_geometry.rs`.
 
 ### Where it plugs in after the split
 Mega Geometry lives in the frame half's frame-owned BLAS caches and hears about meshes and pages
@@ -166,8 +176,9 @@ level 0; 1,114,112 rays (a 1024² view from 3 m and 65,536 rays skimming the sil
 - The cluster path's output is the driver's, so it gets tolerance tests (hits against a CPU cast,
   against the triangle BLAS), never byte parity; every parity sample runs on the plain device and
   is unchanged.
-- It is NVIDIA-only on Vulkan until DXR's operations ship or a cross-vendor extension appears, so
-  the proxy path is permanent and must stay the one every feature is designed against.
+- It is NVIDIA-only on Vulkan until a cross-vendor extension appears, and on D3D12 until DXR's
+  clustered geometry reaches a retail Agility SDK (NVAPI carries it there until then), so the proxy
+  path is permanent and must stay the one every feature is designed against.
 - The integration depends on wgpu 31 (or a patched wgpu-hal) for the TLAS's raw handle, and on
   keeping raw Vulkan in step with wgpu-hal's device, its encoders' "raw or wgpu, not both" rule and
   its barriers: every raw encoder ends with a barrier that makes its writes visible to the next
@@ -182,8 +193,10 @@ level 0; 1,114,112 rays (a 1024² view from 3 m and 65,536 rays skimming the sil
 - **Full-resolution triangle BLAS for virtual meshes.** Works on every ray-query device, costs
   three times the memory and thirteen times the scratch, and rebuilds the whole mesh for every
   page streamed. Kept as a fallback worth measuring against, not as the plan.
-- **Waiting for DXR's clustered geometry or a cross-vendor Vulkan extension.** Nothing to ship
-  on today, and the design — CLAS from the resident cut, cluster BLAS per instance — carries over.
+- **Waiting for DXR's clustered geometry or a cross-vendor Vulkan extension before doing
+  anything.** Nothing to ship on today. D3D12 is instead built on NVAPI first and moved to DXR's
+  operations when they ship; the design — CLAS from the resident cut, cluster BLAS per instance —
+  carries over unchanged.
 - **Vendoring NVIDIA's RTX Mega Geometry SDK (RTXMG).** It is under the NVIDIA RTX SDKs licence
   (no sublicensing, flow-down terms) and it is a sample of subdivision-surface tessellation; the
   extensions are all the engine needs. The nvpro-samples (`vk_animated_clusters`,

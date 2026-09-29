@@ -1112,6 +1112,49 @@ fn weather_natives() -> Vec<Native> {
                 Ok(None)
             },
         ),
+        // ABI 1.19: reverb on a bus. The bus is its `ACKEE_BUS_*` number (0 master, 1
+        // ambience, 2 effects, 3 music); a number that names none answers false.
+        context(
+            "sound_set_reverb",
+            impure,
+            &[
+                ("bus", TypeDesc::I32),
+                ("mix", TypeDesc::F32),
+                ("feedback", TypeDesc::F32),
+                ("damping", TypeDesc::F32),
+                ("pre_delay", TypeDesc::F32),
+                ("seconds", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _me, args| {
+                // SAFETY: context function contract.
+                let status = unsafe {
+                    (HOST_API.sound_set_reverb)(
+                        host,
+                        handle(&args[0]),
+                        float(&args[1]),
+                        float(&args[2]),
+                        float(&args[3]),
+                        float(&args[4]),
+                        float(&args[5]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        ),
+        context(
+            "sound_clear_reverb",
+            impure,
+            &[("bus", TypeDesc::I32), ("seconds", TypeDesc::F32)],
+            Some(TypeDesc::Bool),
+            |host, _me, args| {
+                // SAFETY: context function contract.
+                let status = unsafe {
+                    (HOST_API.sound_clear_reverb)(host, handle(&args[0]), float(&args[1]))
+                };
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        ),
     ]
 }
 

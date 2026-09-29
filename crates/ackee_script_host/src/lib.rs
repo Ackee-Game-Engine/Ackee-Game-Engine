@@ -17,6 +17,7 @@
 //! 4. Construct new objects and restore properties by name and type.
 
 mod api;
+mod api_audio;
 mod api_characters;
 mod api_gameplay;
 mod api_graphics;

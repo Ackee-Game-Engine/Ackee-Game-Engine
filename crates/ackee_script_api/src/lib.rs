@@ -52,6 +52,9 @@
 //! 1.18 adds navigation (Phase 27): paths for a scene's agent types with the off-mesh links
 //! they take, nearest and random points, a raycast along the floor, floor heights, area
 //! costs, links switched on and off, rebuilds of a region, and whether a path went stale.
+//! 1.19 adds reverb on a mixer bus: setting a bus's reverb (mix, feedback, damping and
+//! pre-delay, eased over a time) over whatever the scene's reverb zones give it, and handing
+//! the bus back to the zones.
 
 #![allow(non_camel_case_types)]
 
@@ -60,7 +63,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 18;
+pub const ACKEE_API_VERSION_MINOR: u32 = 19;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -70,6 +73,19 @@ pub const ACKEE_GAMEPAD_MINOR: u32 = 17;
 /// [`AckeeApi::nav_path_stale`]). Modules check [`AckeeApi::abi_minor`] against it; the SDKs
 /// do it for you.
 pub const ACKEE_NAVIGATION_MINOR: u32 = 18;
+/// The first minor version with the bus reverb calls ([`AckeeApi::sound_set_reverb`] and
+/// [`AckeeApi::sound_clear_reverb`]). Modules check [`AckeeApi::abi_minor`] against it; the
+/// SDKs do it for you.
+pub const ACKEE_REVERB_MINOR: u32 = 19;
+
+/// A mixer bus, for [`AckeeApi::sound_set_reverb`]: the master, which carries the other three.
+pub const ACKEE_BUS_MASTER: u32 = 0;
+/// A mixer bus: the ambience beds.
+pub const ACKEE_BUS_AMBIENCE: u32 = 1;
+/// A mixer bus: one-shots and loops, unless another bus is named.
+pub const ACKEE_BUS_SFX: u32 = 2;
+/// A mixer bus: the music.
+pub const ACKEE_BUS_MUSIC: u32 = 3;
 
 /// First minor version with the character calls (animation graphs, rigs, sockets, blendshapes,
 /// faces and variants). A module that may be loaded by an older host checks
@@ -2039,6 +2055,34 @@ pub struct AckeeApi {
         count: u32,
         version: u64,
     ) -> bool,
+
+    // ----- ABI 1.19: reverb on a bus -------------------------------------------------------
+    // Every bus carries a reverb, off until something turns it up. The scene's `reverb_zone`s
+    // drive the ambience and effects buses from where the active camera stands; these two
+    // calls take a bus from the zones and give it back. Both apply at the end of the frame,
+    // with every other audio change, and are recorded in the game report
+    // (`bus sfx reverb 0.25 0.55 0.6 0.008 0.5`). Refused in a parallel tick.
+    /// Sends `bus` (an `ACKEE_BUS_*` constant)'s reverb towards new settings, linearly over
+    /// `seconds` (zero for at once), and keeps the zones off the bus until
+    /// `sound_clear_reverb`. `mix` is dry to wet, 0 to 1, at equal power (0 turns the reverb
+    /// off); `feedback` the decay, 0 to 0.98 (0.55 is a short tunnel, about 0.35 s; 0.88 a
+    /// cavern, about 1.7 s); `damping` how much faster the highs die, 0 to 1; `pre_delay`
+    /// the seconds before the reverb starts, 0 to 0.25. Out-of-range numbers are clamped.
+    /// [`ACKEE_ERROR`] for a bus that is not one.
+    pub sound_set_reverb: unsafe extern "C" fn(
+        host: *mut c_void,
+        bus: u32,
+        mix: f32,
+        feedback: f32,
+        damping: f32,
+        pre_delay: f32,
+        seconds: f32,
+    ) -> AckeeStatus,
+    /// Hands `bus`'s reverb back to the scene's reverb zones, easing over `seconds` to what
+    /// they give it (no reverb for the master and music buses, which the zones never drive).
+    /// [`ACKEE_ERROR`] for a bus that is not one.
+    pub sound_clear_reverb:
+        unsafe extern "C" fn(host: *mut c_void, bus: u32, seconds: f32) -> AckeeStatus,
 }
 
 /// [`AckeeApi::nav_find_path`]: no path.

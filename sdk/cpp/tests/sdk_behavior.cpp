@@ -1288,6 +1288,34 @@ void fake_sound_stop(void*, std::uint32_t handle, float fade_seconds) {
     }
 }
 
+// ABI 1.19: each bus's reverb as the fake engine last heard it, and who holds it.
+struct FakeReverb {
+    std::uint32_t bus = 99;
+    float mix = -1.0f;
+    float feedback = -1.0f;
+    float damping = -1.0f;
+    float pre_delay = -1.0f;
+    float seconds = -1.0f;
+    bool cleared = false;
+} g_reverb;
+AckeeStatus fake_sound_set_reverb(void*, std::uint32_t bus, float mix, float feedback, float damping,
+                                  float pre_delay, float seconds) {
+    if (bus > ACKEE_BUS_MUSIC) {
+        return ACKEE_ERROR;
+    }
+    g_reverb = FakeReverb{bus, mix, feedback, damping, pre_delay, seconds, false};
+    return ACKEE_OK;
+}
+AckeeStatus fake_sound_clear_reverb(void*, std::uint32_t bus, float seconds) {
+    if (bus > ACKEE_BUS_MUSIC) {
+        return ACKEE_ERROR;
+    }
+    g_reverb.bus = bus;
+    g_reverb.seconds = seconds;
+    g_reverb.cleared = true;
+    return ACKEE_OK;
+}
+
 // A component of its own, unregistered: every engine call on `ackee::Component` is
 // protected, because only a component's own code has a context to make one with. A derived
 // class is how gameplay reaches them and so is how a test does.
@@ -1317,6 +1345,13 @@ struct FrontEndProbe : ackee::Component {
     using ackee::Component::set_resolution;
     using ackee::Component::set_setting;
     using ackee::Component::setting;
+};
+
+// ABI 1.19: the bus reverb wrappers.
+struct ReverbProbe : ackee::Component {
+    using ackee::Component::clear_bus_reverb;
+    using ackee::Component::has_bus_reverb;
+    using ackee::Component::set_bus_reverb;
 };
 
 // ABI 1.18: every navigation wrapper.
@@ -1572,6 +1607,8 @@ const AckeeApi g_api{
     fake_nav_rebuild,
     fake_nav_version,
     fake_nav_path_stale,
+    fake_sound_set_reverb,
+    fake_sound_clear_reverb,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2268,6 +2305,38 @@ int main() {
         check(!probe.nav_rebuild(ackee::Vec3{}, ackee::Vec3{}) && probe.nav_version() == 0 &&
                   !probe.nav_path_stale(*hollow, *path),
               "and nothing to rebuild or go stale");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.19: reverb on a bus, on this host and on one from before it.
+    {
+        ReverbProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_bus_reverb(), "the fake host is ABI 1.19 or newer");
+        check(probe.set_bus_reverb(ackee::Bus::Sfx, ackee::Reverb::cavern(), 0.5f) &&
+                  g_reverb.bus == ACKEE_BUS_SFX && g_reverb.mix == 0.45f && g_reverb.feedback == 0.88f &&
+                  g_reverb.damping == 0.3f && g_reverb.pre_delay == 0.045f && g_reverb.seconds == 0.5f &&
+                  !g_reverb.cleared,
+              "a bus's reverb set from a preset");
+        check(probe.set_bus_reverb(ackee::Bus::Ambience, ackee::Reverb{0.1f, 0.2f, 0.3f, 0.01f}) &&
+                  g_reverb.bus == ACKEE_BUS_AMBIENCE && g_reverb.seconds == 0.0f,
+              "and from numbers, at once");
+        check(probe.clear_bus_reverb(ackee::Bus::Sfx, 1.0f) && g_reverb.cleared && g_reverb.bus == ACKEE_BUS_SFX,
+              "a bus handed back to the zones");
+        check(ackee::reverb_presets[0] == ackee::Reverb::tunnel() &&
+                  ackee::reverb_presets[4] == ackee::Reverb::cavern() && ackee::Reverb{} == ackee::Reverb::off(),
+              "the presets in the engine's order");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_REVERB_MINOR - 1;
+        old_api.sound_set_reverb = nullptr;
+        old_api.sound_clear_reverb = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_bus_reverb() && !probe.set_bus_reverb(ackee::Bus::Sfx, ackee::Reverb::tunnel()) &&
+                  !probe.clear_bus_reverb(ackee::Bus::Sfx),
+              "an older host has no bus reverb");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

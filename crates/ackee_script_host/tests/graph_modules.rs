@@ -849,6 +849,9 @@ fn graphs_drive_characters_through_the_character_nodes() {
         "sound_play_loop",
         "sound_set_volume",
         "sound_stop",
+        // ABI 1.19: reverb on a bus.
+        "sound_set_reverb",
+        "sound_clear_reverb",
     ] {
         assert!(
             host.native_functions().iter().any(|f| f.name == name),

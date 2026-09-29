@@ -188,6 +188,8 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     nav_rebuild: crate::api_nav::nav_rebuild,
     nav_version: crate::api_nav::nav_version,
     nav_path_stale: crate::api_nav::nav_path_stale,
+    sound_set_reverb: crate::api_audio::sound_set_reverb,
+    sound_clear_reverb: crate::api_audio::sound_clear_reverb,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.

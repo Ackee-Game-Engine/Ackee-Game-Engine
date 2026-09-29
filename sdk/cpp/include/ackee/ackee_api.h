@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 18
+#define ACKEE_API_VERSION_MINOR 19
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -29,6 +29,23 @@
 // [`AckeeApi::nav_path_stale`]). Modules check [`AckeeApi::abi_minor`] against it; the SDKs
 // do it for you.
 #define ACKEE_NAVIGATION_MINOR 18
+
+// The first minor version with the bus reverb calls ([`AckeeApi::sound_set_reverb`] and
+// [`AckeeApi::sound_clear_reverb`]). Modules check [`AckeeApi::abi_minor`] against it; the
+// SDKs do it for you.
+#define ACKEE_REVERB_MINOR 19
+
+// A mixer bus, for [`AckeeApi::sound_set_reverb`]: the master, which carries the other three.
+#define ACKEE_BUS_MASTER 0
+
+// A mixer bus: the ambience beds.
+#define ACKEE_BUS_AMBIENCE 1
+
+// A mixer bus: one-shots and loops, unless another bus is named.
+#define ACKEE_BUS_SFX 2
+
+// A mixer bus: the music.
+#define ACKEE_BUS_MUSIC 3
 
 // First minor version with the character calls (animation graphs, rigs, sockets, blendshapes,
 // faces and variants). A module that may be loaded by an older host checks
@@ -1619,6 +1636,24 @@ typedef struct {
                            const AckeeNavPoint *points,
                            uint32_t count,
                            uint64_t version);
+    // Sends `bus` (an `ACKEE_BUS_*` constant)'s reverb towards new settings, linearly over
+    // `seconds` (zero for at once), and keeps the zones off the bus until
+    // `sound_clear_reverb`. `mix` is dry to wet, 0 to 1, at equal power (0 turns the reverb
+    // off); `feedback` the decay, 0 to 0.98 (0.55 is a short tunnel, about 0.35 s; 0.88 a
+    // cavern, about 1.7 s); `damping` how much faster the highs die, 0 to 1; `pre_delay`
+    // the seconds before the reverb starts, 0 to 0.25. Out-of-range numbers are clamped.
+    // [`ACKEE_ERROR`] for a bus that is not one.
+    AckeeStatus (*sound_set_reverb)(void *host,
+                                    uint32_t bus,
+                                    float mix,
+                                    float feedback,
+                                    float damping,
+                                    float pre_delay,
+                                    float seconds);
+    // Hands `bus`'s reverb back to the scene's reverb zones, easing over `seconds` to what
+    // they give it (no reverb for the master and music buses, which the zones never drive).
+    // [`ACKEE_ERROR`] for a bus that is not one.
+    AckeeStatus (*sound_clear_reverb)(void *host, uint32_t bus, float seconds);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

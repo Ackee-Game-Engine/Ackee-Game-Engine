@@ -55,6 +55,11 @@ using ackee::Weather;
 using ackee::WeatherEvent;
 using ackee::WeatherEventKind;
 
+// Reverb on a bus (ABI 1.19).
+using ackee::Bus;
+using ackee::Reverb;
+using ackee::reverb_presets;
+
 // Navigation (ABI 1.18).
 using ackee::NavAgent;
 using ackee::NavHit;

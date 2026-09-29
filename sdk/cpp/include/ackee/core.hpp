@@ -513,6 +513,52 @@ struct Sound {
     friend bool operator==(const Sound&, const Sound&) = default;
 };
 
+/// A mixer bus (ABI 1.19), for `Component::set_bus_reverb`.
+enum class Bus : std::uint32_t {
+    /// The master, which carries the other three.
+    Master = ACKEE_BUS_MASTER,
+    /// The ambience beds.
+    Ambience = ACKEE_BUS_AMBIENCE,
+    /// One-shots and loops, unless another bus is named.
+    Sfx = ACKEE_BUS_SFX,
+    /// The music.
+    Music = ACKEE_BUS_MUSIC,
+};
+
+/// A bus's reverb (ABI 1.19): how much, how long it rings, how dull its tail is and how late it
+/// starts. The presets are the engine's own, number for number.
+struct Reverb {
+    /// Dry to wet, 0 to 1, at equal power. 0 is no reverb.
+    float mix = 0.0f;
+    /// The decay, 0 to 0.98: 0.55 rings about 0.35 s, 0.88 about 1.7 s.
+    float feedback = 0.5f;
+    /// How much faster the highs die, 0 to 1.
+    float damping = 0.5f;
+    /// Seconds before the reverb starts, 0 to 0.25.
+    float pre_delay = 0.0f;
+
+    /// No reverb.
+    static constexpr Reverb off() { return {0.0f, 0.5f, 0.5f, 0.0f}; }
+    /// A drift or a corridor: close walls, short and dull.
+    static constexpr Reverb tunnel() { return {0.25f, 0.55f, 0.6f, 0.008f}; }
+    /// A timbered room: a lift station, a landing.
+    static constexpr Reverb station() { return {0.2f, 0.45f, 0.5f, 0.012f}; }
+    /// A big room of rock: a stope, a hall.
+    static constexpr Reverb stope() { return {0.35f, 0.75f, 0.4f, 0.025f}; }
+    /// A small stone room with a high roof.
+    static constexpr Reverb chapel() { return {0.4f, 0.85f, 0.5f, 0.02f}; }
+    /// Far walls and a long, bright tail.
+    static constexpr Reverb cavern() { return {0.45f, 0.88f, 0.3f, 0.045f}; }
+
+    friend bool operator==(const Reverb&, const Reverb&) = default;
+};
+
+/// The reverb presets in the engine's order (and a scene's `preset` numbering): tunnel, station,
+/// stope, chapel, cavern.
+inline constexpr std::array<Reverb, 5> reverb_presets{Reverb::tunnel(), Reverb::station(),
+                                                      Reverb::stope(), Reverb::chapel(),
+                                                      Reverb::cavern()};
+
 /// A named moment a clip passed over: the clip it belongs to and the moment's own name.
 ///
 /// A character file names where they are (`events: {"Walk": [(time: 0.15, name: "Footstep")]}`),
@@ -1194,6 +1240,36 @@ protected:
         }
         return api().nav_path_stale(context().host, agent.raw(), raw.data(),
                                     static_cast<std::uint32_t>(raw.size()), path.version);
+    }
+
+    // ----- ABI 1.19: reverb on a bus ----------------------------------------------------------
+    //
+    // Every bus carries a reverb, off until something turns it up. A scene's `reverb_zone`s drive
+    // the ambience and effects buses from where the active camera stands; `set_bus_reverb` takes
+    // a bus from the zones and `clear_bus_reverb` gives it back. Both apply at the end of the
+    // frame and are recorded in the game report. On a host older than 1.19 both do nothing and
+    // answer false.
+
+    [[nodiscard]] bool has_bus_reverb() const { return api().abi_minor >= ACKEE_REVERB_MINOR; }
+    /// Sends `bus`'s reverb towards `reverb`, linearly over `seconds` (zero for at once), and
+    /// keeps the scene's reverb zones off the bus until `clear_bus_reverb`. `Reverb::off()`
+    /// silences it and still holds the bus. Out-of-range numbers are clamped.
+    bool set_bus_reverb(Bus bus, Reverb reverb, float seconds = 0.0f) {
+        if (!has_bus_reverb()) {
+            return false;
+        }
+        return api().sound_set_reverb(context().host, static_cast<std::uint32_t>(bus), reverb.mix,
+                                      reverb.feedback, reverb.damping, reverb.pre_delay,
+                                      seconds) == ACKEE_OK;
+    }
+    /// Hands `bus`'s reverb back to the scene's reverb zones, easing over `seconds` to what they
+    /// give it (nothing, for the master and music buses, which no zone drives).
+    bool clear_bus_reverb(Bus bus, float seconds = 0.0f) {
+        if (!has_bus_reverb()) {
+            return false;
+        }
+        return api().sound_clear_reverb(context().host, static_cast<std::uint32_t>(bus), seconds) ==
+               ACKEE_OK;
     }
 
     // ----- ABI 1.17: gamepads -----------------------------------------------------------------

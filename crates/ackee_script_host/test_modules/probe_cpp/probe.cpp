@@ -548,6 +548,47 @@ private:
 };
 ACKEE_REGISTER(CppNavigator);
 
+// Every ABI 1.19 bus reverb call from gameplay code, like `Mixer` in the Rust probe.
+class CppMixer : public ackee::Component {
+    ACKEE_COMPONENT(CppMixer)
+public:
+    ACKEE_PROPERTY(bool, set_ok) = false;
+    ACKEE_PROPERTY(bool, clear_ok) = false;
+
+    void reverb(std::int32_t bus, float mix, float feedback, float damping, float pre_delay, float seconds) {
+        const auto which = bus_of(bus);
+        set_ok = which && set_bus_reverb(*which, ackee::Reverb{mix, feedback, damping, pre_delay}, seconds);
+    }
+
+    void preset(std::int32_t bus, std::int32_t preset, float seconds) {
+        const auto which = bus_of(bus);
+        const bool known = preset >= 0 && static_cast<std::size_t>(preset) < ackee::reverb_presets.size();
+        set_ok = which && known &&
+                 set_bus_reverb(*which, ackee::reverb_presets[static_cast<std::size_t>(preset)], seconds);
+    }
+
+    void clear(std::int32_t bus, float seconds) {
+        const auto which = bus_of(bus);
+        clear_ok = which && clear_bus_reverb(*which, seconds);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(reverb, ackee::params("bus", "mix", "feedback", "damping", "pre_delay", "seconds")),
+                    ACKEE_FUNCTION(preset, ackee::params("bus", "preset", "seconds")),
+                    ACKEE_FUNCTION(clear, ackee::params("bus", "seconds")))
+
+private:
+    static std::optional<ackee::Bus> bus_of(std::int32_t bus) {
+        switch (bus) {
+        case 0: return ackee::Bus::Master;
+        case 1: return ackee::Bus::Ambience;
+        case 2: return ackee::Bus::Sfx;
+        case 3: return ackee::Bus::Music;
+        default: return std::nullopt;
+        }
+    }
+};
+ACKEE_REGISTER(CppMixer);
+
 // A type whose ticks run on several threads at once (ABI 1.9), like `Parallel` in the Rust
 // probe. Must give the same report as it does, and the same on any thread count.
 class CppParallel : public ackee::Component {

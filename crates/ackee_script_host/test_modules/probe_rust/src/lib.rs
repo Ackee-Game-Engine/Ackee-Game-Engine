@@ -1063,7 +1063,7 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
-        Actor, Weatherman, Gamer, Navigator
+        Actor, Weatherman, Gamer, Navigator, Mixer
     ]
 );
 
@@ -1072,9 +1072,73 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
-        Weatherman, Gamer, Navigator
+        Weatherman, Gamer, Navigator, Mixer
     ]
 );
+
+/// Every ABI 1.19 bus reverb call from gameplay code. `CppMixer` in the C++ probe does exactly
+/// the same, so the two post the same requests.
+#[derive(Component, Debug, Default)]
+pub struct Mixer {
+    /// What the last `reverb` or `preset` answered.
+    #[property]
+    set_ok: bool,
+    /// What the last `clear` answered.
+    #[property]
+    clear_ok: bool,
+}
+
+#[ackee::functions]
+impl Mixer {
+    #[function]
+    #[allow(clippy::too_many_arguments)]
+    fn reverb(
+        &mut self,
+        ctx: &mut Context<'_>,
+        bus: i32,
+        mix: f32,
+        feedback: f32,
+        damping: f32,
+        pre_delay: f32,
+        seconds: f32,
+    ) {
+        self.set_ok = match bus_of(bus) {
+            Some(bus) => ctx.set_bus_reverb(
+                bus,
+                ackee::Reverb::new(mix, feedback, damping, pre_delay),
+                seconds,
+            ),
+            None => false,
+        };
+    }
+
+    #[function]
+    fn preset(&mut self, ctx: &mut Context<'_>, bus: i32, preset: i32, seconds: f32) {
+        let reverb = ackee::Reverb::PRESETS.get(preset as usize).copied();
+        self.set_ok = match (bus_of(bus), reverb) {
+            (Some(bus), Some(reverb)) => ctx.set_bus_reverb(bus, reverb, seconds),
+            _ => false,
+        };
+    }
+
+    #[function]
+    fn clear(&mut self, ctx: &mut Context<'_>, bus: i32, seconds: f32) {
+        self.clear_ok = bus_of(bus).is_some_and(|bus| ctx.clear_bus_reverb(bus, seconds));
+    }
+}
+
+/// The SDK's bus for a number, as a game that stores one would map it.
+fn bus_of(bus: i32) -> Option<ackee::Bus> {
+    Some(match bus {
+        0 => ackee::Bus::Master,
+        1 => ackee::Bus::Ambience,
+        2 => ackee::Bus::Sfx,
+        3 => ackee::Bus::Music,
+        _ => return None,
+    })
+}
+
+impl Behaviour for Mixer {}
 
 /// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
 /// exactly the same, in the same order, so the two report the same numbers on the same mesh.
@@ -1114,7 +1178,16 @@ pub struct Navigator {
 impl Navigator {
     #[function]
     #[allow(clippy::too_many_arguments)]
-    fn navigate(&mut self, ctx: &mut Context<'_>, fx: f32, fy: f32, fz: f32, tx: f32, ty: f32, tz: f32) {
+    fn navigate(
+        &mut self,
+        ctx: &mut Context<'_>,
+        fx: f32,
+        fy: f32,
+        fz: f32,
+        tx: f32,
+        ty: f32,
+        tz: f32,
+    ) {
         let (from, to) = (Vec3::new(fx, fy, fz), Vec3::new(tx, ty, tz));
         let Some(agent) = ctx.nav_agent("human") else {
             self.agent = -1;
@@ -1131,15 +1204,28 @@ impl Navigator {
         self.link_kind = link.map_or(-1, |(kind, _)| kind as i32);
         self.link_index = link.and_then(|(_, e)| e).map_or(-1, |e| e.index() as i32);
         self.height = ctx.nav_height(agent, to).unwrap_or(-100.0);
-        self.wall = ctx.nav_raycast(agent, from, to).map_or(-1.0, |hit| hit.fraction);
-        let random = ctx.nav_random_point(agent, from, 4.0, 7).unwrap_or(Vec3::ZERO);
+        self.wall = ctx
+            .nav_raycast(agent, from, to)
+            .map_or(-1.0, |hit| hit.fraction);
+        let random = ctx
+            .nav_random_point(agent, from, 4.0, 7)
+            .unwrap_or(Vec3::ZERO);
         (self.random_x, self.random_z) = (random.x, random.z);
         self.water = ctx.nav_area("water").map_or(-1, i32::from);
     }
 
     #[function]
     #[allow(clippy::too_many_arguments)]
-    fn rebuild(&mut self, ctx: &mut Context<'_>, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) {
+    fn rebuild(
+        &mut self,
+        ctx: &mut Context<'_>,
+        ax: f32,
+        ay: f32,
+        az: f32,
+        bx: f32,
+        by: f32,
+        bz: f32,
+    ) {
         ctx.nav_rebuild(Vec3::new(ax, ay, az), Vec3::new(bx, by, bz));
     }
 

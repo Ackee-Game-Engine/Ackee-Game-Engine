@@ -118,20 +118,21 @@ pub mod preset {
     }
 }
 
-/// What a DLSS feature runs, for a menu to show: the model it was asked for when NGX took the
-/// preset, or the Transformer model when it did not (a DLSS library without the CNN presets, or
-/// a driver-side override).
+/// Whether a feature created with a CNN preset runs the CNN model, from the video memory NGX
+/// reported for it (`cnn_bytes`) and for a feature of NGX's default preset at the same sizes
+/// (`default_bytes`).
 ///
-/// NGX cannot be asked which preset a feature was created with. [`crate::dlss::Dlss`] tells
-/// the models apart by the video memory NGX reports: when a CNN feature is created, a Transformer
-/// feature of the same sizes is created beside it for a moment and the two allocations
-/// compared ([`cnn_honoured`]). The CNN model allocates about two thirds of what the Transformer
-/// model does (the programming guide's table: 59 MB against 86 MB at 1080p).
-pub fn cnn_honoured(cnn_bytes: u64, transformer_bytes: u64) -> bool {
-    // Anything under nine tenths of the Transformer's allocation is another network; NVIDIA's
-    // table has the CNN at 0.64 to 0.69 of it at every size, and the same network twice is the
-    // same allocation to the byte.
-    transformer_bytes > 0 && cnn_bytes.saturating_mul(10) < transformer_bytes.saturating_mul(9)
+/// NGX cannot be asked which preset a feature was created with, and a preset it does not take
+/// (a DLSS library without the CNN model, or a driver-side override such as the NVIDIA app's
+/// model presets) falls back to its default: the same network, in the same memory to the byte.
+/// The CNN network is smaller than every Transformer one NGX defaults to: the programming
+/// guide's table has it at 59 MB against 86 MB for J and K and 114 to 116 MB for L and M, at
+/// 1080p. [`crate::dlss::Dlss`] measures both once per size and mode, and
+/// [`crate::dlss::Dlss::active_model`] reports the answer.
+pub fn cnn_honoured(cnn_bytes: u64, default_bytes: u64) -> bool {
+    // Anything under nine tenths of the default's allocation is another network; NVIDIA's table
+    // has the CNN at 0.69 of K's at every size and about half of M's and L's.
+    default_bytes > 0 && cnn_bytes.saturating_mul(10) < default_bytes.saturating_mul(9)
 }
 
 #[cfg(test)]
@@ -218,8 +219,10 @@ mod tests {
         assert!(cnn_honoured(58_990_000, 85_770_000));
         // The same network twice: NGX reverted the CNN preset to its default.
         assert!(!cnn_honoured(85_770_000, 85_770_000));
-        // L and M allocate more than K; a CNN request that became one of them is not a CNN.
-        assert!(!cnn_honoured(114_410_000, 85_770_000));
+        // At Performance NGX's default is M: a CNN is about half of it, and a CNN request that
+        // fell back to it is M again.
+        assert!(cnn_honoured(58_990_000, 116_320_000));
+        assert!(!cnn_honoured(116_320_000, 116_320_000));
         // Nothing to compare against.
         assert!(!cnn_honoured(58_990_000, 0));
     }

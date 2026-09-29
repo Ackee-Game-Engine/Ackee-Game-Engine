@@ -467,102 +467,88 @@ impl Inner {
         unsafe { self.shim.dlss_vram(self.context) }
     }
 
-    /// The model the feature just created for `key` runs. A preset of the Transformer model or
-    /// NGX's default runs the Transformer model (NGX's defaults in the SDK Ackee builds against
-    /// are all Transformer presets). A CNN preset is checked, once per size and mode, since NGX
-    /// cannot be asked which preset it used ([`Inner::check_cnn`]); the check may create the
-    /// feature again, so `handle` is the feature's afterwards.
-    fn model_in_use(
+    /// Creates the feature for `key` and says which model it runs. A preset of the Transformer
+    /// model or NGX's default runs the Transformer model (NGX's defaults in the SDK Ackee builds
+    /// against are all Transformer presets). A CNN preset is checked, once per size and mode,
+    /// since NGX cannot be asked which preset it used: a feature with NGX's default preset is
+    /// made first and released, then the CNN one, and NGX's memory after each compared
+    /// ([`model::cnn_honoured`]). A preset NGX does not take falls back to its default, the
+    /// same network in the same memory; the CNN network is about two thirds of the size. NGX
+    /// keeps a released feature's memory until the next creation and then lets it go, so each
+    /// reading is the one feature's alone.
+    fn create_feature(
         &mut self,
         queue: &wgpu::Queue,
         key: FeatureKey,
         desc: &DlssCreate,
-        handle: &mut *mut c_void,
-    ) -> Result<DlssModel, UpscaleError> {
-        if !matches!(key.preset, preset::E | preset::F) {
-            return Ok(DlssModel::Transformer);
+    ) -> Result<Feature, UpscaleError> {
+        let cnn = matches!(key.preset, preset::E | preset::F);
+        let checked = self.cnn_honoured.get(&key.sizes()).copied();
+        if !cnn || !self.shim.sets_presets() || checked.is_some() {
+            if cnn && !self.shim.sets_presets() {
+                tracing::warn!(
+                    shim = %self.shim.path.display(),
+                    "this ackee_ngx.dll predates render presets; DLSS runs NGX's default model"
+                );
+            }
+            let handle = self.create_handle(queue, desc, key.preset)?;
+            let model = if cnn && checked == Some(true) {
+                DlssModel::Cnn
+            } else {
+                DlssModel::Transformer
+            };
+            return Ok(Feature { handle, key, model });
         }
-        if !self.shim.sets_presets() {
-            tracing::warn!(
-                shim = %self.shim.path.display(),
-                "this ackee_ngx.dll predates render presets; DLSS runs NGX's default model"
-            );
-            return Ok(DlssModel::Transformer);
-        }
-        let honoured = match self.cnn_honoured.get(&key.sizes()) {
-            Some(honoured) => *honoured,
-            None => {
-                let honoured = match self.check_cnn(queue, desc, key.preset, handle)? {
-                    Some((cnn, transformer)) => {
-                        let honoured = model::cnn_honoured(cnn, transformer);
-                        tracing::info!(
-                            quality = ?key.quality,
-                            output = ?key.output,
-                            render = ?key.render,
-                            preset = %preset::letter(key.preset).unwrap_or('?'),
-                            cnn_bytes = cnn,
-                            transformer_bytes = transformer,
-                            honoured,
-                            "DLSS CNN model check"
-                        );
-                        if !honoured {
-                            tracing::warn!(
-                                "NGX did not take the DLSS CNN preset: the DLSS library has no \
-                                 CNN model, or a driver-side override (the NVIDIA app's DLSS \
-                                 model presets) replaces it; DLSS runs the Transformer model"
-                            );
-                        }
-                        honoured
-                    }
-                    None => {
-                        // Nothing to measure by: the library that has the preset is the one
-                        // that honours it, so it is taken at its word.
-                        tracing::info!(
-                            "NGX reports no DLSS memory; the CNN preset is taken as honoured"
-                        );
-                        true
-                    }
-                };
-                self.cnn_honoured.insert(key.sizes(), honoured);
-                honoured
+
+        // NGX's default at these sizes, measured and let go.
+        let default = match self.create_handle(queue, desc, preset::DEFAULT) {
+            Ok(probe) => {
+                let bytes = self.vram_bytes();
+                self.release_handle(probe);
+                bytes
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the DLSS CNN check could not create its probe");
+                None
             }
         };
-        Ok(if honoured {
+        let handle = self.create_handle(queue, desc, key.preset)?;
+        let honoured = match (default, self.vram_bytes()) {
+            (Some(default), Some(cnn)) => {
+                let honoured = model::cnn_honoured(cnn, default);
+                tracing::info!(
+                    quality = ?key.quality,
+                    output = ?key.output,
+                    render = ?key.render,
+                    preset = %preset::letter(key.preset).unwrap_or('?'),
+                    cnn_bytes = cnn,
+                    default_bytes = default,
+                    honoured,
+                    "DLSS CNN model check"
+                );
+                if !honoured {
+                    tracing::warn!(
+                        "NGX did not take the DLSS CNN preset: the DLSS library has no CNN \
+                         model, or a driver-side override (the NVIDIA app's DLSS model \
+                         presets) replaces it; DLSS runs the Transformer model"
+                    );
+                }
+                honoured
+            }
+            _ => {
+                // Nothing to measure by: the library that has the preset is the one that
+                // honours it, so it is taken at its word.
+                tracing::info!("NGX reports no DLSS memory; the CNN preset is taken as honoured");
+                true
+            }
+        };
+        self.cnn_honoured.insert(key.sizes(), honoured);
+        let model = if honoured {
             DlssModel::Cnn
         } else {
             DlssModel::Transformer
-        })
-    }
-
-    /// NGX's memory for the CNN feature `handle` alone, and for a Transformer (preset K)
-    /// feature of the same sizes created beside it and released again; `None` where NGX cannot
-    /// say. NGX keeps a released feature's memory until the next creation, so the CNN feature is
-    /// then created once more (into `handle`) rather than leave the probe's memory held for as
-    /// long as it draws.
-    fn check_cnn(
-        &self,
-        queue: &wgpu::Queue,
-        desc: &DlssCreate,
-        cnn_preset: u32,
-        handle: &mut *mut c_void,
-    ) -> Result<Option<(u64, u64)>, UpscaleError> {
-        let Some(cnn) = self.vram_bytes() else {
-            return Ok(None);
         };
-        let probe = match self.create_handle(queue, desc, preset::K) {
-            Ok(probe) => probe,
-            Err(error) => {
-                tracing::warn!(%error, "the DLSS CNN check could not create its probe");
-                return Ok(None);
-            }
-        };
-        let both = self.vram_bytes();
-        self.release_handle(probe);
-        self.release_handle(std::mem::replace(handle, std::ptr::null_mut()));
-        *handle = self.create_handle(queue, desc, cnn_preset)?;
-        Ok(both
-            .and_then(|both| both.checked_sub(cnn))
-            .map(|transformer| (cnn, transformer)))
+        Ok(Feature { handle, key, model })
     }
 
     /// Makes sure the feature matches `key`, recreating it if not. Returns whether it did.
@@ -589,17 +575,7 @@ impl Inner {
             quality: ngx_quality(key.quality),
             flags: shim::FLAG_HDR | shim::FLAG_MV_LOW_RES,
         };
-        let mut handle = self.create_handle(queue, &desc, key.preset)?;
-        let model = match self.model_in_use(queue, key, &desc, &mut handle) {
-            Ok(model) => model,
-            Err(error) => {
-                if !handle.is_null() {
-                    self.release_handle(handle);
-                }
-                return Err(error);
-            }
-        };
-        self.feature = Some(Feature { handle, key, model });
+        self.feature = Some(self.create_feature(queue, key, &desc)?);
         Ok(true)
     }
 

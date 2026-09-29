@@ -86,6 +86,7 @@ for an options menu:
 | `upscaler_available_ray_reconstruction` | Read-only: 1 where Ray Reconstruction can run |
 | `frame_generation_available` | Read-only: 1 in a window on the Full tier |
 | `dynamic_resolution_scale` | Read-only: the render scale in use, which is the fixed one wherever dynamic resolution does not run |
+| `frame_rate_limit` | Rendered frames a second (0 for none). With frame generation on, twice as many are presented; see [V-Sync and the frame rate limit](gameplay-api.md#v-sync-and-the-frame-rate-limit) |
 
 Asking for DLSS where it cannot run is not an error: `set_graphics("anti_aliasing", 4.0)`
 returns `true` and the frame draws with FSR. The `upscaler_available_*` names are there so a
@@ -337,7 +338,9 @@ half the presented rate, which is below what it did without frame generation. FS
 costs about 5 ms at 4K against DLSS's 3.2 ms, so at that size it is worth much less. Without vsync
 the player holds each real frame for half of what a frame takes to make, at most 25 ms, so the
 two land evenly; with vsync the display spaces them, and a frame that already makes the display's
-refresh gains nothing. The numbers are in [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md).
+refresh gains nothing. A `frame_rate_limit` counts rendered frames, so a limit of 60 presents 120;
+under one, the real frame is held half the limit's interval after the generated one, inside the
+time the limiter would have waited anyway, and the two are evenly spaced at the full rate. The numbers are in [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md).
 
 **Where it never happens.** Only a window generates frames. Headless runs, replays run for a
 screenshot, `ackee render`, the editor's viewport and `ackee parity` keep the setting and ignore

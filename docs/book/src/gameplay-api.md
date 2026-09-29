@@ -63,7 +63,7 @@ A focus pull is `set_camera_focus` called every tick with a number that moves; a
 | `ctx.setting(name)` / `ctx.set_setting(name, v)` / `ctx.clear_setting(name)` | `setting(name)` / `set_setting(name, v)` / `clear_setting(name)` | Player settings: numbers kept between runs, apart from any save (ABI 1.13) |
 | `ctx.reload_scene()` | `reload_scene()` | Puts the startup scene back as its file has it, at the end of the frame (ABI 1.13) |
 | `ctx.load_scene(path)` | `load_scene(path)` | Replaces the scene with another scene file, at the end of the frame, and makes it the one `reload_scene` puts back (ABI 1.16) |
-| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `toon`, `outline`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`; and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `frame_generation_available` and `dynamic_resolution_scale` (ABI 1.11) |
+| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `toon`, `outline`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`, `vsync`, `vsync_mode`, `frame_rate_limit`; and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `frame_generation_available`, `dynamic_resolution_scale`, `present_mode`, `present_mode_available_fifo` (and `_fifo_relaxed`, `_mailbox`, `_immediate`) and `display_refresh_rate` (ABI 1.11) |
 | `ctx.resolution()` / `ctx.set_resolution(w, h)` | `resolution()` / `set_resolution(w, h)` | The window, in physical pixels; a change applies at the end of the frame (ABI 1.11) |
 | `ctx.set_status(text)` | `set_status(text)` | Status line (shown in the window title) |
 | `ctx.elapsed()` | `elapsed()` | Seconds since the game started |
@@ -151,6 +151,27 @@ run. While it runs `render_scale` reads the controller's scale, and a scale writ
 until dynamic resolution is turned off.
 See [Upscaling and frame generation](upscaling.md#from-gameplay) for an options menu written
 with them in both languages.
+
+### V-Sync and the frame rate limit
+
+`vsync`, `vsync_mode` and `frame_rate_limit` are written to the renderer too, read back as
+written on any machine, and acted on only by a window. They take effect at once, in a menu or in
+the middle of a fight, without the window being made again. None of them changes what the game
+computes: a replay steps its fixed delta whatever the display does.
+
+| Name | Values |
+|---|---|
+| `vsync` | 1 on, 0 off. On waits for each refresh (FIFO). Off does not wait and does not tear where the GPU can avoid it (Mailbox, and Immediate where there is no Mailbox). Reads 1 for `vsync_mode` 1 and 2. Starts as `[window] vsync` or `--no-vsync` |
+| `vsync_mode` | 0 off (Mailbox, Immediate), 1 on (FIFO, the default), 2 adaptive (FIFO relaxed: a frame that misses a refresh is shown at once, torn), 3 tearing (Immediate, Mailbox): the least latency. Each falls back to the next mode the surface has, and to FIFO |
+| `frame_rate_limit` | Frames a second, 1 to 1000, or 0 for no limit (the default; `--frame-rate-limit` for the first frame). It counts **rendered** frames: with frame generation on, twice as many are presented. With V-Sync on and a limit at or above the display's refresh, V-Sync governs; below it, the limit does |
+| `present_mode` | Read-only: the present mode in use, 1 FIFO, 2 FIFO relaxed, 3 Mailbox, 4 Immediate; 0 without a window |
+| `present_mode_available_fifo`, `_fifo_relaxed`, `_mailbox`, `_immediate` | Read-only: 1 where the window's surface offers that present mode |
+| `display_refresh_rate` | Read-only: the refresh rate of the display the window is on, in hertz; 0 where it is not known (headless, or a platform that does not say) |
+
+The limiter waits after a frame is presented and before the next one reads its input, so it
+adds no latency beyond the frame's own work, and it holds its rate to within a few hundredths of
+a millisecond on Windows. See [ADR 0058](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0058-frame-pacing.md)
+for how, and what it does with frame generation.
 
 See [Input](input.md).
 

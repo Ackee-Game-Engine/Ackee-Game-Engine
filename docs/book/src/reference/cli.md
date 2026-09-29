@@ -273,6 +273,7 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
              [--frame-generation | --no-frame-generation]   (the window only)
+             [--frame-rate-limit FPS]                       (the window only)
              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
              [--capture dir [--capture-samples N]]
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
@@ -301,6 +302,13 @@ pack.
 for windows only, so a packaged game's configured size doesn't change what a screenshot run
 renders. `--frame-times WARMUP` also times each of those frames, waiting for the GPU before it
 does, and prints a summary — how `docs/perf.md` measures whole samples.
+
+`--no-vsync` starts the window with V-Sync off: no waiting for the display, and no tearing
+where the GPU offers Mailbox (Immediate, which tears, where it does not). `--frame-rate-limit FPS`
+starts it held to that many rendered frames a second (1 to 1000; 0, the default, is none). Both
+are only where the window starts: a game changes them while it runs with `vsync`, `vsync_mode` and
+`frame_rate_limit` by name ([V-Sync and the frame rate limit](../gameplay-api.md#v-sync-and-the-frame-rate-limit)),
+and neither changes a `--screenshot`, `--simulate` or `--capture` run.
 
 `--frame-generation` and `--no-frame-generation` override `[window] frame_generation` for one
 run. Only a window generates frames; a `--screenshot` or `--simulate` run keeps the setting and

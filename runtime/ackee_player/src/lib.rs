@@ -8,6 +8,7 @@
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
 //!              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
 //!              [--frame-generation | --no-frame-generation]   (the window only)
+//!              [--frame-rate-limit FPS]   (the window only: rendered frames a second, 0 for none)
 //!              [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution]
 //!                                      (the window only, and not while replaying)
 //!              [--threads N]           (engine worker threads; 1 runs single-threaded)
@@ -57,7 +58,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--keep-open-on-escape] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--keep-open-on-escape] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -90,6 +91,9 @@ struct Args {
     /// Time every headless frame, leaving this many warm-up frames out of the summary.
     frame_times: Option<u64>,
     vsync: bool,
+    /// `--frame-rate-limit`: frames a second the window starts held to (0, the default, for
+    /// none). The game can change it with `frame_rate_limit` by name.
+    frame_rate_limit: f32,
     /// `[window] hdr` from the project, or `--hdr` on the command line.
     hdr: bool,
     /// `--frame-generation` or `--no-frame-generation`; otherwise `game.toml`'s `[window]
@@ -202,6 +206,10 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--no-vsync" => args.vsync = false,
+            "--frame-rate-limit" => {
+                let text = value("--frame-rate-limit")?;
+                args.frame_rate_limit = parse_frame_rate_limit(&text)?;
+            }
             "--hdr" => args.hdr = true,
             "--frame-generation" => args.frame_generation = Some(true),
             "--no-frame-generation" => args.frame_generation = Some(false),
@@ -486,10 +494,22 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         width,
         height,
         vsync: args.vsync,
+        frame_rate_limit: args.frame_rate_limit,
         hdr: args.hdr,
         frame_generation: args.frame_generation.unwrap_or(false),
         dynamic_resolution: args.dynamic_resolution.flatten(),
         ..defaults
+    }
+}
+
+/// `--frame-rate-limit FPS`: 0 for none, or a rate the `frame_rate_limit` name would take.
+fn parse_frame_rate_limit(text: &str) -> Result<f32, String> {
+    let (low, high) = ackee_engine::frame_pacing::FRAME_RATE_LIMIT_RANGE;
+    match text.trim().parse::<f32>() {
+        Ok(fps) if fps == 0.0 || (low..=high).contains(&fps) => Ok(fps),
+        _ => Err(format!(
+            "--frame-rate-limit expects frames a second from {low} to {high}, or 0 for none, got `{text}`"
+        )),
     }
 }
 

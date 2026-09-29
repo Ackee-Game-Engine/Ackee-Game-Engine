@@ -431,6 +431,16 @@ impl<'a> Context<'a> {
     /// 1000; 16.6 by default); only the windowed player runs it, and not while it replays a
     /// recording. While it runs, `render_scale` reads the scale it chose.
     ///
+    /// `vsync` (0 or 1, on by default) waits for the display's refresh; off does not, and does not
+    /// tear where the GPU offers Mailbox. `vsync_mode` is the same as a mode: 0 off, 1 on,
+    /// 2 adaptive (a late frame is shown at once, torn), 3 tearing (the least latency).
+    /// `frame_rate_limit` holds the window to that many rendered frames a second (1 to 1000; 0,
+    /// the default, is none); with V-Sync on, a limit at or above the display's refresh is left to
+    /// V-Sync. All three take effect at once, are stored everywhere and only a window acts on
+    /// them. `present_mode` (1 FIFO, 2 FIFO relaxed, 3 Mailbox, 4 Immediate, 0 without a window),
+    /// `present_mode_available_fifo`, `_fifo_relaxed`, `_mailbox` and `_immediate`, and
+    /// `display_refresh_rate` (hertz, 0 where not known) are read-only.
+    ///
     /// `upscaler_available_fsr` (always 1), `upscaler_available_dlss`,
     /// `upscaler_available_ray_reconstruction` and `frame_generation_available` read 1 where that
     /// feature runs as itself here, and `dynamic_resolution_scale` reads the render scale in use

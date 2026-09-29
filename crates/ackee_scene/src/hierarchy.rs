@@ -9,12 +9,18 @@
 //! Keeping hierarchy components off entities that don't need them means scenes without
 //! parenting store, iterate and render exactly as before.
 //!
+//! A schedule runs [`propagate_changed_transforms`] instead, which only walks the subtrees
+//! under something that changed since it last ran: a level of thousands of pieces nothing
+//! moves costs nothing a frame.
+//!
 //! World transforms compose translation, rotation and scale separately (like the
 //! transforms themselves), so non-uniform scale on a rotated parent does not shear its
 //! children.
 
 use ackee_core::math::Vec3;
-use ackee_ecs::{Component, Entity, With, Without, World, WorldView};
+use std::collections::HashSet;
+
+use ackee_ecs::{Added, Changed, Component, Entity, With, Without, World, WorldView};
 
 use crate::Transform;
 
@@ -238,6 +244,10 @@ pub fn set_parent(
 
     if let Some(old) = old_parent {
         world.remove::<Parent>(child);
+        // Its world transform changes with its parent even when its own does not: marked, so
+        // what follows transforms by their changes (the schedule's propagation, a physics
+        // sync) sees it.
+        let _ = world.get_mut::<Transform>(child);
         if let Some(siblings) = world.get_mut::<Children>(old) {
             siblings.0.retain(|&c| c != child);
             if siblings.0.is_empty() {
@@ -324,6 +334,82 @@ pub fn propagate_transforms(world: &mut World) {
         .rev()
         .map(|e| (e, None))
         .collect();
+    while let Some((entity, parent_world)) = stack.pop() {
+        let Some(local) = world.get::<Transform>(entity).copied() else {
+            continue;
+        };
+        let global = match parent_world {
+            Some(p) => p.mul_transform(&local),
+            None => local,
+        };
+        match world.get_mut::<GlobalTransform>(entity) {
+            Some(g) => g.0 = global,
+            None => {
+                let _ = world.insert(entity, GlobalTransform(global));
+            }
+        }
+        stack.extend(
+            children(world, entity)
+                .iter()
+                .rev()
+                .map(|&c| (c, Some(global))),
+        );
+    }
+}
+
+/// [`propagate_transforms`] for a system in a schedule: recomputes [`GlobalTransform`] only
+/// under the entities whose [`Transform`], [`Parent`] or [`Children`] changed since the system
+/// last ran (the world's [`last_change_tick`](World::last_change_tick), which the schedule
+/// sets), those that joined a hierarchy since, and entities whose parent was despawned. What
+/// it leaves alone was computed from values that have not changed, so the result is the one
+/// `propagate_transforms` gives.
+///
+/// Run outside a schedule, with nothing moving the world's tick on, every entity counts as
+/// changed and this is `propagate_transforms`.
+pub fn propagate_changed_transforms(world: &mut World) {
+    let in_hierarchy =
+        |world: &World, e: Entity| world.has::<GlobalTransform>(e) || world.has::<Parent>(e);
+    let mut dirty: HashSet<Entity> = world
+        .query_ref_filtered::<Entity, Changed<Transform>>()
+        .chain(world.query_ref_filtered::<Entity, Changed<Parent>>())
+        .chain(world.query_ref_filtered::<Entity, Changed<Children>>())
+        .chain(world.query_ref_filtered::<Entity, Added<GlobalTransform>>())
+        .filter(|&e| in_hierarchy(world, e))
+        .collect();
+    // Entities whose parent was despawned without detaching them count as roots, as in
+    // `propagate_transforms`; they are recomputed every time, since nothing marks them.
+    dirty.extend(
+        world
+            .query_ref_filtered::<(Entity, &Parent), With<GlobalTransform>>()
+            .filter(|(_, p)| !world.is_alive(p.0))
+            .map(|(e, _)| e),
+    );
+    // The tops of the changed subtrees: a changed entity under another is walked with it.
+    // Their parents' global transforms are current (nothing above them changed), and the
+    // subtrees are disjoint, so the order they are walked in does not matter.
+    let mut stack: Vec<(Entity, Option<Transform>)> = Vec::new();
+    for &entity in &dirty {
+        let mut above = parent(world, entity);
+        let mut covered = false;
+        while let Some(p) = above {
+            if dirty.contains(&p) {
+                covered = true;
+                break;
+            }
+            above = parent(world, p);
+        }
+        if covered {
+            continue;
+        }
+        let parent_world = parent(world, entity).map(|p| {
+            world
+                .get::<GlobalTransform>(p)
+                .map(|g| g.0)
+                .or_else(|| world_transform(world, p))
+                .unwrap_or_default()
+        });
+        stack.push((entity, parent_world));
+    }
     while let Some((entity, parent_world)) = stack.pop() {
         let Some(local) = world.get::<Transform>(entity).copied() else {
             continue;
@@ -525,6 +611,87 @@ mod tests {
             world_transform(&world, c).unwrap(),
             Transform::from_xyz(4.0, 10.0, 0.0)
         ));
+    }
+
+    /// The schedule's propagation, run as a schedule runs it (the world's tick moved on after
+    /// each run, and the last run's tick as `last_change_tick`), leaves every global transform
+    /// where the full walk would -- after a move, a reparenting, a detach, a despawned parent --
+    /// and does not touch a subtree nothing changed in.
+    #[test]
+    fn propagating_only_what_changed_matches_the_full_walk() {
+        let mut world = World::new();
+        let spawn =
+            |world: &mut World, x: f32| world.spawn_bundle(Transform::from_xyz(x, 1.0, 0.0));
+        let root = spawn(&mut world, 10.0);
+        let child = spawn(&mut world, 1.0);
+        let grandchild = spawn(&mut world, 0.5);
+        let level = spawn(&mut world, -40.0);
+        let piece = spawn(&mut world, 3.0);
+        let other = spawn(&mut world, 7.0);
+        let mover = spawn(&mut world, 2.0);
+        set_parent(&mut world, child, Some(root), false).unwrap();
+        set_parent(&mut world, grandchild, Some(child), false).unwrap();
+        set_parent(&mut world, piece, Some(level), false).unwrap();
+        set_parent(&mut world, mover, Some(other), false).unwrap();
+        let mut last_run = 0;
+        let mut run = |world: &mut World| {
+            world.set_last_change_tick(last_run);
+            propagate_changed_transforms(world);
+            last_run = world.increment_change_tick();
+            let placed: Vec<(Entity, Transform)> = world
+                .query_ref::<(Entity, &GlobalTransform)>()
+                .map(|(e, g)| (e, g.0))
+                .collect();
+            for (e, global) in placed {
+                assert!(
+                    approx(global, world_transform(world, e).unwrap()),
+                    "{e:?}: {global:?}"
+                );
+            }
+        };
+        run(&mut world);
+        let level_tick = |world: &World| {
+            world
+                .component_ticks::<GlobalTransform>(piece)
+                .unwrap()
+                .changed
+        };
+        let untouched = level_tick(&world);
+
+        world.get_mut::<Transform>(root).unwrap().translation.x = 20.0;
+        world.get_mut::<Transform>(child).unwrap().rotation = Quat::from_rotation_y(0.5);
+        run(&mut world);
+        assert_eq!(
+            level_tick(&world),
+            untouched,
+            "nothing under the level changed"
+        );
+        assert_eq!(
+            world
+                .get::<GlobalTransform>(grandchild)
+                .unwrap()
+                .0
+                .translation
+                .x,
+            world_transform(&world, grandchild).unwrap().translation.x
+        );
+
+        // Reparented, detached with its own child (not keeping its world transform), and a
+        // parent despawned without detaching its child.
+        set_parent(&mut world, mover, Some(level), true).unwrap();
+        run(&mut world);
+        set_parent(&mut world, child, None, false).unwrap();
+        run(&mut world);
+        assert!(approx(
+            world.get::<GlobalTransform>(child).unwrap().0,
+            *world.get::<Transform>(child).unwrap()
+        ));
+        world.despawn(level);
+        run(&mut world);
+        assert_eq!(
+            world.get::<GlobalTransform>(piece).unwrap().0,
+            *world.get::<Transform>(piece).unwrap()
+        );
     }
 
     #[test]

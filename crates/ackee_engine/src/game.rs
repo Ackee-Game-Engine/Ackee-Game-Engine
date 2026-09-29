@@ -679,7 +679,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     );
     schedule.add_system(
         Stage::PostUpdate,
-        system(ackee_scene::hierarchy::propagate_transforms).label(TRANSFORMS),
+        system(ackee_scene::hierarchy::propagate_changed_transforms).label(TRANSFORMS),
     );
     schedule.add_system(
         Stage::PostUpdate,

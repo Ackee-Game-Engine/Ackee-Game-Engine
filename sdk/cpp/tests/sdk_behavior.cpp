@@ -794,6 +794,116 @@ void fake_pad_set_deadzones(void*, float stick, float trigger) {
 }
 std::uint32_t fake_last_input_device(void*) { return ACKEE_INPUT_DEVICE_GAMEPAD; }
 void fake_mouse_wheel(void*, AckeeVec2* out) { *out = AckeeVec2{0.0f, -2.0f}; }
+
+// ABI 1.18: a scene with two agent types, "hollow" (0) and "wisp" (1), and an area "water"
+// (2). A path from anywhere to anywhere is three points: the start, a ladder link's foot
+// (entity 9:1) and the goal, 40 points long when the goal is past x = 100 (to make the SDK
+// ask again with room), and partial when the goal's y is below zero.
+struct FakeNav {
+    std::uint64_t version = 3;
+    float water_cost = 1.0f;
+    bool water_excluded = false;
+    bool ladder_enabled = true;
+    AckeeVec3 rebuild_min{};
+    AckeeVec3 rebuild_max{};
+    std::uint32_t path_calls = 0;
+};
+FakeNav g_nav;
+
+std::int32_t fake_nav_agent(void*, const char* name, std::size_t length) {
+    const std::string_view n(name, length);
+    return n == "hollow" ? 0 : n == "wisp" ? 1 : -1;
+}
+std::uint32_t fake_nav_find_path(void*, std::int32_t agent, const AckeeVec3* from, const AckeeVec3* to,
+                                 AckeeNavPoint* out, std::uint32_t capacity, std::uint32_t* count) {
+    ++g_nav.path_calls;
+    if (agent < 0 || agent > 1) {
+        *count = 0;
+        return ACKEE_NAV_PATH_NONE;
+    }
+    const std::uint32_t n = to->x > 100.0f ? 40 : 3;
+    *count = n;
+    for (std::uint32_t i = 0; i < n && i < capacity; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(n - 1);
+        AckeeNavPoint point{};
+        point.position = AckeeVec3{from->x + (to->x - from->x) * t, from->y + (to->y - from->y) * t,
+                                   from->z + (to->z - from->z) * t};
+        if (i == 0) {
+            point.flags |= ACKEE_NAV_POINT_START;
+        }
+        if (i + 1 == n) {
+            point.flags |= ACKEE_NAV_POINT_END;
+        }
+        if (i == 1) {
+            point.flags |= ACKEE_NAV_POINT_LINK | (ACKEE_NAV_LINK_LADDER << ACKEE_NAV_LINK_KIND_SHIFT);
+            point.link = AckeeEntity{9, 1};
+        }
+        out[i] = point;
+    }
+    return to->y < 0.0f ? ACKEE_NAV_PATH_PARTIAL : ACKEE_NAV_PATH_COMPLETE;
+}
+bool fake_nav_nearest_point(void*, std::int32_t agent, const AckeeVec3* point, const AckeeVec3*, AckeeVec3* out) {
+    if (agent != 0) {
+        return false;
+    }
+    *out = AckeeVec3{point->x, 0.0f, point->z};
+    return true;
+}
+bool fake_nav_random_point(void*, std::int32_t agent, const AckeeVec3* center, float radius, std::uint64_t seed,
+                           AckeeVec3* out) {
+    if (agent != 0) {
+        return false;
+    }
+    *out = AckeeVec3{center->x + radius * static_cast<float>(seed % 2), 0.0f, center->z};
+    return true;
+}
+bool fake_nav_raycast(void*, std::int32_t agent, const AckeeVec3* from, const AckeeVec3* to, AckeeNavHit* out) {
+    if (agent != 0 || to->x < 5.0f) {
+        return false;
+    }
+    *out = AckeeNavHit{AckeeVec3{5.0f, from->y, from->z}, AckeeVec3{-1.0f, 0.0f, 0.0f},
+                       (5.0f - from->x) / (to->x - from->x)};
+    return true;
+}
+bool fake_nav_height(void*, std::int32_t agent, const AckeeVec3* point, float* out) {
+    if (agent != 0) {
+        return false;
+    }
+    *out = point->y > 2.0f ? 3.0f : 0.0f;
+    return true;
+}
+std::int32_t fake_nav_area(void*, const char* name, std::size_t length) {
+    const std::string_view n(name, length);
+    return n == "walkable" ? 1 : n == "water" ? 2 : -1;
+}
+AckeeStatus fake_nav_set_area_cost(void*, std::int32_t agent, std::int32_t area, float cost) {
+    if (agent != 0 || area != 2) {
+        return ACKEE_ERROR;
+    }
+    g_nav.water_excluded = cost < 0.0f;
+    if (cost >= 0.0f) {
+        g_nav.water_cost = cost;
+    }
+    return ACKEE_OK;
+}
+AckeeStatus fake_nav_set_link_enabled(void*, AckeeEntity link, bool enabled) {
+    if (link.index != 9 || link.generation != 1) {
+        return ACKEE_ERROR;
+    }
+    g_nav.ladder_enabled = enabled;
+    return ACKEE_OK;
+}
+AckeeStatus fake_nav_rebuild(void*, const AckeeVec3* min, const AckeeVec3* max) {
+    g_nav.rebuild_min = *min;
+    g_nav.rebuild_max = *max;
+    ++g_nav.version;
+    return ACKEE_OK;
+}
+std::uint64_t fake_nav_version(void*) { return g_nav.version; }
+bool fake_nav_path_stale(void*, std::int32_t agent, const AckeeNavPoint* points, std::uint32_t count,
+                         std::uint64_t version) {
+    return agent == 0 && points != nullptr && count > 0 && version < g_nav.version;
+}
 std::size_t fake_input_binding_name(void*,
                                     const char* name,
                                     std::size_t length,
@@ -1209,6 +1319,23 @@ struct FrontEndProbe : ackee::Component {
     using ackee::Component::setting;
 };
 
+// ABI 1.18: every navigation wrapper.
+struct NavProbe : ackee::Component {
+    using ackee::Component::has_navigation;
+    using ackee::Component::nav_agent;
+    using ackee::Component::nav_area;
+    using ackee::Component::nav_height;
+    using ackee::Component::nav_nearest;
+    using ackee::Component::nav_path;
+    using ackee::Component::nav_path_stale;
+    using ackee::Component::nav_random_point;
+    using ackee::Component::nav_raycast;
+    using ackee::Component::nav_rebuild;
+    using ackee::Component::nav_set_area_cost;
+    using ackee::Component::nav_set_link_enabled;
+    using ackee::Component::nav_version;
+};
+
 // ABI 1.17: every gamepad wrapper.
 struct PadProbe : ackee::Component {
     using ackee::Component::binding_names;
@@ -1433,6 +1560,18 @@ const AckeeApi g_api{
     fake_last_input_device,
     fake_input_binding_name,
     fake_mouse_wheel,
+    fake_nav_agent,
+    fake_nav_find_path,
+    fake_nav_nearest_point,
+    fake_nav_random_point,
+    fake_nav_raycast,
+    fake_nav_height,
+    fake_nav_area,
+    fake_nav_set_area_cost,
+    fake_nav_set_link_enabled,
+    fake_nav_rebuild,
+    fake_nav_version,
+    fake_nav_path_stale,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2057,6 +2196,78 @@ int main() {
                   probe.binding_names("Jump", ackee::InputDevice::Gamepad).empty() &&
                   probe.mouse_wheel().y == 0.0f,
               "and the keyboard is all there is, without a wheel");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.18: navigation, on this host and on one from before it.
+    {
+        NavProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_navigation(), "the fake host is ABI 1.18 or newer");
+        const auto hollow = probe.nav_agent("hollow");
+        check(hollow.has_value() && hollow->raw() == 0 && probe.nav_agent("wisp")->raw() == 1,
+              "agent types by name");
+        check(!probe.nav_agent("nobody").has_value(), "an agent type the scene has not got");
+        const auto path = probe.nav_path(*hollow, ackee::Vec3{0.0f, 0.0f, 0.0f}, ackee::Vec3{10.0f, 3.0f, 0.0f});
+        check(path.has_value() && path->points.size() == 3 && !path->partial && path->version == 3,
+              "a path, complete, at the version it was found");
+        check(path->points[1].link.has_value() && path->points[1].link->kind == ackee::NavLinkKind::Ladder &&
+                  path->points[1].link->entity == ackee::Entity{AckeeEntity{9, 1}},
+              "a link point carries its kind and entity");
+        check(!path->points[0].link.has_value() && path->points[2].position.x == 10.0f,
+              "the other points are plain");
+        check(path->length() > 10.0f, "a path measures itself");
+        const std::uint32_t calls = g_nav.path_calls;
+        const auto longer = probe.nav_path(*hollow, ackee::Vec3{}, ackee::Vec3{200.0f, 0.0f, 0.0f});
+        check(longer.has_value() && longer->points.size() == 40 && g_nav.path_calls == calls + 2,
+              "a long path is asked for again with room for it");
+        check(probe.nav_path(*hollow, ackee::Vec3{}, ackee::Vec3{1.0f, -1.0f, 0.0f})->partial,
+              "a path that cannot reach says so");
+        check(!probe.nav_path(ackee::NavAgent{5}, ackee::Vec3{}, ackee::Vec3{1.0f, 0.0f, 0.0f}).has_value(),
+              "no path for an agent type that is not there");
+        check(probe.nav_nearest(*hollow, ackee::Vec3{1.0f, 2.0f, 3.0f}, ackee::Vec3{1.0f, 1.0f, 1.0f}) ==
+                  ackee::Vec3{1.0f, 0.0f, 3.0f},
+              "the nearest point on the mesh");
+        check(probe.nav_random_point(*hollow, ackee::Vec3{}, 4.0f, 1)->x == 4.0f &&
+                  probe.nav_random_point(*hollow, ackee::Vec3{}, 4.0f, 2)->x == 0.0f,
+              "a random point from its seed");
+        const auto hit = probe.nav_raycast(*hollow, ackee::Vec3{}, ackee::Vec3{10.0f, 0.0f, 0.0f});
+        check(hit.has_value() && hit->point.x == 5.0f && hit->normal.x == -1.0f && hit->fraction == 0.5f,
+              "a raycast along the floor meets its wall");
+        check(!probe.nav_raycast(*hollow, ackee::Vec3{}, ackee::Vec3{4.0f, 0.0f, 0.0f}).has_value(),
+              "and a clear way meets none");
+        check(probe.nav_height(*hollow, ackee::Vec3{0.0f, 2.5f, 0.0f}) == 3.0f, "the floor's height");
+        check(probe.nav_area("water") == std::uint8_t{2} && !probe.nav_area("lava").has_value(),
+              "area ids by name");
+        check(probe.nav_set_area_cost(*hollow, 2, 4.0f) && g_nav.water_cost == 4.0f && !g_nav.water_excluded,
+              "an area's cost");
+        check(probe.nav_set_area_cost(*hollow, 2, std::nullopt) && g_nav.water_excluded,
+              "no cost keeps the agent out");
+        check(probe.nav_set_link_enabled(ackee::Entity{AckeeEntity{9, 1}}, false) && !g_nav.ladder_enabled,
+              "a link switched off");
+        check(!probe.nav_set_link_enabled(ackee::Entity{AckeeEntity{8, 1}}, false), "an entity with no link");
+        check(probe.nav_rebuild(ackee::Vec3{-1.0f, 0.0f, -2.0f}, ackee::Vec3{1.0f, 3.0f, 2.0f}) &&
+                  g_nav.rebuild_max.y == 3.0f && probe.nav_version() == 4,
+              "a rebuild asked for, and the version it bumps");
+        check(probe.nav_path_stale(*hollow, *path), "a path from before the rebuild is stale");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        // A host from before 1.18 has none of these calls; the SDK must not reach for them.
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_NAVIGATION_MINOR - 1;
+        old_api.nav_agent = nullptr;
+        old_api.nav_find_path = nullptr;
+        old_api.nav_rebuild = nullptr;
+        old_api.nav_version = nullptr;
+        old_api.nav_path_stale = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_navigation() && !probe.nav_agent("hollow").has_value() &&
+                  !probe.nav_path(*hollow, ackee::Vec3{}, ackee::Vec3{1.0f, 0.0f, 0.0f}).has_value(),
+              "an older host has no navigation");
+        check(!probe.nav_rebuild(ackee::Vec3{}, ackee::Vec3{}) && probe.nav_version() == 0 &&
+                  !probe.nav_path_stale(*hollow, *path),
+              "and nothing to rebuild or go stale");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

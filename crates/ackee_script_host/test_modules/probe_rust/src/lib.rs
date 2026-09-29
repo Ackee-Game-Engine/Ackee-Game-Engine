@@ -1063,7 +1063,7 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
-        Actor, Weatherman, Gamer
+        Actor, Weatherman, Gamer, Navigator
     ]
 );
 
@@ -1072,9 +1072,88 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
-        Weatherman, Gamer
+        Weatherman, Gamer, Navigator
     ]
 );
+
+/// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
+/// exactly the same, in the same order, so the two report the same numbers on the same mesh.
+#[derive(Component, Debug, Default)]
+pub struct Navigator {
+    /// What `navigate` found.
+    #[property]
+    agent: i32,
+    #[property]
+    found: bool,
+    #[property]
+    partial: bool,
+    #[property]
+    points: i32,
+    #[property]
+    length: f32,
+    #[property]
+    link_kind: i32,
+    #[property]
+    link_index: i32,
+    #[property]
+    height: f32,
+    #[property]
+    wall: f32,
+    #[property]
+    random_x: f32,
+    #[property]
+    random_z: f32,
+    #[property]
+    water: i32,
+    #[property]
+    stale: bool,
+    path: Option<ackee::NavPath>,
+}
+
+#[ackee::functions]
+impl Navigator {
+    #[function]
+    #[allow(clippy::too_many_arguments)]
+    fn navigate(&mut self, ctx: &mut Context<'_>, fx: f32, fy: f32, fz: f32, tx: f32, ty: f32, tz: f32) {
+        let (from, to) = (Vec3::new(fx, fy, fz), Vec3::new(tx, ty, tz));
+        let Some(agent) = ctx.nav_agent("human") else {
+            self.agent = -1;
+            return;
+        };
+        self.agent = agent.index() as i32;
+        self.path = ctx.nav_path(agent, from, to);
+        self.found = self.path.is_some();
+        let path = self.path.clone().unwrap_or_default();
+        self.partial = path.partial;
+        self.points = path.points.len() as i32;
+        self.length = path.length();
+        let link = path.points.iter().find_map(|p| p.link);
+        self.link_kind = link.map_or(-1, |(kind, _)| kind as i32);
+        self.link_index = link.and_then(|(_, e)| e).map_or(-1, |e| e.index() as i32);
+        self.height = ctx.nav_height(agent, to).unwrap_or(-100.0);
+        self.wall = ctx.nav_raycast(agent, from, to).map_or(-1.0, |hit| hit.fraction);
+        let random = ctx.nav_random_point(agent, from, 4.0, 7).unwrap_or(Vec3::ZERO);
+        (self.random_x, self.random_z) = (random.x, random.z);
+        self.water = ctx.nav_area("water").map_or(-1, i32::from);
+    }
+
+    #[function]
+    #[allow(clippy::too_many_arguments)]
+    fn rebuild(&mut self, ctx: &mut Context<'_>, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) {
+        ctx.nav_rebuild(Vec3::new(ax, ay, az), Vec3::new(bx, by, bz));
+    }
+
+    #[function]
+    fn check_stale(&mut self, ctx: &mut Context<'_>) {
+        let agent = ctx.nav_agent("human");
+        self.stale = match (agent, &self.path) {
+            (Some(agent), Some(path)) => ctx.nav_path_stale(agent, path),
+            _ => false,
+        };
+    }
+}
+
+impl Behaviour for Navigator {}
 
 /// Every ABI 1.15 weather, clock and looping-sound call from gameplay code. `CppWeather` in the
 /// C++ probe does exactly the same, in the same order, so the two report the same numbers about

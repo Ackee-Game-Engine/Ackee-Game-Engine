@@ -154,6 +154,23 @@ with them in both languages.
 
 See [Input](input.md).
 
+## Navigation
+
+A scene with an `environment.navigation` section has a navigation mesh for each agent type it
+names (ABI 1.18; see [Navigation](navigation.md)).
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.nav_agent("hollow")` | `nav_agent("hollow")` | An agent type by name, once |
+| `ctx.nav_path(agent, from, to)` | `nav_path(agent, from, to)` | A `NavPath`: corners, the links they take, `partial` when the goal is cut off |
+| `ctx.nav_nearest(agent, p, extents)` / `ctx.nav_height(agent, p)` | `nav_nearest(agent, p, extents)` / `nav_height(agent, p)` | The nearest point on the mesh, the floor's height |
+| `ctx.nav_random_point(agent, centre, radius, seed)` | `nav_random_point(agent, centre, radius, seed)` | Reachable, and the same for the same seed |
+| `ctx.nav_raycast(agent, from, to)` | `nav_raycast(agent, from, to)` | The wall a walk along the floor meets |
+| `ctx.nav_area("water")` / `ctx.nav_set_area_cost(agent, area, Some(4.0))` | `nav_area("water")` / `nav_set_area_cost(agent, area, 4.0f)` | Costs per agent; no cost keeps it out |
+| `ctx.nav_set_link_enabled(e, false)` | `nav_set_link_enabled(e, false)` | A `nav_link` switched off (a lift that has left) |
+| `ctx.nav_rebuild(min, max)` | `nav_rebuild(min, max)` | Rebuild a box after a gate opens, before the next frame |
+| `ctx.nav_version()` / `ctx.nav_path_stale(agent, &path)` | `nav_version()` / `nav_path_stale(agent, path)` | Whether a path crossed a rebuilt tile |
+
 ## Physics
 
 | Rust | C++ |

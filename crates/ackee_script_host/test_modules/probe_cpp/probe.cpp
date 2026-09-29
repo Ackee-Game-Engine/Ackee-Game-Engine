@@ -477,6 +477,77 @@ public:
 };
 ACKEE_REGISTER(CppSurveyor);
 
+// Every ABI 1.18 navigation call from gameplay code, like `Navigator` in the Rust probe. Must
+// give the same report as it does on the same mesh, in the same order.
+class CppNavigator : public ackee::Component {
+    ACKEE_COMPONENT(CppNavigator)
+public:
+    ACKEE_PROPERTY(std::int32_t, agent) = 0;
+    ACKEE_PROPERTY(bool, found) = false;
+    ACKEE_PROPERTY(bool, partial) = false;
+    ACKEE_PROPERTY(std::int32_t, points) = 0;
+    ACKEE_PROPERTY(float, length) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, link_kind) = 0;
+    ACKEE_PROPERTY(std::int32_t, link_index) = 0;
+    ACKEE_PROPERTY(float, height) = 0.0f;
+    ACKEE_PROPERTY(float, wall) = 0.0f;
+    ACKEE_PROPERTY(float, random_x) = 0.0f;
+    ACKEE_PROPERTY(float, random_z) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, water) = 0;
+    ACKEE_PROPERTY(bool, stale) = false;
+
+    void navigate(float fx, float fy, float fz, float tx, float ty, float tz) {
+        const ackee::Vec3 from{fx, fy, fz};
+        const ackee::Vec3 to{tx, ty, tz};
+        const auto human = nav_agent("human");
+        if (!human) {
+            agent = -1;
+            return;
+        }
+        agent = human->raw();
+        path_ = nav_path(*human, from, to);
+        found = path_.has_value();
+        const ackee::NavPath path = path_.value_or(ackee::NavPath{});
+        partial = path.partial;
+        points = static_cast<std::int32_t>(path.points.size());
+        length = path.length();
+        link_kind = -1;
+        link_index = -1;
+        for (const ackee::NavPoint& point : path.points) {
+            if (point.link) {
+                link_kind = static_cast<std::int32_t>(point.link->kind);
+                link_index = point.link->entity ? static_cast<std::int32_t>(point.link->entity->index()) : -1;
+                break;
+            }
+        }
+        height = nav_height(*human, to).value_or(-100.0f);
+        const auto hit = nav_raycast(*human, from, to);
+        wall = hit ? hit->fraction : -1.0f;
+        const ackee::Vec3 random = nav_random_point(*human, from, 4.0f, 7).value_or(ackee::Vec3{});
+        random_x = random.x;
+        random_z = random.z;
+        const auto id = nav_area("water");
+        water = id ? static_cast<std::int32_t>(*id) : -1;
+    }
+
+    void rebuild(float ax, float ay, float az, float bx, float by, float bz) {
+        nav_rebuild(ackee::Vec3{ax, ay, az}, ackee::Vec3{bx, by, bz});
+    }
+
+    void check_stale() {
+        const auto human = nav_agent("human");
+        stale = human && path_ && nav_path_stale(*human, *path_);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(navigate, ackee::params("fx", "fy", "fz", "tx", "ty", "tz")),
+                    ACKEE_FUNCTION(rebuild, ackee::params("ax", "ay", "az", "bx", "by", "bz")),
+                    ACKEE_FUNCTION(check_stale))
+
+private:
+    std::optional<ackee::NavPath> path_;
+};
+ACKEE_REGISTER(CppNavigator);
+
 // A type whose ticks run on several threads at once (ABI 1.9), like `Parallel` in the Rust
 // probe. Must give the same report as it does, and the same on any thread count.
 class CppParallel : public ackee::Component {

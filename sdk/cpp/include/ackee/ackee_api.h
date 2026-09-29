@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 17
+#define ACKEE_API_VERSION_MINOR 18
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -24,6 +24,11 @@
 // The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
 // [`AckeeApi::input_binding_name`]) and [`AckeeApi::mouse_wheel`].
 #define ACKEE_GAMEPAD_MINOR 17
+
+// The first minor version with the navigation calls ([`AckeeApi::nav_agent`] to
+// [`AckeeApi::nav_path_stale`]). Modules check [`AckeeApi::abi_minor`] against it; the SDKs
+// do it for you.
+#define ACKEE_NAVIGATION_MINOR 18
 
 // First minor version with the character calls (animation graphs, rigs, sockets, blendshapes,
 // faces and variants). A module that may be loaded by an older host checks
@@ -428,6 +433,46 @@
 // Powered (or loose with strength 0) from a named bone down, kinematic above.
 #define ACKEE_RAGDOLL_PARTIAL 3
 
+// [`AckeeApi::nav_find_path`]: no path.
+#define ACKEE_NAV_PATH_NONE 0
+
+// [`AckeeApi::nav_find_path`]: the path reaches the goal.
+#define ACKEE_NAV_PATH_COMPLETE 1
+
+// [`AckeeApi::nav_find_path`]: the goal cannot be reached; the path ends as near as it gets.
+#define ACKEE_NAV_PATH_PARTIAL 2
+
+// [`AckeeNavPoint::flags`]: the path's first point.
+#define ACKEE_NAV_POINT_START 1
+
+// [`AckeeNavPoint::flags`]: the path's last point.
+#define ACKEE_NAV_POINT_END 2
+
+// [`AckeeNavPoint::flags`]: an off-mesh link starts here; the next point is where it lands.
+// Its kind is in the bits from [`ACKEE_NAV_LINK_KIND_SHIFT`] and its entity in `link`.
+#define ACKEE_NAV_POINT_LINK 4
+
+// Where a link point's kind sits in its flags: `(flags >> ACKEE_NAV_LINK_KIND_SHIFT) & 0xff`.
+#define ACKEE_NAV_LINK_KIND_SHIFT 8
+
+// A link kind: a jump.
+#define ACKEE_NAV_LINK_JUMP 0
+
+// A link kind: a drop off a ledge.
+#define ACKEE_NAV_LINK_DROP 1
+
+// A link kind: a ladder.
+#define ACKEE_NAV_LINK_LADDER 2
+
+// A link kind: a lift or an elevator.
+#define ACKEE_NAV_LINK_LIFT 3
+
+// A link kind: climbing a wall or crossing a ceiling.
+#define ACKEE_NAV_LINK_CLIMB 4
+
+// A link kind: anything else.
+#define ACKEE_NAV_LINK_CUSTOM 5
+
 // Rain, for [`AckeeWeather::precipitation_kind`].
 #define ACKEE_PRECIPITATION_RAIN 0
 
@@ -655,6 +700,25 @@ typedef struct {
     // tick the server scheduled it on rather than the tick it flashed on.
     uint64_t tick;
 } AckeeWeatherEvent;
+
+// One corner of a path, for [`AckeeApi::nav_find_path`].
+typedef struct {
+    AckeeVec3 position;
+    // `ACKEE_NAV_POINT_*`, and a link's kind above [`ACKEE_NAV_LINK_KIND_SHIFT`].
+    uint32_t flags;
+    // The entity whose `nav_link` starts here, for a link point; the null entity otherwise
+    // (and for links the bake generated from ledges, which have no entity).
+    AckeeEntity link;
+} AckeeNavPoint;
+
+// Where [`AckeeApi::nav_raycast`] met a wall.
+typedef struct {
+    AckeeVec3 point;
+    // In the floor's plane, facing back along the walk.
+    AckeeVec3 normal;
+    // How far along the walk, from 0 to 1.
+    float fraction;
+} AckeeNavHit;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -1479,6 +1543,70 @@ typedef struct {
     // touchpad. A touchpad's pixel scrolling comes as fractions of a line. Recorded and
     // replayed like every other input.
     void (*mouse_wheel)(void *host, AckeeVec2 *out);
+    // The index of the scene's agent type called `name` (UTF-8, pointer and length), or -1
+    // when the scene has no navigation or no such type.
+    int32_t (*nav_agent)(void *host, const char *name, size_t length);
+    // Finds a path for `agent` from `from` to `to`, each snapped to the mesh nearby. Writes up
+    // to `capacity` points to `out` and the full number of points to `count` (which may be
+    // more than `capacity`: call again with room for them). Returns `ACKEE_NAV_PATH_NONE` when
+    // there is no path at all (no navigation, or `from` is nowhere near the mesh),
+    // `ACKEE_NAV_PATH_COMPLETE` when it reaches `to`, and `ACKEE_NAV_PATH_PARTIAL` when `to`
+    // cannot be reached and the path ends at the nearest point that can.
+    uint32_t (*nav_find_path)(void *host,
+                              int32_t agent,
+                              const AckeeVec3 *from,
+                              const AckeeVec3 *to,
+                              AckeeNavPoint *out,
+                              uint32_t capacity,
+                              uint32_t *count);
+    // The point on `agent`'s mesh nearest `point` within the box of half-size `extents`.
+    bool (*nav_nearest_point)(void *host,
+                              int32_t agent,
+                              const AckeeVec3 *point,
+                              const AckeeVec3 *extents,
+                              AckeeVec3 *out);
+    // A random point reachable from `center` whose polygon is within `radius` of it, chosen
+    // by area from `seed`: the same seed gives the same point, so a replay repeats it.
+    bool (*nav_random_point)(void *host,
+                             int32_t agent,
+                             const AckeeVec3 *center,
+                             float radius,
+                             uint64_t seed,
+                             AckeeVec3 *out);
+    // Walks the floor (a flyer: flies) from `from` towards `to`. Returns true when it meets a
+    // wall first, writing where and the wall's normal (facing back along the walk) to `out`;
+    // false when it reaches `to` or there is no navigation.
+    bool (*nav_raycast)(void *host,
+                        int32_t agent,
+                        const AckeeVec3 *from,
+                        const AckeeVec3 *to,
+                        AckeeNavHit *out);
+    // The height of the floor under `point` nearest its own height (a flyer: the top of the
+    // solid under it).
+    bool (*nav_height)(void *host, int32_t agent, const AckeeVec3 *point, float *out);
+    // The id of the area called `name` (`walkable`, `water`, ...), or -1.
+    int32_t (*nav_area)(void *host, const char *name, size_t length);
+    // Sets what walking a metre through `area` costs `agent`. A negative cost keeps it out of
+    // the area altogether; a cost of zero or more lets it back in, at that cost (at least a
+    // thousandth). Fails for an agent or area that is not there.
+    AckeeStatus (*nav_set_area_cost)(void *host, int32_t agent, int32_t area, float cost);
+    // Switches the off-mesh link on `link`'s `nav_link` section on or off: a lift whose car is
+    // on another floor. A disabled link is not searched. Fails for an entity with no link.
+    AckeeStatus (*nav_set_link_enabled)(void *host, AckeeEntity link, bool enabled);
+    // Asks for the navigation inside the box to be rebuilt from the scene as it is: a gate
+    // despawned, a wall raised. Served once this frame's despawns are done, before the next
+    // frame; every agent type's tiles in the box are rebaked and the version goes up.
+    AckeeStatus (*nav_rebuild)(void *host, const AckeeVec3 *min, const AckeeVec3 *max);
+    // The navigation's version: it goes up every time a rebuild is served. A path found at
+    // one version can be checked with `nav_path_stale`.
+    uint64_t (*nav_version)(void *host);
+    // Whether any of `agent`'s navigation under the path's points was rebuilt after
+    // `version`: re-path when it was.
+    bool (*nav_path_stale)(void *host,
+                           int32_t agent,
+                           const AckeeNavPoint *points,
+                           uint32_t count,
+                           uint64_t version);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

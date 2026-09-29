@@ -155,9 +155,11 @@ The resource, `ackee_nav::NavWorld`, lives in the navigation crate, and the scri
 directly, as it reads terrain, rather than through an installed trait: nothing about a query needs
 the engine.
 
-### ABI 1.17
+### ABI 1.18
 Phase 26 planned the next free minor for ECS scripting, but its code has not started, so
-navigation takes 1.17 and 26 takes the next when it merges. The calls are appended to `AckeeApi`
+navigation takes a minor ahead of it. It planned on 1.17; the gamepads
+([ADR 0056](0056-gamepads-and-the-mouse-wheel.md)) were committed first and took that, so
+navigation is 1.18, and 26 takes the next when it merges. The calls are appended to `AckeeApi`
 with one new struct, `AckeeNavPoint` (a position, flags and a link entity; 24 bytes, asserted on
 both sides). Agent types are addressed by an index looked up by name once. A path is written into
 the caller's array and the full count returned, so a caller can retry with a larger one. Both SDKs

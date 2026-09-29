@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.17**). A module records the version it was built
+The API version is `major.minor` (currently **1.18**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -71,6 +71,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 
 | 1.16 | Games with more than one level: `scene_load` replaces the scene with another scene file at the end of the frame, carrying over the globals the new file does not name, and makes that file the one `scene_reload` puts back |
 | 1.17 | Gamepads and the mouse wheel: pad buttons (down, pressed, released), axes and sticks with their deadzones (`pad_set_deadzones`), rumble, the pad count and each pad's family, the device the player last touched, the names of an input map's bindings for prompts (`input_binding_name`), and this frame's wheel (`mouse_wheel`). Pad 0 is the player's (the one used last); 1 to 8 are slots. See [Input](../input.md#gamepads) and [ADR 0056](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0056-gamepads-and-the-mouse-wheel.md) |
+| 1.18 | Navigation: an agent type by name (`nav_agent`), paths written into `AckeeNavPoint`s with the off-mesh links they take (kind and entity), the nearest point on the mesh, a seeded random point, a raycast along the floor (`AckeeNavHit`), the floor's height, area ids and per-agent costs, links switched on and off, rebuilds of a box after the frame's despawns, the navigation's version and whether a path went stale. Reads are safe in a parallel tick. See [Navigation](../navigation.md) and [ADR 0055](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0055-navigation-meshes.md) |
 
 ### Engine events are polled, not delivered
 

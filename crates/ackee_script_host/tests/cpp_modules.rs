@@ -38,7 +38,9 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
         host.type_names(),
         [
             "probe_cpp20.CppActor",
+            "probe_cpp20.CppGamer",
             "probe_cpp20.CppInventory",
+            "probe_cpp20.CppNavigator",
             "probe_cpp20.CppNetter",
             "probe_cpp20.CppParallel",
             "probe_cpp20.CppProbe",
@@ -48,7 +50,9 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppThruster",
             "probe_cpp20.CppWeather",
             "probe_cpp23.CppActor",
+            "probe_cpp23.CppGamer",
             "probe_cpp23.CppInventory",
+            "probe_cpp23.CppNavigator",
             "probe_cpp23.CppNetter",
             "probe_cpp23.CppParallel",
             "probe_cpp23.CppProbe",
@@ -196,6 +200,21 @@ fn cpp_pads_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_pads(&mut host, &mut world, &format!("{target}.CppGamer"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.18: navigation from C++ gameplay code, through the same check the Rust probe runs
+/// (`navigation_from_gameplay_code` in `rust_modules.rs`).
+#[test]
+fn cpp_navigation_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_navigation(&mut host, &mut world, &format!("{target}.CppNavigator"));
         host.unload_all(&mut world);
     }
 }

@@ -55,6 +55,14 @@ using ackee::Weather;
 using ackee::WeatherEvent;
 using ackee::WeatherEventKind;
 
+// Navigation (ABI 1.18).
+using ackee::NavAgent;
+using ackee::NavHit;
+using ackee::NavLink;
+using ackee::NavLinkKind;
+using ackee::NavPath;
+using ackee::NavPoint;
+
 // Gamepads (ABI 1.17).
 using ackee::InputDevice;
 using ackee::Pad;

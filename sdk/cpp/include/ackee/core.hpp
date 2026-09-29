@@ -223,6 +223,68 @@ struct TerrainLayer {
     std::string name;
 };
 
+/// An agent type of the scene's navigation (ABI 1.18), looked up by name with `nav_agent`.
+class NavAgent {
+public:
+    constexpr NavAgent() noexcept = default;
+    constexpr explicit NavAgent(std::int32_t index) noexcept : index_(index) {}
+    [[nodiscard]] constexpr std::int32_t raw() const noexcept { return index_; }
+    friend constexpr bool operator==(NavAgent a, NavAgent b) noexcept { return a.index_ == b.index_; }
+
+private:
+    std::int32_t index_ = -1;
+};
+
+/// What an off-mesh link is (ABI 1.18).
+enum class NavLinkKind : std::uint32_t {
+    Jump = ACKEE_NAV_LINK_JUMP,
+    Drop = ACKEE_NAV_LINK_DROP,
+    Ladder = ACKEE_NAV_LINK_LADDER,
+    Lift = ACKEE_NAV_LINK_LIFT,
+    Climb = ACKEE_NAV_LINK_CLIMB,
+    Custom = ACKEE_NAV_LINK_CUSTOM,
+};
+
+/// An off-mesh link a path takes: its kind, and the entity whose `nav_link` it is (none for a
+/// link the bake generated from a ledge).
+struct NavLink {
+    NavLinkKind kind = NavLinkKind::Jump;
+    std::optional<Entity> entity;
+};
+
+/// One corner of a path. A point with a link is where the link starts; the next point is
+/// where it lands.
+struct NavPoint {
+    Vec3 position;
+    std::optional<NavLink> link;
+};
+
+/// A path: its corners, whether it stops short of the goal, and the navigation version it was
+/// found at (for `nav_path_stale`).
+struct NavPath {
+    std::vector<NavPoint> points;
+    bool partial = false;
+    std::uint64_t version = 0;
+
+    /// The path's length along its corners.
+    [[nodiscard]] float length() const noexcept {
+        float total = 0.0f;
+        for (std::size_t i = 1; i < points.size(); ++i) {
+            total += (points[i].position - points[i - 1].position).length();
+        }
+        return total;
+    }
+};
+
+/// Where a walk along the floor met a wall.
+struct NavHit {
+    Vec3 point;
+    /// In the floor's plane, facing back along the walk.
+    Vec3 normal;
+    /// How far along, 0 to 1.
+    float fraction = 0.0f;
+};
+
 /// Result of `Component::ragdoll_state`.
 struct RagdollState {
     RagdollMode mode;
@@ -958,6 +1020,173 @@ protected:
             return false;
         }
         return api().scene_load(context().host, path.data(), path.size()) == ACKEE_OK;
+    }
+
+    // ----- ABI 1.18: navigation -----------------------------------------------------------------
+    //
+    // A scene with an `environment.navigation` section has a mesh for each agent type it names
+    // (a grid for a flying one). On a host older than 1.18, or in a scene without navigation,
+    // every call answers "nothing found".
+
+    [[nodiscard]] bool has_navigation() const {
+        return api().abi_minor >= ACKEE_NAVIGATION_MINOR;
+    }
+    /// The scene's agent type called `name`.
+    [[nodiscard]] std::optional<NavAgent> nav_agent(std::string_view name) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const std::int32_t index = api().nav_agent(context().host, name.data(), name.size());
+        if (index < 0) {
+            return std::nullopt;
+        }
+        return NavAgent{index};
+    }
+    /// A path for `agent` from `from` to `to`, each snapped to the mesh nearby. Nothing when
+    /// there is none at all; a path that cannot reach `to` ends as near as it gets and says it
+    /// is `partial`.
+    [[nodiscard]] std::optional<NavPath> nav_path(NavAgent agent, Vec3 from, Vec3 to) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const std::uint64_t version = nav_version();
+        const AckeeVec3 a{from.x, from.y, from.z};
+        const AckeeVec3 b{to.x, to.y, to.z};
+        std::vector<AckeeNavPoint> buffer(32);
+        for (;;) {
+            std::uint32_t count = 0;
+            const std::uint32_t status =
+                api().nav_find_path(context().host, agent.raw(), &a, &b, buffer.data(),
+                                    static_cast<std::uint32_t>(buffer.size()), &count);
+            if (status == ACKEE_NAV_PATH_NONE) {
+                return std::nullopt;
+            }
+            if (count > buffer.size()) {
+                buffer.resize(count);
+                continue;
+            }
+            NavPath path;
+            path.partial = status == ACKEE_NAV_PATH_PARTIAL;
+            path.version = version;
+            path.points.reserve(count);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const AckeeNavPoint& raw = buffer[i];
+                NavPoint point{Vec3{raw.position.x, raw.position.y, raw.position.z}, std::nullopt};
+                if ((raw.flags & ACKEE_NAV_POINT_LINK) != 0) {
+                    NavLink link;
+                    link.kind = static_cast<NavLinkKind>((raw.flags >> ACKEE_NAV_LINK_KIND_SHIFT) & 0xffu);
+                    if (raw.link.index != 0 || raw.link.generation != 0) {
+                        link.entity = Entity{raw.link};
+                    }
+                    point.link = link;
+                }
+                path.points.push_back(point);
+            }
+            return path;
+        }
+    }
+    /// The point on `agent`'s mesh nearest `point` within the box of half-size `extents`.
+    [[nodiscard]] std::optional<Vec3> nav_nearest(NavAgent agent, Vec3 point, Vec3 extents) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const AckeeVec3 p{point.x, point.y, point.z};
+        const AckeeVec3 e{extents.x, extents.y, extents.z};
+        AckeeVec3 out{};
+        if (!api().nav_nearest_point(context().host, agent.raw(), &p, &e, &out)) {
+            return std::nullopt;
+        }
+        return Vec3{out.x, out.y, out.z};
+    }
+    /// A random point reachable from `center` within about `radius` of it, from `seed`: the
+    /// same seed gives the same point.
+    [[nodiscard]] std::optional<Vec3> nav_random_point(NavAgent agent, Vec3 center, float radius,
+                                                       std::uint64_t seed) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const AckeeVec3 c{center.x, center.y, center.z};
+        AckeeVec3 out{};
+        if (!api().nav_random_point(context().host, agent.raw(), &c, radius, seed, &out)) {
+            return std::nullopt;
+        }
+        return Vec3{out.x, out.y, out.z};
+    }
+    /// Walks the floor from `from` towards `to`: the wall it meets first, or nothing when the
+    /// way is clear.
+    [[nodiscard]] std::optional<NavHit> nav_raycast(NavAgent agent, Vec3 from, Vec3 to) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const AckeeVec3 a{from.x, from.y, from.z};
+        const AckeeVec3 b{to.x, to.y, to.z};
+        AckeeNavHit out{};
+        if (!api().nav_raycast(context().host, agent.raw(), &a, &b, &out)) {
+            return std::nullopt;
+        }
+        return NavHit{Vec3{out.point.x, out.point.y, out.point.z},
+                      Vec3{out.normal.x, out.normal.y, out.normal.z}, out.fraction};
+    }
+    /// The height of `agent`'s floor under `point`, nearest its own height.
+    [[nodiscard]] std::optional<float> nav_height(NavAgent agent, Vec3 point) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const AckeeVec3 p{point.x, point.y, point.z};
+        float out = 0.0f;
+        if (!api().nav_height(context().host, agent.raw(), &p, &out)) {
+            return std::nullopt;
+        }
+        return out;
+    }
+    /// The id of the area called `name` (`walkable`, `water`, ...).
+    [[nodiscard]] std::optional<std::uint8_t> nav_area(std::string_view name) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const std::int32_t id = api().nav_area(context().host, name.data(), name.size());
+        if (id < 0 || id > 255) {
+            return std::nullopt;
+        }
+        return static_cast<std::uint8_t>(id);
+    }
+    /// Sets what a metre of `area` costs `agent`; no cost keeps it out of the area altogether.
+    bool nav_set_area_cost(NavAgent agent, std::uint8_t area, std::optional<float> cost) {
+        return has_navigation() &&
+               api().nav_set_area_cost(context().host, agent.raw(), area, cost.value_or(-1.0f)) ==
+                   ACKEE_OK;
+    }
+    /// Switches the link on `link`'s `nav_link` section on or off (a lift whose car has left).
+    bool nav_set_link_enabled(Entity link, bool enabled) {
+        return has_navigation() &&
+               api().nav_set_link_enabled(context().host, link.raw(), enabled) == ACKEE_OK;
+    }
+    /// Asks for the navigation in the box to be rebuilt from the scene as it is now (a gate
+    /// despawned). Served after this frame's despawns, before the next frame.
+    bool nav_rebuild(Vec3 min, Vec3 max) {
+        if (!has_navigation()) {
+            return false;
+        }
+        const AckeeVec3 a{min.x, min.y, min.z};
+        const AckeeVec3 b{max.x, max.y, max.z};
+        return api().nav_rebuild(context().host, &a, &b) == ACKEE_OK;
+    }
+    /// The navigation's version: it goes up with every rebuild served.
+    [[nodiscard]] std::uint64_t nav_version() const {
+        return has_navigation() ? api().nav_version(context().host) : 0;
+    }
+    /// Whether `agent`'s navigation under `path` was rebuilt since it was found.
+    [[nodiscard]] bool nav_path_stale(NavAgent agent, const NavPath& path) const {
+        if (!has_navigation() || path.points.empty()) {
+            return false;
+        }
+        std::vector<AckeeNavPoint> raw(path.points.size());
+        for (std::size_t i = 0; i < raw.size(); ++i) {
+            const Vec3 p = path.points[i].position;
+            raw[i].position = AckeeVec3{p.x, p.y, p.z};
+        }
+        return api().nav_path_stale(context().host, agent.raw(), raw.data(),
+                                    static_cast<std::uint32_t>(raw.size()), path.version);
     }
 
     // ----- ABI 1.17: gamepads -----------------------------------------------------------------

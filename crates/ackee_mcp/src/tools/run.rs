@@ -156,8 +156,11 @@ pub const TOOLS: &[ToolDesc] = &[
                   headless `ackee mcp` says so instead.",
         permission: Permission::Read,
         params: &[],
-        result: "the meshes drawn and culled, the draw calls, the shadow and light counts, \
-                 the particles, and the terrain and foliage counts.",
+        result: "the adapter, backend and tier; under `native`, the hardware's own tiers \
+                 (D3D12's feature level, shader model, raytracing, variable-rate shading, mesh \
+                 shader and sampler feedback tiers, or Vulkan's equivalents; descriptive only); \
+                 the meshes drawn and culled, the draw calls, the shadow and light counts, the \
+                 particles, and the terrain and foliage counts.",
         read_only: true,
         long_running: false,
     },
@@ -820,7 +823,33 @@ fn render_stats(session: &Session) -> Result<ToolOutput, ToolError> {
         ));
     };
     let stats = renderer.stats();
+    // What the driver says underneath wgpu (Phase 28d): descriptive, and the same for the life
+    // of the device.
+    let backend = renderer.adapter().get_info().backend;
+    let native = &renderer.caps().native;
+    let version = |v: Option<ackee_engine::render::native_caps::Version>| v.map(|v| v.to_string());
     Ok(ToolOutput::json(json!({
+        "adapter": renderer.info().adapter_name,
+        "backend": renderer.info().backend,
+        "tier": renderer.caps().tier.name(),
+        "native": {
+            "queried": native.queried,
+            "summary": native.summary(backend),
+            "featureLevel": version(native.feature_level),
+            "shaderModel": version(native.shader_model),
+            "raytracingTier": version(native.raytracing_tier),
+            "rayQuery": native.ray_query,
+            "rayTracingPipelines": native.ray_tracing_pipelines,
+            "opacityMicromaps": native.opacity_micromaps,
+            "invocationReorder": native.invocation_reorder,
+            "vrsTier": native.vrs_tier,
+            "vrsTileSize": native.vrs_tile_size,
+            "vrsPerPrimitive": native.vrs_per_primitive,
+            "meshShaderTier": native.mesh_shader_tier,
+            "samplerFeedbackTier": version(native.sampler_feedback_tier),
+            "enhancedBarriers": native.enhanced_barriers,
+            "dx12Ultimate": native.dx12_ultimate,
+        },
         "visible": stats.visible,
         "culled": stats.culled,
         "forwardDraws": stats.forward_draws,

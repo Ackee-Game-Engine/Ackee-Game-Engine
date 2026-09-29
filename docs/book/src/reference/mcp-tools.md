@@ -1691,7 +1691,7 @@ Permission: `read`
 
 Takes no arguments.
 
-Returns: the meshes drawn and culled, the draw calls, the shadow and light counts, the particles, and the terrain and foliage counts.
+Returns: the adapter, backend and tier; under `native`, the hardware's own tiers (D3D12's feature level, shader model, raytracing, variable-rate shading, mesh shader and sampler feedback tiers, or Vulkan's equivalents; descriptive only); the meshes drawn and culled, the draw calls, the shadow and light counts, the particles, and the terrain and foliage counts.
 
 ## `test`
 

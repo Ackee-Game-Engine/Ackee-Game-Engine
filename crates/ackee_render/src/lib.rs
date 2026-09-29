@@ -43,6 +43,7 @@ mod hair_pass;
 pub mod mega_geometry;
 pub mod meshlets;
 mod morphs;
+pub mod native_caps;
 mod overlay;
 mod parameters;
 pub mod particles;
@@ -123,6 +124,7 @@ pub use hair::{
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
 pub use morphs::VERTEX_MORPH_SLOTS;
+pub use native_caps::NativeCaps;
 pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
 pub use particles::{Particle, ParticleEmitter};
 pub use pipeline_cache::set_pipeline_cache_directory;

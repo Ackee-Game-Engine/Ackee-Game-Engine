@@ -143,8 +143,8 @@ cc = "1.4"
 # wgpu-hal 30's own versions, so they add nothing to the build.
 ash = { version = "0.38", default-features = false, features = ["std"] }
 windows-core = "0.62"
-# The D3D12 feature queries behind wgpu-hal's device, for the DirectX 12 Ultimate probe
-# (ackee_render's examples only). wgpu-hal 30's own `windows`, so it adds nothing to the build.
+# The D3D12 feature queries behind wgpu-hal's device, for `RenderCaps::native` (Phase 28d) and
+# the DirectX 12 Ultimate probe. wgpu-hal 30's own `windows`, so it adds nothing to the build.
 windows = { version = "0.62", default-features = false }
 # The source formats textures arrive in. All pure Rust, so the runtime keeps its wasm build;
 # `dds` reads the DXT1 to DXT5 files older tools write, not BC7.

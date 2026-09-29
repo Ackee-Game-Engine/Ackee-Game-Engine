@@ -2350,6 +2350,9 @@ impl Renderer {
         // is only asked where DLSS already runs.
         let why_no_ray_reconstruction = RenderCaps::why_no_ray_reconstruction(&adapter, &caps);
         caps.ray_reconstruction = why_no_ray_reconstruction.is_none();
+        // The hardware's own tiers, asked once of the device underneath (Phase 28d);
+        // descriptive only.
+        caps.native = crate::native_caps::query(&adapter, &device);
         let info = RendererInfo {
             adapter_name: adapter_info.name,
             backend: format!("{:?}", adapter_info.backend),
@@ -2364,6 +2367,7 @@ impl Renderer {
             tier = caps.tier.name(),
             ray_query = caps.ray_query,
             dlss = caps.dlss,
+            native = %caps.native.summary(adapter_info.backend),
             "renderer initialized"
         );
         // Like ray tracing, DLSS says why it is off on a Full-tier device that asked for it: the

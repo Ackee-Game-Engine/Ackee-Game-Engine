@@ -104,6 +104,11 @@ pub struct RenderCaps {
     /// [`RenderCaps::why_no_ray_reconstruction`] for the reason when it is off.
     /// `ACKEE_RAY_RECONSTRUCTION=off` clears it.
     pub ray_reconstruction: bool,
+    /// What the driver reports underneath wgpu: D3D12's feature level, shader model and
+    /// raytracing, variable-rate shading, mesh shader and sampler feedback tiers, or Vulkan's
+    /// equivalents (Phase 28d). Asked once when a renderer's device is made; **descriptive
+    /// only** — no feature switches on it, each checks its own axis above.
+    pub native: crate::native_caps::NativeCaps,
 }
 
 impl RenderCaps {
@@ -488,6 +493,8 @@ impl RenderCaps {
             // asks the adapter about.
             dlss: false,
             ray_reconstruction: false,
+            // Asked of the device, not the adapter, by the renderer that makes one.
+            native: crate::native_caps::NativeCaps::default(),
         }
     }
 }

@@ -15,9 +15,13 @@
 //! - on Vulkan, which of the equivalent device extensions the driver offers, with the
 //!   fragment shading rate's features and attachment texel sizes.
 //!
+//! The DirectX 12 Ultimate tiers and the Vulkan equivalents are the renderer's own since Phase
+//! 28d (`RenderCaps::native`, `src/native_caps.rs`); the probe prints them and adds what nothing
+//! in the engine reads (wave ops, work graphs, the extension table).
+//!
 //! Nothing here draws. D3D12 reports Shader Model 6.5 and above, and so ray queries and mesh
-//! shaders, only with DXC to compile for it: the probe puts the Windows SDK's redistributable
-//! DXC (or `ACKEE_DXC_DIR`) on `PATH` first, as `tests/meshlets_d3d12.rs` does, and says which.
+//! shaders, only with DXC to compile for it, which the renderer finds itself (Phase 28b) and the
+//! probe names.
 //!
 //! ```text
 //! cargo run -p ackee_render --example dx12_ultimate_probe
@@ -36,14 +40,9 @@ fn main() {
 #[cfg(windows)]
 mod probe {
     use std::ffi::CStr;
-    use std::path::PathBuf;
 
     use ackee_render::{RenderCaps, Renderer, wgpu};
     use ash::vk;
-    use windows::Win32::Graphics::Direct3D::{
-        D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_12_0,
-        D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_2,
-    };
     use windows::Win32::Graphics::Direct3D12 as d3d12;
 
     type Dx12 = wgpu::hal::api::Dx12;
@@ -168,33 +167,23 @@ mod probe {
         ),
     ];
 
-    /// `DXC` on `PATH`: `ACKEE_DXC_DIR`, or the Windows SDK's x64 redistributables.
-    fn put_dxc_on_path() -> Option<PathBuf> {
-        let candidates = std::env::var_os("ACKEE_DXC_DIR")
-            .map(PathBuf::from)
-            .into_iter()
-            .chain(std::iter::once(PathBuf::from(
-                r"C:\Program Files (x86)\Windows Kits\10\Redist\D3D\x64",
-            )));
-        let dir = candidates
-            .into_iter()
-            .find(|dir| dir.join("dxcompiler.dll").is_file() && dir.join("dxil.dll").is_file())?;
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let path =
-            std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&path)))
-                .expect("the DXC directory goes on PATH");
-        // SAFETY: the first thing `main` does, before any other thread exists.
-        unsafe { std::env::set_var("PATH", path) };
-        Some(dir)
-    }
-
     pub fn run() {
-        match put_dxc_on_path() {
-            Some(dir) => println!("DXC: {} (put on PATH)", dir.display()),
-            None => println!(
-                "DXC: not found (set ACKEE_DXC_DIR); D3D12 will compile with FXC and stop at \
-                 Shader Model 5.1"
-            ),
+        // The renderer finds DXC itself (Phase 28b): beside the binary, ACKEE_DXC_DIR, then
+        // the Windows SDK.
+        let equipment = ackee_render::backend::d3d12_equipment();
+        match (&equipment.dxc, equipment.why_no_dxc()) {
+            (Some(found), _) => {
+                println!("DXC: {} ({})", found.dir.display(), found.source.describe())
+            }
+            (None, Some(why)) => println!("DXC: {why}"),
+            (None, None) => println!("DXC: as WGPU_DX12_COMPILER chose"),
+        }
+        if let Some(agility) = &equipment.agility {
+            println!(
+                "Agility SDK: {} beside the binary (version {})",
+                agility.dir.display(),
+                agility.version
+            );
         }
         println!();
         let mut offered = Vec::new();
@@ -266,33 +255,6 @@ mod probe {
         );
     }
 
-    fn feature_level_name(level: D3D_FEATURE_LEVEL) -> String {
-        match level {
-            D3D_FEATURE_LEVEL_12_2 => "12_2".into(),
-            D3D_FEATURE_LEVEL_12_1 => "12_1".into(),
-            D3D_FEATURE_LEVEL_12_0 => "12_0".into(),
-            D3D_FEATURE_LEVEL_11_1 => "11_1".into(),
-            D3D_FEATURE_LEVEL_11_0 => "11_0".into(),
-            other => format!("{:#x}", other.0),
-        }
-    }
-
-    fn shader_model_name(model: d3d12::D3D_SHADER_MODEL) -> String {
-        // 0x51 is 5.1; 0x60.. are 6.0 onwards.
-        let raw = model.0;
-        format!("{}.{}", raw >> 4, raw & 0xf)
-    }
-
-    fn raytracing_tier_name(tier: d3d12::D3D12_RAYTRACING_TIER) -> String {
-        match tier.0 {
-            0 => "not supported".into(),
-            10 => "1.0 (DXR 1.0)".into(),
-            11 => "1.1 (DXR 1.1: inline ray query, ExecuteIndirect rays)".into(),
-            12 => "1.2 (DXR 1.2: opacity micromaps, shader execution reordering)".into(),
-            other => format!("raw {other}"),
-        }
-    }
-
     fn tier_name(raw: i32) -> String {
         match raw {
             0 => "not supported".into(),
@@ -335,54 +297,44 @@ mod probe {
         let device = hal.raw_device();
         println!("-- ID3D12Device::CheckFeatureSupport");
 
-        let requested = [
-            D3D_FEATURE_LEVEL_12_2,
-            D3D_FEATURE_LEVEL_12_1,
-            D3D_FEATURE_LEVEL_12_0,
-            D3D_FEATURE_LEVEL_11_1,
-            D3D_FEATURE_LEVEL_11_0,
-        ];
-        let mut levels = d3d12::D3D12_FEATURE_DATA_FEATURE_LEVELS {
-            NumFeatureLevels: requested.len() as u32,
-            pFeatureLevelsRequested: requested.as_ptr(),
-            MaxSupportedFeatureLevel: D3D_FEATURE_LEVEL::default(),
-        };
-        // SAFETY: the structure FEATURE_LEVELS names, pointing at a live array.
-        if unsafe { check(device, d3d12::D3D12_FEATURE_FEATURE_LEVELS, &mut levels) } {
-            println!(
-                "feature level: {} (DirectX 12 Ultimate needs 12_2: {})",
-                feature_level_name(levels.MaxSupportedFeatureLevel),
-                levels.MaxSupportedFeatureLevel == D3D_FEATURE_LEVEL_12_2
-            );
-        }
-
-        // The highest shader model: asked from the top down, since a runtime older than the
-        // model asked for refuses the query rather than lowering the answer.
-        let mut highest = None;
-        for model in [
-            d3d12::D3D_SHADER_MODEL_6_9,
-            d3d12::D3D_SHADER_MODEL_6_8,
-            d3d12::D3D_SHADER_MODEL_6_7,
-            d3d12::D3D_SHADER_MODEL_6_6,
-            d3d12::D3D_SHADER_MODEL_6_5,
-            d3d12::D3D_SHADER_MODEL_6_0,
-        ] {
-            let mut data = d3d12::D3D12_FEATURE_DATA_SHADER_MODEL {
-                HighestShaderModel: model,
-            };
-            // SAFETY: the structure SHADER_MODEL names.
-            if unsafe { check(device, d3d12::D3D12_FEATURE_SHADER_MODEL, &mut data) } {
-                highest = Some(data.HighestShaderModel);
-                break;
+        // The DirectX 12 Ultimate tiers are the renderer's own now (`RenderCaps::native`,
+        // Phase 28d); the probe adds what nothing in the engine reads.
+        let native = renderer.caps().native;
+        println!(
+            "feature level: {} (DirectX 12 Ultimate needs 12_2: {})",
+            native
+                .feature_level
+                .map_or("unknown".into(), |l| format!("{}_{}", l.major, l.minor)),
+            native.dx12_ultimate
+        );
+        match native.shader_model {
+            Some(model) => {
+                println!("highest shader model (runtime and driver): {model} (asked from 6.9 down)")
             }
-        }
-        match highest {
-            Some(model) => println!(
-                "highest shader model (runtime and driver): {} (asked from 6.9 down)",
-                shader_model_name(model)
-            ),
             None => println!("highest shader model: the query failed"),
         }
+        println!(
+            "raytracing tier: {}",
+            native
+                .raytracing_tier
+                .map_or("not supported".into(), |tier| tier.to_string())
+        );
+        println!(
+            "variable-rate shading tier: {}; shading-rate image tile: {} px; additional rates \
+             (2x4, 4x2, 4x4): {}; per primitive: {}",
+            native.vrs_tier,
+            native.vrs_tile_size,
+            native.vrs_additional_rates,
+            native.vrs_per_primitive
+        );
+        println!(
+            "mesh shader tier: {}; sampler feedback tier: {}; enhanced barriers: {}",
+            native.mesh_shader_tier,
+            native
+                .sampler_feedback_tier
+                .map_or("not supported".into(), |tier| tier.to_string()),
+            native.enhanced_barriers
+        );
 
         let mut options1 = d3d12::D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
         // SAFETY: the structure OPTIONS1 names.
@@ -393,43 +345,6 @@ mod probe {
                 options1.WaveLaneCountMin,
                 options1.WaveLaneCountMax,
                 options1.Int64ShaderOps.as_bool()
-            );
-        }
-
-        let mut options5 = d3d12::D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
-        // SAFETY: the structure OPTIONS5 names.
-        if unsafe { check(device, d3d12::D3D12_FEATURE_D3D12_OPTIONS5, &mut options5) } {
-            println!(
-                "raytracing tier: {}; render passes tier: {}",
-                raytracing_tier_name(options5.RaytracingTier),
-                options5.RenderPassesTier.0
-            );
-        }
-
-        let mut options6 = d3d12::D3D12_FEATURE_DATA_D3D12_OPTIONS6::default();
-        // SAFETY: the structure OPTIONS6 names.
-        if unsafe { check(device, d3d12::D3D12_FEATURE_D3D12_OPTIONS6, &mut options6) } {
-            println!(
-                "variable-rate shading tier: {}; shading-rate image tile: {} px; additional \
-                 rates (2x4, 4x2, 4x4): {}; per-primitive with viewport indexing: {}; \
-                 background processing: {}",
-                options6.VariableShadingRateTier.0,
-                options6.ShadingRateImageTileSize,
-                options6.AdditionalShadingRatesSupported.as_bool(),
-                options6
-                    .PerPrimitiveShadingRateSupportedWithViewportIndexing
-                    .as_bool(),
-                options6.BackgroundProcessingSupported.as_bool()
-            );
-        }
-
-        let mut options7 = d3d12::D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
-        // SAFETY: the structure OPTIONS7 names.
-        if unsafe { check(device, d3d12::D3D12_FEATURE_D3D12_OPTIONS7, &mut options7) } {
-            println!(
-                "mesh shader tier: {}; sampler feedback tier: {}",
-                tier_name(options7.MeshShaderTier.0),
-                tier_name(options7.SamplerFeedbackTier.0)
             );
         }
 
@@ -461,15 +376,6 @@ mod probe {
             );
         }
 
-        let mut options12 = d3d12::D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
-        // SAFETY: the structure OPTIONS12 names.
-        if unsafe { check(device, d3d12::D3D12_FEATURE_D3D12_OPTIONS12, &mut options12) } {
-            println!(
-                "enhanced barriers: {}",
-                options12.EnhancedBarriersSupported.as_bool()
-            );
-        }
-
         let mut options21 = d3d12::D3D12_FEATURE_DATA_D3D12_OPTIONS21::default();
         // SAFETY: the structure OPTIONS21 names.
         if unsafe { check(device, d3d12::D3D12_FEATURE_D3D12_OPTIONS21, &mut options21) } {
@@ -495,6 +401,10 @@ mod probe {
         // SAFETY: the physical device belongs to the instance.
         let extensions =
             unsafe { instance.enumerate_device_extension_properties(physical) }.unwrap_or_default();
+        println!(
+            "RenderCaps::native: {}",
+            renderer.caps().native.summary(wgpu::Backend::Vulkan)
+        );
         println!("-- Vulkan device extensions (the DirectX 12 Ultimate equivalents)");
         for &(name, what) in VULKAN_EXTENSIONS {
             let version = extensions

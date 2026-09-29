@@ -1991,3 +1991,36 @@ cargo test -p ackee_scene --release propagating_only_what_changed_matches_the_fu
 cargo test -p ackee_render --release --test visibility     # the switch draws the frame without it
 cargo test -p fogbound_rust --release sight                 # the level bands and groups
 ```
+
+## The owned packet (Phase 23, step 1)
+
+What owning the `FramePacket` costs before there is a thread to send it to: the extraction copies
+what it used to borrow (a skinned model's pose above all) and takes the frame's settings. Measured
+2026-09-29 on the Ryzen 5 7600 and the RTX 4070 (Vulkan), release builds of `ff79cfe` (before) and
+of the step 1 commits (after), on a machine shared with other agents' builds, so a frame's median
+moves by a millisecond from run to run and the extraction's own scope (`render extract`, which is
+now also where the settings are taken) is the number to read.
+
+| Scene | before: extract | after: extract | frame median before / after |
+|---|---:|---:|---:|
+| `crowd` example, 50 characters (103 joints) | 0.010 ms | 0.029 ms | 3.21 / 3.19 ms |
+| `crowd`, 500 characters | 0.053–0.058 ms | 0.632–0.635 ms | 25.9–26.2 / 26.5–27.3 ms |
+| `crowd`, 1,000 characters | 0.100–0.115 ms | 1.28–1.31 ms | 53.3–53.7 / 54.4–55.7 ms |
+| The villa at 1920×1080 (one skinned robot) | 0.014–0.017 ms | 0.015–0.022 ms | 6.00–6.42 / 6.10–7.15 ms |
+
+About 1.2 µs a skinned character on the main thread, which is the copy of its pose (6.6 KB for
+103 joints) and its morph weights; a scene without crowds pays nothing measurable. The draw no
+longer copies the pose into its motion history (it keeps the packet's), so on a frame with the
+pre-pass the pose is copied once, as before, but on the main thread rather than in the draw. Putting
+every pose into one buffer a frame instead of an `Arc` each was tried and was slower (2.8 ms at
+1,000 characters: a fresh multi-megabyte allocation a frame faults its pages in). The villa's
+screenshot is byte-identical before and after.
+
+```bash
+cargo run --release -p ackee_render --example crowd -- --characters 1000 --frames 200
+# with a local patch printing the median of each CPU scope named render*, not committed
+ackee cook samples/villa_rust
+ackee_player --module villa_rust.dll --pack samples/villa_rust/dist/villa_rust.ackpak \
+    --scene level.ron --input input.ron --headless-size 1920x1080 --frames 400 \
+    --frame-times 200 --profile villa.json   # render extract's median from the trace
+```

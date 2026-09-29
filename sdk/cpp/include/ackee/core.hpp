@@ -924,6 +924,13 @@ protected:
     /// 1000; 16.6 by default); only the windowed player runs it, and not while it replays a
     /// recording. While it runs, `render_scale` reads the scale it chose.
     ///
+    /// `dlss_model` chooses the network DLSS Super Resolution runs: 0 Auto (NVIDIA's default for
+    /// each quality mode, the default), 1 Transformer, 2 CNN; it takes effect from the next frame
+    /// while DLSS draws. `dlss_model_active` (read-only) is what runs: 1 Transformer, 2 CNN, 0
+    /// while DLSS does not draw; a CNN request reading 1 was not taken by the driver.
+    /// `ray_reconstruction_model_active` reads 1 while Ray Reconstruction, always a Transformer
+    /// model, draws.
+    ///
     /// `upscaler_available_fsr` (always 1), `upscaler_available_dlss`,
     /// `upscaler_available_ray_reconstruction` and `frame_generation_available` read 1 where that
     /// feature runs as itself here, and `dynamic_resolution_scale` reads the render scale in use

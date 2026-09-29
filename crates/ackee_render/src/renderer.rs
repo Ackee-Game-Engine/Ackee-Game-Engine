@@ -1719,6 +1719,8 @@ pub struct Renderer {
     dlss_recommended: Option<(DlssSizeKey, Option<[u32; 2]>)>,
     /// The switch on top of [`RenderCaps::dlss`] ([`Renderer::set_dlss`]).
     dlss_enabled: bool,
+    /// The network DLSS Super Resolution runs ([`Renderer::set_dlss_model`]).
+    dlss_model: ackee_upscale::dlss::DlssModel,
     /// The upscaler was made since the last upscaled frame, which starts its history over.
     upscaler_fresh: bool,
     caps: RenderCaps,
@@ -2860,6 +2862,7 @@ impl Renderer {
             dlss_sized: false,
             dlss_recommended: None,
             dlss_enabled: true,
+            dlss_model: ackee_upscale::dlss::DlssModel::Auto,
             upscaler_fresh: false,
             scene,
             material_layout,
@@ -3201,6 +3204,41 @@ impl Renderer {
     /// the switch on top of it ([`Renderer::set_dlss`]).
     pub fn dlss(&self) -> bool {
         self.dlss_enabled && self.caps.dlss
+    }
+
+    /// Chooses the network DLSS Super Resolution runs: NGX's default for each quality mode
+    /// ([`DlssModel::Auto`](ackee_upscale::dlss::DlssModel::Auto), the default), the
+    /// Transformer model, or the CNN model NVIDIA has deprecated. Kept on any machine, so a
+    /// game's options menu reads back what it wrote; acted on while DLSS draws, from the next
+    /// frame, by creating NGX's feature again -- one frame, with the upscaler's history reset,
+    /// as a new quality mode does. Ray Reconstruction has no CNN model: while it draws, the
+    /// choice waits for Super Resolution.
+    pub fn set_dlss_model(&mut self, model: ackee_upscale::dlss::DlssModel) {
+        self.dlss_model = model;
+    }
+
+    /// The DLSS model asked for ([`Renderer::set_dlss_model`]).
+    pub fn dlss_model(&self) -> ackee_upscale::dlss::DlssModel {
+        self.dlss_model
+    }
+
+    /// The model DLSS Super Resolution runs: `Transformer` or `Cnn`, never `Auto`; `None` while
+    /// DLSS does not draw or before its first frame. A CNN request that NGX did not take -- a
+    /// DLSS library without the CNN model, or a driver-side override such as the NVIDIA app's
+    /// DLSS model presets -- reads `Transformer`, which is how a menu can say the CNN model is
+    /// not available here. See [`ackee_upscale::dlss::Dlss::active_model`].
+    pub fn dlss_model_active(&self) -> Option<ackee_upscale::dlss::DlssModel> {
+        if !self.upscaling() {
+            return None;
+        }
+        let slot = self
+            .upscaler
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match slot.as_ref() {
+            Some((_, ActiveUpscaler::Dlss(dlss))) => dlss.active_model(),
+            _ => None,
+        }
     }
 
     /// Renders as if the GPU had no renderable 32-bit float textures (`false`), packing the
@@ -4512,6 +4550,7 @@ impl Renderer {
             match ackee_upscale::dlss::Dlss::new(&self.device, &self.queue) {
                 Ok(mut dlss) => {
                     dlss.set_quality(self.post.settings.upscaler_quality);
+                    dlss.set_model(self.dlss_model);
                     tracing::info!(backend = ?dlss.backend(), "DLSS draws the frames");
                     return ActiveUpscaler::Dlss(Box::new(dlss));
                 }
@@ -8406,6 +8445,7 @@ impl Renderer {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
         {
             dlss.set_quality(settings.upscaler_quality);
+            dlss.set_model(self.dlss_model);
         }
         // A new mode, quality or size is a new image to accumulate, and a pre-pass history
         // that was thrown away (a cut, a tier change, a frame without motion vectors) is a

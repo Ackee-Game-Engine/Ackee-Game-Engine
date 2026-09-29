@@ -44,10 +44,10 @@ pub const GRAPH: &str = "graph";
 pub const GRAPHICS_ENV: &str = "ACKEE_GRAPHICS";
 
 /// The graphics settings a parity row may set, and the values each takes: the names gameplay
-/// sets by name that are blended over the scene (`GraphicsOverrides`), and `render_scale`,
-/// which goes to the renderer. `dynamic_gi` is left out because by name it also switches the
-/// voxel clipmap, which only gameplay's own call does.
-pub const GRAPHICS_SETTINGS: [(&str, GraphicsRange); 14] = [
+/// sets by name that are blended over the scene (`GraphicsOverrides`), and `render_scale` and
+/// `dlss_model`, which go to the renderer. `dynamic_gi` is left out because by name it also
+/// switches the voxel clipmap, which only gameplay's own call does.
+pub const GRAPHICS_SETTINGS: [(&str, GraphicsRange); 15] = [
     ("anti_aliasing", GraphicsRange::Index(4)),
     ("upscaler_quality", GraphicsRange::Index(4)),
     ("sharpness", GraphicsRange::Between(0.0, 1.0)),
@@ -62,6 +62,7 @@ pub const GRAPHICS_SETTINGS: [(&str, GraphicsRange); 14] = [
     ("toon", GraphicsRange::Switch),
     ("outline", GraphicsRange::Switch),
     ("render_scale", GraphicsRange::Between(0.25, 2.0)),
+    ("dlss_model", GraphicsRange::Index(2)),
 ];
 
 /// What a graphics setting by name accepts.

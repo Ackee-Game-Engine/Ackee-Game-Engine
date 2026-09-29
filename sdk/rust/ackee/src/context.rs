@@ -441,6 +441,13 @@ impl<'a> Context<'a> {
     /// `present_mode_available_fifo`, `_fifo_relaxed`, `_mailbox` and `_immediate`, and
     /// `display_refresh_rate` (hertz, 0 where not known) are read-only.
     ///
+    /// `dlss_model` chooses the network DLSS Super Resolution runs: 0 Auto (NVIDIA's default for
+    /// each quality mode, the default), 1 Transformer, 2 CNN; it takes effect from the next frame
+    /// while DLSS draws. `dlss_model_active` (read-only) is what runs: 1 Transformer, 2 CNN, 0
+    /// while DLSS does not draw; a CNN request reading 1 was not taken by the driver.
+    /// `ray_reconstruction_model_active` reads 1 while Ray Reconstruction, always a Transformer
+    /// model, draws.
+    ///
     /// `upscaler_available_fsr` (always 1), `upscaler_available_dlss`,
     /// `upscaler_available_ray_reconstruction` and `frame_generation_available` read 1 where that
     /// feature runs as itself here, and `dynamic_resolution_scale` reads the render scale in use

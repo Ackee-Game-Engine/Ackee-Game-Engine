@@ -867,6 +867,176 @@ fn upscale_cost_at_1080p() {
     }
 }
 
+/// The DLSS model switched while DLSS draws: the model asked for is kept, the feature is made
+/// again in the next frame, and what runs follows -- the Transformer model for Auto and
+/// Transformer, and for CNN the CNN model where NGX takes it (a driver-side override such as
+/// the NVIDIA app's model presets can refuse it, which reads as the Transformer model). Every
+/// frame after a switch is still close to native TAA.
+fn the_dlss_model_switches_while_drawing(backends: ackee_render::wgpu::Backends) {
+    use ackee_render::DlssModel;
+    let _gpu = one_at_a_time();
+    let _dlss = DlssAllowed::new();
+    let Some((instance, mut renderer)) = dlss_renderer(backends) else {
+        return;
+    };
+    let world = edge_scene(&mut renderer);
+    let mut reference = pollster::block_on(Renderer::offscreen(
+        &instance,
+        None,
+        DLSS_OUTPUT.0,
+        DLSS_OUTPUT.1,
+    ))
+    .unwrap();
+    let reference_world = edge_scene(&mut reference);
+    set(&mut reference, |s| s.anti_aliasing = AntiAliasing::Taa);
+    let native = (0..24)
+        .map(|_| render(&mut reference, &reference_world))
+        .last()
+        .unwrap();
+
+    set(&mut renderer, |s| {
+        s.anti_aliasing = AntiAliasing::Dlss;
+        s.upscaler_quality = UpscalerQuality::Quality;
+    });
+    assert_eq!(
+        renderer.dlss_model(),
+        DlssModel::Auto,
+        "NGX's default until one is chosen"
+    );
+    assert_eq!(
+        renderer.dlss_model_active(),
+        None,
+        "nothing runs before a frame"
+    );
+    for model in [
+        DlssModel::Auto,
+        DlssModel::Cnn,
+        DlssModel::Transformer,
+        DlssModel::Cnn,
+        DlssModel::Auto,
+    ] {
+        renderer.set_dlss_model(model);
+        assert_eq!(renderer.dlss_model(), model);
+        let started = std::time::Instant::now();
+        render(&mut renderer, &world);
+        let switched = started.elapsed();
+        let started = std::time::Instant::now();
+        render(&mut renderer, &world);
+        let steady = started.elapsed();
+        let frame = (0..22)
+            .map(|_| render(&mut renderer, &world))
+            .last()
+            .unwrap();
+        let active = renderer
+            .dlss_model_active()
+            .expect("DLSS draws, so a model runs");
+        let similarity = ssim(&frame, &native);
+        eprintln!(
+            "{backends:?}: DLSS model {model:?} runs {active:?}; the switching frame took \
+             {:.1} ms against {:.1} ms; SSIM against native TAA {similarity:.4}",
+            switched.as_secs_f64() * 1e3,
+            steady.as_secs_f64() * 1e3
+        );
+        match model {
+            DlssModel::Cnn => assert!(
+                active == DlssModel::Cnn || std::env::var_os("ACKEE_REQUIRE_DLSS").is_none(),
+                "NGX did not take the CNN preset"
+            ),
+            _ => assert_eq!(active, DlssModel::Transformer),
+        }
+        assert!(similarity > 0.9, "SSIM against native TAA: {similarity}");
+    }
+    // TAA again: no DLSS draws, so no model runs, and the choice is kept for next time.
+    set(&mut renderer, |s| s.anti_aliasing = AntiAliasing::Taa);
+    render(&mut renderer, &world);
+    assert_eq!(renderer.dlss_model_active(), None);
+    assert_eq!(renderer.dlss_model(), DlssModel::Auto);
+}
+
+#[test]
+fn the_dlss_model_switches_while_drawing_on_vulkan() {
+    the_dlss_model_switches_while_drawing(ackee_render::wgpu::Backends::VULKAN);
+}
+
+#[test]
+fn the_dlss_model_switches_while_drawing_on_d3d12() {
+    if !cfg!(windows) {
+        return;
+    }
+    the_dlss_model_switches_while_drawing(ackee_render::wgpu::Backends::DX12);
+}
+
+/// The DLSS pass's GPU time for each model, at 1600 x 900 Quality and 3840 x 2160 Performance,
+/// from the profiler's `GPU upscale` scope (NVIDIA's evaluation and the extra submission around
+/// it). A measurement rather than a check: run with
+/// `cargo test -p ackee_render --test upscaling -- --ignored --nocapture dlss_model_cost`.
+/// Each row says which model ran, since a driver-side override can replace the one asked for.
+/// Vulkan only, like the rest of `docs/perf.md`: without DXC beside the binary, wgpu's D3D12
+/// backend compiles the Full tier's shaders with FXC, which takes longer than the measurement.
+#[test]
+#[ignore = "a measurement; run it on a quiet GPU with --ignored --nocapture"]
+fn dlss_model_cost() {
+    use ackee_render::DlssModel;
+    let _gpu = one_at_a_time();
+    let _dlss = DlssAllowed::new();
+    {
+        let backends = ackee_render::wgpu::Backends::VULKAN;
+        for (output, quality) in [
+            ((1600, 900), UpscalerQuality::Quality),
+            ((3840, 2160), UpscalerQuality::Performance),
+        ] {
+            let instance = Renderer::create_instance_on(backends);
+            let Ok(mut renderer) =
+                pollster::block_on(Renderer::offscreen(&instance, None, output.0, output.1))
+            else {
+                eprintln!("no {backends:?} adapter");
+                continue;
+            };
+            if !renderer.gpu_timing_supported() || !renderer.caps().dlss {
+                eprintln!("{backends:?}: no timestamp queries or no DLSS");
+                continue;
+            }
+            let world = edge_scene(&mut renderer);
+            set(&mut renderer, |s| {
+                s.anti_aliasing = AntiAliasing::Dlss;
+                s.upscaler_quality = quality;
+            });
+            for model in [DlssModel::Transformer, DlssModel::Cnn] {
+                renderer.set_dlss_model(model);
+                for _ in 0..20 {
+                    render(&mut renderer, &world);
+                }
+                profile::set_enabled(true);
+                profile::clear();
+                for frame in 0..120 {
+                    profile::begin_frame(frame);
+                    render(&mut renderer, &world);
+                    profile::end_frame();
+                }
+                let frames = profile::frames();
+                profile::set_enabled(false);
+                let mut times: Vec<f64> = frames
+                    .iter()
+                    .flat_map(|f| f.scopes.iter())
+                    .filter(|s| s.thread == profile::GPU_THREAD && s.name == "GPU upscale")
+                    .map(|s| s.duration.as_secs_f64() * 1000.0)
+                    .collect();
+                times.sort_by(f64::total_cmp);
+                let median = times.get(times.len() / 2).copied().unwrap_or(f64::NAN);
+                let mean = times.iter().sum::<f64>() / times.len().max(1) as f64;
+                eprintln!(
+                    "{backends:?} {output:?} {} from {:?}, {model:?} asked, {:?} ran: DLSS pass \
+                     median {median:.3} ms, mean {mean:.3} ms over {} frames",
+                    quality.label(),
+                    renderer.render_size(),
+                    renderer.dlss_model_active(),
+                    times.len()
+                );
+            }
+        }
+    }
+}
+
 /// The guide buffers' view is Ray Reconstruction's: where FSR (or anything else) draws the
 /// frame there are no guides, and the view says so in black.
 #[test]

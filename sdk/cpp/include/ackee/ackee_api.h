@@ -1096,7 +1096,7 @@ typedef struct {
     // `reflection_resolution` (0 half, 1 full), `ambient_occlusion`, `bloom`, `tonemapping`,
     // `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `exposure`,
     // `toon`, `outline`, `virtual_geometry_error`, `render_scale`, `frame_generation`,
-    // `dynamic_resolution`,
+    // `dlss_model`, `dynamic_resolution`,
     // `dynamic_resolution_budget`, `dynamic_resolution_min` and `dynamic_resolution_max`; a switch
     // reads back 0 or 1.
     //
@@ -1119,6 +1119,17 @@ typedef struct {
     // Reconstruction where it can: DLSS drawing, ray-traced reflections on, and NVIDIA's library
     // there. Everywhere else the engine's own denoiser runs and the switch changes nothing.
     //
+    // `dlss_model` chooses the network DLSS Super Resolution runs: 0 Auto (NVIDIA's default
+    // for each quality mode, the default, which a new DLSS library may change), 1 Transformer
+    // (sharper and more stable), 2 CNN (NVIDIA's older, deprecated model: lighter, most of all on
+    // RTX 20 and 30 series cards). It is kept on every machine and acted on while DLSS draws,
+    // from the next frame, recreating NVIDIA's feature (one frame, its history reset). The
+    // read-only `dlss_model_active` says what runs: 1 Transformer, 2 CNN, 0 while DLSS does not
+    // draw; a CNN request that reads 1 was not taken (a DLSS library without the CNN model, or
+    // the NVIDIA app's model override). Ray Reconstruction has no CNN model:
+    // `ray_reconstruction_model_active` reads 1 (Transformer) while it draws, 0 otherwise, and
+    // while it draws `dlss_model` waits for Super Resolution.
+    //
     // `frame_generation` (0 or 1, off by default) presents a generated frame between every two
     // rendered ones: DLSS Frame Generation where DLSS draws and NGX offers it, FSR 3's otherwise.
     // It is stored and read back on every host, but only the windowed player generates; headless
@@ -1136,7 +1147,8 @@ typedef struct {
     //
     // `upscaler_available_fsr` (always 1), `upscaler_available_dlss` and
     // `upscaler_available_ray_reconstruction` are read-only: 1 where that feature runs as itself
-    // on this machine, 0 where asking for it falls back. So are `frame_generation_available`, 1
+    // on this machine, 0 where asking for it falls back. So are `dlss_model_active` and
+    // `ray_reconstruction_model_active` (above), `frame_generation_available`, 1
     // where this host would generate frames (a window, on the Full tier), and
     // `dynamic_resolution_scale`, the render scale in use: the controller's while it runs, and
     // the fixed scale everywhere else. An unknown name reads 0 and writes false, so a game built

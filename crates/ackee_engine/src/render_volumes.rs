@@ -55,9 +55,10 @@ pub fn update_render_volumes(world: &mut World) {
 pub const GRAPHICS_ENV: &str = "ACKEE_GRAPHICS";
 
 /// The names [`GRAPHICS_ENV`] takes: the settings by name the blend's last layer knows
-/// ([`apply_overrides`]) and `render_scale`. `dynamic_gi` is not among them: by name it also
-/// switches the voxel clipmap, which only gameplay's own call does.
-pub const GRAPHICS_ENV_NAMES: [&str; 14] = [
+/// ([`apply_overrides`]), and `render_scale` and `dlss_model`, which go to the renderer.
+/// `dynamic_gi` is not among them: by name it also switches the voxel clipmap, which only
+/// gameplay's own call does.
+pub const GRAPHICS_ENV_NAMES: [&str; 15] = [
     "anti_aliasing",
     "upscaler_quality",
     "sharpness",
@@ -72,6 +73,7 @@ pub const GRAPHICS_ENV_NAMES: [&str; 14] = [
     "toon",
     "outline",
     "render_scale",
+    "dlss_model",
 ];
 
 /// Reads [`GRAPHICS_ENV`]'s `name=value` pairs, comma-separated. An unknown name or a value
@@ -136,7 +138,7 @@ struct StartupGraphicsApplied;
 /// Lays `settings` into the world's [`ackee_scene::GraphicsOverrides`] the first time the
 /// world has a scene to blend, leaving any gameplay set first alone; returns the
 /// `render_scale` among them for the caller to hand the renderer after the blend. `None` on
-/// every later frame.
+/// every later frame. `dlss_model` goes straight to the renderer, as gameplay's does.
 fn lay_in_graphics(world: &mut World, settings: &[(String, f32)]) -> Option<f32> {
     if settings.is_empty()
         || world.resource::<StartupGraphicsApplied>().is_some()
@@ -152,11 +154,27 @@ fn lay_in_graphics(world: &mut World, settings: &[(String, f32)]) -> Option<f32>
         .resource_mut::<ackee_scene::GraphicsOverrides>()
         .expect("inserted above");
     let mut render_scale = None;
+    let mut dlss_model = None;
     for (name, value) in settings {
-        if name == "render_scale" {
-            render_scale = Some(*value);
-        } else {
-            overrides.0.entry(name.clone()).or_insert(*value);
+        match name.as_str() {
+            "render_scale" => render_scale = Some(*value),
+            "dlss_model" => dlss_model = Some(*value),
+            _ => {
+                overrides.0.entry(name.clone()).or_insert(*value);
+            }
+        }
+    }
+    if let Some(value) = dlss_model {
+        let model = (value >= 0.0 && value.fract() == 0.0)
+            .then(|| ackee_render::DlssModel::from_index(value as u32))
+            .flatten();
+        match (model, world.resource_mut::<Renderer>()) {
+            (Some(model), Some(renderer)) => renderer.set_dlss_model(model),
+            (None, _) => ackee_core::log::error!(
+                value,
+                "{GRAPHICS_ENV}: dlss_model is 0 (Auto), 1 (Transformer) or 2 (CNN)"
+            ),
+            (Some(_), None) => {}
         }
     }
     render_scale

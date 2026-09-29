@@ -93,6 +93,18 @@ fn get(world: &World, name: &str) -> f32 {
         "upscaler_available_ray_reconstruction" => {
             f32::from(renderer.ray_reconstruction_available())
         }
+        // The network DLSS Super Resolution runs: 0 Auto (NVIDIA's default for each quality
+        // mode), 1 Transformer, 2 CNN, as set. And what it runs: 1 Transformer or 2 CNN, 0 while
+        // DLSS does not draw. A CNN request NGX did not take (a DLSS library without the CNN
+        // model, or the NVIDIA app's model override) reads 1, which is what a menu shows as the
+        // CNN model not being available.
+        "dlss_model" => renderer.dlss_model().index() as f32,
+        "dlss_model_active" => renderer
+            .dlss_model_active()
+            .map_or(0.0, |model| model.index() as f32),
+        // Ray Reconstruction's model while it draws: always 1, Transformer, since the DLSS SDK
+        // has no CNN model for it. 0 while it does not draw.
+        "ray_reconstruction_model_active" => f32::from(renderer.ray_reconstruction_active()),
         // The multiplier of a manual exposure. A physical or a metered one has no single
         // number to give, and reads 0.
         "exposure" => match post.exposure {
@@ -190,6 +202,8 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         "upscaler_available_fsr"
         | "upscaler_available_dlss"
         | "upscaler_available_ray_reconstruction"
+        | "dlss_model_active"
+        | "ray_reconstruction_model_active"
         | "frame_generation_available"
         | "dynamic_resolution_scale"
         | "present_mode"
@@ -218,6 +232,19 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
                 return false;
             }
             renderer.set_frame_rate_limit(value);
+            return true;
+        }
+        // 0 Auto, 1 Transformer, 2 CNN. Written straight to the renderer, like frame generation:
+        // no scene or volume sets it. Stored on any machine and acted on while DLSS draws, from
+        // the next frame; `dlss_model_active` says what came of it.
+        "dlss_model" => {
+            let Some(model) = (value.fract() == 0.0 && value >= 0.0)
+                .then(|| ackee_render::DlssModel::from_index(value as u32))
+                .flatten()
+            else {
+                return false;
+            };
+            renderer.set_dlss_model(model);
             return true;
         }
         // Written straight to the renderer, like the render scale: no scene or volume sets it.
@@ -637,6 +664,43 @@ mod tests {
         assert!(set(&mut world, "frame_generation", 0.0));
         assert_eq!(get(&world, "frame_generation"), 0.0);
         assert!(!world.resource::<Renderer>().unwrap().frame_generation());
+    }
+
+    /// The DLSS model is written to the renderer and read back as written on any renderer;
+    /// what runs is read-only, and 0 while DLSS does not draw -- as on a headless renderer
+    /// drawing with TAA, or one without DLSS at all.
+    #[test]
+    fn the_dlss_model_is_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "dlss_model"), 0.0, "Auto by default");
+        for (value, model) in [
+            (1.0, ackee_render::DlssModel::Transformer),
+            (2.0, ackee_render::DlssModel::Cnn),
+            (0.0, ackee_render::DlssModel::Auto),
+        ] {
+            assert!(set(&mut world, "dlss_model", value));
+            assert_eq!(get(&world, "dlss_model"), value);
+            assert_eq!(world.resource::<Renderer>().unwrap().dlss_model(), model);
+        }
+        for refused in [3.0, -1.0, 1.5] {
+            assert!(!set(&mut world, "dlss_model", refused), "{refused}");
+        }
+        assert_eq!(
+            get(&world, "dlss_model"),
+            0.0,
+            "a refused value changes nothing"
+        );
+        // The blend leaves it alone: it is not one of the blended settings.
+        assert!(set(&mut world, "dlss_model", 2.0));
+        apply(&mut world);
+        assert_eq!(get(&world, "dlss_model"), 2.0);
+
+        assert_eq!(get(&world, "dlss_model_active"), 0.0, "DLSS does not draw");
+        assert_eq!(get(&world, "ray_reconstruction_model_active"), 0.0);
+        assert!(!set(&mut world, "dlss_model_active", 2.0));
+        assert!(!set(&mut world, "ray_reconstruction_model_active", 1.0));
     }
 
     /// Phase 22h: dynamic resolution is written to the renderer and read back as written on

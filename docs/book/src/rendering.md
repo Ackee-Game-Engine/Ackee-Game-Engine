@@ -854,6 +854,14 @@ the picture by construction rather than by someone matching them.
 Both GPU tiers build it. WebGL2-class ones leave out the aerial-perspective table, so distant
 objects take the haze without the sun's colour bleeding across them.
 
+The aerial-perspective table is the air between the camera and whatever the scene drew, and only
+that. A scene at `altitude_km: 0` stands the camera on the planet's surface, so a ray tipped
+below the horizon meets the planet's ground at once; the sky stops such a ray there and shows the
+ground, but the table goes on to the scene's own surface — a floor, a road, the bottom of a mine
+forty metres down — through air as thick as at sea level. (Until the fix it stopped too, a few
+metres either side of zero from one texel to the next, and lit half the texels of every floor
+seen from above with the planet's sunlit ground: square blotches wherever the floor was dark.)
+
 ### Night
 
 A sky with the sun under the horizon is not black, and since 21j it is not drawn as though it
@@ -1595,11 +1603,24 @@ particles and the sky alike.
 
 Spot lights are the exception. A froxel is ten pixels across at 1600 x 900, too coarse for the
 edge of a narrow cone -- a lighthouse's, a torch's -- which it would draw as a staircase of
-squares. So the nearest eight spot lights in the fog have their shafts worked out per pixel
-instead: where each view ray enters and leaves the cone, and the light scattered along that
-stretch through the same air, shadow map and fog. A shaft is a clean cone at any distance out to
-the light's range, with edges as soft as its `inner_angle` and `outer_angle` make them. It is
-added over everything the scene drew, so glass or smoke in front of a beam does not dim it.
+squares. So every spot light in the fog has its shaft worked out per pixel instead: where each
+view ray enters and leaves the cone, and the light scattered along that stretch through the same
+air, shadow map and fog. A shaft is a clean cone at any distance out to the light's range, with
+edges as soft as its `inner_angle` and `outer_angle` make them. It is added over everything the
+scene drew, so glass or smoke in front of a beam does not dim it.
+
+There is no count to watch. Every spot light the frame shades (up to the 4,096 of the light
+budget) whose cone the camera can see, with fog along it, is a shaft, and a compute pass lists
+for each 32-pixel tile of the screen the ones whose cones reach the scene there: a pixel pays
+only for the shafts in its tile, so a street of a hundred lamps costs a pixel the two or three it
+looks through, and one lamp more off to the side costs it nothing. A tile holds every shaft a
+frame can have on a desktop GPU; on one whose storage bindings are small enough that a tile's
+list fills, the brightest at the camera are kept, and a light the viewer carries — a flashlight
+— always. Where a pixel looks through more than eight shafts at once they share the sixteen
+samples each would take (never fewer than four each), so a dense grid of lamps costs what it
+must and not sixteen times over. `Renderer::fog_beams` says how many shafts the last frame drew.
+[ADR 0061](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0061-a-shaft-for-every-spot-light.md)
+has the numbers.
 
 The volume keeps nine tenths of each froxel from the frame before, which is what hides the
 jitter that hides the grid. That history is clamped to what the froxels around it hold this
@@ -1608,6 +1629,9 @@ trail; where it arrives, the rim of its glow fades in over a few frames.
 
 WebGL2-class GPUs get analytic height fog with a single scattering term for the sun: the same
 fog with no shadows in it. No shafts, and a lamp lights no cone.
+
+A lamp over a wet street leaves the reflection of its bulb in it, not a disc of its own: see
+[toon shading](#toon-shading-and-outlines).
 
 ### Fog volumes
 
@@ -1690,10 +1714,15 @@ The **ambient light** — the sky, the probes, the dynamic GI and the reflection
 is: it is already soft, and flattening it is what makes a toon scene look like flat colour
 rather than paint. The **rim** is a thin band of `rim_color` along the silhouette, strongest on
 the side the sun is on and in the light; it is only drawn where the geometry curves away, so a
-floor seen at a grazing angle does not light up. The **specular** is one hard-edged highlight in
-place of the lobe, scaled by the square of the surface's smoothness: a painted plank at
-roughness 0.85 has next to none, and wet stone or brass has one. Metals keep a little over half
-their colour in the bands, so a brass lamp is brass-coloured and not a black mirror.
+floor seen at a grazing angle does not light up. The **specular** of the sun and the other
+directional lights is one hard-edged highlight in place of the lobe, scaled by the square of the
+surface's smoothness: a painted plank at roughness 0.85 has next to none, and wet stone or brass
+has one. A lamp's is the physical lobe of its bulb instead: the painted highlight is sized for
+the sun, about fifteen degrees across in reflection whatever lights it, and under a street lamp a
+few metres up that is a bright disc a metre wide on a wet road, the same for every lamp. The
+bulb's own reflection is as big as the bulb and spreads as the surface roughens. Metals keep a
+little over half their colour in the bands, so a brass lamp is brass-coloured and not a black
+mirror.
 
 It applies to every lit material on every path — meshes, skinned characters, meshlets, virtual
 geometry, masked and transparent surfaces, foliage and terrain — on both tiers. Skin, eyes,
@@ -2214,6 +2243,9 @@ Why the renderer is built the way it is, including what was tried and did not wo
 - [ADR 0054](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0054-spot-light-beams-and-fog-history-clamp.md) — why a spot
   light's shaft is drawn per pixel rather than through the froxels, and why the fog's history is
   clamped.
+- [ADR 0061](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0061-a-shaft-for-every-spot-light.md) — why every spot light
+  in the fog is a shaft, how the screen's tiles list them, and why a lamp's toon highlight and the
+  aerial perspective under a floor changed with them.
 - [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md) — what the samples measure.
 - [The samples](samples.md) — `villa_rust` and `villa_cpp` are the scene most of this chapter
   describes.

@@ -1,6 +1,6 @@
 # ADR 0054: Spot light shafts drawn per pixel, and the fog's history clamped
 
-- **Status:** Accepted
+- **Status:** Accepted; the cap of eight beams superseded by [ADR 0061](0061-a-shaft-for-every-spot-light.md)
 - **Date:** 2026-09-28
 
 ## Context
@@ -85,6 +85,7 @@ corner, which put the fog half a froxel (five pixels) up and to the left of what
   surfaces in front of it, which the froxel fog dims and the shaft does not. Glass and particles
   in front of a beam are brighter than they should be by the beam behind them.
 - Past eight spot lights in fog, the rest go through the froxels and draw as they always did.
+  (No longer: ADR 0061 draws a shaft for every spot light, binned into screen tiles.)
 - The Downlevel tier is unchanged: it has no froxels, and a lamp lights no cone there.
 - Still open: a *point* light past a short far plane (the cluster grid's) but inside the fog's
   200 m reach is missing from the froxels' light lists, as spot lights were. No sample has a far

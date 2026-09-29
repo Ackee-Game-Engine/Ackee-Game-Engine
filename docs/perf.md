@@ -1835,3 +1835,42 @@ were skipped a light at intensity 0 was the third row: it was listed and cluster
 eight shadowed ones took all eight shadow slots from the lights that were on. Switching a light on
 and off every frame allocates nothing (the buffers are sized for the budget) and draws exactly what
 it draws left on or left off.
+
+## A shaft for every spot light in the fog (Fogbound's Lighthouse Point)
+
+The fog's spot-light shafts without the cap of eight
+([ADR 0061](adr/0061-a-shaft-for-every-spot-light.md)), measured 2026-09-29 on Windows 11 with a
+Ryzen 5 7600, an RTX 4070 (Vulkan) and release builds of the player: *before* is `925dbde`, which
+drew the nearest eight shafts per pixel and the rest through the froxels, *after* is this change.
+The machine was not quiet (another agent's player was running), so each row is the median of three
+runs, before and after interleaved.
+
+Each run is a still from the player at 1600×900 under the `fogbank` weather preset, 360 frames
+(900 for the Main Street grids, whose GPU timings come back less often) with `--profile`; a pass's
+time is the median of its GPU scope over the frames after the 120th, and the frame is the sum of
+the passes' medians. Lighthouse Point is the map as it is now, all ten lamp posts spot lights, with
+a 40,000 cd flashlight at the camera and the lighthouse's beam turned to pass 30° from it. The Main
+Street grids are 64 and 256 street lamps (70,000 cd, 28°/46°, 12 m, 4.6 m up) spread over what the
+camera sees of the street, with the flashlight.
+
+| | Froxels before | after | Beams before | after | GPU frame before | after |
+|---|---:|---:|---:|---:|---:|---:|
+| Lighthouse Point, over the headland to the lighthouse | 0.17 ms | 0.17 ms | 0.48 ms | 0.46 ms | 3.12 ms | 3.11 ms |
+| Lighthouse Point, beside a headland lamp | 0.15 ms | 0.15 ms | 0.99 ms | 0.95 ms | 3.92 ms | 3.93 ms |
+| Main Street, 64 spot lamps | 0.41 ms | 0.37 ms | 3.14 ms | 3.46 ms | 9.10 ms | 9.49 ms |
+| Main Street, 256 spot lamps | 0.72 ms | 0.53 ms | 4.07 ms | 5.72 ms | 11.25 ms | 12.89 ms |
+
+Lighthouse Point costs what it did: the beams pass is the shafts the pixels look through, the
+flashlight's and the lighthouse's across most of the screen, and the binning pass, which is
+timed inside it, does not show. The grids cost more because every lamp is now a shaft, and the froxels cost less
+because they no longer walk the spot lights. In the 256-lamp view a pixel looks through forty and
+more cones; before the shared sample budget (sixteen a beam up to eight beams, then 128 shared,
+four at least) that view's beams took 7.6 ms, and binning by cone as well as by sphere saved
+almost nothing there (7.69 to 7.62 ms), because the cones really do overlap.
+
+```bash
+# The scratch scenes are written by the stills script beside the assets; the numbers come from
+# the player's own profile:
+ackee_player --scene <scene> --frames 360 --headless-size 1600x900 --profile <json> ...
+cargo test -p ackee_render --release --test fog      # what is drawn, and that it repeats
+```

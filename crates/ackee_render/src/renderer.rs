@@ -9536,11 +9536,11 @@ impl Renderer {
                     .get(mesh)
                     .is_some_and(|m| m.skin_buffer.is_some())
         };
-        let skinned: Vec<SkinnedEntry> = content
+        // Borrowed from the packet, which the draw owns: nothing here needs a copy.
+        let skinned: Vec<&SkinnedEntry> = content
             .skinned
             .iter()
             .filter(|(_, _, r, ..)| skin_drawable(r.mesh, r.material))
-            .cloned()
             .collect();
         // One block of joint matrices a character, as long as the longest of its skeleton and
         // the joints its meshes name (a mesh naming a joint the pose does not reach reads the

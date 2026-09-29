@@ -228,10 +228,11 @@ pub struct Material {
     /// Skin only: which morph slot drives each wrinkle map, resolved from the names the
     /// material gave when the model's own were known.
     wrinkles: [crate::faces::ResolvedWrinkle; crate::faces::WRINKLE_MAPS],
-    /// The last values written into the uniform's per-frame words, so a frame in which nothing
-    /// moved writes nothing. A face holds still for most of a conversation.
-    written_wrinkles: [f32; 4],
-    written_pupil: [f32; 4],
+    /// The uniform's per-frame words as it was built with them: the wrinkle weights and the
+    /// pupil before any frame has driven them. What a frame writes over them afterwards is the
+    /// frame's ([`CharacterUniforms`]), not the material's.
+    built_wrinkles: [f32; 4],
+    built_pupil: [f32; 4],
 }
 
 impl Material {
@@ -242,12 +243,72 @@ impl Material {
     pub(crate) fn desc(&self) -> &MaterialDesc {
         &self.desc
     }
+}
 
+/// The per-frame words of the character materials' uniforms -- the wrinkle weights a face
+/// drives and the pupil the light opens or closes -- as the frame last wrote them (Phase 23,
+/// step 2).
+///
+/// They are frame data: the draw works them out and writes them, and the material, which is an
+/// asset, keeps only what it was built with. Keeping the last values here is what lets a frame
+/// in which nothing moved write nothing (a face holds still for most of a conversation) without
+/// the draw reaching into the material pool to change it. An entry belongs to one uniform
+/// buffer: a material rebuilt by [`Renderer::update_material`] has a new one, and its entry
+/// starts again from what that was built with, exactly as a rebuilt material used to.
+#[derive(Debug, Default)]
+struct CharacterUniforms {
+    written: std::collections::HashMap<Handle<Material>, CharacterWords>,
+}
+
+#[derive(Debug)]
+struct CharacterWords {
+    /// The buffer these words were written into.
+    uniform: wgpu::Buffer,
+    wrinkles: [f32; 4],
+    pupil: [f32; 4],
+}
+
+impl CharacterUniforms {
+    /// The words last written into `material`'s uniform.
+    fn words(&mut self, handle: Handle<Material>, material: &Material) -> &mut CharacterWords {
+        let entry = self
+            .written
+            .entry(handle)
+            .or_insert_with(|| CharacterWords {
+                uniform: material.uniform.clone(),
+                wrinkles: material.built_wrinkles,
+                pupil: material.built_pupil,
+            });
+        if entry.uniform != material.uniform {
+            *entry = CharacterWords {
+                uniform: material.uniform.clone(),
+                wrinkles: material.built_wrinkles,
+                pupil: material.built_pupil,
+            };
+        }
+        entry
+    }
+
+    /// Forgets the words of materials that are gone or were rebuilt.
+    fn retain_live(&mut self, materials: &Pool<Material>) {
+        self.written.retain(|handle, words| {
+            materials
+                .get(*handle)
+                .is_some_and(|material| material.uniform == words.uniform)
+        });
+    }
+}
+
+impl CharacterWords {
     /// This frame's wrinkle weights, from the entity's morph weights. Returns whether anything
     /// moved, so an unchanged face costs no write.
-    fn set_wrinkle_weights(&mut self, weights: &[f32]) -> bool {
-        let mut next = self.written_wrinkles;
-        for (slot, drive) in next.iter_mut().zip(self.wrinkles) {
+    fn set_wrinkle_weights(
+        &mut self,
+        drives: &[crate::faces::ResolvedWrinkle; crate::faces::WRINKLE_MAPS],
+        weights: &[f32],
+    ) -> bool {
+        let mut next = self.wrinkles;
+        for (slot, drive) in next.iter_mut().zip(drives) {
             *slot = drive
                 .slot
                 .and_then(|s| weights.get(s as usize).copied())
@@ -255,15 +316,15 @@ impl Material {
                 .clamp(0.0, 1.0)
                 * drive.gain;
         }
-        let changed = next[..3] != self.written_wrinkles[..3];
-        self.written_wrinkles = next;
+        let changed = next[..3] != self.wrinkles[..3];
+        self.wrinkles = next;
         changed
     }
 
     /// This frame's pupil radius, as a fraction of the iris radius.
     fn set_pupil(&mut self, radius: f32) -> bool {
-        let changed = (self.written_pupil[2] - radius).abs() > 1e-6;
-        self.written_pupil[2] = radius;
+        let changed = (self.pupil[2] - radius).abs() > 1e-6;
+        self.pupil[2] = radius;
         changed
     }
 }
@@ -1827,6 +1888,8 @@ pub struct Renderer {
     pupil_override: Option<f32>,
     /// The openness the last frame settled on, which is what `pupil()` reports.
     pupil_radius: f32,
+    /// The wrinkle and pupil words the frame last wrote into character materials' uniforms.
+    character_uniforms: CharacterUniforms,
     /// The active camera's photographic settings this frame, for a physical exposure.
     frame_camera_physical: Option<crate::exposure::PhysicalCamera>,
     /// The profiler's frame the frame being drawn was read in (see [`FrameSettings`]).
@@ -3012,6 +3075,7 @@ impl Renderer {
             pupil: Default::default(),
             pupil_override: None,
             pupil_radius: 1.0,
+            character_uniforms: CharacterUniforms::default(),
             frame_camera_physical: None,
             profiler_frame: None,
             frame_layout_full,
@@ -7343,8 +7407,10 @@ impl Renderer {
             );
         }
         let pupil = self.pupil_radius;
+        // The material pool is only read: the words are the frame's (`CharacterUniforms`).
+        self.character_uniforms.retain_live(&self.materials);
         for (handle, weights) in updates {
-            let Some(material) = self.materials.get_mut(handle) else {
+            let Some(material) = self.materials.get(handle) else {
                 continue;
             };
             match material.desc.surface_kind {
@@ -7352,11 +7418,12 @@ impl Renderer {
                     if material.desc.wrinkle_texture.is_none() {
                         continue;
                     }
-                    if material.set_wrinkle_weights(weights.unwrap_or(&[])) {
+                    let words = self.character_uniforms.words(handle, material);
+                    if words.set_wrinkle_weights(&material.wrinkles, weights.unwrap_or(&[])) {
                         self.queue.write_buffer(
                             &material.uniform,
                             WRINKLE_OFFSET,
-                            bytemuck::bytes_of(&material.written_wrinkles),
+                            bytemuck::bytes_of(&words.wrinkles),
                         );
                     }
                 }
@@ -7371,11 +7438,12 @@ impl Renderer {
                             (material.desc.eye.pupil_min, material.desc.eye.pupil_max);
                         low + (high - low) * pupil.clamp(0.0, 1.0)
                     });
-                    if material.set_pupil(radius) {
+                    let words = self.character_uniforms.words(handle, material);
+                    if words.set_pupil(radius) {
                         self.queue.write_buffer(
                             &material.uniform,
                             PUPIL_OFFSET,
-                            bytemuck::bytes_of(&material.written_pupil),
+                            bytemuck::bytes_of(&words.pupil),
                         );
                     }
                 }
@@ -7726,7 +7794,7 @@ impl Renderer {
         Material {
             bind_group,
             uniform,
-            written_wrinkles: [
+            built_wrinkles: [
                 0.0,
                 0.0,
                 0.0,
@@ -7735,7 +7803,7 @@ impl Renderer {
                     false => 0.0,
                 },
             ],
-            written_pupil: [
+            built_pupil: [
                 desc.eye.iris_centre[0],
                 desc.eye.iris_centre[1],
                 desc.eye.pupil_override.unwrap_or(desc.eye.texture_pupil),

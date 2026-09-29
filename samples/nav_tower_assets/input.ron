@@ -1,0 +1,9 @@
+// Input map shared by nav_tower_rust and nav_tower_cpp.
+(
+    actions: {
+        // Send the target on to its next waypoint.
+        "Next": [Key(Space)],
+        // Open the yard's door: it is despawned and the navigation around it rebuilt.
+        "Open": [Key(KeyO)],
+    },
+)

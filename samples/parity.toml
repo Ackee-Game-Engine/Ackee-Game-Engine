@@ -217,3 +217,13 @@ frames = 120
 replay = "import_gallery_assets/replays/tour.ron"
 simulate_frames = 600
 package = true
+
+[[sample]]
+# Phase 27: navigation. Three agents of different kinds chase a target through a two-storey
+# building; the door is opened at frame 420 (a rebuild) and the screenshot is taken at 600,
+# with the walker upstairs and the brute on its way up in the lift.
+name = "nav_tower"
+frames = 600
+replay = "nav_tower_assets/replays/tour.ron"
+simulate_frames = 1200
+package = true

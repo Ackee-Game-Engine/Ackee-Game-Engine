@@ -1,0 +1,166 @@
+// Phase 27 navigation sample, shared by samples/nav_tower_rust and samples/nav_tower_cpp.
+//
+// A yard with a two-storey building in its west half: an upper floor (top at 3 m) on four
+// pillars, a stair up its south-east corner, a lift on its north side and a back wall. A wall
+// with a door splits the yard; the east half has a pond that costs four times as much to wade.
+// Three agents chase the target: the walker (stairs, and drops off the balcony), the brute
+// (too wide for the stair: it rides the lift) and the wisp (it flies).
+(
+    globals: { "target_moves": 0.0, "door_open": 0.0 },
+    environment: (
+        navigation: Some((
+            agents: [
+                (name: "walker", radius: 0.4, height: 1.8, step_height: 0.45, drop_height: 3.5),
+                (name: "brute", radius: 0.9, height: 2.4, step_height: 0.5),
+                (name: "wisp", radius: 0.3, height: 0.6, fly: true),
+            ],
+            areas: [(name: "water", id: 2, cost: 4.0)],
+            bounds: Some((min: (-20.0, -1.0, -20.0), max: (20.0, 10.0, 20.0))),
+            tile_size: 32,
+        )),
+    ),
+    entities: [
+        // ----- Light and camera ---------------------------------------------------------------
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-55.0, 30.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.88), intensity: 1.2, ambient: (0.18, 0.2, 0.26))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (16.0, 22.0, 26.0), look_at: Some((-1.0, 0.0, 0.0))),
+            camera: Some((fov_degrees: 55.0, clear_color: (0.42, 0.55, 0.7, 1.0))),
+        ),
+
+        // ----- The yard -----------------------------------------------------------------------
+        (
+            name: Some("Floor"),
+            mesh: Some(Plane(uv_repeat: 1.0)),
+            material: Some((base_color: (0.46, 0.5, 0.42, 1.0), roughness: 0.95)),
+            transform: (scale: (40.0, 1.0, 40.0)),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            collider: Some((shape: Cuboid(half_extents: (20.0, 0.5, 20.0)))),
+        ),
+        (
+            name: Some("Pond"),
+            transform: (translation: (12.0, 0.01, 8.0)),
+            nav_area: Some((area: "water", size: (8.0, 2.0, 8.0))),
+            children: [(transform: (scale: (8.0, 1.0, 8.0)), mesh: Some(Plane(uv_repeat: 1.0)),
+                        material: Some((base_color: (0.2, 0.38, 0.62, 1.0), roughness: 0.2)))],
+        ),
+        (
+            name: Some("WallSouth"),
+            transform: (translation: (6.0, 1.5, -11.0), scale: (0.5, 3.0, 18.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.62, 0.55, 0.48, 1.0), roughness: 0.9)),
+            collider: Some((shape: Cuboid(half_extents: (0.25, 1.5, 9.0)))),
+        ),
+        (
+            name: Some("WallNorth"),
+            transform: (translation: (6.0, 1.5, 11.0), scale: (0.5, 3.0, 18.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.62, 0.55, 0.48, 1.0), roughness: 0.9)),
+            collider: Some((shape: Cuboid(half_extents: (0.25, 1.5, 9.0)))),
+        ),
+        (
+            name: Some("Door"),
+            transform: (translation: (6.0, 1.5, 0.0), scale: (0.4, 3.0, 4.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.52, 0.32, 0.2, 1.0), roughness: 0.8)),
+            collider: Some((shape: Cuboid(half_extents: (0.2, 1.5, 2.0)))),
+            components: [(type: "Door")],
+        ),
+
+        // ----- The building -------------------------------------------------------------------
+        (
+            name: Some("UpperFloor"),
+            transform: (translation: (-6.0, 2.85, 0.0), scale: (8.0, 0.3, 12.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.7, 0.66, 0.6, 1.0), roughness: 0.85)),
+            collider: Some((shape: Cuboid(half_extents: (4.0, 0.15, 6.0)))),
+        ),
+        (
+            name: Some("BackWall"),
+            transform: (translation: (-9.85, 3.75, 0.0), scale: (0.3, 1.5, 12.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.62, 0.55, 0.48, 1.0), roughness: 0.9)),
+            collider: Some((shape: Cuboid(half_extents: (0.15, 0.75, 6.0)))),
+        ),
+        (name: Some("PillarSW"), transform: (translation: (-9.6, 1.35, -5.6), scale: (0.4, 2.7, 0.4)), mesh: Some(Cube),
+         collider: Some((shape: Cuboid(half_extents: (0.2, 1.35, 0.2))))),
+        (name: Some("PillarNW"), transform: (translation: (-9.6, 1.35, 5.6), scale: (0.4, 2.7, 0.4)), mesh: Some(Cube),
+         collider: Some((shape: Cuboid(half_extents: (0.2, 1.35, 0.2))))),
+        (name: Some("PillarSE"), transform: (translation: (-2.4, 1.35, -5.6), scale: (0.4, 2.7, 0.4)), mesh: Some(Cube),
+         collider: Some((shape: Cuboid(half_extents: (0.2, 1.35, 0.2))))),
+        (name: Some("PillarNE"), transform: (translation: (-2.4, 1.35, 5.6), scale: (0.4, 2.7, 0.4)), mesh: Some(Cube),
+         collider: Some((shape: Cuboid(half_extents: (0.2, 1.35, 0.2))))),
+
+        // The stair: twelve 0.25 m steps up to the upper floor, 2 m wide.
+        (name: Some("Step01"), transform: (translation: (-1.8, 1.5, -5.0), scale: (0.4, 3.0, 2.0)), mesh: Some(Cube), collider: Some((shape: Cuboid(half_extents: (0.2, 1.5, 1.0))))),
+        (name: Some("Step02"), transform: (translation: (-1.4, 1.375, -5.0), scale: (0.4, 2.75, 2.0)), mesh: Some(Cube), collider: Some((shape: Cuboid(half_extents: (0.2, 1.375, 1.0))))),
+        (name: Some("Step03"), transform: (translation: (-1.0, 1.25, -5.0), scale: (0.4, 2.5, 2.0)), mesh: Some(Cube), collider: Some((shape: Cuboid(half_extents: (0.2, 1.25, 1.0))))),
+        (name: Some("Step04"), transform: (translation: (-0.6, 1.125, -5.0), scale: (0.4, 2.25, 2.0)), mesh: Some(Cube), collider: Some((shape: Cuboid(half_extents: (0.2, 1.125, 1.0))))),
+        (name: Some("Step05"), transform: (translation: (-0.2, 1.0, -5.0), scale: (0.4, 2.0, 2.0)), mesh: Some(Cube), collider: Some((shape: Cuboid(half_extents: (0.2, 1.0, 1.0))))),
+        (name: Some("Step06"), transform: (translation: (0.2, 0.875, -5.0), scale: (0.4, 1.75, 2.0)), mesh: Some(Cube), collider: Some((shape: Cuboid(half_extents: (0.2, 0.875, 1.0))))),
+        (name: Some("Step07"), transform: (translation: (0.6, 0.75, -5.0), scale: (0.4, 1.5, 2.0)), mesh: Some(Cube), collider: Some((shape: Cuboid(half_extents: (0.2, 0.75, 1.0))))),
+        (name: Some("Step08"), transform: (translation: (1.0, 0.625, -5.0), scale: (0.4, 1.25, 2.0)), mesh: Some(Cube), collider: Some((shape: Cuboid(half_extents: (0.2, 0.625, 1.0))))),
+        (name: Some("Step09"), transform: (translation: (1.4, 0.5, -5.0), scale: (0.4, 1.0, 2.0)), mesh: Some(Cube), collider: Some((shape: Cuboid(half_extents: (0.2, 0.5, 1.0))))),
+        (name: Some("Step10"), transform: (translation: (1.8, 0.375, -5.0), scale: (0.4, 0.75, 2.0)), mesh: Some(Cube), collider: Some((shape: Cuboid(half_extents: (0.2, 0.375, 1.0))))),
+        (name: Some("Step11"), transform: (translation: (2.2, 0.25, -5.0), scale: (0.4, 0.5, 2.0)), mesh: Some(Cube), collider: Some((shape: Cuboid(half_extents: (0.2, 0.25, 1.0))))),
+        (name: Some("Step12"), transform: (translation: (2.6, 0.125, -5.0), scale: (0.4, 0.25, 2.0)), mesh: Some(Cube), collider: Some((shape: Cuboid(half_extents: (0.2, 0.125, 1.0))))),
+
+        // The lift: a car that rides between the floors, and the link it switches on while it
+        // stands at one.
+        (
+            name: Some("LiftCar"),
+            transform: (translation: (-6.0, 0.1, 7.4), scale: (1.6, 0.2, 1.6)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.85, 0.7, 0.2, 1.0), roughness: 0.4, metallic: 0.6)),
+            components: [(type: "Lift")],
+        ),
+        (
+            name: Some("LiftLink"),
+            transform: (translation: (-6.0, 0.0, 7.4)),
+            nav_link: Some((end: (0.0, 3.0, -2.6), kind: Lift, bidirectional: true, radius: 0.9)),
+        ),
+
+        // ----- The target and where it goes ---------------------------------------------------
+        (name: Some("Waypoint1"), transform: (translation: (-6.0, 3.0, 0.0))),
+        (name: Some("Waypoint2"), transform: (translation: (14.0, 0.0, 8.0))),
+        (name: Some("Waypoint3"), transform: (translation: (-14.0, 0.0, -12.0))),
+        (name: Some("Waypoint4"), transform: (translation: (14.0, 0.0, -14.0))),
+        (
+            name: Some("Target"),
+            transform: (translation: (0.0, 0.0, 10.0)),
+            components: [(type: "Target")],
+            children: [(transform: (translation: (0.0, 0.5, 0.0), scale: (0.6, 0.6, 0.6)), mesh: Some(Sphere),
+                        material: Some((base_color: (0.95, 0.25, 0.2, 1.0), roughness: 0.5, emissive: (0.6, 0.1, 0.05))))],
+        ),
+
+        // ----- The agents ---------------------------------------------------------------------
+        (
+            name: Some("Walker"),
+            transform: (translation: (-14.0, 0.0, 14.0)),
+            components: [(type: "Seeker", properties: { "agent": "walker", "speed": 3.5, "report": "walker" })],
+            children: [(transform: (translation: (0.0, 0.9, 0.0)), mesh: Some(Capsule(radius: 0.4, half_height: 0.5)),
+                        material: Some((base_color: (0.25, 0.55, 0.9, 1.0), roughness: 0.6)))],
+        ),
+        (
+            name: Some("Brute"),
+            transform: (translation: (-14.0, 0.0, 10.0)),
+            components: [(type: "Seeker", properties: { "agent": "brute", "speed": 2.5, "report": "brute" })],
+            children: [(transform: (translation: (0.0, 1.2, 0.0)), mesh: Some(Capsule(radius: 0.9, half_height: 0.3)),
+                        material: Some((base_color: (0.55, 0.35, 0.25, 1.0), roughness: 0.7)))],
+        ),
+        (
+            name: Some("Wisp"),
+            transform: (translation: (-12.0, 2.0, 14.0)),
+            components: [(type: "Seeker", properties: { "agent": "wisp", "speed": 4.0, "report": "wisp" })],
+            children: [(transform: (scale: (0.5, 0.5, 0.5)), mesh: Some(Sphere),
+                        material: Some((base_color: (0.7, 0.95, 1.0, 1.0), roughness: 0.3, emissive: (0.4, 0.8, 1.0))))],
+        ),
+    ],
+)

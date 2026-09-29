@@ -1,0 +1,13 @@
+// A tour of the tower: the target waits upstairs while the walker climbs the stair and the
+// brute rides the lift, the yard's door is opened at frame 420 (which rebuilds the navigation
+// around it), the target goes east past the door and the walker comes down off the balcony,
+// and near the end the target is sent on early. Frames are 60 Hz; `ackee parity` takes its
+// screenshot at frame 600 and the engine's test simulates 1200.
+(
+    events: [
+        (frame: 420, key: KeyO, down: true),
+        (frame: 422, key: KeyO, down: false),
+        (frame: 1100, key: Space, down: true),
+        (frame: 1102, key: Space, down: false),
+    ],
+)

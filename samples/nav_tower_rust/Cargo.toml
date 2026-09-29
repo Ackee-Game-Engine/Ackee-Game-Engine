@@ -1,0 +1,18 @@
+[package]
+name = "nav_tower_rust"
+description = "Phase 27 sample: agents of two sizes and a flyer pathing through a two-storey building with a stair, a lift, a drop and a pond, written in Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# rlib too, so `ackee package --static` can link the module into a player.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

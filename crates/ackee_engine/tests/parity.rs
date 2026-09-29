@@ -17,7 +17,12 @@ fn samples_simulate_identically_in_every_language() {
     let samples = support::root().join("samples");
     let table = ParityTable::load(&samples.join("parity.toml")).unwrap();
     let mut compared = 0;
+    // `ACKEE_PARITY_ONLY=name` simulates one row, for working on a sample.
+    let only = std::env::var("ACKEE_PARITY_ONLY").ok();
     for sample in &table.samples {
+        if only.as_deref().is_some_and(|only| only != sample.name) {
+            continue;
+        }
         let (Some(frames), Some(replay)) = (sample.simulate_frames, sample.replay_path(&samples))
         else {
             continue;
@@ -75,7 +80,8 @@ fn samples_simulate_identically_in_every_language() {
         }
     }
     if std::env::var_os("ACKEE_REQUIRE_CPP").is_some() {
-        assert!(compared >= 2, "compared {compared} samples");
+        let wanted = if only.is_some() { 1 } else { 2 };
+        assert!(compared >= wanted, "compared {compared} samples");
     }
 }
 

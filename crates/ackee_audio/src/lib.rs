@@ -13,6 +13,13 @@
 //! one-shots to [`Bus::Sfx`] unless another is named — and each bus has a volume of its own, so
 //! a game can duck the music without touching what is playing on it.
 //!
+//! # Reverb
+//!
+//! Every bus carries a [`reverb::Reverb`] on its track, off until [`Audio::set_bus_reverb`]
+//! turns it up. It is our own Freeverb rather than kira's, so that it can be tested without a
+//! device, gives the same bytes whatever the buffer size and costs nothing while it is off;
+//! see the [`reverb`] module.
+//!
 //! # What is recorded
 //!
 //! Every request is recorded on the calling thread, whether or not there is a device, so a
@@ -23,6 +30,7 @@
 //! of a run is handle 3 on every machine and a replay compares.
 
 mod cache;
+pub mod reverb;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -36,6 +44,8 @@ use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Playbac
 
 pub use cache::DEFAULT_CACHE_BUDGET;
 use cache::SoundCache;
+use reverb::{ReverbControl, ReverbEffectBuilder};
+pub use reverb::{ReverbPreset, ReverbSettings};
 
 /// A sound that was requested, in order (useful for tests and replays).
 #[derive(Debug, Clone, PartialEq)]
@@ -145,6 +155,12 @@ pub enum AudioEvent {
     Stop { handle: SoundHandle, seconds: f32 },
     /// A bus's volume was set.
     BusVolume { bus: Bus, volume: f32 },
+    /// A bus's reverb was sent towards new settings over a time.
+    BusReverb {
+        bus: Bus,
+        reverb: ReverbSettings,
+        seconds: f32,
+    },
 }
 
 impl AudioEvent {
@@ -197,6 +213,23 @@ impl AudioEvent {
                 format!("loop {handle} stop {}", number(*seconds))
             }
             AudioEvent::BusVolume { bus, volume } => format!("bus {bus} {}", number(*volume)),
+            AudioEvent::BusReverb {
+                bus,
+                reverb,
+                seconds,
+            } if reverb.is_off() => format!("bus {bus} reverb off {}", number(*seconds)),
+            AudioEvent::BusReverb {
+                bus,
+                reverb,
+                seconds,
+            } => format!(
+                "bus {bus} reverb {} {} {} {} {}",
+                number(reverb.mix),
+                number(reverb.feedback),
+                number(reverb.damping),
+                number(reverb.pre_delay),
+                number(*seconds)
+            ),
         })
     }
 }
@@ -238,6 +271,11 @@ enum Command {
         bus: Bus,
         volume: f32,
     },
+    BusReverb {
+        bus: Bus,
+        reverb: ReverbSettings,
+        seconds: f32,
+    },
     Shutdown,
 }
 
@@ -251,6 +289,8 @@ pub struct Audio {
     next_handle: u32,
     /// The loops that have been started and not stopped, for [`Audio::is_playing`].
     live: HashSet<SoundHandle>,
+    /// Where each bus's reverb was last sent, by [`Bus::index`].
+    reverbs: [ReverbSettings; 4],
 }
 
 impl std::fmt::Debug for Audio {
@@ -286,6 +326,7 @@ impl Audio {
                 events: Vec::new(),
                 next_handle: 1,
                 live: HashSet::new(),
+                reverbs: [ReverbSettings::OFF; 4],
             },
             (thread, _) => {
                 if let Some(thread) = thread {
@@ -305,6 +346,7 @@ impl Audio {
             events: Vec::new(),
             next_handle: 1,
             live: HashSet::new(),
+            reverbs: [ReverbSettings::OFF; 4],
         }
     }
 
@@ -433,6 +475,35 @@ impl Audio {
         self.send(Command::BusVolume { bus, volume });
     }
 
+    /// Sends a bus's reverb towards `reverb` over `seconds` (at once for 0).
+    ///
+    /// [`ReverbSettings::OFF`], or any settings with no mix, turns it off; a bus whose reverb
+    /// is off costs nothing. Out-of-range numbers are clamped (see [`ReverbSettings::clamped`]).
+    pub fn set_bus_reverb(&mut self, bus: Bus, reverb: ReverbSettings, seconds: f32) {
+        let reverb = reverb.clamped();
+        let seconds = if seconds.is_finite() {
+            seconds.max(0.0)
+        } else {
+            0.0
+        };
+        self.reverbs[bus.index() as usize] = reverb;
+        self.events.push(AudioEvent::BusReverb {
+            bus,
+            reverb,
+            seconds,
+        });
+        self.send(Command::BusReverb {
+            bus,
+            reverb,
+            seconds,
+        });
+    }
+
+    /// The settings a bus's reverb was last sent towards (it may still be on its way).
+    pub fn bus_reverb(&self, bus: Bus) -> ReverbSettings {
+        self.reverbs[bus.index() as usize]
+    }
+
     /// The one-shots requested this run, in order.
     pub fn played(&self) -> &[PlayedSound] {
         &self.played
@@ -492,31 +563,41 @@ fn tween(seconds: f32) -> Tween {
     }
 }
 
-/// The mixer: kira's main track plus one sub-track per [`Bus`].
+/// The mixer: kira's main track plus one sub-track per [`Bus`], each with its reverb.
 struct Mixer {
     manager: AudioManager,
     ambience: TrackHandle,
     sfx: TrackHandle,
     music: TrackHandle,
+    /// Each bus's reverb, by [`Bus::index`].
+    reverbs: [ReverbControl; 4],
 }
 
 impl Mixer {
-    fn new(mut manager: AudioManager) -> Result<Self, String> {
-        let ambience = manager
-            .add_sub_track(TrackBuilder::new())
-            .map_err(|e| e.to_string())?;
-        let sfx = manager
-            .add_sub_track(TrackBuilder::new())
-            .map_err(|e| e.to_string())?;
-        let music = manager
-            .add_sub_track(TrackBuilder::new())
-            .map_err(|e| e.to_string())?;
+    /// The mixer, on a manager whose main track was built with `master`'s reverb.
+    fn new(mut manager: AudioManager, master: ReverbControl) -> Result<Self, String> {
+        let track = |manager: &mut AudioManager| {
+            let mut builder = TrackBuilder::new();
+            let reverb = builder.add_effect(ReverbEffectBuilder);
+            manager
+                .add_sub_track(builder)
+                .map(|track| (track, reverb))
+                .map_err(|e| e.to_string())
+        };
+        let (ambience, ambience_reverb) = track(&mut manager)?;
+        let (sfx, sfx_reverb) = track(&mut manager)?;
+        let (music, music_reverb) = track(&mut manager)?;
         Ok(Self {
             manager,
             ambience,
             sfx,
             music,
+            reverbs: [master, ambience_reverb, sfx_reverb, music_reverb],
         })
+    }
+
+    fn set_reverb(&mut self, bus: Bus, reverb: ReverbSettings, seconds: f32) {
+        self.reverbs[bus.index() as usize].set(reverb, seconds);
     }
 
     fn play(&mut self, bus: Bus, data: StaticSoundData) -> Result<StaticSoundHandle, String> {
@@ -547,7 +628,9 @@ struct Voice {
 }
 
 fn audio_thread(commands: Receiver<Command>, ready: Sender<bool>, budget: usize) {
-    let manager = match AudioManager::<DefaultBackend>::new(AudioManagerSettings::default()) {
+    let mut settings = AudioManagerSettings::<DefaultBackend>::default();
+    let master_reverb = settings.main_track_builder.add_effect(ReverbEffectBuilder);
+    let manager = match AudioManager::<DefaultBackend>::new(settings) {
         Ok(manager) => manager,
         Err(error) => {
             ackee_core::log::warn!(%error, "no audio output device; sounds will be silent");
@@ -555,7 +638,7 @@ fn audio_thread(commands: Receiver<Command>, ready: Sender<bool>, budget: usize)
             return;
         }
     };
-    let mut mixer = match Mixer::new(manager) {
+    let mut mixer = match Mixer::new(manager, master_reverb) {
         Ok(mixer) => mixer,
         Err(error) => {
             ackee_core::log::warn!(%error, "cannot build the mixer buses; sounds will be silent");
@@ -623,6 +706,11 @@ fn audio_thread(commands: Receiver<Command>, ready: Sender<bool>, budget: usize)
             Command::BusVolume { bus, volume } => {
                 mixer.set_volume(bus, linear_to_decibels(volume));
             }
+            Command::BusReverb {
+                bus,
+                reverb,
+                seconds,
+            } => mixer.set_reverb(bus, reverb, seconds),
             Command::Shutdown => break,
         }
         // A loop that stopped itself (the device went away, the file was a single frame) is no
@@ -807,6 +895,32 @@ mod tests {
         assert_eq!(number(0.1 + 0.2), "0.3");
         assert_eq!(number(1.0), "1");
         assert_eq!(number(0.5), "0.5");
+    }
+
+    #[test]
+    fn a_bus_reverb_is_recorded_as_a_line_and_remembered() {
+        let mut audio = Audio::silent();
+        audio.set_bus_reverb(Bus::Sfx, ReverbPreset::Tunnel.settings(), 0.5);
+        audio.set_bus_reverb(Bus::Ambience, ReverbSettings::OFF, 0.0);
+        audio.set_bus_reverb(
+            Bus::Music,
+            ReverbSettings {
+                mix: 2.0,
+                ..ReverbPreset::Cavern.settings()
+            },
+            -1.0,
+        );
+        assert_eq!(
+            audio.event_lines(Path::new("")),
+            [
+                "bus sfx reverb 0.25 0.55 0.6 0.008 0.5",
+                "bus ambience reverb off 0",
+                "bus music reverb 1 0.88 0.3 0.045 0",
+            ]
+        );
+        assert_eq!(audio.bus_reverb(Bus::Sfx), ReverbPreset::Tunnel.settings());
+        assert_eq!(audio.bus_reverb(Bus::Music).mix, 1.0, "clamped");
+        assert!(audio.bus_reverb(Bus::Master).is_off());
     }
 
     #[test]

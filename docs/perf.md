@@ -1400,7 +1400,8 @@ renderer adds nothing to it); DLSS's is NVIDIA's evaluation with the extra submi
 **DLSS at Performance costs more than at Balanced**: NGX's pass is 3.43 ms at 1920×1080 against
 2.39 ms at 2227×1253, in each of the three passes and in the storm as well (3.46 against 2.43
 ms), so DLSS Performance is no faster than Balanced here. It is NVIDIA's own evaluation that
-costs more -- which model the library picks for each mode is its choice and was not looked into.
+costs more -- because NGX's default for Performance is preset M, the second-generation
+Transformer model, and for Balanced K ([below](#the-dlss-model-transformer-and-cnn)).
 FSR does not do this: its pass falls steadily with the render size.
 
 **Ray Reconstruction at 4K is 9.6 ms**, against 2.4 ms for Super Resolution with the engine's
@@ -1519,6 +1520,61 @@ a second rather than `2 / p`, and the generator's own GPU time only comes free w
 the limit. **With vsync** the display caps the presented rate at 121: a frame that already makes
 the refresh presents no more with frame generation and renders half as many (2561×1440, and FSR
 and DLSS Quality at 4K), and a frame that does not (DLAA at 4K, 63.7) comes up to 102.6.
+
+### The DLSS model: Transformer and CNN
+
+`dlss_model` chooses the network DLSS Super Resolution runs (the book's upscaling chapter):
+Transformer asks NGX for presets K (DLAA, Quality, Balanced), M (Performance) and L (Ultra
+Performance), which are NGX's own defaults in DLSS 310.9; CNN asks for E, and F at DLAA and Ultra
+Performance. The DLSS pass, from the renderer's `GPU upscale` scope, 120 frames after 20:
+
+```bash
+cargo test --release -p ackee_render --test upscaling dlss_model_cost -- --ignored --nocapture
+```
+
+Measured 2026-09-29 on the **RTX 4070 on Vulkan**, driver 617.14, DLSS 310.9.1, release build.
+Each figure is the median of three passes, each the median of 120 frames, taken when
+`nvidia-smi` had read 0 % for fifteen seconds (other sessions were using the GPU on and off):
+
+| Output, mode | Render size | Transformer asked | CNN asked | What ran |
+|---|---|---|---|---|
+| 1600×900, Quality | 1067×600 | 0.63 ms | 0.63 ms | Transformer (K) both times |
+| 3840×2160, Performance | 1920×1080 | 3.51 ms | 3.51 ms | Transformer (M) both times |
+
+The passes agreed within 0.07 ms at 1600×900 and ranged from 3.24 to 3.53 ms at 4K.
+
+**The CNN model did not run on this machine**, so its column is the Transformer's again. The NVIDIA
+app's *DLSS Override — Model Presets* is on globally here: NGX loads the app's own DLSS library
+(`models\dlss_override`, 310.9.0) and its log (`ACKEE_NGX_LOG=1`) says `Using global override for
+DLSS-SR preset` and `Using DRS Overridden Preset K` for DLAA, Quality and Balanced, M for
+Performance and L for Ultra Performance, whatever the game asks for. The engine sees it the way
+it was built to: NGX allocates exactly as much for the CNN request as for its default (89.9 MB at
+1920×1080 output from DLAA to Balanced, 129.3 MB at Performance, 116.9 MB at Ultra Performance),
+so `dlss_model_active` reads the Transformer model and Fogbound says CNN isn't available. With the
+override off, the CNN rows are the ones to take again.
+
+Until then, NVIDIA's own figures for the pass on its own (the DLSS programming guide, 310.6,
+4K output from 1080p, 16-bit):
+
+| GPU | CNN (E, F) | Transformer (J, K) | Transformer (M) | Transformer (L) |
+|---|---|---|---|---|
+| RTX 2080 Ti | 1.30 ms | 3.50 ms | 7.51 ms | 10.60 ms |
+| RTX 3060 | 2.08 ms | 5.05 ms | 11.10 ms | 13.81 ms |
+| RTX 4070 Ti | 1.02 ms | 1.97 ms | 2.74 ms | 3.18 ms |
+| RTX 4080 | 0.75 ms | 1.49 ms | 2.08 ms | 2.51 ms |
+
+The Transformer model looks better and the CNN model is cheaper, and the gap is widest where the
+GPU budget is smallest: on an RTX 20 or 30 series card the Transformer's K costs about two and a
+half times the CNN at 4K, and M, NGX's Performance default, five to six times -- 6 to 9 ms more
+of a 16.6 ms frame. On the RTX 40 series it is about twice (K) and under three times (M). The renderer's 3.51
+ms for M at 4K on the 4070 sits beside NVIDIA's 2.74 ms on the 4070 Ti, the extra submission
+around NVIDIA's evaluation included, and beside the villa's 3.43 ms for DLSS Performance above;
+M is why that mode cost more than Balanced there.
+
+A model change recreates the feature, as a quality mode change does: the frame that switches is
+31 to 45 ms at 640×360 on Vulkan against 1 to 3 ms either side (the renderer's
+`the_dlss_model_switches_while_drawing_on_vulkan`), and the first CNN request at a size and mode
+67 ms, for the memory check.
 
 ### Against the target
 
@@ -1666,3 +1722,67 @@ metres of tube more, not only a longer palette:
   CPU, which is where its frame went. That is the cost the roadmap's risks named: the sections
   multiply draws for exactly the characters that were already expensive.
 - **Not measured:** a crowd of hundreds at this size, and anything on an integrated GPU.
+
+## Navigation on the Fogbound maps (Phase 27)
+
+Target, as the roadmap writes it: a Fogbound map bakes in under 2 s for all its agent types on
+the reference machine, a tile rebakes in under 25 ms, 60 agents re-path in under 0.5 ms of a
+frame, and nothing moves Fogbound's frame. Measured 2026-09-29 on Windows 11 with a Ryzen 5 7600
+(the pool at 11 threads, and at one), an RTX 4070 and a release build, on a quiet machine:
+
+```bash
+cargo run --release -p ackee_engine --example nav_bench -- samples/fogbound_assets/main_street.ron \
+    samples/fogbound_assets/mill_yard.ron samples/fogbound_assets/lighthouse_point.ron
+ACKEE_THREADS=1 cargo run --release -p ackee_engine --example nav_bench -- <the same scenes>
+```
+
+Each map has four agent types: the Hollow (radius 0.3 m), the Stumpback (0.95 m), the Old
+Growth (1.1 m) and the flying Wisp, on a 0.3 m grid in tiles of 48 cells (14.4 m).
+
+| | Main Street | Mill Yard | Lighthouse Point |
+|---|---:|---:|---:|
+| Triangles collected (time) | 18,290 (5 ms) | 111,976 (16 ms) | 350,336 (33 ms) |
+| Tiles per walking type | 110 | 70 | 210 |
+| Polygons: Hollow, Stumpback, Old Growth | 920, 671, 678 | 665, 608, 584 | 1,230, 800, 785 |
+| Wisp grid (1 m cells) | 150 × 30 × 133 | 130 × 32 × 92 | 198 × 56 × 204 |
+| **Bake, all four types** | **43 ms** | **83 ms** | **268 ms** |
+| Bake on one thread | 265 ms | 498 ms | 1,399 ms |
+| **One tile rebaked, all four types** | **4.9 ms** | **6.0 ms** | **9.6 ms** |
+| One tile on one thread | 8.6 ms | 9.4 ms | 13.3 ms |
+| **60 paths to reachable goals** | **0.33 ms** | **0.11 ms** | **0.33 ms** |
+| 60 paths between points anywhere | 1.42 ms (33 % complete) | 1.90 ms (10 %) | 1.67 ms (7 %) |
+| The `.nav` file | 368 KiB | 281 KiB | 689 KiB |
+
+- **The bake** is well inside 2 s even on one thread; the pool takes Lighthouse Point from
+  1.4 s to 0.27 s. The time is the walking types' tiles; the Wisp's grid is about a tenth.
+- **A tile.** The middle tile of each map, rebaked for the three walking types (with any
+  neighbour whose border reaches the region) and the Wisp's columns round it. Before the
+  flyer's grid was rebuilt only round the region, this was 15, 32 and 94 ms, nearly all of it
+  the whole grid built again from every triangle; what is left is the tile bakes (about 6 ms
+  on Lighthouse Point), binning the triangles (4 ms) and reconnecting the meshes (1.5 ms).
+- **Paths.** Sixty paths from random points to points reachable from them — an enemy's to the
+  player — cost 0.11 to 0.33 ms. Fogbound finds each enemy's path again twice a second, not
+  every frame, so sixty enemies ask for about two paths a frame. The expensive case is a goal
+  that cannot be reached: the search then covers everything reachable before it gives the
+  partial path, which is what the second row measures (random points anywhere on a map are
+  mostly on roofs and yards cut off from each other).
+- **The file** is what a map ships; the meshes in memory are the same order.
+
+### Fogbound's frame
+
+The playtest bot on Main Street (seed 0), drawn headless at 1600×900 with the GPU waited for,
+frames 1,200 to 3,600 (the first waves), alternating the module with the flow field and the one
+on the engine's navigation, two runs each:
+
+| | Mean | Median | 99th percentile |
+|---|---:|---:|---:|
+| The flow field (the module before) | 12.6, 11.2 ms | 11.2, 10.2 ms | 22.3, 17.4 ms |
+| The engine's navigation | 11.3, 11.5 ms | 10.4, 10.7 ms | 17.8, 17.2 ms |
+
+The difference is inside the run-to-run spread. The main thread on its own was not measured.
+
+### What this does not measure
+
+A rebake while the game runs: the cost above is paid inside the frame that serves it, in
+`PostUpdate`, so a gate opening on Lighthouse Point costs one frame about 10 ms. The Veilwood's
+city, seven times a current map, has not been built.

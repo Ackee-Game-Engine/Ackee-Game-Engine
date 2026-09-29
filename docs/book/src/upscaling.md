@@ -75,6 +75,7 @@ for an options menu:
 | `upscaler_quality` | 0 Native, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance |
 | `sharpness` | 0 to 1 |
 | `ray_reconstruction` | 0 or 1, on by default ([below](#ray-reconstruction)) |
+| `dlss_model` | 0 Auto (NVIDIA's default for each mode, the default), 1 Transformer, 2 CNN ([below](#the-dlss-model-transformer-or-cnn)) |
 | `frame_generation` | 0 or 1 ([below](#frame-generation)) |
 | `dynamic_resolution` | 0 or 1, off by default ([below](#dynamic-resolution)) |
 | `dynamic_resolution_budget` | The GPU time a frame may take, in milliseconds: 1 to 1000, 16.6 by default |
@@ -84,6 +85,8 @@ for an options menu:
 | `upscaler_available_fsr` | Read-only: always 1 |
 | `upscaler_available_dlss` | Read-only: 1 where DLSS runs as itself here, 0 where asking for it gives FSR |
 | `upscaler_available_ray_reconstruction` | Read-only: 1 where Ray Reconstruction can run |
+| `dlss_model_active` | Read-only: the model DLSS Super Resolution runs, 1 Transformer or 2 CNN; 0 while DLSS does not draw. A CNN request that reads 1 was not taken |
+| `ray_reconstruction_model_active` | Read-only: 1 (Transformer) while Ray Reconstruction draws, 0 otherwise |
 | `frame_generation_available` | Read-only: 1 in a window on the Full tier |
 | `dynamic_resolution_scale` | Read-only: the render scale in use, which is the fixed one wherever dynamic resolution does not run |
 | `frame_rate_limit` | Rendered frames a second (0 for none). With frame generation on, twice as many are presented; see [V-Sync and the frame rate limit](gameplay-api.md#v-sync-and-the-frame-rate-limit) |
@@ -284,6 +287,59 @@ shipping one that carries them:
 
 FSR needs none of this: the FidelityFX code is MIT-licensed, ported into Ackee's shaders, and its
 notice travels in them.
+
+## The DLSS model: Transformer or CNN
+
+NVIDIA ships two generations of network for DLSS Super Resolution, and a game can offer the
+choice as **DLSS model: Transformer / CNN** (`dlss_model`). The **Transformer** model keeps
+fine detail sharper and holds still edges steadier in motion, with less ghosting; the **CNN**
+model is the one DLSS used before it, softer and more prone to shimmer, and cheaper to run —
+by the most on RTX 20 and 30 series cards, where NVIDIA's own timings put the Transformer
+model's K at about two and a half times the CNN's cost, and M and L at five to seven times.
+**Auto** (0, the default) is NVIDIA's own choice for each quality mode, which a newer DLSS
+library can change.
+
+| `dlss_model` | DLAA | Quality | Balanced | Performance | Ultra Performance |
+|---|---|---|---|---|---|
+| 0 Auto | NGX's default (K today) | NGX's default (K) | NGX's default (K) | NGX's default (M) | NGX's default (L) |
+| 1 Transformer | K | K | K | M | L |
+| 2 CNN | F | E | E | E | F |
+
+The letters are NGX's *render presets*, which is how an application picks a network. In the
+DLSS SDK Ackee builds against, K is the Transformer model and NGX's default for DLAA, Quality
+and Balanced; M and L are the second-generation Transformer, NGX's defaults for Performance and
+Ultra Performance; E and F are the CNN model, which NVIDIA has marked deprecated but still
+ships, F being the one meant for DLAA and Ultra Performance. So the Transformer choice runs
+exactly what Auto runs today, and holds it if NVIDIA changes its defaults.
+
+Changing the model makes NVIDIA's DLSS feature again, as a new quality mode does: the next
+frame takes longer (30 to 45 ms in the renderer on the RTX 4070, and about 70 ms the first
+time CNN is chosen at a size and mode, for the check below) and starts DLSS's history over.
+
+**Whether the CNN model runs.** NGX takes the preset as a hint, and has no way to be asked
+which it used. A DLSS library without the CNN model ignores E and F, and so does a driver-side
+override: the NVIDIA app's *DLSS Override — Model Presets* replaces whatever a game asks for
+(its log says `Using DRS Overridden Preset K`). Ackee tells them apart by the video memory NGX
+reports. A preset NGX ignores falls back to its default, the same network in the same memory,
+and the CNN network is about two thirds the size of the default one; so the first time the CNN
+model is asked for at a size and mode, a feature with NGX's default preset is made and measured
+first, then the CNN one. What came of it is `dlss_model_active` — 2 where the CNN model runs, 1
+where the Transformer model runs instead — so a menu can say "CNN isn't available with this
+driver" rather than pretend. `ACKEE_NGX_LOG=1` writes NGX's verbose logs to
+`%TEMP%\ackee-ngx`, which name the preset each mode ended up with.
+
+**Ray Reconstruction is always the Transformer model.** The SDK has no CNN model for it (its
+presets D and E are both Transformer networks), so while it draws the choice applies to
+nothing; `ray_reconstruction_model_active` reads 1 then, and the choice takes effect again when
+Super Resolution draws.
+
+**What it costs.** NVIDIA's programming guide times the pass on its own at 4K Performance:
+the CNN model at 1.02 ms on an RTX 4070 Ti against 1.97 ms for K and 2.74 ms for M, and on an
+RTX 3060 2.08 ms against 5.05 ms and 11.10 ms. In the renderer on an RTX 4070 the Transformer
+model's pass is 0.63 ms at 1600×900 Quality and 3.5 ms at 3840×2160 Performance
+([`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md),
+"The DLSS model"). The CNN model could not be timed there: that machine has the NVIDIA app's
+override on, and runs the Transformer model whatever is asked.
 
 ## Ray Reconstruction
 

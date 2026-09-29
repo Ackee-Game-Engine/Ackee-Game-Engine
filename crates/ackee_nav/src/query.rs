@@ -11,7 +11,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
 use glam::Vec3;
 
-use crate::config::{LinkKind, QueryFilter};
+use crate::config::{LinkKind, MAX_VERTS_PER_POLY, QueryFilter};
 use crate::navmesh::{NavMesh, PolyRef};
 
 /// The first point of a path.
@@ -353,6 +353,10 @@ impl NavQuery {
     }
 
     /// Walks the floor from `start` (on `start_ref`) towards `end`, stopping at the first wall.
+    ///
+    /// A ray that leaves a polygon through one of its vertices (as a walker's does from the
+    /// corner of a path, or one passing a corner exactly) goes round the polygons sharing that
+    /// vertex for the one it enters, and only stops there when none of them lets it on.
     pub fn raycast(
         &self,
         mesh: &NavMesh,
@@ -364,13 +368,25 @@ impl NavQuery {
         let mut cur = start_ref;
         let dx = end.x - start.x;
         let dz = end.z - start.z;
+        let length = (dx * dx + dz * dz).sqrt();
+        // A millimetre along the ray, as a fraction of it: how close two crossings count as
+        // one (a vertex), and how far outside a polygon the ray may start.
+        let tie = (1e-3 / length.max(1e-6)).max(1e-4);
         let mut last_t = 0.0f32;
+        // The polygons tried at the point the ray is at, so going round a vertex ends.
+        let mut round = [start_ref; 16];
+        let mut round_count = 0;
         for _ in 0..4096 {
             let c = mesh.corners(cur);
             let n = c.len();
             let (mut tmin, mut tmax) = (0.0f32, 1.0f32);
             let mut exit = None;
             let mut outside = false;
+            // Every edge the ray leaves through, with where: a ray through a vertex leaves
+            // through both of the vertex's edges at once, and the way on is the one that is
+            // not a wall.
+            let mut leaving = [(0usize, 0.0f32); MAX_VERTS_PER_POLY];
+            let mut leaving_count = 0;
             for i in 0..n {
                 let a = c[i];
                 let b = c[(i + 1) % n];
@@ -378,8 +394,12 @@ impl NavQuery {
                 let ez = b.z - a.z;
                 let num = ex * (start.z - a.z) - ez * (start.x - a.x);
                 let den = ex * dz - ez * dx;
-                if den.abs() < 1e-9 {
-                    if num < -1e-4 {
+                // Along the edge: the whole ray comes less than a millimetre nearer it or
+                // further from it. Then it crosses nowhere (a crossing worked out from two
+                // numbers near nought would be anywhere), and it is out only if it starts out.
+                let edge = (ex * ex + ez * ez).sqrt().max(1e-9);
+                if den.abs() < 1e-3 * edge {
+                    if num < -1e-3 * edge {
                         outside = true;
                         break;
                     }
@@ -387,6 +407,10 @@ impl NavQuery {
                 }
                 let t = -num / den;
                 if den < 0.0 {
+                    if leaving_count < leaving.len() {
+                        leaving[leaving_count] = (i, t);
+                        leaving_count += 1;
+                    }
                     if t < tmax {
                         tmax = t;
                         exit = Some(i);
@@ -395,7 +419,7 @@ impl NavQuery {
                     tmin = t;
                 }
             }
-            if outside || tmin > tmax + 1e-4 {
+            if outside || tmin > tmax + tie {
                 let p = start + (end - start) * last_t;
                 return RaycastHit {
                     hit: true,
@@ -405,11 +429,10 @@ impl NavQuery {
                 };
             }
             let Some(e) = exit else {
-                let p = end;
                 return RaycastHit {
                     hit: false,
                     t: 1.0,
-                    point: Vec3::new(p.x, mesh.poly_height(cur, p.x, p.z), p.z),
+                    point: Vec3::new(end.x, mesh.poly_height(cur, end.x, end.z), end.z),
                     normal: Vec3::ZERO,
                 };
             };
@@ -421,27 +444,65 @@ impl NavQuery {
                     normal: Vec3::ZERO,
                 };
             }
+            let tmax = tmax.max(last_t);
+            if tmax > last_t + tie {
+                round_count = 0;
+            }
+            if round_count < round.len() {
+                round[round_count] = cur;
+                round_count += 1;
+            }
             last_t = tmax;
-            let a = c[e];
-            let b = c[(e + 1) % n];
             let hit_p = start + (end - start) * tmax;
-            // Where on the edge it crossed, to pick the right neighbour across a tile seam.
-            let len2 = (b.x - a.x).powi(2) + (b.z - a.z).powi(2);
-            let s = if len2 > 0.0 {
-                ((hit_p.x - a.x) * (b.x - a.x) + (hit_p.z - a.z) * (b.z - a.z)) / len2
-            } else {
-                0.0
+            let tried = &round[..round_count];
+            // The neighbour across edge `k` where the ray crosses it (where on the edge, to
+            // pick the right one across a tile seam), unless the ray has been there at this
+            // point already.
+            let across = |k: usize| {
+                let a = c[k];
+                let b = c[(k + 1) % n];
+                let len2 = (b.x - a.x).powi(2) + (b.z - a.z).powi(2);
+                let s = if len2 > 0.0 {
+                    ((hit_p.x - a.x) * (b.x - a.x) + (hit_p.z - a.z) * (b.z - a.z)) / len2
+                } else {
+                    0.0
+                };
+                mesh.links_of(cur)
+                    .iter()
+                    .find(|l| {
+                        l.edge as usize == k
+                            && s >= l.tmin - 1e-3
+                            && s <= l.tmax + 1e-3
+                            && !l.to.is_offmesh()
+                            && filter.passable(mesh.area_of(l.to))
+                            && !tried.contains(&l.to)
+                    })
+                    .map(|l| l.to)
             };
-            let next = mesh.links_of(cur).iter().find(|l| {
-                l.edge as usize == e
-                    && s >= l.tmin - 1e-3
-                    && s <= l.tmax + 1e-3
-                    && !l.to.is_offmesh()
-                    && filter.passable(mesh.area_of(l.to))
-            });
+            let mut next = across(e);
+            if next.is_none() {
+                // Out through a vertex: the other edge there may be the way on.
+                next = leaving[..leaving_count]
+                    .iter()
+                    .filter(|&&(k, t)| k != e && t <= tmax + tie)
+                    .find_map(|&(k, _)| across(k));
+            }
+            if next.is_none() {
+                // At a vertex, and neither edge there lets it on from this polygon: the
+                // polygon round the vertex that the ray goes on into, if any.
+                let near = |v: Vec3| (v.x - hit_p.x).powi(2) + (v.z - hit_p.z).powi(2) < 1e-6;
+                let vertex = [c[e], c[(e + 1) % n]].into_iter().find(|&v| near(v));
+                if let Some(v) = vertex {
+                    // Two millimetres on from the vertex.
+                    let probe = hit_p + Vec3::new(dx, 0.0, dz) * (2e-3 / length.max(1e-6));
+                    next = round_vertex(mesh, filter, cur, v, probe);
+                }
+            }
             match next {
-                Some(l) => cur = l.to,
+                Some(to) => cur = to,
                 None => {
+                    let a = c[e];
+                    let b = c[(e + 1) % n];
                     let ex = b.x - a.x;
                     let ez = b.z - a.z;
                     let len = (ex * ex + ez * ez).sqrt().max(1e-6);
@@ -612,6 +673,66 @@ pub fn string_pull(
     let last = points.last_mut().expect("at least two points");
     last.flags |= POINT_END;
     points
+}
+
+/// The polygon round `vertex` (reached from `from` over the edges that meet at the vertex)
+/// that `probe`, a point just past it, lies in: where a ray leaving `from` through the vertex
+/// goes on. `None` when the probe is on none of them (the ray leaves the floor there).
+fn round_vertex(
+    mesh: &NavMesh,
+    filter: &QueryFilter,
+    from: PolyRef,
+    vertex: Vec3,
+    probe: Vec3,
+) -> Option<PolyRef> {
+    let near = |v: Vec3| (v.x - vertex.x).powi(2) + (v.z - vertex.z).powi(2) < 1e-6;
+    let mut seen = vec![from];
+    let mut next = 0;
+    while next < seen.len() && seen.len() < 32 {
+        let poly = seen[next];
+        next += 1;
+        let c = mesh.corners(poly);
+        let n = c.len();
+        if poly != from && inside_flat(&c, probe) {
+            return Some(poly);
+        }
+        for k in 0..n {
+            let (a, b) = (c[k], c[(k + 1) % n]);
+            let s = if near(a) {
+                0.0
+            } else if near(b) {
+                1.0
+            } else {
+                continue;
+            };
+            for l in mesh.links_of(poly) {
+                if l.edge as usize == k
+                    && s >= l.tmin - 1e-3
+                    && s <= l.tmax + 1e-3
+                    && !l.to.is_offmesh()
+                    && filter.passable(mesh.area_of(l.to))
+                    && !seen.contains(&l.to)
+                {
+                    seen.push(l.to);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether `p` is inside a convex polygon (seen from above), or within a tenth of a
+/// millimetre of it.
+fn inside_flat(c: &[Vec3], p: Vec3) -> bool {
+    let n = c.len();
+    (0..n).all(|i| {
+        let a = c[i];
+        let b = c[(i + 1) % n];
+        let ex = b.x - a.x;
+        let ez = b.z - a.z;
+        let edge = (ex * ex + ez * ez).sqrt().max(1e-9);
+        ex * (p.z - a.z) - ez * (p.x - a.x) >= -1e-4 * edge
+    })
 }
 
 #[cfg(test)]

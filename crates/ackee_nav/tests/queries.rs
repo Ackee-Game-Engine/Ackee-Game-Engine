@@ -87,6 +87,69 @@ fn a_raycast_stops_at_a_wall_and_passes_a_doorway() {
     assert!(!through.hit, "{through:?}");
 }
 
+/// A walker going corner to corner in short steps, each checked by a raycast, is never
+/// stopped: the corners of a path see one another, from a corner (a vertex of the mesh, where
+/// a ray leaves a polygon through two edges at once) as well as from between them.
+#[test]
+fn a_walker_going_corner_to_corner_is_never_stopped() {
+    let mut input = NavInput::default();
+    ground(&mut input, -10.0, -10.0, 10.0, 10.0);
+    input.add_box(Vec3::new(-6.0, 0.0, -0.25), Vec3::new(2.25, 2.5, 0.25));
+    input.add_box(Vec3::new(1.75, 0.0, -6.0), Vec3::new(2.25, 2.5, 0.25));
+    for (x, z) in [
+        (-4.0, 4.0),
+        (0.0, 5.0),
+        (4.0, 3.0),
+        (5.0, -4.0),
+        (-5.0, -5.0),
+    ] {
+        input.add_box(
+            Vec3::new(x - 0.6, 0.0, z - 0.6),
+            Vec3::new(x + 0.6, 2.5, z + 0.6),
+        );
+    }
+    let nav = nav(
+        &input,
+        Vec3::new(-10.0, -1.0, -10.0),
+        Vec3::new(10.0, 4.0, 10.0),
+        agents(),
+    );
+    let spots = [
+        Vec3::new(-2.0, 0.0, -3.0),
+        Vec3::new(-2.0, 0.0, 8.0),
+        Vec3::new(8.0, 0.0, 8.0),
+        Vec3::new(8.0, 0.0, -8.0),
+        Vec3::new(-8.0, 0.0, -8.0),
+        Vec3::new(0.5, 0.0, -2.0),
+    ];
+    let mut legs = 0;
+    for &from in &spots {
+        for &to in &spots {
+            if from == to {
+                continue;
+            }
+            let path = nav.find_path(0, from, to).unwrap();
+            assert!(!path.partial, "{from} to {to}");
+            for w in points(&path).windows(2) {
+                let leg = w[1] - w[0];
+                let steps = (leg.length() / 0.05).ceil().max(1.0) as usize;
+                for k in 0..steps {
+                    let a = w[0] + leg * (k as f32 / steps as f32);
+                    let b = w[0] + leg * ((k + 1) as f32 / steps as f32);
+                    let hit = nav.raycast(0, a, b).unwrap();
+                    assert!(
+                        !hit.hit || hit.t > 0.97,
+                        "{from} to {to}: {a} to {b}: {hit:?} {:?}",
+                        points(&path)
+                    );
+                }
+                legs += 1;
+            }
+        }
+    }
+    assert!(legs > 40, "{legs} legs");
+}
+
 #[test]
 fn a_random_point_is_on_the_mesh_reachable_and_repeatable() {
     let input = two_storey();

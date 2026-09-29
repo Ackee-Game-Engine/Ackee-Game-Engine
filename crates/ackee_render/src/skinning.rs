@@ -619,7 +619,7 @@ impl SkinningPass {
             let Some(mesh) = meshes.get(request.mesh) else {
                 continue;
             };
-            let Some(source) = mesh.arena() else {
+            let Some(source) = arena.placement(request.mesh).vertices else {
                 continue;
             };
             let morphs = mesh.morphs().filter(|_| request.weights.is_some());
@@ -731,7 +731,10 @@ impl SkinningPass {
             let Some(mesh) = meshes.get(*handle) else {
                 continue;
             };
-            let vertices = mesh.arena().map_or(0, |range| range.vertex_count);
+            let vertices = arena
+                .placement(*handle)
+                .vertices
+                .map_or(0, |range| range.vertex_count);
             if vertices == 0 {
                 continue;
             }

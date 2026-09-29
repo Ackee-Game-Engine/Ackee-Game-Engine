@@ -21,13 +21,26 @@
 //!   resolves to.
 //! - **meshlet triangles**, one `u32` per four local indices, packed a byte each.
 //!
-//! A mesh keeps the ranges it was given ([`ArenaRange`], [`MeshletRange`]) and goes on drawing
-//! from its own vertex and index buffers: the arena is a second copy, for the passes that
-//! cannot bind one.
+//! The arena keeps the ranges it gave each mesh ([`MeshPlacement`]), and the mesh goes on
+//! drawing from its own vertex and index buffers: the arena is a second copy, for the passes
+//! that cannot bind one.
+//!
+//! **One owner** ([ADR 0065](../../../docs/adr/0065-the-geometry-arena-has-one-owner.md)): the
+//! arena belongs to the frame -- the draw is what reserves posed copies and terrain grids in it,
+//! grows it and bumps its generation -- so an upload does not write to it. It queues its
+//! vertices, indices and meshlets as an [`ArenaUpload`], and the frame places what was queued
+//! before it draws, in the order it was queued, which is the order the uploads used to write
+//! in. A mesh's ranges are therefore the arena's to know, not the mesh's.
 //!
 //! Ranges come from free lists, so replacing a mesh reuses the space the old one had. Growing
 //! a region reallocates it, which bumps [`GeometryArena::generation`] — every bind group and
 //! every acceleration structure built against the old buffer is then stale.
+
+use std::collections::HashMap;
+
+use ackee_core::Handle;
+
+use crate::GpuMesh;
 
 /// Floats per arena vertex. Must match `Vertex` in `renderer.rs` and `ray_vertex` in
 /// `common/ray_scene.wgsl`: position (3), normal (3), uv (2), tangent (4), uv1 (2).
@@ -39,6 +52,41 @@ pub(crate) const ARENA_VERTEX_STRIDE: u64 = ARENA_VERTEX_FLOATS as u64 * 4;
 const ARENA_MIN_VERTICES: u32 = 4096;
 /// Indices the arena starts with.
 const ARENA_MIN_INDICES: u32 = 8192;
+
+/// A mesh's second copy, waiting for the frame to place it in the arena.
+#[derive(Debug)]
+pub(crate) struct ArenaUpload {
+    pub mesh: Handle<GpuMesh>,
+    /// [`ARENA_VERTEX_FLOATS`] floats a vertex.
+    pub vertices: Vec<u8>,
+    /// Mesh-local.
+    pub indices: Vec<u32>,
+    /// Its meshlets, where the GPU-driven path draws it.
+    pub meshlets: Option<ackee_asset::meshlets::MeshletData>,
+}
+
+/// What an upload asks of the arena, in the order the uploads were made.
+#[derive(Debug)]
+pub(crate) enum ArenaCommand {
+    /// A new mesh's copy.
+    Place(ArenaUpload),
+    /// A mesh replaced in place (hot reload): `to` takes the ranges `from` was placed in, and
+    /// gives its old ones back.
+    Replace {
+        from: Handle<GpuMesh>,
+        to: Handle<GpuMesh>,
+    },
+}
+
+/// Where a mesh sits in the arena: what its BLAS is built from, what a hit reads its normals,
+/// tangents and UVs through, and what a meshlet draw fetches vertices from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct MeshPlacement {
+    pub vertices: Option<ArenaRange>,
+    /// Its meshlets. `None` for a skinned mesh, which stays on the vertex path, and on a
+    /// device without the GPU-driven path.
+    pub meshlets: Option<MeshletRange>,
+}
 
 /// Where a mesh sits in the [`GeometryArena`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,6 +309,8 @@ pub(crate) struct GeometryArena {
     /// the skinning pass and by everything that traces, so a region past this is not a slow
     /// frame but a device that refuses the bind group.
     binding_limit: u64,
+    /// Where each placed mesh sits.
+    placements: HashMap<Handle<GpuMesh>, MeshPlacement>,
 }
 
 impl GeometryArena {
@@ -313,6 +363,7 @@ impl GeometryArena {
             ),
             generation: 0,
             binding_limit: device.limits().max_storage_buffer_binding_size,
+            placements: HashMap::new(),
         }
     }
 
@@ -524,6 +575,53 @@ impl GeometryArena {
             .free(range.vertex_offset, range.vertex_count);
         self.meshlet_triangles
             .free(range.triangle_offset, range.triangle_words);
+    }
+
+    /// Carries out what the uploads queued, in order: a copy placed for every new mesh, and a
+    /// replaced mesh's old ranges given back once its new ones are placed, which is the order
+    /// the uploads wrote in when they wrote to the arena themselves.
+    pub fn apply(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        commands: Vec<ArenaCommand>,
+    ) {
+        for command in commands {
+            match command {
+                ArenaCommand::Place(upload) => {
+                    let range = self.insert(device, queue, &upload.vertices, &upload.indices);
+                    let meshlets = upload
+                        .meshlets
+                        .as_ref()
+                        .map(|data| self.insert_meshlets(device, queue, data, &range));
+                    self.placements.insert(
+                        upload.mesh,
+                        MeshPlacement {
+                            vertices: Some(range),
+                            meshlets,
+                        },
+                    );
+                }
+                ArenaCommand::Replace { from, to } => {
+                    if let Some(old) = self.placements.remove(&to) {
+                        if let Some(range) = old.vertices {
+                            self.remove(range);
+                        }
+                        if let Some(range) = old.meshlets {
+                            self.remove_meshlets(range);
+                        }
+                    }
+                    if let Some(new) = self.placements.remove(&from) {
+                        self.placements.insert(to, new);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where a mesh's copy sits, once the frame has placed it.
+    pub fn placement(&self, mesh: Handle<GpuMesh>) -> MeshPlacement {
+        self.placements.get(&mesh).copied().unwrap_or_default()
     }
 }
 

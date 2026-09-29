@@ -851,7 +851,11 @@ impl RayScene {
         for instance in frame.instances {
             if let std::collections::hash_map::Entry::Vacant(slot) = self.blas.entry(instance.mesh)
             {
-                let Some(range) = frame.meshes.get(instance.mesh).and_then(GpuMesh::arena) else {
+                let range = match frame.meshes.contains(instance.mesh) {
+                    true => arena.placement(instance.mesh).vertices,
+                    false => None,
+                };
+                let Some(range) = range else {
                     continue;
                 };
                 slot.insert(MeshBlas {
@@ -884,11 +888,11 @@ impl RayScene {
             let Some(posed) = self.skinned.get(&(skinned.entity, skinned.part)) else {
                 continue;
             };
-            let Some(source) = frame
-                .meshes
-                .get(skinned.instance.mesh)
-                .and_then(GpuMesh::arena)
-            else {
+            let source = match frame.meshes.contains(skinned.instance.mesh) {
+                true => arena.placement(skinned.instance.mesh).vertices,
+                false => None,
+            };
+            let Some(source) = source else {
                 continue;
             };
             placements.push(Placement {

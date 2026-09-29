@@ -22,7 +22,7 @@ use crate::components::{
 };
 use crate::ddgi::{ProbeSettings, ProbeShaders, ProbeSnapshot, ProbeVolumes};
 use crate::error::RenderError;
-use crate::geometry::{ArenaRange, GeometryArena, MeshletRange};
+use crate::geometry::GeometryArena;
 use crate::gpu_scene::{
     Aabb, Batch, DrawItem, Frustum, OBJECT_CHUNK, ObjectBuffers, ObjectUniform, RenderStats, batch,
 };
@@ -71,12 +71,6 @@ pub struct GpuMesh {
     skin_buffer: Option<wgpu::Buffer>,
     /// Local-space bounds, for frustum culling.
     bounds: Aabb,
-    /// Where the mesh's second copy sits in the geometry arena, on a device that traces or
-    /// drives itself.
-    arena: Option<ArenaRange>,
-    /// Where its meshlets sit in the same arena. `None` for a skinned mesh, which stays on the
-    /// vertex path, and on a device without [`RenderCaps::gpu_driven`].
-    meshlets: Option<MeshletRange>,
     /// The mesh's blendshapes, turned inside out for a shader that has a vertex and wants its
     /// deltas. `None` for a mesh with no targets, and on a tier with no compute pass to read
     /// them with.
@@ -117,18 +111,6 @@ struct DownlevelSection {
 }
 
 impl GpuMesh {
-    /// Where the mesh sits in the geometry arena: what its BLAS is built from, what a hit
-    /// reads its normals, tangents and UVs through, and what a meshlet draw fetches vertices
-    /// from. `None` on a device that neither traces nor drives itself.
-    pub(crate) fn arena(&self) -> Option<ArenaRange> {
-        self.arena
-    }
-
-    /// Where the mesh's meshlets sit in the arena, for the GPU-driven path.
-    pub(crate) fn meshlets(&self) -> Option<MeshletRange> {
-        self.meshlets
-    }
-
     /// The joint indices and weights, for skinned meshes. The ray scene reads them as a
     /// storage buffer to pose its own copy of the mesh.
     pub(crate) fn skin_buffer(&self) -> Option<&wgpu::Buffer> {
@@ -2081,6 +2063,9 @@ pub struct Renderer {
     /// traces nor drives itself. Like the clipmap it follows the adapter rather than the tier,
     /// so toggling the tier doesn't have to refill it.
     geometry: Option<GeometryArena>,
+    /// The meshes uploaded since the last frame, for the frame to place in the arena
+    /// (ADR 0065): the uploads' side of the arena, and the only part of it they touch.
+    arena_uploads: Vec<crate::geometry::ArenaCommand>,
     /// The frame's one skinning pass: blendshapes and joints into the arena, once, for every
     /// view that reads them. `None` without an arena to pose into, which is the Downlevel
     /// tier, where a vertex shader skins as it always did.
@@ -3047,6 +3032,7 @@ impl Renderer {
             probes,
             reflection_probes,
             geometry,
+            arena_uploads: Vec::new(),
             skinning,
             morph_weights,
             morph_weight_capacity: 1,
@@ -6161,36 +6147,28 @@ impl Renderer {
                 usage: mesh_usage(wgpu::BufferUsages::INDEX, self.mesh_storage),
             });
         let index_count = u32::try_from(mesh.indices.len()).expect("mesh has too many indices");
-        let arena = self.geometry.as_mut().map(|arena| {
-            arena.insert(
-                &self.device,
-                &self.queue,
-                bytemuck::cast_slice(&vertices),
-                &mesh.indices,
-            )
-        });
-        // Meshlets for the GPU-driven path. A mesh that arrived from a cooked pack or a glTF
+        // A second copy for the geometry arena, which is what a BLAS is built from and what a
+        // meshlet draw fetches through. The mesh goes on drawing from its own buffers: the
+        // arena is for the passes that have no draw to bind one. The arena is the frame's
+        // (ADR 0065), so the copy is queued and placed before the next frame draws.
+        //
+        // Meshlets for the GPU-driven path: a mesh that arrived from a cooked pack or a glTF
         // file already carries them; one a game built itself is cut here, which costs a
         // millisecond on a mesh of any size worth drawing this way.
-        let built;
-        let meshlets = match (self.caps.gpu_driven, arena) {
-            (true, Some(range)) => {
-                let data = match &mesh.meshlets {
-                    Some(data) => Some(data),
-                    None => {
-                        built = ackee_asset::meshlets::build(mesh);
-                        built.as_ref()
-                    }
-                };
-                data.map(|data| {
-                    self.geometry
-                        .as_mut()
-                        .expect("the arena gave out a range")
-                        .insert_meshlets(&self.device, &self.queue, data, &range)
-                })
-            }
-            _ => None,
-        };
+        let arena_copy = self.geometry.is_some().then(|| {
+            let meshlets = match self.caps.gpu_driven {
+                true => mesh
+                    .meshlets
+                    .clone()
+                    .or_else(|| ackee_asset::meshlets::build(mesh)),
+                false => None,
+            };
+            (
+                bytemuck::cast_slice(&vertices).to_vec(),
+                mesh.indices.clone(),
+                meshlets,
+            )
+        });
         let skin_buffer = mesh.is_skinned().then(|| {
             // A mesh whose vertices stop at four influences has no second set at all, and gets
             // zeros for it: the same deformation, at the cost of the attributes.
@@ -6271,24 +6249,31 @@ impl Renderer {
             vertex_morphs.as_ref(),
             (bounds, &joint_spheres, morph_displacement),
         );
-        self.meshes.insert(GpuMesh {
+        let handle = self.meshes.insert(GpuMesh {
             vertex_buffer,
             index_buffer,
             index_count,
             skin_buffer,
             bounds: Aabb::from_points(mesh.positions.iter().copied()),
-            // A second copy in the arena, which is what a BLAS is built from and what a
-            // meshlet draw fetches through. The mesh goes on drawing from its own buffers: the
-            // arena is for the passes that have no draw to bind one.
-            arena,
-            meshlets,
             morphs,
             vertex_morphs,
             joint_spheres,
             morph_displacement,
             cloth,
             downlevel,
-        })
+        });
+        if let Some((vertices, indices, meshlets)) = arena_copy {
+            self.arena_uploads
+                .push(crate::geometry::ArenaCommand::Place(
+                    crate::geometry::ArenaUpload {
+                        mesh: handle,
+                        vertices,
+                        indices,
+                        meshlets,
+                    },
+                ));
+        }
+        handle
     }
 
     /// The meshes the Downlevel tier draws in place of `mesh` (see [`GpuMesh::downlevel`]):
@@ -6356,8 +6341,6 @@ impl Renderer {
                 index_count,
                 skin_buffer: Some(skin_buffer),
                 bounds,
-                arena: None,
-                meshlets: None,
                 morphs: None,
                 vertex_morphs,
                 joint_spheres: joint_spheres.to_vec(),
@@ -6826,8 +6809,6 @@ impl Renderer {
             index_count: mesh.index_count(),
             skin_buffer: None,
             bounds: mesh.bounds(),
-            arena: None,
-            meshlets: None,
             morphs: None,
             vertex_morphs: None,
             joint_spheres: Vec::new(),
@@ -7688,15 +7669,15 @@ impl Renderer {
         for section in &replaced.downlevel {
             self.meshes.remove(section.mesh);
         }
-        if let Some(arena) = self.geometry.as_mut() {
-            // The old arena ranges go back to the free list (the new mesh already took its
-            // own), and every structure built from the old one is forgotten.
-            if let Some(range) = replaced.arena {
-                arena.remove(range);
-            }
-            if let Some(range) = replaced.meshlets {
-                arena.remove_meshlets(range);
-            }
+        if self.geometry.is_some() {
+            // The old arena ranges go back to the free list once the new mesh has taken its
+            // own, when the frame places what was queued, and every structure built from the
+            // old one is forgotten.
+            self.arena_uploads
+                .push(crate::geometry::ArenaCommand::Replace {
+                    from: uploaded,
+                    to: handle,
+                });
         }
         if let Some(scene) = self.ray_scene.as_mut() {
             // The BLAS built from the old range is now a BLAS of the wrong mesh.
@@ -8792,6 +8773,14 @@ impl Renderer {
         } = packet;
         let (camera, light_transform, light) = (&camera, &light_transform, &light);
         self.apply_frame_settings(settings);
+        // What was uploaded since the last frame, into the arena the frame owns.
+        if let Some(arena) = self.geometry.as_mut() {
+            arena.apply(
+                &self.device,
+                &self.queue,
+                std::mem::take(&mut self.arena_uploads),
+            );
+        }
         // Earlier frames' GPU timings, if the GPU has reported them.
         if let Some(timer) = self.gpu_timer.as_mut() {
             timer.collect(&self.device);
@@ -9753,11 +9742,11 @@ impl Renderer {
         let meshlet_path = move |classic: bool,
                                  key: PipelineKey,
                                  mesh: Handle<GpuMesh>,
-                                 meshes: &Pool<GpuMesh>| {
+                                 arena: Option<&GeometryArena>| {
             driven_path
                 && !classic
                 && key.takes_meshlets()
-                && meshes.get(mesh).is_some_and(|m| m.meshlets().is_some())
+                && arena.is_some_and(|arena| arena.placement(mesh).meshlets.is_some())
         };
         // A skinned entry carries its palette's index *and* which draw of the model it is,
         // because a character is several draws sharing one palette and anything keyed per draw
@@ -9931,7 +9920,10 @@ impl Renderer {
                 && ((skin.is_some() && (self.gpu_skinning || ray_traced))
                     || (morphing && (self.gpu_skinning || ray_traced || !vertex_morphing))
                     || simulated_cloth.is_some());
-            let source = gpu_mesh.arena();
+            let source = self
+                .geometry
+                .as_ref()
+                .and_then(|arena| arena.placement(mesh).vertices);
             let posed_key = entity.map(|e| (e, slot));
             let posed = match (wants_copy, source, posed_key) {
                 (true, Some(source), Some(key)) if self.skinning.is_some() => {
@@ -10079,7 +10071,12 @@ impl Renderer {
             // meshlets in the arena describe the mesh as it was uploaded, and the copy is the
             // same mesh somewhere else in a different shape.
             let driven = draw.posed.is_none()
-                && meshlet_path(draw.needs_vertex_path(), draw.key, mesh, &self.meshes);
+                && meshlet_path(
+                    draw.needs_vertex_path(),
+                    draw.key,
+                    mesh,
+                    self.geometry.as_ref(),
+                );
             if driven || camera_frustum.intersects(model, &bounds) {
                 if let (Some(key), Some(pass)) = (posed_key, self.skinning.as_mut()) {
                     pass.request(key);
@@ -10146,7 +10143,12 @@ impl Renderer {
                     .filter(|(d, _)| {
                         !(driven
                             && d.posed.is_none()
-                            && meshlet_path(d.needs_vertex_path(), d.key, d.mesh, &self.meshes))
+                            && meshlet_path(
+                                d.needs_vertex_path(),
+                                d.key,
+                                d.mesh,
+                                self.geometry.as_ref(),
+                            ))
                     })
                     .filter(|(d, _)| {
                         !static_only || (!d.key.skinned && !d.key.morphing && d.posed.is_none())
@@ -10240,7 +10242,12 @@ impl Renderer {
         // and its block of the visible list is a prefix sum.
         let (driven, on_foot): (Vec<Draw>, Vec<Draw>) = opaque.into_iter().partition(|draw| {
             draw.posed.is_none()
-                && meshlet_path(draw.needs_vertex_path(), draw.key, draw.mesh, &self.meshes)
+                && meshlet_path(
+                    draw.needs_vertex_path(),
+                    draw.key,
+                    draw.mesh,
+                    self.geometry.as_ref(),
+                )
         });
         let meshlet_count = driven.len();
         let mut meshlet_buckets: Vec<(PipelineKey, Handle<Material>)> = Vec::new();
@@ -10255,11 +10262,16 @@ impl Renderer {
                         meshlet_buckets.len() - 1
                     }
                 };
+                let placement = self
+                    .geometry
+                    .as_ref()
+                    .expect("a meshlet draw has an arena")
+                    .placement(draw.mesh);
                 let mesh = self.meshes.get(draw.mesh).expect("filtered above");
-                let arena = mesh
-                    .arena()
+                let arena = placement
+                    .vertices
                     .expect("a mesh with meshlets has an arena range");
-                let meshlets = mesh.meshlets().expect("filtered above");
+                let meshlets = placement.meshlets.expect("filtered above");
                 MeshletDraw {
                     object: object as u32,
                     mesh: MeshletMesh {

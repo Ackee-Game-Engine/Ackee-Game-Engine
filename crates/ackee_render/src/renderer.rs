@@ -2104,6 +2104,8 @@ pub struct Renderer {
     terrains: Pool<crate::terrain::GpuTerrain>,
     foliage: crate::foliage::FoliageGpu,
     foliage_sets: Pool<crate::foliage::GpuFoliage>,
+    /// The sets' per-frame buffers, which are the frame's.
+    foliage_layers: crate::foliage::FoliageLayers,
     /// The scene as voxels around the camera, for dynamic global illumination. `None` where
     /// the GPU has no compute shaders or storage buffers, whatever tier is set.
     voxels: Option<VoxelClipmap>,
@@ -3181,6 +3183,7 @@ impl Renderer {
             terrains: Pool::new(),
             foliage,
             foliage_sets: Pool::new(),
+            foliage_layers: Default::default(),
             voxels,
             mesh_storage,
             probes,
@@ -4380,12 +4383,7 @@ impl Renderer {
         self.terrain.set_pipelines(terrain_pipelines);
         if let Some(foliage) = new_foliage {
             self.foliage = foliage;
-            let sets: Vec<_> = self.foliage_sets.iter().map(|(handle, _)| handle).collect();
-            for handle in sets {
-                if let Some(set) = self.foliage_sets.get_mut(handle) {
-                    crate::foliage::reset_buffers(set);
-                }
-            }
+            self.foliage_layers.reset();
         }
         self.foliage.set_pipelines(foliage_pipelines);
         self.overlay = overlay;
@@ -4563,7 +4561,7 @@ impl Renderer {
     /// Creates a foliage set without instances. Draw it by giving an entity a
     /// [`crate::FoliageRenderer`]; its meshes and materials must stay alive while it draws.
     pub fn create_foliage(&mut self, desc: &crate::FoliageDesc) -> Handle<crate::GpuFoliage> {
-        let set = self.foliage.create(&self.device, desc, &self.meshes);
+        let set = self.foliage.create(desc, &self.meshes);
         self.foliage_sets.insert(set)
     }
 
@@ -10941,10 +10939,12 @@ impl Renderer {
             },
         );
         self.virtual_software_frame = self.prepare_virtual_software(&view_proj);
+        self.foliage_layers.retain_live(&self.foliage_sets);
         let foliage_frame = self.foliage.prepare(
             &self.device,
             &self.queue,
-            &mut self.foliage_sets,
+            &self.foliage_sets,
+            &mut self.foliage_layers,
             &content.foliage,
             &self.meshes,
             (camera.position, &view_proj),
@@ -11517,6 +11517,7 @@ impl Renderer {
             ref terrains,
             ref foliage,
             ref foliage_sets,
+            ref foliage_layers,
             ref voxels,
             ref probes,
             ref reflection_probes,
@@ -11827,7 +11828,7 @@ impl Renderer {
                 foliage.draw_shadow(
                     &mut pass,
                     (shadow_bind_group, view_offset),
-                    foliage_sets,
+                    (foliage_sets, foliage_layers),
                     &foliage_frame,
                     index,
                     asset_meshes,
@@ -12278,7 +12279,7 @@ impl Renderer {
                         foliage.draw_motion(
                             pass,
                             &screen_space.view_group,
-                            foliage_sets,
+                            (foliage_sets, foliage_layers),
                             foliage_frame,
                             asset_meshes,
                             materials,
@@ -12614,7 +12615,7 @@ impl Renderer {
                 foliage.draw_forward(
                     pass,
                     frame_bind_group,
-                    foliage_sets,
+                    (foliage_sets, foliage_layers),
                     &foliage_frame,
                     asset_meshes,
                     materials,

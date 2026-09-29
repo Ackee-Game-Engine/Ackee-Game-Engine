@@ -110,13 +110,12 @@ struct Patch {
     radius: f32,
 }
 
-/// A layer's GPU state.
+/// A layer's per-frame GPU state: the buffers each frame's culling writes and its draws read.
+/// The frame's, in [`FoliageLayers`], rather than the set's.
 #[derive(Debug)]
 struct LayerGpu {
     wind: wgpu::Buffer,
     wind_group: wgpu::BindGroup,
-    /// A sphere around one instance at scale 1: radius and its center's height.
-    bounds: (f32, f32),
     capacity: u64,
     /// Full tier: this frame's candidates.
     candidates: Option<wgpu::Buffer>,
@@ -132,17 +131,44 @@ struct LayerGpu {
     shadow_capacity: u64,
 }
 
-/// A foliage set's GPU data.
+/// A foliage set: what it is and the instances its patches hold. The buffers a frame culls
+/// them into are the frame's ([`FoliageLayers`]), so a set is only ever read by the draw.
 #[derive(Debug)]
 pub struct GpuFoliage {
     desc: FoliageDesc,
     patches: HashMap<u64, Patch>,
-    layers: Vec<LayerGpu>,
+    /// Per layer, a sphere around one instance at scale 1: radius and its center's height.
+    bounds: Vec<(f32, f32)>,
     /// This frame's and last frame's time, in seconds.
     time: (f32, f32),
     /// The wind the whole frame is drawn in ([`crate::Renderer::set_wind`]), which is what
     /// says which way the layers lean and how far; a layer's own `wind_strength` scales it.
     wind: crate::WindFrame,
+}
+
+/// Every foliage set's per-frame buffers, by set (Phase 23, step 2): the wind uniform, the
+/// candidates, the visible instances by level and the indirect draws, and the shadow
+/// instances. They are made the first frame a set is drawn and dropped once the set is gone.
+#[derive(Debug, Default)]
+pub(crate) struct FoliageLayers {
+    sets: HashMap<Handle<GpuFoliage>, Vec<LayerGpu>>,
+}
+
+impl FoliageLayers {
+    /// Forgets the buffers of sets that no longer exist.
+    pub fn retain_live(&mut self, sets: &Pool<GpuFoliage>) {
+        self.sets.retain(|handle, _| sets.contains(*handle));
+    }
+
+    /// Drops the tier-specific buffers, to be made again for the current tier.
+    pub fn reset(&mut self) {
+        for layer in self.sets.values_mut().flatten() {
+            layer.capacity = 0;
+            layer.candidates = None;
+            layer.draws = None;
+            layer.cull = None;
+        }
+    }
 }
 
 impl GpuFoliage {
@@ -533,30 +559,11 @@ impl FoliageGpu {
     }
 
     /// A foliage set without instances. `meshes` gives each level's bounds.
-    pub fn create(
-        &self,
-        device: &wgpu::Device,
-        desc: &FoliageDesc,
-        meshes: &Pool<GpuMesh>,
-    ) -> GpuFoliage {
-        let layers = desc
+    pub fn create(&self, desc: &FoliageDesc, meshes: &Pool<GpuMesh>) -> GpuFoliage {
+        let bounds = desc
             .layers
             .iter()
             .map(|layer| {
-                let wind = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("ackee foliage wind"),
-                    size: size_of::<WindUniform>() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                let wind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("ackee foliage wind"),
-                    layout: &self.wind_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wind.as_entire_binding(),
-                    }],
-                });
                 // A sphere around every level's mesh, grown by the sway at its top.
                 let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
                 for lod in &layer.lods {
@@ -573,10 +580,40 @@ impl FoliageGpu {
                 let sway = layer.wind_strength * high.y.max(0.0);
                 let off_axis = (center.x * center.x + center.z * center.z).sqrt();
                 let radius = (high - center).length() + off_axis + sway;
+                (radius, center.y)
+            })
+            .collect();
+        GpuFoliage {
+            desc: desc.clone(),
+            patches: HashMap::new(),
+            bounds,
+            time: (0.0, 0.0),
+            wind: crate::WindFrame::default(),
+        }
+    }
+
+    /// A set's per-frame buffers, made the first frame it is drawn.
+    fn create_layers(&self, device: &wgpu::Device, desc: &FoliageDesc) -> Vec<LayerGpu> {
+        desc.layers
+            .iter()
+            .map(|layer| {
+                let wind = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("ackee foliage wind"),
+                    size: size_of::<WindUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let wind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ackee foliage wind"),
+                    layout: &self.wind_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wind.as_entire_binding(),
+                    }],
+                });
                 let mut gpu = LayerGpu {
                     wind,
                     wind_group,
-                    bounds: (radius, center.y),
                     capacity: 0,
                     candidates: None,
                     visible: create_buffer(device, "ackee foliage instances", INSTANCE_SIZE, false),
@@ -594,14 +631,7 @@ impl FoliageGpu {
                 self.grow(device, &mut gpu, layer, 1);
                 gpu
             })
-            .collect();
-        GpuFoliage {
-            desc: desc.clone(),
-            patches: HashMap::new(),
-            layers,
-            time: (0.0, 0.0),
-            wind: crate::WindFrame::default(),
-        }
+            .collect()
     }
 
     /// Makes room for `needed` candidates in a layer.
@@ -702,13 +732,15 @@ impl FoliageGpu {
     }
 
     /// Selects this frame's instances for the camera (and each cascade), runs the culling
-    /// compute pass on the Full tier, and returns the draws.
+    /// compute pass on the Full tier, and returns the draws. The sets are only read; what the
+    /// frame writes goes into `buffers`.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        foliage: &mut Pool<GpuFoliage>,
+        foliage: &Pool<GpuFoliage>,
+        buffers: &mut FoliageLayers,
         placed: &[Handle<GpuFoliage>],
         meshes: &Pool<GpuMesh>,
         (camera, view_proj): (Vec3, &Mat4),
@@ -722,20 +754,28 @@ impl FoliageGpu {
         let cascade_planes: Vec<[Vec4; 6]> = cascades.iter().map(normalized_planes).collect();
         let mut encoder = None;
         for &handle in placed {
-            let Some(set) = foliage.get_mut(handle) else {
+            let Some(set) = foliage.get(handle) else {
                 continue;
             };
             let GpuFoliage {
                 desc,
                 patches,
-                layers,
+                bounds,
                 time,
                 wind,
             } = set;
+            let layers = buffers
+                .sets
+                .entry(handle)
+                .or_insert_with(|| self.create_layers(device, desc));
             let mut keys: Vec<&u64> = patches.keys().collect();
             keys.sort_unstable();
-            for (index, (layer_desc, layer)) in
-                desc.layers.iter().zip(layers.iter_mut()).enumerate()
+            for (index, ((layer_desc, layer), &(radius, center_height))) in desc
+                .layers
+                .iter()
+                .zip(layers.iter_mut())
+                .zip(bounds)
+                .enumerate()
             {
                 let lods = layer_desc.lods.len().min(MAX_FOLIAGE_LODS);
                 if lods == 0 {
@@ -759,7 +799,6 @@ impl FoliageGpu {
                     }),
                 );
                 let reach = layer_desc.cull_distance;
-                let (radius, center_height) = layer.bounds;
                 // Patches in view and within reach.
                 let mut candidates: Vec<InstanceGpu> = Vec::new();
                 let mut shadow_patches: Vec<&Patch> = Vec::new();
@@ -976,6 +1015,7 @@ impl FoliageGpu {
     fn draw_layer<'p>(
         pass: &mut wgpu::RenderPass<'_>,
         set: &GpuFoliage,
+        buffers: &[LayerGpu],
         layer: usize,
         lod: usize,
         meshes: &Pool<GpuMesh>,
@@ -983,8 +1023,7 @@ impl FoliageGpu {
         pipeline: &dyn Fn(bool, bool) -> Option<&'p wgpu::RenderPipeline>,
         instances: Instances,
     ) {
-        let (Some(layer_desc), Some(layer_gpu)) =
-            (set.desc.layers.get(layer), set.layers.get(layer))
+        let (Some(layer_desc), Some(layer_gpu)) = (set.desc.layers.get(layer), buffers.get(layer))
         else {
             return;
         };
@@ -1049,7 +1088,7 @@ impl FoliageGpu {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         frame_group: &wgpu::BindGroup,
-        foliage: &Pool<GpuFoliage>,
+        (foliage, buffers): (&Pool<GpuFoliage>, &FoliageLayers),
         frame: &FoliageFrame,
         meshes: &Pool<GpuMesh>,
         materials: &Pool<Material>,
@@ -1058,13 +1097,16 @@ impl FoliageGpu {
             return;
         };
         for draw in &frame.forward {
-            let Some(set) = foliage.get(draw.foliage) else {
+            let (Some(set), Some(layers)) =
+                (foliage.get(draw.foliage), buffers.sets.get(&draw.foliage))
+            else {
                 continue;
             };
             pass.set_bind_group(0, frame_group, &[]);
             Self::draw_layer(
                 pass,
                 set,
+                layers,
                 draw.layer,
                 draw.lod,
                 meshes,
@@ -1082,7 +1124,7 @@ impl FoliageGpu {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         view_group: &wgpu::BindGroup,
-        foliage: &Pool<GpuFoliage>,
+        (foliage, buffers): (&Pool<GpuFoliage>, &FoliageLayers),
         frame: &FoliageFrame,
         meshes: &Pool<GpuMesh>,
         materials: &Pool<Material>,
@@ -1091,13 +1133,16 @@ impl FoliageGpu {
             return;
         };
         for draw in &frame.forward {
-            let Some(set) = foliage.get(draw.foliage) else {
+            let (Some(set), Some(layers)) =
+                (foliage.get(draw.foliage), buffers.sets.get(&draw.foliage))
+            else {
                 continue;
             };
             pass.set_bind_group(0, view_group, &[]);
             Self::draw_layer(
                 pass,
                 set,
+                layers,
                 draw.layer,
                 draw.lod,
                 meshes,
@@ -1114,7 +1159,7 @@ impl FoliageGpu {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         light: (&wgpu::BindGroup, u32),
-        foliage: &Pool<GpuFoliage>,
+        (foliage, buffers): (&Pool<GpuFoliage>, &FoliageLayers),
         frame: &FoliageFrame,
         cascade: usize,
         meshes: &Pool<GpuMesh>,
@@ -1124,13 +1169,14 @@ impl FoliageGpu {
             return;
         };
         for (handle, layer, lod, range) in draws {
-            let Some(set) = foliage.get(*handle) else {
+            let (Some(set), Some(layers)) = (foliage.get(*handle), buffers.sets.get(handle)) else {
                 continue;
             };
             pass.set_bind_group(0, light.0, &[light.1]);
             Self::draw_layer(
                 pass,
                 set,
+                layers,
                 *layer,
                 *lod,
                 meshes,
@@ -1217,16 +1263,6 @@ pub(crate) fn set_patch(
 
 pub(crate) fn remove_patch(foliage: &mut GpuFoliage, key: u64) -> bool {
     foliage.patches.remove(&key).is_some()
-}
-
-/// Drops a set's per-frame buffers, to be made again for the current tier.
-pub(crate) fn reset_buffers(foliage: &mut GpuFoliage) {
-    for layer in &mut foliage.layers {
-        layer.capacity = 0;
-        layer.candidates = None;
-        layer.draws = None;
-        layer.cull = None;
-    }
 }
 
 /// Sets the time foliage sways at (seconds, rising every frame) and the wind it sways in.

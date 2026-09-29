@@ -373,10 +373,9 @@ pub(crate) fn build_sprites(
 
 /// The emitters that have particles, blended ones back to front from the camera, then additive
 /// ones (the order both particle paths draw in).
-fn particle_order<'a>(emitters: &[&'a ParticleEmitter], camera: Vec3) -> Vec<&'a ParticleEmitter> {
+fn particle_order(emitters: &[ParticleEmitter], camera: Vec3) -> Vec<&ParticleEmitter> {
     let mut order: Vec<&ParticleEmitter> = emitters
         .iter()
-        .copied()
         .filter(|e| !e.particles.is_empty())
         .collect();
     let distance = |e: &ParticleEmitter| {
@@ -424,7 +423,7 @@ fn particle_batches(order: &[&ParticleEmitter]) -> Vec<ParticleBatch> {
 
 /// Particle instances built on the CPU (Downlevel tier).
 pub(crate) fn build_particles(
-    emitters: &[&ParticleEmitter],
+    emitters: &[ParticleEmitter],
     camera: Vec3,
 ) -> (Vec<ParticleInstance>, Vec<ParticleBatch>) {
     let order = particle_order(emitters, camera);
@@ -435,7 +434,7 @@ pub(crate) fn build_particles(
 /// What the compute pass needs to build the same instances (Full tier): every live particle's
 /// birth state in draw order, and each emitter's parameters.
 pub(crate) fn build_particle_states(
-    emitters: &[&ParticleEmitter],
+    emitters: &[ParticleEmitter],
     camera: Vec3,
 ) -> (Vec<ParticleState>, Vec<EmitterParams>, Vec<ParticleBatch>) {
     let order = particle_order(emitters, camera);

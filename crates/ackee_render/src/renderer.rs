@@ -1524,22 +1524,55 @@ pub(crate) struct FrameCamera {
 /// Splitting the frame in two at this line is what lets the draw run somewhere other than
 /// where the world was read: `extract` touches the world and no GPU state, `draw` touches GPU
 /// state and never the world.
-pub(crate) struct FramePacket<'w> {
+///
+/// The packet owns everything in it (Phase 23): it borrows nothing from the world, so it can
+/// be sent to another thread and outlive the frame it was read in. What it took from
+/// components it copied, except a skinned model's pose, which it shares (see [`SkinnedPose`]).
+pub(crate) struct FramePacket {
     pub(crate) camera: FrameCamera,
     /// The light that casts the shadows and gives the ambient light.
     pub(crate) light_transform: Transform,
     pub(crate) light: DirectionalLight,
-    pub(crate) content: FrameContent<'w>,
+    pub(crate) content: FrameContent,
+}
+
+/// The packet can go to another thread, which is what it is owned for.
+const _: () = {
+    const fn owned_and_sendable<T: Send + 'static>() {}
+    owned_and_sendable::<FramePacket>();
+};
+
+/// A skinned model's renderer as a frame saw it: its first mesh and material, and its pose.
+///
+/// The pose is copied out of the component once, into an `Arc`, and that one copy is what the
+/// draw packs into the palette and then keeps as the next frame's previous pose for motion
+/// vectors, where it used to clone the component's joints. So owning the packet costs the
+/// frames that keep a history nothing more than borrowing it did.
+#[derive(Debug, Clone)]
+pub(crate) struct SkinnedPose {
+    mesh: Handle<GpuMesh>,
+    material: Handle<Material>,
+    joints: std::sync::Arc<[Mat4]>,
+}
+
+impl SkinnedPose {
+    fn new(renderer: &SkinnedMeshRenderer) -> Self {
+        Self {
+            mesh: renderer.mesh,
+            material: renderer.material,
+            joints: std::sync::Arc::from(renderer.joints.as_slice()),
+        }
+    }
 }
 
 /// One skinned entity as a frame sees it: where it is, the renderer that holds its palette and
 /// its first mesh, and the rest of the model's primitives, which draw at the same transform
 /// with the same joints.
-type SkinnedEntry<'w> = (
+type SkinnedEntry = (
     Option<Entity>,
     Mat4,
-    &'w SkinnedMeshRenderer,
-    &'w [MeshPart],
+    SkinnedPose,
+    Vec<MeshPart>,
     // How its vertices are carried by its joints.
     crate::skinning::SkinningMode,
     // The levels of detail to draw the model's own mesh at, and how much of each one's dither
@@ -1548,19 +1581,26 @@ type SkinnedEntry<'w> = (
     Vec<(usize, Handle<GpuMesh>, Handle<Material>, f32)>,
 );
 
+/// A groom as a frame sees it: whose it is, where, the groom, and the pose of what it is
+/// rooted to (see [`FrameContent::hair`]).
+type WornHair = (Entity, Mat4, HairRenderer, Option<std::sync::Arc<[Mat4]>>);
+
 /// Everything drawn in a frame, gathered from the world.
 #[derive(Default)]
-pub(crate) struct FrameContent<'w> {
+pub(crate) struct FrameContent {
     /// Each mesh, where it is, and how much of its dither survives: 1 for a model at one
     /// level of detail, and a pair of fractions for one crossing between two.
     meshes: Vec<(Option<Entity>, Mat4, MeshRenderer, f32)>,
     /// Virtual geometry instances: the DAG each one names, and where it is.
     virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
-    skinned: Vec<SkinnedEntry<'w>>,
+    skinned: Vec<SkinnedEntry>,
     sprites: Vec<(Mat4, Sprite)>,
-    particles: Vec<&'w ParticleEmitter>,
-    ui: Option<&'w ackee_scene::ui::UiCanvas>,
-    ui_textures: Option<&'w crate::ui::UiTextures>,
+    /// The emitters with anything alive, copied: an empty one draws nothing and counts nothing.
+    particles: Vec<ParticleEmitter>,
+    /// The UI's commands, copied before the canvas is cleared for the next frame.
+    ui: Option<ackee_scene::ui::UiCanvas>,
+    /// The images the UI names, resolved to their views while the texture pool was at hand.
+    ui_images: std::collections::HashMap<String, wgpu::TextureView>,
     /// Directional lights besides the main one.
     extra_directional: Vec<(Transform, DirectionalLight)>,
     local_lights: Vec<LocalLight>,
@@ -1575,7 +1615,7 @@ pub(crate) struct FrameContent<'w> {
     decals: Vec<crate::decals::PlacedDecal>,
     /// Blendshape weights by entity, in the world's order, for every entity that drives any.
     /// One set drives every primitive of the model, skinned or not.
-    morphs: Vec<(Entity, &'w crate::components::MorphWeights)>,
+    morphs: Vec<(Entity, crate::components::MorphWeights)>,
     /// Hair, where it is, and the palette of whatever it is rooted to.
     ///
     /// The palette rather than a matrix, because [`HairRoot::Joint`](crate::HairRoot) is the
@@ -1584,9 +1624,9 @@ pub(crate) struct FrameContent<'w> {
     /// from the character's space to where the joint has taken it, with nothing pushed in per
     /// frame. This entry's own palette; [`HairRoot::JointOf`](crate::HairRoot) reaches another
     /// entity's, out of `skinned`.
-    hair: Vec<(Entity, Mat4, &'w HairRenderer, Option<&'w [Mat4]>)>,
+    hair: Vec<WornHair>,
     /// Cloth, and where the entity wearing it is.
-    cloth: Vec<(Entity, Mat4, &'w crate::cloth::ClothRenderer)>,
+    cloth: Vec<(Entity, Mat4, crate::cloth::ClothRenderer)>,
 }
 
 enum Target {
@@ -6545,8 +6585,8 @@ impl Renderer {
     /// many grooms over few skeletons.
     fn hair_entries<'w>(
         &self,
-        content: &[(Entity, Mat4, &'w HairRenderer, Option<&'w [Mat4]>)],
-        skinned: &[SkinnedEntry<'w>],
+        content: &'w [WornHair],
+        skinned: &'w [SkinnedEntry],
         view: &FrameCamera,
     ) -> Vec<HairEntry<'w>> {
         let wanted = content
@@ -6557,7 +6597,7 @@ impl Renderer {
             true => skinned
                 .iter()
                 .filter_map(|(entity, model, renderer, ..)| {
-                    Some(((*entity)?, (*model, renderer.joints.as_slice())))
+                    Some(((*entity)?, (*model, &renderer.joints[..])))
                 })
                 .collect(),
         };
@@ -6580,7 +6620,7 @@ impl Renderer {
                 let (model, local) = match hair.root {
                     HairRoot::Transform(matrix) => (*model, matrix),
                     HairRoot::Joint { index, bind_global } => {
-                        (*model, joint(*palette, index, bind_global))
+                        (*model, joint(palette.as_deref(), index, bind_global))
                     }
                     HairRoot::JointOf {
                         entity,
@@ -6630,7 +6670,7 @@ impl Renderer {
     /// same frame on both tiers and the only way to promise that is to draw it the same way.
     fn prepare_supplied_cloth(
         &mut self,
-        cloth: &[(Entity, Mat4, &crate::cloth::ClothRenderer)],
+        cloth: &[(Entity, Mat4, crate::cloth::ClothRenderer)],
         entries: &[SceneEntry],
     ) -> std::collections::HashMap<(Entity, u32), Handle<GpuMesh>> {
         let mut copies = std::collections::HashMap::new();
@@ -7117,7 +7157,7 @@ impl Renderer {
     /// latency is visible.
     fn update_character_materials(
         &mut self,
-        content: &FrameContent<'_>,
+        content: &FrameContent,
         local_lights: &[&LocalLight],
         camera: Vec3,
         surface_light: [f32; 3],
@@ -7777,11 +7817,11 @@ impl Renderer {
 
     /// Reads one frame out of the world. Touches no GPU state, so it can run while the GPU is
     /// still busy with the frame before it.
-    pub(crate) fn extract<'w>(
+    pub(crate) fn extract(
         &self,
-        world: &'w World,
+        world: &World,
         camera: Option<(Transform, Camera)>,
-    ) -> FramePacket<'w> {
+    ) -> FramePacket {
         let alpha = interpolation_alpha(world);
         // The main light casts the shadows and gives the ambient light: the first with
         // shadows, or else the first.
@@ -8031,9 +8071,10 @@ impl Renderer {
                     up: Vec3::Y,
                     clear_color: Camera::default().clear_color,
                 };
+                let (ui, ui_images) = self.extract_ui(world);
                 let content = FrameContent {
-                    ui: world.resource::<ackee_scene::ui::UiCanvas>(),
-                    ui_textures: world.resource::<crate::ui::UiTextures>(),
+                    ui,
+                    ui_images,
                     ..Default::default()
                 };
                 return FramePacket {
@@ -8045,6 +8086,68 @@ impl Renderer {
             }
         };
 
+        let (ui, ui_images) = self.extract_ui(world);
+        let skinned: Vec<SkinnedEntry> = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &SkinnedMeshRenderer,
+                Option<&MeshParts>,
+                Option<&crate::skinning::SkinningMode>,
+                Option<&crate::components::MeshLods>,
+            )>()
+            .filter(|(e, ..)| !self.hidden.contains(e))
+            .map(|(e, t, g, i, r, parts, mode, lods)| {
+                let parts = parts.map_or_else(Vec::new, |parts| parts.parts.clone());
+                let model = render_transform(t, g, i, alpha).matrix();
+                let levels = self.skinned_levels(&view, model, r, lods);
+                (
+                    Some(e),
+                    model,
+                    SkinnedPose::new(r),
+                    parts,
+                    mode.copied().unwrap_or_default(),
+                    levels,
+                )
+            })
+            .collect();
+        // Poses by entity, made only if some groom is worn by a skinned model.
+        let mut poses: Option<std::collections::HashMap<Entity, std::sync::Arc<[Mat4]>>> = None;
+        let hair = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &HairRenderer,
+                Option<&SkinnedMeshRenderer>,
+            )>()
+            .filter(|(e, ..)| !self.hidden.contains(e))
+            .map(|(e, t, g, i, hair, own)| {
+                // The wearer's own pose where it is a skinned model: shared with its
+                // skinned entry rather than copied again.
+                let palette = own.map(|own| {
+                    poses
+                        .get_or_insert_with(|| {
+                            skinned
+                                .iter()
+                                .filter_map(|entry| Some((entry.0?, entry.2.joints.clone())))
+                                .collect()
+                        })
+                        .get(&e)
+                        .cloned()
+                        .unwrap_or_else(|| std::sync::Arc::from(own.joints.as_slice()))
+                });
+                (
+                    e,
+                    render_transform(t, g, i, alpha).matrix(),
+                    hair.clone(),
+                    palette,
+                )
+            })
+            .collect();
         let content = FrameContent {
             meshes: world
                 .query_ref::<(
@@ -8083,55 +8186,13 @@ impl Renderer {
                 .filter(|(e, ..)| !self.hidden.contains(e))
                 .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), *r))
                 .collect(),
-            skinned: world
-                .query_ref::<(
-                    Entity,
-                    &Transform,
-                    Option<&GlobalTransform>,
-                    Option<&Interpolated>,
-                    &SkinnedMeshRenderer,
-                    Option<&MeshParts>,
-                    Option<&crate::skinning::SkinningMode>,
-                    Option<&crate::components::MeshLods>,
-                )>()
-                .filter(|(e, ..)| !self.hidden.contains(e))
-                .map(|(e, t, g, i, r, parts, mode, lods)| {
-                    let parts = parts.map_or(&[][..], |parts| parts.parts.as_slice());
-                    let model = render_transform(t, g, i, alpha).matrix();
-                    let levels = self.skinned_levels(&view, model, r, lods);
-                    (
-                        Some(e),
-                        model,
-                        r,
-                        parts,
-                        mode.copied().unwrap_or_default(),
-                        levels,
-                    )
-                })
-                .collect(),
+            skinned,
             morphs: world
                 .query_ref::<(Entity, &crate::components::MorphWeights)>()
                 .filter(|(_, weights)| !weights.weights.is_empty())
+                .map(|(entity, weights)| (entity, weights.clone()))
                 .collect(),
-            hair: world
-                .query_ref::<(
-                    Entity,
-                    &Transform,
-                    Option<&GlobalTransform>,
-                    Option<&Interpolated>,
-                    &HairRenderer,
-                    Option<&SkinnedMeshRenderer>,
-                )>()
-                .filter(|(e, ..)| !self.hidden.contains(e))
-                .map(|(e, t, g, i, hair, skinned)| {
-                    (
-                        e,
-                        render_transform(t, g, i, alpha).matrix(),
-                        hair,
-                        skinned.map(|skinned| skinned.joints.as_slice()),
-                    )
-                })
-                .collect(),
+            hair,
             cloth: world
                 .query_ref::<(
                     Entity,
@@ -8141,7 +8202,9 @@ impl Renderer {
                     &crate::cloth::ClothRenderer,
                 )>()
                 .filter(|(e, ..)| !self.hidden.contains(e))
-                .map(|(e, t, g, i, cloth)| (e, render_transform(t, g, i, alpha).matrix(), cloth))
+                .map(|(e, t, g, i, cloth)| {
+                    (e, render_transform(t, g, i, alpha).matrix(), cloth.clone())
+                })
                 .collect(),
             sprites: world
                 .query_ref::<(
@@ -8156,11 +8219,11 @@ impl Renderer {
                 .collect(),
             particles: world
                 .query_ref::<(Entity, &ParticleEmitter)>()
-                .filter(|(e, _)| !self.hidden.contains(e))
-                .map(|(_, emitter)| emitter)
+                .filter(|(e, emitter)| !self.hidden.contains(e) && !emitter.particles.is_empty())
+                .map(|(_, emitter)| emitter.clone())
                 .collect(),
-            ui: world.resource::<ackee_scene::ui::UiCanvas>(),
-            ui_textures: world.resource::<crate::ui::UiTextures>(),
+            ui,
+            ui_images,
             extra_directional: directional,
             local_lights,
             terrains: world
@@ -8238,6 +8301,33 @@ impl Renderer {
             light,
             content,
         }
+    }
+
+    /// The UI's commands and the views of the images they name, or nothing where the world has
+    /// no canvas.
+    fn extract_ui(
+        &self,
+        world: &World,
+    ) -> (
+        Option<ackee_scene::ui::UiCanvas>,
+        std::collections::HashMap<String, wgpu::TextureView>,
+    ) {
+        let Some(canvas) = world.resource::<ackee_scene::ui::UiCanvas>() else {
+            return (None, std::collections::HashMap::new());
+        };
+        let images = world
+            .resource::<crate::ui::UiTextures>()
+            .map(|textures| {
+                textures
+                    .0
+                    .iter()
+                    .filter_map(|(path, handle)| {
+                        Some((path.clone(), self.textures.get(*handle)?.view.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (Some(canvas.clone()), images)
     }
 
     fn overlay_texture_view(&self, texture: OverlayTexture) -> &wgpu::TextureView {
@@ -8593,7 +8683,7 @@ impl Renderer {
         camera: &FrameCamera,
         light_transform: &Transform,
         light: &DirectionalLight,
-        mut content: FrameContent<'_>,
+        mut content: FrameContent,
     ) -> Result<(), RenderError> {
         // Earlier frames' GPU timings, if the GPU has reported them.
         if let Some(timer) = self.gpu_timer.as_mut() {
@@ -9350,7 +9440,7 @@ impl Renderer {
                     .get(mesh)
                     .is_some_and(|m| m.skin_buffer.is_some())
         };
-        let skinned: Vec<SkinnedEntry<'_>> = content
+        let skinned: Vec<SkinnedEntry> = content
             .skinned
             .iter()
             .filter(|(_, _, r, ..)| skin_drawable(r.mesh, r.material))
@@ -10834,21 +10924,7 @@ impl Renderer {
             }
         };
 
-        let ui_images: std::collections::HashMap<String, wgpu::TextureView> = match content.ui {
-            Some(_) => content
-                .ui_textures
-                .map(|textures| {
-                    textures
-                        .0
-                        .iter()
-                        .filter_map(|(path, handle)| {
-                            Some((path.clone(), self.textures.get(*handle)?.view.clone()))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            None => Default::default(),
-        };
+        let ui_images = std::mem::take(&mut content.ui_images);
         // The terrain's ground goes into the clipmap from its height samples, not from the
         // draw list: it has no vertex buffer for the voxelizer to read.
         let voxel_tiles: Vec<(usize, Vec<crate::voxel::TileSlot>)> = match voxelize {
@@ -12910,7 +12986,7 @@ impl Renderer {
             // HUD-less frame and this one, with this UI over it, into the window's texture.
             (Some(frame), Some(targets)) => {
                 let layer = graph.import("ui layer", targets.ui_view());
-                let canvas = content.ui;
+                let canvas = content.ui.as_ref();
                 let ui_images = &ui_images;
                 graph.add_pass("ui", &[], &[layer], move |ctx| {
                     let target = ctx.view(layer);
@@ -12964,7 +13040,7 @@ impl Renderer {
                 }
             }
             _ => {
-                if let Some(canvas) = content.ui {
+                if let Some(canvas) = content.ui.as_ref() {
                     graph.add_pass("ui", &[], &[output], |ctx| {
                         let target = ctx.view(output);
                         ui.draw(device, queue, ctx.encoder, target, canvas, &ui_images, size);
@@ -14424,12 +14500,12 @@ impl BuiltShaders {
 /// the entity's own mesh and `Some(i)` is [`MeshParts`] entry `i`, which is part `i + 1` of the
 /// draw list because the model's own mesh comes first. The level of detail is the other half of
 /// the slot and says nothing about which garment this is: one cape is one cape at every level.
-fn cloth_for<'w>(
-    cloth: &[(Entity, Mat4, &'w crate::cloth::ClothRenderer)],
+fn cloth_for(
+    cloth: &[(Entity, Mat4, crate::cloth::ClothRenderer)],
     entity: Entity,
     slot: u32,
-) -> Option<&'w crate::cloth::ClothRenderer> {
-    let wanted = cloth.iter().find(|(e, ..)| *e == entity)?.2;
+) -> Option<&crate::cloth::ClothRenderer> {
+    let wanted = &cloth.iter().find(|(e, ..)| *e == entity)?.2;
     let part = wanted.part.map_or(0, |part| part as u32 + 1);
     (slot & 0xffff == part).then_some(wanted)
 }

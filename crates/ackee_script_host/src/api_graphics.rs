@@ -10,7 +10,8 @@ use std::ffi::{c_char, c_void};
 
 use ackee_ecs::World;
 use ackee_platform::Input;
-use ackee_render::{ReflectionMode, Renderer};
+use ackee_render::presentation::{self, present_mode_index};
+use ackee_render::{ReflectionMode, Renderer, VsyncMode};
 use ackee_scene::{
     EngineRequests, GraphicsOverrides, PendingMouseCapture, PendingResolution, PlayerSettings,
     QuitRequested, SavePeek,
@@ -112,7 +113,26 @@ fn get(world: &World, name: &str) -> f32 {
         "dynamic_resolution_min" => renderer.dynamic_resolution_settings().min,
         "dynamic_resolution_max" => renderer.dynamic_resolution_settings().max,
         "dynamic_resolution_scale" => renderer.dynamic_resolution_scale(),
-        _ => 0.0,
+        // Presentation (ADR 0058). V-Sync as asked for, as a switch (1 where frames wait for
+        // the display: `vsync_mode` 1 or 2) and as the mode, 0 off, 1 on, 2 adaptive and
+        // 3 tearing; the frame rate limit in rendered frames a second, 0 for none.
+        "vsync" => f32::from(renderer.vsync_mode().waits()),
+        "vsync_mode" => renderer.vsync_mode().index() as f32,
+        "frame_rate_limit" => renderer.frame_rate_limit(),
+        // Read-only: what the display and the window's surface can do. The present mode in use
+        // is 1 FIFO, 2 FIFO relaxed, 3 Mailbox and 4 Immediate, and 0 without a window; the
+        // refresh rate is in hertz, 0 where it is not known.
+        "present_mode" => renderer
+            .present_mode()
+            .map_or(0.0, |mode| present_mode_index(mode) as f32),
+        "display_refresh_rate" => renderer.display_refresh_rate(),
+        _ => match name
+            .strip_prefix("present_mode_available_")
+            .and_then(presentation::present_mode_named)
+        {
+            Some(mode) => f32::from(renderer.supported_present_modes().contains(&mode)),
+            None => 0.0,
+        },
     }
 }
 
@@ -171,7 +191,35 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "upscaler_available_dlss"
         | "upscaler_available_ray_reconstruction"
         | "frame_generation_available"
-        | "dynamic_resolution_scale" => return false,
+        | "dynamic_resolution_scale"
+        | "present_mode"
+        | "display_refresh_rate" => return false,
+        _ if name.starts_with("present_mode_available_") => return false,
+        // Written straight to the renderer, like frame generation: a window's surface takes
+        // the present mode at once (ADR 0058), and any other renderer stores it.
+        "vsync" => {
+            renderer.set_vsync_mode(match on {
+                true => VsyncMode::On,
+                false => VsyncMode::Off,
+            });
+            return true;
+        }
+        "vsync_mode" => {
+            let Some(mode) = VsyncMode::from_index(value) else {
+                return false;
+            };
+            renderer.set_vsync_mode(mode);
+            return true;
+        }
+        // Rendered frames a second, 0 for none; only a window acts on it.
+        "frame_rate_limit" => {
+            let (low, high) = presentation::FRAME_RATE_LIMIT_RANGE;
+            if value != 0.0 && !(low..=high).contains(&value) {
+                return false;
+            }
+            renderer.set_frame_rate_limit(value);
+            return true;
+        }
         // Written straight to the renderer, like the render scale: no scene or volume sets it.
         // Stored everywhere and acted on only by a window, so a game's options menu reads back
         // what it wrote on any machine; `frame_generation_available` says whether it will show.
@@ -690,6 +738,71 @@ mod tests {
                 .post_settings()
                 .ray_reconstruction
         );
+    }
+
+    /// V-Sync and the frame rate limit are written to the renderer and read back as written on
+    /// any renderer; what the surface and display can do is read-only, and a renderer without
+    /// a window has no present mode and knows no refresh rate.
+    #[test]
+    fn presentation_is_set_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "vsync"), 1.0, "on by default");
+        assert_eq!(get(&world, "vsync_mode"), 1.0);
+        assert_eq!(get(&world, "frame_rate_limit"), 0.0, "no limit by default");
+        assert_eq!(get(&world, "present_mode"), 0.0, "no surface");
+        assert_eq!(get(&world, "display_refresh_rate"), 0.0);
+        for mode in ["fifo", "fifo_relaxed", "mailbox", "immediate"] {
+            let name = format!("present_mode_available_{mode}");
+            assert_eq!(get(&world, &name), 0.0, "{name}");
+            assert!(!set(&mut world, &name, 1.0), "{name} is read-only");
+        }
+        assert_eq!(get(&world, "present_mode_available_sometimes"), 0.0);
+        assert!(!set(&mut world, "present_mode", 3.0));
+        assert!(!set(&mut world, "display_refresh_rate", 144.0));
+
+        assert!(set(&mut world, "vsync", 0.0));
+        assert_eq!(get(&world, "vsync"), 0.0);
+        assert_eq!(get(&world, "vsync_mode"), 0.0);
+        assert_eq!(
+            world.resource::<Renderer>().unwrap().vsync_mode(),
+            VsyncMode::Off
+        );
+        assert!(set(&mut world, "vsync_mode", 2.0));
+        assert_eq!(get(&world, "vsync"), 1.0, "adaptive waits for the display");
+        assert!(set(&mut world, "vsync_mode", 3.0));
+        assert_eq!(get(&world, "vsync"), 0.0, "tearing does not");
+        assert!(!set(&mut world, "vsync_mode", 4.0));
+        assert!(!set(&mut world, "vsync_mode", 1.5));
+        assert_eq!(
+            get(&world, "vsync_mode"),
+            3.0,
+            "a refused value changes nothing"
+        );
+        assert!(set(&mut world, "vsync", 1.0));
+        assert_eq!(get(&world, "vsync_mode"), 1.0);
+
+        assert!(set(&mut world, "frame_rate_limit", 144.0));
+        assert_eq!(get(&world, "frame_rate_limit"), 144.0);
+        assert!(set(&mut world, "frame_rate_limit", 59.94));
+        assert!(!set(&mut world, "frame_rate_limit", -30.0));
+        assert!(!set(&mut world, "frame_rate_limit", 0.5));
+        assert!(!set(&mut world, "frame_rate_limit", 5000.0));
+        assert!(!set(&mut world, "frame_rate_limit", f32::INFINITY));
+        assert!(!set(&mut world, "frame_rate_limit", f32::NAN));
+        assert_eq!(get(&world, "frame_rate_limit"), 59.94);
+        assert!(set(&mut world, "frame_rate_limit", 0.0));
+        assert_eq!(get(&world, "frame_rate_limit"), 0.0);
+
+        // The blend leaves them alone, and a frame drawn with them changes nothing.
+        apply(&mut world);
+        world
+            .resource_mut::<Renderer>()
+            .unwrap()
+            .render_world(&World::new())
+            .unwrap();
+        assert_eq!(get(&world, "vsync"), 1.0);
     }
 
     #[test]

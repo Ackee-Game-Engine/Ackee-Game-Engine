@@ -1848,6 +1848,13 @@ pub struct Renderer {
     /// Dynamic resolution: the setting, and the controller and frame timer while it runs
     /// ([`crate::dynamic_resolution`]).
     dynamic: crate::dynamic_resolution::DynamicResolutionState,
+    /// Presentation (ADR 0058): the V-Sync mode asked for, the present modes the window's
+    /// surface offers (empty for any other target), the frame rate limit, and the display's
+    /// refresh rate as the window last said. Only the window acts on the last two.
+    vsync_mode: crate::presentation::VsyncMode,
+    present_modes: Vec<wgpu::PresentMode>,
+    frame_rate_limit: f32,
+    display_refresh_rate: f32,
     /// How many upscaled frames started the upscaler's history over.
     upscaler_resets: u64,
     /// Cascade and spot/point shadow maps for the current tier.
@@ -2077,11 +2084,17 @@ impl Renderer {
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or(RenderError::SurfaceUnsupported)?;
         config.format = format.ok_or(RenderError::SurfaceUnsupported)?;
-        config.present_mode = if vsync {
-            wgpu::PresentMode::AutoVsync
-        } else {
-            wgpu::PresentMode::AutoNoVsync
+        // `vsync` is where the window starts; `vsync` and `vsync_mode` by name change it later.
+        let vsync_mode = match vsync {
+            true => crate::VsyncMode::On,
+            false => crate::VsyncMode::Off,
         };
+        config.present_mode = vsync_mode.choose(&caps.present_modes);
+        tracing::info!(
+            present_mode = ?config.present_mode,
+            offered = ?caps.present_modes,
+            "presenting"
+        );
         // Two frames in flight, which is wgpu's default, said here because frame generation
         // relies on it: a generating frame acquires and presents twice, and the second acquire
         // must not wait for the first present to reach the display.
@@ -2089,7 +2102,7 @@ impl Renderer {
         surface.configure(&device, &config);
 
         let color_format = config.format;
-        Ok(Self::build(
+        let mut renderer = Self::build(
             adapter,
             device,
             queue,
@@ -2097,7 +2110,10 @@ impl Renderer {
             color_format,
             width.max(1),
             height.max(1),
-        ))
+        );
+        renderer.vsync_mode = vsync_mode;
+        renderer.present_modes = caps.present_modes;
+        Ok(renderer)
     }
 
     /// Creates a renderer that draws into an offscreen texture (tests, screenshots, CI).
@@ -2792,6 +2808,10 @@ impl Renderer {
             upscale_fallbacks_logged: [false; 2],
             frame_generation: crate::frame_generation::FrameGeneration::new(),
             dynamic: Default::default(),
+            vsync_mode: Default::default(),
+            present_modes: Vec::new(),
+            frame_rate_limit: 0.0,
+            display_refresh_rate: 0.0,
             upscaler_resets: 0,
             caps,
             detected_caps: caps,
@@ -4980,6 +5000,74 @@ impl Renderer {
             Target::Recording { images, .. } => std::mem::take(images),
             _ => Vec::new(),
         }
+    }
+
+    // ----- V-Sync and the frame rate limit ---------------------------------------------------
+
+    /// Asks for a V-Sync mode (`vsync` and `vsync_mode` by name, `[window] vsync` to start
+    /// with). A window's surface takes the present mode at once, without losing anything it
+    /// holds: the first of [`VsyncMode::preferences`](crate::VsyncMode::preferences) it offers
+    /// (FIFO where it offers none of them). Any other renderer stores the mode and reads it
+    /// back. See [`crate::presentation`].
+    ///
+    /// The surface is reconfigured here rather than at the next frame because nothing holds
+    /// one of its textures between frames: a frame acquires, draws and presents inside
+    /// [`Renderer::render_world`], and a real frame frame generation leaves waiting is kept in
+    /// the generator's own texture until [`Renderer::present_pending`] acquires again.
+    pub fn set_vsync_mode(&mut self, mode: crate::VsyncMode) {
+        self.vsync_mode = mode;
+        let present_mode = mode.choose(&self.present_modes);
+        if let Target::Surface { surface, config } = &mut self.target
+            && config.present_mode != present_mode
+        {
+            tracing::info!(?mode, from = ?config.present_mode, to = ?present_mode, "V-Sync");
+            config.present_mode = present_mode;
+            surface.configure(&self.device, config);
+        }
+    }
+
+    /// What [`Renderer::set_vsync_mode`] last asked for; [`VsyncMode::On`](crate::VsyncMode)
+    /// by default.
+    pub fn vsync_mode(&self) -> crate::VsyncMode {
+        self.vsync_mode
+    }
+
+    /// The present mode the window's surface uses, or `None` for a renderer without one
+    /// (headless, recording, the editor's viewports).
+    pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
+        match &self.target {
+            Target::Surface { config, .. } => Some(config.present_mode),
+            Target::Offscreen { .. } | Target::Recording { .. } => None,
+        }
+    }
+
+    /// The present modes the window's surface offers; empty without one.
+    pub fn supported_present_modes(&self) -> &[wgpu::PresentMode] {
+        &self.present_modes
+    }
+
+    /// Asks for a frame rate limit in frames a second, 0 for none (`frame_rate_limit` by name).
+    /// Negative and non-finite values are taken as 0. Only the windowed runner acts on it --
+    /// it paces the *rendered* frames, so with frame generation twice as many are presented --
+    /// and every other renderer stores it and reads it back.
+    pub fn set_frame_rate_limit(&mut self, fps: f32) {
+        self.frame_rate_limit = if fps.is_finite() { fps.max(0.0) } else { 0.0 };
+    }
+
+    /// What [`Renderer::set_frame_rate_limit`] last set; 0, no limit, by default.
+    pub fn frame_rate_limit(&self) -> f32 {
+        self.frame_rate_limit
+    }
+
+    /// The refresh rate of the display the window is on, in hertz, as the windowed runner last
+    /// said; 0 where nobody has said (headless, or a platform that does not know).
+    pub fn set_display_refresh_rate(&mut self, hz: f32) {
+        self.display_refresh_rate = if hz.is_finite() { hz.max(0.0) } else { 0.0 };
+    }
+
+    /// See [`Renderer::set_display_refresh_rate`].
+    pub fn display_refresh_rate(&self) -> f32 {
+        self.display_refresh_rate
     }
 
     // ----- Dynamic resolution ------------------------------------------------------------

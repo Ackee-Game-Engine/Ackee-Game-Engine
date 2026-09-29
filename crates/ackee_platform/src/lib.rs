@@ -32,8 +32,13 @@ pub struct WindowConfig {
     pub title: String,
     pub width: u32,
     pub height: u32,
-    /// Wait for the display's refresh when presenting.
+    /// Wait for the display's refresh when presenting: where the window starts, which a game
+    /// changes with `vsync` and `vsync_mode` by name.
     pub vsync: bool,
+    /// Frames a second the window is held to, 0 for no limit: where it starts, which a game
+    /// changes with `frame_rate_limit` by name. It counts rendered frames, and only the window
+    /// acts on it; headless runs and replays store it and run as they would without.
+    pub frame_rate_limit: f32,
     pub resizable: bool,
     /// Take an HDR surface where the display offers one. A display that has none gets the
     /// sRGB surface it always had, so this is a preference rather than a requirement.
@@ -78,6 +83,7 @@ impl Default for WindowConfig {
             width: 1280,
             height: 720,
             vsync: true,
+            frame_rate_limit: 0.0,
             resizable: true,
             hdr: false,
             frame_generation: false,

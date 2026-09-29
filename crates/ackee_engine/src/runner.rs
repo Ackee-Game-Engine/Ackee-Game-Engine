@@ -20,106 +20,9 @@ use winit::window::{Window, WindowId};
 
 use crate::app::{App, AppExit};
 use crate::error::EngineError;
+use crate::frame_pacing::FramePacer;
 
 type RendererFuture = Pin<Box<dyn Future<Output = Result<Renderer, RenderError>>>>;
-
-/// Presents the real frame a generating frame leaves waiting (Phase 22, frame generation),
-/// paced after the generated frame the renderer presented before it.
-///
-/// Each rendered frame presents twice: the generated frame, halfway between the last real
-/// frame and this one, and then this one. The real frame is therefore shown one generated frame
-/// late, which is the latency frame generation costs by design.
-///
-/// **With vsync** (FIFO) the swapchain paces the two: each present takes a refresh of its own,
-/// so the real frame is handed over at once and the display spaces them.
-///
-/// **Without vsync** a present is shown as soon as it is made, so the real frame is held until
-/// half of the smoothed production time has passed since the generated frame went out. The
-/// production time is the time from one real present to the next generated one -- what a
-/// frame costs to simulate and draw -- smoothed exponentially (1/8 of each new frame). It
-/// leaves out the wait itself: smoothing the whole real-to-real interval, wait included, would
-/// feed the wait back into itself and settle at a wait as long as the frame, halving the frame
-/// rate. The wait is capped at 25 ms, and a gap over 250 ms (a load, a window being dragged) is
-/// not taken as a frame's cost. The main thread sleeps to within a millisecond of the deadline
-/// and spins the rest.
-///
-/// This is simple and bounded, not ideal: the wait is spent on the main thread, so a frame
-/// that takes `p` to produce is shown for `p / 2` generated and `p` real, and the real frame
-/// rate drops to `1 / (1.5 p)` while `2 / (1.5 p)` frames reach the screen. Pacing evenly at the
-/// full rate needs the wait to overlap the next frame's work, which is the render thread's to
-/// give (Phase 23); with vsync the display does it already.
-#[derive(Debug)]
-pub(crate) struct FramePacer {
-    vsync: bool,
-    /// The smoothed production time, in seconds, once one has been measured.
-    production: Option<f64>,
-}
-
-impl FramePacer {
-    /// How much of each new production time the smoothed one takes.
-    const SMOOTHING: f64 = 0.125;
-    /// The longest the real frame is held.
-    const MAX_WAIT: std::time::Duration = std::time::Duration::from_millis(25);
-    /// A gap longer than this is not a frame's cost.
-    const MAX_PRODUCTION: std::time::Duration = std::time::Duration::from_millis(250);
-
-    pub(crate) fn new(vsync: bool) -> Self {
-        Self {
-            vsync,
-            production: None,
-        }
-    }
-
-    /// Presents the renderer's waiting real frame, if it has one, after the pacing above.
-    pub(crate) fn present_real_frame(
-        &mut self,
-        renderer: &mut Renderer,
-    ) -> Result<(), RenderError> {
-        if !renderer.has_pending_present() {
-            return Ok(());
-        }
-        ackee_core::profile_scope!("frame generation present");
-        if !self.vsync {
-            let mut recent = renderer.present_history().rev();
-            if let Some(generated) = recent.next().filter(|present| present.generated) {
-                if let Some(production) = recent
-                    .find(|present| !present.generated)
-                    .and_then(|real| generated.at.checked_sub(real.at))
-                    .filter(|production| *production <= Self::MAX_PRODUCTION)
-                {
-                    let seconds = production.as_secs_f64();
-                    self.production = Some(match self.production {
-                        Some(smoothed) => smoothed + (seconds - smoothed) * Self::SMOOTHING,
-                        None => seconds,
-                    });
-                }
-                if let Some(smoothed) = self.production {
-                    let wait =
-                        std::time::Duration::from_secs_f64(smoothed * 0.5).min(Self::MAX_WAIT);
-                    wait_until(generated.at + wait);
-                }
-            }
-        }
-        renderer.present_pending()?;
-        Ok(())
-    }
-}
-
-/// Waits until `deadline` on the profiler's clock: a sleep to within a millisecond of it, which
-/// the system's timer may overshoot by about that, and a spin for the rest.
-fn wait_until(deadline: std::time::Duration) {
-    const SPIN: std::time::Duration = std::time::Duration::from_millis(1);
-    loop {
-        let Some(left) = deadline.checked_sub(ackee_core::profile::now()) else {
-            return;
-        };
-        if left > SPIN {
-            std::thread::sleep(left - SPIN);
-        } else {
-            std::hint::spin_loop();
-        }
-    }
-}
 
 /// Hands a window's `[window] dynamic_resolution` to its renderer: on with the budget and
 /// bounds where it is set, off otherwise. The renderer acts on it only where it presents
@@ -136,6 +39,14 @@ pub(crate) fn apply_dynamic_resolution(
         });
     }
     renderer.set_dynamic_resolution(window.dynamic_resolution.is_some());
+}
+
+/// The refresh rate of the display `window` is on, in hertz; 0 where the platform does not say.
+fn refresh_rate(window: &Window) -> f32 {
+    window
+        .current_monitor()
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        .map_or(0.0, |millihertz| millihertz as f32 / 1000.0)
 }
 
 struct Runner {
@@ -174,6 +85,16 @@ impl Runner {
         event_loop.exit();
     }
 
+    /// Tells the renderer the refresh rate of the display the window is on now.
+    fn note_refresh_rate(&mut self) {
+        if let Some(window) = &self.window {
+            let hz = refresh_rate(window);
+            if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
+                renderer.set_display_refresh_rate(hz);
+            }
+        }
+    }
+
     /// Polls the renderer being created; once it's ready, starts the app.
     fn poll_renderer(&mut self, event_loop: &ActiveEventLoop) {
         let Some((window, future)) = &mut self.pending else {
@@ -205,7 +126,11 @@ impl Runner {
         // on how fast this GPU was.
         apply_dynamic_resolution(&mut renderer, &self.app.window);
         renderer.hold_dynamic_resolution(self.app.fixed_delta.is_some());
-        self.app.pacer = Some(FramePacer::new(self.app.window.vsync));
+        // The frame rate limit is the window's to keep, from the first frame (ADR 0058); V-Sync
+        // was given to the surface when it was made.
+        renderer.set_frame_rate_limit(self.app.window.frame_rate_limit);
+        renderer.set_display_refresh_rate(refresh_rate(&window));
+        self.app.pacer = Some(FramePacer::default());
         self.app.world.insert_resource(renderer);
         self.app.run_startup();
         window.request_redraw();
@@ -272,6 +197,11 @@ impl ApplicationHandler for Runner {
                 if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
                     renderer.resize(size.width, size.height);
                 }
+                self.note_refresh_rate();
+            }
+            // A window dragged or snapped to another display takes that display's refresh.
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.note_refresh_rate();
             }
             WindowEvent::RedrawRequested => {
                 // Pads are read at the start of the frame, as the window's own events arrive
@@ -356,7 +286,11 @@ impl ApplicationHandler for Runner {
                         .is_some()
                 {
                     event_loop.exit();
+                    return;
                 }
+                // The frame rate limit, last of all: after the present and before the next
+                // frame reads its input (`frame_pacing.rs`).
+                self.app.limit_frame_rate();
             }
             _ => {}
         }

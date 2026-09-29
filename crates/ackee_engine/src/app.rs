@@ -32,9 +32,9 @@ pub struct App {
     pub(crate) window: WindowConfig,
     pub(crate) frame_limit: Option<u64>,
     pub(crate) fixed_delta: Option<Duration>,
-    /// The windowed runner's pacing of frame generation's real frames; `None` everywhere
-    /// else, where nothing is ever left waiting to be presented.
-    pub(crate) pacer: Option<crate::runner::FramePacer>,
+    /// The windowed runner's pacing: the frame rate limit, and frame generation's real frames.
+    /// `None` everywhere else, where nothing is limited or left waiting to be presented.
+    pub(crate) pacer: Option<crate::frame_pacing::FramePacer>,
 }
 
 impl std::fmt::Debug for App {
@@ -179,9 +179,10 @@ impl App {
     ) -> Result<ImageData, EngineError> {
         let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
         // Stored and read back by name, and ignored: an offscreen renderer never generates,
-        // and never lets a timer choose its render scale.
+        // never lets a timer choose its render scale, and never waits for a display or a limit.
         renderer.set_frame_generation(self.window.frame_generation);
         crate::runner::apply_dynamic_resolution(&mut renderer, &self.window);
+        apply_presentation(&mut renderer, &self.window);
         self.fixed_delta
             .get_or_insert(Duration::from_secs_f64(1.0 / 60.0));
         self.world.insert_resource(renderer);
@@ -247,6 +248,7 @@ impl App {
         // and is drawn at the fixed scale whatever dynamic resolution says.
         renderer.set_frame_generation(self.window.frame_generation);
         crate::runner::apply_dynamic_resolution(&mut renderer, &self.window);
+        apply_presentation(&mut renderer, &self.window);
         let frame_delta = self
             .fixed_delta
             .unwrap_or(Duration::from_secs_f64(1.0 / 60.0));
@@ -405,6 +407,16 @@ impl App {
         Ok(())
     }
 
+    /// Waits for the frame rate limit, where the windowed runner paces frames: after the frame
+    /// is presented, before the next reads its input (`frame_pacing.rs`).
+    pub(crate) fn limit_frame_rate(&mut self) {
+        if let (Some(pacer), Some(renderer)) =
+            (self.pacer.as_mut(), self.world.resource::<Renderer>())
+        {
+            pacer.limit_frame_rate(renderer);
+        }
+    }
+
     pub(crate) fn frame_count(&self) -> u64 {
         self.world.resource::<Time>().map_or(0, Time::frame)
     }
@@ -443,6 +455,16 @@ impl Simulation {
         self.app.run_shutdown();
         self.app.world
     }
+}
+
+/// Hands a window's V-Sync and frame rate limit to a renderer without a window, which stores
+/// them so a game reads back what the project set, and acts on neither.
+fn apply_presentation(renderer: &mut Renderer, window: &WindowConfig) {
+    renderer.set_vsync_mode(match window.vsync {
+        true => ackee_render::VsyncMode::On,
+        false => ackee_render::VsyncMode::Off,
+    });
+    renderer.set_frame_rate_limit(window.frame_rate_limit);
 }
 
 /// The Halton sequence's `index`-th value in `base`: an even spread with no clumping, which is

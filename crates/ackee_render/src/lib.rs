@@ -47,6 +47,7 @@ pub mod particles;
 mod pipeline_cache;
 mod post;
 pub mod precipitation;
+pub mod presentation;
 mod probes;
 mod ray_reconstruction;
 mod ray_reflections;
@@ -130,6 +131,7 @@ pub use precipitation::{
     PrecipitationHit, PrecipitationKind, RAIN_DROPS, RAIN_EXTENT, RAIN_FALL_SPEED, SNOW_EXTENT,
     SNOW_FALL_SPEED, SNOW_FLAKES, SPLASH_SLOTS,
 };
+pub use presentation::VsyncMode;
 pub use ray_reconstruction::RayReconstructionGuideImages;
 pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLECTION_PROBE_SIZE};
 pub use renderer::{

@@ -45,3 +45,9 @@ ackee_character.workspace = true
 ackee_project.workspace = true
 image.workspace = true
 pollster.workspace = true
+
+# Opens a real window, which needs the main thread, so it is its own program. It runs only with
+# `-- --ignored`, like the windowed player tests.
+[[test]]
+name = "window_pacing"
+harness = false

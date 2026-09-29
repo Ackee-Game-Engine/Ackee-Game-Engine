@@ -26,6 +26,7 @@ pub mod cook;
 pub mod engine_components;
 mod error;
 pub mod faces;
+pub mod frame_pacing;
 pub mod game;
 pub mod hair;
 pub mod import_report;

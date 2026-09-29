@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.16**). A module records the version it was built
+The API version is `major.minor` (currently **1.17**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -70,6 +70,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.15 | The weather and the clock: the whole state read and set as one `AckeeWeather` (`weather_get`, `weather_set`), `*.weather.ron` presets by name, the time of day, the sun's direction, this step's weather events (polled by count and index, as the clip events are), and looping sounds with their volume and their stop. The three setters are **authority only**: on a client they answer `false` and warn, because the server owns the weather. See [Weather and time of day](../weather.md#from-gameplay) |
 
 | 1.16 | Games with more than one level: `scene_load` replaces the scene with another scene file at the end of the frame, carrying over the globals the new file does not name, and makes that file the one `scene_reload` puts back |
+| 1.17 | Gamepads and the mouse wheel: pad buttons (down, pressed, released), axes and sticks with their deadzones (`pad_set_deadzones`), rumble, the pad count and each pad's family, the device the player last touched, the names of an input map's bindings for prompts (`input_binding_name`), and this frame's wheel (`mouse_wheel`). Pad 0 is the player's (the one used last); 1 to 8 are slots. See [Input](../input.md#gamepads) and [ADR 0056](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0056-gamepads-and-the-mouse-wheel.md) |
 
 ### Engine events are polled, not delivered
 

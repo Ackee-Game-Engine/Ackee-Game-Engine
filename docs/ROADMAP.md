@@ -93,7 +93,8 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] Sample: Ackee Blaster, a 2D arcade game in `samples/blaster_rust` and `samples/blaster_cpp`
 - [x] Documentation site: the Ackee book (mdBook, `docs/book`), built in CI, published to GitHub Pages on demand
 - [x] Rust static-link mode for shipping builds (deferred here; done in Phase 6, [ADR 0016](adr/0016-static-module-linking.md))
-- [ ] Gamepads (gilrs), retained-mode UI widgets (GPU particles were done in Phase 7)
+- [x] Gamepads (gilrs), done later with the mouse wheel: hot-plug, eight pads with the one used last as the player's, one layout by position, radial deadzones, pad and wheel bindings and analog axes in the input map, rumble, the last device and the pad's family for prompts, pads and the wheel in recordings (format 2); ABI 1.17 in both SDKs ([ADR 0056](adr/0056-gamepads-and-the-mouse-wheel.md))
+- [ ] Retained-mode UI widgets (GPU particles were done in Phase 7)
 - [ ] Verified on Linux (CI)
 
 **Done when:**
@@ -145,7 +146,8 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.14 | 20 | Characters: animation graph parameters and states, IK, socket and look-at targets, foot placement, socket transforms, blendshape weights, facial performances, character variants (events needed no minor: they arrive through the 1.4 event tables under the component name `animation`) |
 | 1.15 | 21 | Weather and time of day: the weather state and presets, sun and moon, lightning and weather events; looping sounds with handles, volume and fades |
 | 1.16 | 19 (done) | Games with more than one level: `load_scene`, which replaces the scene with one named by path and carries the globals it does not name (taken by the Breachline sample's campaign) |
-| 1.17 | 27 | Navigation: find path into `AckeeNavPoint`s, nearest and random points, the walkability raycast, floor height, agent types, area costs, links enabled and disabled, region rebuilds, the navigation version and a path's staleness (taken ahead of Phase 26, whose code has not started) |
+| 1.17 | 5 (done) | Gamepads and the mouse wheel: pad buttons, axes and sticks with their deadzones, rumble, the last input device and the pad's family, binding names for prompts, and this frame's wheel ([ADR 0056](adr/0056-gamepads-and-the-mouse-wheel.md); committed ahead of navigation, which moves to 1.18) |
+| 1.18 | 27 | Navigation: find path into `AckeeNavPoint`s, nearest and random points, the walkability raycast, floor height, agent types, area costs, links enabled and disabled, region rebuilds, the navigation version and a path's staleness (taken ahead of Phase 26, whose code has not started) |
 | next free | 26 | ECS scripting: data component and system extension tables, chunked query iteration, per-system commands, module resources, typed data access and run-time insert and remove for behaviours, `Transform` as a query term with a C layout |
 | later | 11 (deferred) | Platform queries, save-store access |
 

@@ -7,6 +7,7 @@
 *.cppm text eol=lf
 *.hdr binary
 *.probes binary
+*.nav binary
 *.envmap binary
 *.ackpak binary
 *.graph.ron text eol=lf

@@ -680,6 +680,14 @@ shading), so each pixel only considers the lights near it: Full-tier GPUs shade 
 and spot lights a frame, WebGL2-class GPUs up to 170 (the nearest to the camera when there are
 more).
 
+A light that is off costs nothing. A point, spot, rect or disc light whose intensity or colour is
+zero (or so near it that no exposure lifts it off black: under a ten-thousandth of a candela in
+its strongest channel) is left out before anything else sees it, so it takes no place in that
+budget, no cluster lists, none of the tier's shadow slots and no fog beam. A game can switch a
+whole circuit of lights off by setting their intensity to 0 (with `set_field`, as Fogbound's
+generators do) and switch them back on the next frame, and nothing is allocated either way: the
+buffers are sized for the budget, not for the lights.
+
 ### Area lights
 
 A point light is a point, and what it casts has a hard edge. Real lights have a size, and the

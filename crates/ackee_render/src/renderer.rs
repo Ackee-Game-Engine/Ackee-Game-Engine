@@ -1203,7 +1203,23 @@ impl Default for LocalLight {
     }
 }
 
+/// The brightest a light's strongest channel can be and still be a light that is off: a
+/// ten-thousandth of a candela (or, for an area light, of a candela a square metre), which no
+/// exposure the engine offers lifts off black. See [`LocalLight::is_dark`].
+const DARK_LIGHT: f32 = 1.0e-4;
+
 impl LocalLight {
+    /// Whether the light is off: its intensity or its colour is zero, or so near it that it
+    /// could not light anything a camera would show. A dark light is left out of the frame
+    /// before anything else sees it -- the light budget, the clusters, the shadow slots, the fog's
+    /// beams, the characters' lighting -- so a game can switch lights off by intensity (a
+    /// generator's circuit, a fungus that has not glowed yet) and pay nothing for them. A
+    /// number that is not one is dark too, rather than a NaN in every cluster it touches.
+    fn is_dark(&self) -> bool {
+        let peak = self.color[0].max(self.color[1]).max(self.color[2]) * self.intensity;
+        !(peak > DARK_LIGHT && peak.is_finite())
+    }
+
     fn uniform(&self) -> LocalLightUniform {
         let scale = self.intensity / LUX_PER_LIGHT_UNIT;
         let (angle_scale, angle_offset) = match self.cone {
@@ -7833,7 +7849,14 @@ impl Renderer {
                     ..Default::default()
                 }
             });
-        let local_lights: Vec<LocalLight> = points.chain(spots).chain(rects).chain(discs).collect();
+        // The lights that are off are dropped here, so they take no place in the budget, no
+        // cluster lists and no shadow slot (see `LocalLight::is_dark`).
+        let local_lights: Vec<LocalLight> = points
+            .chain(spots)
+            .chain(rects)
+            .chain(discs)
+            .filter(|light| !light.is_dark())
+            .collect();
         let aspect = self.width as f32 / self.height as f32;
         let camera_2d = world
             .query_ref::<(

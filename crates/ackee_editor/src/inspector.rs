@@ -361,6 +361,26 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                 );
                 optional(
                     ui,
+                    "Nav Link",
+                    &mut desc.nav_link,
+                    !inherited(|t| t.nav_link.is_some()),
+                    |ui, link| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.nav_link.as_ref()));
+                        reflected_ui(ui, "nav link", link, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Nav Area",
+                    &mut desc.nav_area,
+                    !inherited(|t| t.nav_area.is_some()),
+                    |ui, area| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.nav_area.as_ref()));
+                        reflected_ui(ui, "nav area", area, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
                     "Animator",
                     &mut desc.animator,
                     !inherited(|t| t.animator.is_some()),
@@ -2777,7 +2797,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 28] = [
+        let engine: [(&str, bool, AddComponent); 30] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -2853,6 +2873,12 @@ fn add_component_menu(
             }),
             ("Wind Zone", desc.wind_zone.is_some(), |d| {
                 d.wind_zone = Some(WindZoneDesc::default())
+            }),
+            ("Nav Link", desc.nav_link.is_some(), |d| {
+                d.nav_link = Some(ackee_engine::scene::navigation::NavLinkDesc::default())
+            }),
+            ("Nav Area", desc.nav_area.is_some(), |d| {
+                d.nav_area = Some(ackee_engine::scene::navigation::NavAreaDesc::default())
             }),
             ("Animator", desc.animator.is_some(), |d| {
                 d.animator = Some(AnimatorDesc::default())

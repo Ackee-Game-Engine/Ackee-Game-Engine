@@ -42,6 +42,12 @@ impl Component for NavArea {}
 #[derive(Debug, Clone, PartialEq)]
 pub struct NavigationSettings(pub NavigationDesc);
 
+/// While this resource is in the world, spawning a scene does not build its navigation: the
+/// cook and the command line bake it themselves (through the cache, or to a file) and would
+/// otherwise bake it twice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeferNavigation;
+
 /// Where the navigation came from when the scene loaded, for the report and the tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavOrigin {
@@ -704,6 +710,9 @@ pub fn build_navigation(world: &mut World, desc: Option<&NavigationDesc>, nav_fi
         world.remove_resource::<NavLoadInfo>();
         return;
     };
+    if world.resource::<DeferNavigation>().is_some() {
+        return;
+    }
     let started = std::time::Instant::now();
     let input = collect_input(world, desc);
     let settings = bake_settings(desc, &input);

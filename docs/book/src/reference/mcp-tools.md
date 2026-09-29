@@ -480,7 +480,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
-| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone | required | Which section of the description |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area | required | Which section of the description |
 | `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
 | `merge` | bool | optional | Merge an object into the section rather than replace it |
 
@@ -749,6 +749,56 @@ Permission: `edit`
 | `path` | path | required | The image, under the asset root |
 
 Returns: the path read and the terrain it went into.
+
+## `nav`
+
+### `nav.bake`
+
+Bakes the scene's navigation meshes and writes them beside the scene.
+
+Reads `environment.navigation` (agent types and bake settings), every static collider, the terrain and the `nav_area` and `nav_link` sections, exactly as the player does when it loads the scene, and writes `<scene>.nav`, which the player uses while the scene's colliders and settings still match it. The other `nav.*` tools answer from the latest bake. Nothing in the scene changes and nothing goes into the undo history.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+Takes no arguments.
+
+Returns: per agent type its polygons and tiles (a flying type has a grid: zero of each), the milliseconds it took, the file written, its size and its hash.
+
+### `nav.path`
+
+The path an agent type would walk between two points.
+
+Both ends are snapped to the mesh near them. A path that cannot reach its goal ends as near as it gets and is `partial`. A point where an off-mesh link starts names the link's kind and, for a `nav_link`, its entity; the next point is where the link lands. Bakes first if nothing is baked yet.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `agent` | string | required | The agent type's name |
+| `from` | array<number> | required | The start, as [x, y, z] |
+| `to` | array<number> | required | The goal, as [x, y, z] |
+
+Returns: `points` (each `at` [x, y, z], with `link` {kind, entity} where a link starts), `partial` and `length`, or nothing when the start is nowhere near the mesh.
+
+### `nav.query`
+
+The nearest point on the mesh, the floor height, a walk along the floor or a random point.
+
+`nearest` snaps `at` to the mesh within `extents` (half-sizes, 2 m by default). `height` is the floor under `at` nearest its height. `raycast` walks the floor from `at` towards `to` and reports the wall it meets. `random` is a reachable point within `radius` of `at`, the same for the same `seed`. Bakes first if nothing is baked yet.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `agent` | string | required | The agent type's name |
+| `query` | nearest \| height \| raycast \| random | required | What to ask |
+| `at` | array<number> | required | The point asked about, as [x, y, z] |
+| `to` | array<number> | optional | Where a raycast walks to |
+| `extents` | array<number> | optional | Half-sizes of the box `nearest` looks in |
+| `radius` | number | optional | How far `random` looks, in metres |
+| `seed` | int | optional | Which random point |
+
+Returns: `point` for nearest and random, `height` for height, and for raycast `hit`, with `point`, `normal` and `fraction` where it met a wall.
 
 ## `code`
 

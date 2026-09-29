@@ -122,6 +122,16 @@ An agent type with `fly: true` gets a coarse 3D grid of free space instead of a 
 rasterized at the flyer's cell, with everything under the ground solid. Paths go through it
 without cutting corners and keep only the points they need; every call works on it as on a mesh.
 
+## In the editor, the MCP server and the command line
+
+**Project > Bake Navigation** bakes in the background and writes `<scene>.nav`; **Show >
+Navigation** draws the result, and with two entities selected, the path between them. The MCP
+server has `nav.bake`, `nav.path` and `nav.query` (nearest point, height, raycast, random point);
+the settings are `scene.set_environment`'s `navigation` and the links and areas are
+`scene.set_section`'s `nav_link` and `nav_area`, so an assistant lays out a level's navigation
+with the tools it lays out the level with. On the command line, `ackee nav bake` and `ackee nav
+info` ([Command-line tool](reference/cli.md#ackee-nav)).
+
 ## Cooking and determinism
 
 `ackee cook` bakes the navigation of every scene that has the section and puts `<scene>.nav`

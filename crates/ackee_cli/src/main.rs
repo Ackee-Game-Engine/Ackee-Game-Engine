@@ -24,6 +24,7 @@
 mod builder;
 mod face;
 mod mcp;
+mod nav;
 mod package;
 mod parity;
 mod paths;
@@ -117,6 +118,13 @@ USAGE:
     ackee bake [project-dir] [--scene level.ron]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
+    ackee nav bake [project-dir] [--scene level.ron]
+        Bake the navigation of the startup scene (or --scene, relative to the project) for
+        every agent type its environment.navigation names, and write <scene>.nav beside it:
+        the file the player loads while the scene still matches it.
+    ackee nav info [project-dir] [--scene level.ron]
+        What <scene>.nav holds (agent types, polygons, tiles, links) and whether it is still
+        current for the scene as it is now.
     ackee cook [project-dir] [--out game.ackpak]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
@@ -171,6 +179,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "facecap" => face::cmd_facecap(rest, USAGE),
         "lipsync" => face::cmd_lipsync(rest, USAGE),
         "bake" => cmd_bake(rest),
+        "nav" => cmd_nav(rest),
         "cook" => cmd_cook(rest),
         "package" => cmd_package(rest),
         "parity" => cmd_parity(rest),
@@ -862,6 +871,31 @@ fn cmd_bake(args: &[String]) -> Result<(), String> {
     }
     println!("baked in {:.1} s", started.elapsed().as_secs_f32());
     Ok(())
+}
+
+fn cmd_nav(args: &[String]) -> Result<(), String> {
+    let Some((action, rest)) = args.split_first() else {
+        return Err(format!(
+            "`ackee nav` needs `bake` or `info`
+
+{USAGE}"
+        ));
+    };
+    let parsed = parse(rest, &[], &["--scene"])?;
+    let dir = parsed.project_dir()?;
+    let scene = match parsed.value("--scene") {
+        Some(scene) => dir.join(scene),
+        None => {
+            let project = Project::load(&dir)?;
+            project.scene_path().ok_or_else(|| {
+                format!(
+                    "`{}` has no [game] scene; pass --scene",
+                    project.manifest_path().display()
+                )
+            })?
+        }
+    };
+    nav::cmd_nav(scene, action)
 }
 
 fn cmd_cook(args: &[String]) -> Result<(), String> {

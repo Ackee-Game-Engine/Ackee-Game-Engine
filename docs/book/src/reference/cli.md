@@ -192,6 +192,19 @@ Bakes the light probe volumes of the startup scene (or `--scene`, relative to th
 directory) and writes each volume's `file` ([Baked lighting](../rendering.md#baked-lighting)).
 Bakes are deterministic: the same scene gives the same files.
 
+## `ackee nav`
+
+```text
+ackee nav bake [project-dir] [--scene level.ron]
+ackee nav info [project-dir] [--scene level.ron]
+```
+
+`bake` bakes the navigation of the startup scene (or `--scene`) for every agent type its
+`environment.navigation` names and writes `<scene>.nav` beside it: the file the player loads while
+the scene still matches it, byte for byte what `ackee cook` would write. `info` says what a baked
+file holds — each agent type's polygons, tiles and links, or a flyer's grid — and whether it is
+still current for the scene as it is now ([Navigation](../navigation.md)).
+
 ## `ackee render`
 
 ```text

@@ -78,6 +78,10 @@ pub enum GizmoShape {
     MoonNow,
     /// The circle the two arcs rise over: the ground plane through the gizmo's centre.
     Horizon,
+    /// A `nav_link`: an arc from the entity to where the link lands.
+    NavLink,
+    /// A `nav_area` box.
+    NavArea,
 }
 
 /// A world-space line.
@@ -260,6 +264,54 @@ pub fn render_volume_lines(transform: &Transform, volume: &RenderVolumeDesc) -> 
         }
     }
     lines
+}
+
+/// A `nav_link`'s arc from its entity to where it lands (`end`, in the entity's frame), with a
+/// cross at each end.
+pub fn nav_link_lines(
+    transform: &Transform,
+    link: &ackee_engine::scene::navigation::NavLinkDesc,
+) -> Vec<GizmoLine> {
+    let matrix = transform.matrix();
+    let start = transform.translation;
+    let end = matrix.transform_point3(Vec3::from(link.end));
+    let lift = (end - start).length() * 0.25 + 0.3;
+    let mid = (start + end) * 0.5 + Vec3::Y * lift;
+    let mut lines = Vec::new();
+    let mut previous = start;
+    for k in 1..=12 {
+        let t = k as f32 / 12.0;
+        let point = start.lerp(mid, t).lerp(mid.lerp(end, t), t);
+        lines.push(GizmoLine {
+            from: previous,
+            to: point,
+            shape: GizmoShape::NavLink,
+        });
+        previous = point;
+    }
+    for at in [start, end] {
+        let r = link.radius.max(0.05);
+        for axis in [Vec3::X, Vec3::Z] {
+            lines.push(GizmoLine {
+                from: at - axis * r,
+                to: at + axis * r,
+                shape: GizmoShape::NavLink,
+            });
+        }
+    }
+    lines
+}
+
+/// A `nav_area`'s box.
+pub fn nav_area_lines(
+    transform: &Transform,
+    area: &ackee_engine::scene::navigation::NavAreaDesc,
+) -> Vec<GizmoLine> {
+    box_lines(
+        &transform.matrix(),
+        Vec3::from(area.size).abs() * 0.5,
+        GizmoShape::NavArea,
+    )
 }
 
 /// The twelve edges of a box with these half extents, in a transform's space.
@@ -994,6 +1046,12 @@ impl Editor {
             }
             if let Some(joint) = &desc.joint {
                 lines.extend(joint_lines(&transform, joint));
+            }
+            if let Some(link) = &desc.nav_link {
+                lines.extend(nav_link_lines(&transform, link));
+            }
+            if let Some(area) = &desc.nav_area {
+                lines.extend(nav_area_lines(&transform, area));
             }
         }
         lines

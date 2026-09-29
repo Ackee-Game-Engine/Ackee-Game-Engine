@@ -322,6 +322,12 @@ pub struct UiState {
     pub panes: [crate::viewport::Pane; 3],
     /// Draw collider shapes, joints and contacts over the view.
     pub physics_debug: bool,
+    /// Draw the baked navigation (Show > Navigation).
+    pub nav_overlay: bool,
+    /// Which agent type's navigation the overlay draws.
+    pub nav_agent: usize,
+    /// A navigation bake in progress.
+    pub nav_bake: Option<ackee_editor_core::navigation::NavBakeJob>,
     /// The scale tool resizes the selection's collider shape instead of the entity.
     pub collider_handles: bool,
     pub ragdoll_preview: Option<RagdollPreview>,
@@ -580,6 +586,9 @@ impl EditorApp {
                 layout: Default::default(),
                 panes: Default::default(),
                 physics_debug: false,
+                nav_overlay: false,
+                nav_agent: 0,
+                nav_bake: None,
                 collider_handles: false,
                 ragdoll_preview: None,
                 ragdoll_panel: None,
@@ -1079,6 +1088,41 @@ impl EditorApp {
         }
     }
 
+    /// Bakes the scene's navigation in the background and shows it.
+    pub fn bake_navigation(&mut self) {
+        if self.ui.nav_bake.is_some() {
+            return;
+        }
+        match self.editor.start_navigation_bake() {
+            Ok(job) => {
+                self.ui.nav_bake = Some(job);
+                self.ui.notify("Baking navigation...");
+            }
+            Err(error) => self.ui.error(format!("cannot bake navigation: {error}")),
+        }
+    }
+
+    fn poll_navigation_bake(&mut self) {
+        let ready = self.ui.nav_bake.as_mut().is_some_and(|job| job.poll());
+        if !ready {
+            return;
+        }
+        let job = self.ui.nav_bake.take().expect("checked above");
+        match self.editor.finish_navigation_bake(job) {
+            Ok(summary) => {
+                for (agent, polygons, tiles) in &summary.agents {
+                    self.ui.log.push(format!(
+                        "[nav] {agent}: {polygons} polygons in {tiles} tiles"
+                    ));
+                }
+                self.ui.nav_overlay = true;
+                self.ui
+                    .notify(format!("Baked navigation in {:.0} ms", summary.millis));
+            }
+            Err(error) => self.ui.error(format!("navigation bake failed: {error}")),
+        }
+    }
+
     /// Bakes the scene's light probe volumes in the background.
     pub fn bake_lighting(&mut self) {
         if self.ui.bake.is_some() {
@@ -1089,6 +1133,7 @@ impl EditorApp {
     }
 
     fn poll_bake(&mut self) {
+        self.poll_navigation_bake();
         let Some(result) = self.ui.bake.as_mut().and_then(|job| job.poll().cloned()) else {
             return;
         };
@@ -1214,6 +1259,18 @@ impl EditorApp {
         let orthographic = self.editor.camera.render_orthographic();
         let editing = self.editor.is_editing();
         let physics_debug = self.ui.physics_debug;
+        // The navigation overlay: the path tester is the path between the first two selected
+        // entities, for the agent type chosen in the Show menu.
+        let nav_path = match self.editor.selected().as_slice() {
+            [a, b, ..] => self
+                .editor
+                .world_transform(*a)
+                .zip(self.editor.world_transform(*b))
+                .map(|(a, b)| (a.translation, b.translation)),
+            _ => None,
+        };
+        let nav_overlay = self.ui.nav_overlay;
+        let nav_agent = self.ui.nav_agent;
         let world = self.editor.world_mut();
         if world.resource::<Renderer>().is_none() {
             return;
@@ -1238,6 +1295,14 @@ impl EditorApp {
             },
             on_top: false,
         });
+        world.insert_resource(ackee_engine::navigation::NavDebugDraw {
+            enabled: nav_overlay,
+            agent: nav_agent,
+            path: nav_path,
+        });
+        if nav_overlay && editing {
+            ackee_engine::navigation::draw_navigation_debug(world);
+        }
         // Play mode's schedule draws them; while editing, bring physics up to date with the
         // scene (without simulating) and draw them here.
         if physics_debug && editing {
@@ -1986,6 +2051,25 @@ impl EditorApp {
             {
                 self.bake_lighting();
             }
+            let baking_nav = self.ui.nav_bake.is_some();
+            let has_nav = self.editor.navigation_desc().is_some();
+            if ui
+                .add_enabled(
+                    has_nav && !baking_nav,
+                    egui::Button::new(if baking_nav {
+                        "Baking Navigation..."
+                    } else {
+                        "Bake Navigation"
+                    }),
+                )
+                .on_hover_text(
+                    "Bake the navigation meshes environment.navigation asks for, and write \
+                     <scene>.nav beside the scene",
+                )
+                .clicked()
+            {
+                self.bake_navigation();
+            }
             if ui
                 .add_enabled(!baking, egui::Button::new("Bake from Dynamic GI"))
                 .on_hover_text(
@@ -2247,6 +2331,8 @@ impl EditorApp {
                 Command::BuildModule => self.build_module(),
                 Command::PackageGame => self.package_game(),
                 Command::BakeLighting => self.bake_lighting(),
+                Command::BakeNavigation => self.bake_navigation(),
+                Command::ToggleNavigationOverlay => self.ui.nav_overlay = !self.ui.nav_overlay,
                 Command::BakeFromDynamicGi => self.bake_from_dynamic_gi(),
                 Command::ProjectSettings => self.ui.dialog = Some(Dialog::ProjectSettings),
                 Command::EditorPreferences => self.ui.dialog = Some(Dialog::Preferences),

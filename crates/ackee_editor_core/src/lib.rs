@@ -26,6 +26,7 @@ pub mod library;
 pub mod live_link;
 pub mod material_editor;
 pub mod model_inspector;
+pub mod navigation;
 pub mod picking;
 pub mod pie;
 pub mod prefab;

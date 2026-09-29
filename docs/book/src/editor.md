@@ -599,6 +599,12 @@ See [Networking](networking.md) for what the worlds exchange.
   hot-reloads the module when it finishes.
 - **Project > Bake Lighting** bakes the scene's light probe volumes as the scene is now, saved
   or not, and shows the result right away ([Baked lighting](rendering.md#baked-lighting)).
+- **Project > Bake Navigation** bakes the navigation meshes the scene's
+  `environment.navigation` asks for, in the background, writes `<scene>.nav` beside the scene and
+  turns on **Show > Navigation**: polygons tinted by area, links as arcs, and, with two entities
+  selected, the path between them for the agent type chosen under it — the path tester
+  ([Navigation](navigation.md)). `nav_link` and `nav_area` entities have gizmos, and the Add
+  Component menu has both.
 - **Project > Package Game** runs `ackee package`
   ([Cooking and packaging](packaging.md)).
 - **Project > Project Settings** edits `ackee.toml`'s startup scene, input map, window

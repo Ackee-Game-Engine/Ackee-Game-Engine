@@ -1076,6 +1076,7 @@ fn navigation_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Vec<
     let baked = ackee_core::tasks::par_map(scenes, |(name, scene)| {
         let desc = scene.environment.navigation.clone()?;
         let mut world = ackee_ecs::World::new();
+        world.insert_resource(crate::navigation::DeferNavigation);
         if let Err(error) = crate::game::spawn_scene(&mut world, &scene, root) {
             ackee_core::log::warn!(%error, scene = %name, "cannot spawn a scene to bake its navigation");
             return None;

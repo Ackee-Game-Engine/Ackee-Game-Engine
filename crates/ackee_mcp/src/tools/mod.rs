@@ -8,6 +8,7 @@ pub mod characters;
 pub mod code;
 pub mod graph;
 pub mod live;
+pub mod nav;
 pub mod project;
 pub mod run;
 pub mod scene;
@@ -31,6 +32,7 @@ pub fn add_all(
         .add(Box::new(assets::AssetTools::new(session.clone())))
         .add(Box::new(scene::SceneTools::new(session.clone())))
         .add(Box::new(terrain::TerrainTools::new(session.clone())))
+        .add(Box::new(nav::NavTools::new(session.clone())))
         .add(Box::new(code::CodeTools::new(session.clone())))
         .add(Box::new(graph::GraphTools::new(session.clone())))
         .add(Box::new(characters::CharacterTools::new(session.clone())))
@@ -52,6 +54,7 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(assets::TOOLS)
         .chain(scene::TOOLS)
         .chain(terrain::TOOLS)
+        .chain(nav::TOOLS)
         .chain(code::TOOLS)
         .chain(graph::TOOLS)
         .chain(characters::TOOLS)

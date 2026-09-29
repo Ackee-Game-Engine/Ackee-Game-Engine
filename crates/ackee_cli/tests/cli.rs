@@ -1594,3 +1594,48 @@ fn wav_of_silence(rate: u32, samples: u32) -> Vec<u8> {
     out.extend(std::iter::repeat_n(0u8, data_len as usize));
     out
 }
+
+#[test]
+fn nav_bake_writes_what_the_cook_would_and_info_says_when_it_is_stale() {
+    let dir = scratch("nav");
+    let level = r#"(
+    environment: (navigation: Some((agents: [(name: "human")], tile_size: 32))),
+    entities: [
+        (name: Some("Ground"), transform: (translation: (0.0, -0.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (10.0, 0.5, 10.0))))),
+        (name: Some("Wall"), transform: (translation: (0.0, 1.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (0.25, 1.5, 6.0))))),
+    ],
+)"#;
+    std::fs::write(dir.join("level.ron"), level).unwrap();
+    let out = ackee(&["nav", "bake", ".", "--scene", "level.ron"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("human:"), "{}", text(&out));
+    let baked = std::fs::read(dir.join("level.nav")).unwrap();
+
+    // The cook bakes the same bytes (and writes them beside the scene too).
+    std::fs::remove_file(dir.join("level.nav")).unwrap();
+    let report = ackee_engine::cook::cook_to_file(
+        &ackee_engine::cook::CookOptions {
+            root: dir.clone(),
+            scene: Some(dir.join("level.ron")),
+            ..Default::default()
+        },
+        &dir.join("game.ackpak"),
+    )
+    .unwrap();
+    assert_eq!(report.count(ackee_engine::cook::CookKind::Navigation), 1);
+    assert_eq!(std::fs::read(dir.join("level.nav")).unwrap(), baked);
+
+    let out = ackee(&["nav", "info", ".", "--scene", "level.ron"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("(current)"), "{}", text(&out));
+    std::fs::write(
+        dir.join("level.ron"),
+        level.replace("(0.25, 1.5, 6.0)", "(0.25, 1.5, 7.0)"),
+    )
+    .unwrap();
+    let out = ackee(&["nav", "info", ".", "--scene", "level.ron"], &dir);
+    assert!(text(&out).contains("stale"), "{}", text(&out));
+
+    let out = ackee(&["nav", "sideways", "."], &dir);
+    assert!(!out.status.success());
+}

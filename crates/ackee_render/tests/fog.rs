@@ -778,3 +778,185 @@ fn fog_with_a_sweeping_beam_repeats_byte_for_byte() {
     }
     assert_ne!(first[0], first[15], "and the beam did sweep");
 }
+
+/// A street lamp pointing down: a 20-degree cone, eight metres long, bright enough in the lamp
+/// fog to read without clipping.
+fn street_lamp(world: &mut World, at: Vec3, intensity: f32) -> ackee_ecs::Entity {
+    world.spawn_bundle((
+        Transform::from_translation(at).looking_to(Vec3::NEG_Y, Vec3::Z),
+        SpotLight {
+            color: [1.0; 3],
+            intensity,
+            range: 8.0,
+            inner_angle: 10f32.to_radians(),
+            outer_angle: 20f32.to_radians(),
+            ..Default::default()
+        },
+    ))
+}
+
+/// Twelve lamps in a row across the view, each pointing down into the fog: every one draws its
+/// shaft, per pixel, and they are all the same shaft. Until ADR 0061 the nearest eight were
+/// drawn per pixel and the other four went through the froxels, as rows of squares.
+#[test]
+fn every_spot_light_in_the_fog_draws_its_shaft() {
+    let _guard = gpu_lock();
+    const WIDTH: u32 = 640;
+    const HEIGHT: u32 = 360;
+    let Some(mut renderer) = sized_renderer(WIDTH, HEIGHT, Tier::Full) else {
+        return;
+    };
+    renderer.set_fog(lamp_fog());
+    let mut world = dark_world(100.0);
+    let lamps: Vec<Vec3> = (0..12)
+        .map(|i| Vec3::new(-22.0 + i as f32 * 4.0, 3.0, -30.0))
+        .collect();
+    for &at in &lamps {
+        street_lamp(&mut world, at, 400000.0);
+    }
+    for _ in 0..8 {
+        render(&mut renderer, &world);
+    }
+    let image = render(&mut renderer, &world);
+    save(&image, "fog_twelve_lamps.png");
+    assert_eq!(renderer.fog_beams(), 12, "every lamp is a beam");
+    assert!(renderer.fog_beams_per_tile() >= 12);
+
+    // Three metres under each lamp, and halfway between two at a metre under them, where no
+    // cone reaches.
+    let half_height = 30.0 * 30f32.to_radians().tan();
+    let pixels_per_metre = HEIGHT as f32 / (2.0 * half_height);
+    let on_screen = |p: Vec3| {
+        (
+            (WIDTH as f32 * 0.5 + p.x * pixels_per_metre).round() as u32,
+            (HEIGHT as f32 * 0.5 - p.y * pixels_per_metre).round() as u32,
+        )
+    };
+    let half = pixels_per_metre as u32;
+    let shafts: Vec<f32> = lamps
+        .iter()
+        .map(|&at| glow(&image, on_screen(at - Vec3::Y * 3.0), half))
+        .collect();
+    let mut sorted = shafts.clone();
+    sorted.sort_by(f32::total_cmp);
+    let median = sorted[sorted.len() / 2];
+    let between = glow(
+        &image,
+        on_screen(lamps[5] + Vec3::new(2.0, -1.0, 0.0)),
+        half / 2,
+    );
+    assert!(
+        median > between * 20.0 + 1.0,
+        "the shafts ({median}) stand out of the dark ({between})"
+    );
+    for (i, shaft) in shafts.iter().enumerate() {
+        assert!(
+            *shaft > median * 0.75 && *shaft < median * 1.33,
+            "lamp {i} draws {shaft} where the others draw {median}: {shafts:?}"
+        );
+    }
+}
+
+/// Three lamps in one place, and a tile that can list only one of them: it lists the brightest,
+/// and the frame is that lamp's shaft alone. A desktop GPU never fills a list -- a tile holds
+/// all 4,096 beams a frame can have -- so the cap is the test's.
+#[test]
+fn a_full_tile_keeps_the_brightest_beam() {
+    let _guard = gpu_lock();
+    let run = |intensities: &[f32], cap: Option<usize>| -> Option<ImageData> {
+        let mut renderer = sized_renderer(320, 180, Tier::Full)?;
+        renderer.set_fog(lamp_fog());
+        renderer.cap_fog_beams_per_tile(cap);
+        let mut world = dark_world(100.0);
+        for &intensity in intensities {
+            street_lamp(&mut world, Vec3::new(0.0, 3.0, -15.0), intensity);
+        }
+        for _ in 0..6 {
+            render(&mut renderer, &world);
+        }
+        let image = render(&mut renderer, &world);
+        if cap.is_some() {
+            assert_eq!(renderer.fog_beams_per_tile(), 1);
+        }
+        Some(image)
+    };
+    let Some(capped) = run(&[40000.0, 360000.0, 120000.0], Some(1)) else {
+        return;
+    };
+    let alone = run(&[360000.0], None).unwrap();
+    let all = run(&[40000.0, 360000.0, 120000.0], None).unwrap();
+    save(&capped, "fog_full_tile.png");
+    let worst = capped
+        .rgba8
+        .iter()
+        .zip(&alone.rgba8)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        worst <= 1,
+        "a full tile draws the brightest lamp alone, off by {worst}"
+    );
+    let total = |image: &ImageData| image.rgba8.iter().map(|&c| u64::from(c)).sum::<u64>();
+    assert!(
+        total(&all) > total(&alone),
+        "and without the cap all three are drawn"
+    );
+}
+
+/// A hundred lamps sweeping through the fog, the camera still and then turning: the binning
+/// and the shafts are the same bytes from one run to the next.
+#[test]
+fn a_hundred_beams_repeat_byte_for_byte() {
+    let _guard = gpu_lock();
+    let run = || -> Option<Vec<Vec<u8>>> {
+        let mut renderer = sized_renderer(160, 90, Tier::Full)?;
+        renderer.set_fog(lamp_fog());
+        let mut world = dark_world(100.0);
+        let camera = world
+            .query::<(ackee_ecs::Entity, &Camera)>()
+            .map(|(entity, _)| entity)
+            .next()
+            .unwrap();
+        let lamps: Vec<ackee_ecs::Entity> = (0..100)
+            .map(|i| {
+                let at = Vec3::new(
+                    (i % 10) as f32 * 3.0 - 13.5,
+                    3.0,
+                    -8.0 - (i / 10) as f32 * 3.0,
+                );
+                street_lamp(&mut world, at, 200000.0)
+            })
+            .collect();
+        let mut frames = Vec::new();
+        for frame in 0..10 {
+            for (i, &lamp) in lamps.iter().enumerate() {
+                if let Some(t) = world.get_mut::<Transform>(lamp) {
+                    t.rotation =
+                        ackee_core::math::Quat::from_rotation_z(
+                            (frame as f32 * 0.07 + i as f32 * 0.3).sin() * 0.4,
+                        ) * ackee_core::math::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+                }
+            }
+            if frame >= 5
+                && let Some(t) = world.get_mut::<Transform>(camera)
+            {
+                t.rotation = ackee_core::math::Quat::from_rotation_y((frame - 4) as f32 * 0.02);
+            }
+            frames.push(render(&mut renderer, &world).rgba8);
+        }
+        assert!(renderer.fog_beams() > 90, "{} beams", renderer.fog_beams());
+        Some(frames)
+    };
+    let Some(first) = run() else {
+        return;
+    };
+    let second = run().unwrap();
+    for (i, (a, b)) in first.iter().zip(&second).enumerate() {
+        assert!(
+            a == b,
+            "frame {i} differs between two runs of the same frames"
+        );
+    }
+    assert_ne!(first[0], first[9], "and the lamps did swing");
+}

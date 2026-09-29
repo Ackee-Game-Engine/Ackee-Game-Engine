@@ -5747,6 +5747,31 @@ impl Renderer {
         }
     }
 
+    /// How many spot lights' shafts through the fog the last frame drew: every spot light the
+    /// camera could see with fog along its cone (ADR 0061). Zero without fog and on the
+    /// Downlevel tier, which draws none.
+    pub fn fog_beams(&self) -> usize {
+        self.fog.as_ref().map_or(0, |fog| fog.beams() as usize)
+    }
+
+    /// How many beams one 32-pixel tile of the screen could list in the last frame: as many as
+    /// it had, up to what one storage binding of the device holds for the frame's tiles
+    /// ([`crate::fog::beams_per_tile`]). A tile with more keeps the brightest at the camera.
+    pub fn fog_beams_per_tile(&self) -> usize {
+        self.fog
+            .as_ref()
+            .map_or(0, |fog| fog.beam_capacity() as usize)
+    }
+
+    /// Caps [`Renderer::fog_beams_per_tile`] below the device's, or lifts the cap: for a test of
+    /// what a full list keeps, which a desktop GPU never has.
+    #[doc(hidden)]
+    pub fn cap_fog_beams_per_tile(&mut self, cap: Option<usize>) {
+        if let Some(fog) = self.fog.as_mut() {
+            fog.set_beam_capacity_cap(cap.map(|cap| cap.min(u32::MAX as usize) as u32));
+        }
+    }
+
     /// Toon shading, or `None` for the physical shading.
     pub fn toon(&self) -> Option<crate::toon::ToonSettings> {
         self.toon
@@ -8682,36 +8707,43 @@ impl Renderer {
             uniforms[i].spot[2] = (first + 1) as f32;
             uniforms[i].spot[3] = texel;
         }
-        // The spot lights whose shafts the fog works out per pixel rather than through its
-        // froxels, which draw a narrow cone's edge as a staircase (fog.rs, `fog.wgsl`): the
-        // nearest few, flagged in their own uniform so the froxels leave them out. The Full
-        // tier's, where there is fog to draw them in.
+        // The spot lights' shafts, which the fog works out per pixel rather than through its
+        // froxels, which draw a narrow cone's edge as a staircase (fog.rs, `fog.wgsl`, ADR
+        // 0061): every spot light of the frame, each flagged in its own uniform so the froxels
+        // leave it out, and of those the ones the camera can see with fog along them drawn,
+        // brightest at the camera first. The Full tier's, where there is fog to draw them in.
         let fog_beams: Vec<crate::fog::FogBeam> =
             match self.caps.tier == Tier::Full && self.fog.is_some() && self.fog_settings.any() {
                 true => {
-                    let mut spots: Vec<usize> = (0..local_lights.len())
-                        .filter(|&i| {
-                            local_lights[i].kind == LightKind::Spot
-                                && local_lights[i].intensity > 0.0
-                        })
-                        .collect();
-                    spots.sort_by(|&a, &b| {
-                        let distance =
-                            |i: usize| local_lights[i].position.distance_squared(camera_position);
-                        distance(a).total_cmp(&distance(b)).then(a.cmp(&b))
-                    });
-                    spots.truncate(crate::fog::MAX_FOG_BEAMS);
-                    spots
-                        .into_iter()
+                    let spots: Vec<crate::fog::BeamSource> = (0..local_lights.len())
+                        .filter(|&i| local_lights[i].kind == LightKind::Spot)
                         .map(|i| {
                             // A spot light has no area axes; `axis_y.w` is the flag.
                             uniforms[i].axis_y[3] = 1.0;
-                            crate::fog::FogBeam {
+                            let light = local_lights[i];
+                            let (cos_inner, cos_outer) = light.cone.unwrap_or((-1.0, -1.0));
+                            let [r, g, b] = light.color;
+                            crate::fog::BeamSource {
                                 light: i as u32,
-                                cos_outer: local_lights[i].cone.map_or(-1.0, |(_, outer)| outer),
+                                apex: light.position,
+                                direction: light.direction.normalize_or(Vec3::NEG_Z),
+                                cos_inner,
+                                cos_outer,
+                                range: light.range,
+                                intensity: light.intensity
+                                    * (0.2126 * r + 0.7152 * g + 0.0722 * b).max(0.0),
                             }
                         })
-                        .collect()
+                        .collect();
+                    crate::fog::select_beams(
+                        &spots,
+                        &crate::fog::BeamView {
+                            camera: camera_position,
+                            view_proj,
+                            fog: self.fog_settings,
+                            volumes: &content.fog_volumes,
+                        },
+                    )
                 }
                 false => Vec::new(),
             };
@@ -9158,6 +9190,7 @@ impl Renderer {
         }
         if fog_on && let Some(fog) = self.fog.as_mut() {
             fog.prepare(
+                &self.device,
                 &self.queue,
                 &crate::fog::FogFrame {
                     settings: fog_settings,
@@ -9168,6 +9201,7 @@ impl Renderer {
                     camera: camera_position,
                     frame: self.screen_space.frame_counter(),
                     beams: &fog_beams,
+                    size: (self.width, self.height),
                 },
             );
         }

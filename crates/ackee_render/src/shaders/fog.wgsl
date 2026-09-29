@@ -23,12 +23,17 @@
 // thousands of times brighter than the air beside it. Filtered up from the grid, its edge is a
 // bilinear ramp between froxel centres, and once the tone curve has flattened the top of that
 // ramp what is left of it is a staircase: the shaft reads as a row of squares, and the squares
-// crawl as the cone turns. So the froxels leave the spot lights the renderer hands to
-// `fs_beams` (fog.rs picks them and flags them in `axis_y.w`), and that pass works each one's
-// shaft out per pixel instead: where the view ray enters and leaves the cone, and the light
-// scattered along that stretch, through the same air, the same shadow map and the same
-// transmittance the froxels have. Its edge is as sharp or as soft as the cone's own falloff
-// makes it, at every distance out to the light's range.
+// crawl as the cone turns. So the froxels leave every spot light to `fs_beams` (the renderer
+// flags them in `axis_y.w`), and that pass works each one's shaft out per pixel instead: where
+// the view ray enters and leaves the cone, and the light scattered along that stretch, through
+// the same air, the same shadow map and the same transmittance the froxels have. Its edge is as
+// sharp or as soft as the cone's own falloff makes it, at every distance out to the light's
+// range.
+//
+// There is no count to it (ADR 0061). fog.rs hands over every spot light the camera can see
+// with fog along its cone, brightest first, and `cs_bin_beams` lists for each 32-pixel tile of
+// the screen the ones whose cones can reach the scene in it: a pixel walks its tile's list and
+// nothing else, so a street of a hundred lamps costs a pixel the two or three it looks through.
 //
 // The scattering volume is blended with last frame's. That trades a froxel's worth of lag for
 // a great deal of noise, because the jitter that hides the grid would otherwise flicker. The
@@ -58,8 +63,8 @@
 
 #include "common/lighting.wgsl"
 
-// MAX_FOG_BEAMS in fog.rs.
-const MAX_FOG_BEAMS: u32 = 8u;
+// BEAM_TILE in fog.rs: the side of a tile of the beams' lists, in pixels.
+const BEAM_TILE: u32 = 32u;
 
 struct FogParams {
     // The camera's view-projection, and its inverse, for turning a froxel into a world point.
@@ -78,11 +83,10 @@ struct FogParams {
     jitter: vec4<f32>,
     // x: how many fog volumes there are, y: 1 when the history is worth reading, z: 1 when the
     // camera has not moved since last frame, so the history is read in place, w: how many
-    // beams `fs_beams` draws
+    // beams there are
     counts: vec4<u32>,
-    // The beams: x the light's index in the frame's lights, y the cosine of its cone's outer
-    // half-angle, as bits.
-    beams: array<vec4<u32>, MAX_FOG_BEAMS>,
+    // The beams' tiles: x across, y down, z how many beams a tile lists at most
+    beam_tiles: vec4<u32>,
 };
 
 // A box or a sphere of thicker (or thinner) air.
@@ -162,14 +166,19 @@ fn fog_volume_index(clustered: bool, list: u32, k: u32) -> u32 {
     return k;
 }
 
-fn air_at(position: vec3<f32>, cluster: u32) -> Air {
+// The global height fog alone: thickest at `fog.y` and thinning upwards, which is what a valley
+// full of mist looks like from a hill.
+fn height_air(position: vec3<f32>) -> Air {
     var air: Air;
-    // The global height fog: thickest at `fog.y` and thinning upwards, which is what a valley
-    // full of mist looks like from a hill.
     let height = (position.y - fog.fog.y) * fog.fog.z;
     air.density = fog.fog.x * exp(-max(height, 0.0));
     air.albedo = fog.albedo.rgb;
     air.anisotropy = fog.fog.w;
+    return air;
+}
+
+fn air_at(position: vec3<f32>, cluster: u32) -> Air {
+    var air = height_air(position);
     // Then each volume, which adds its own air and takes over the colour where it is thicker.
     // The ones this point's cluster lists, in the frame's order, which is every volume whose
     // air reaches the point and in the order walking all of them would have met them.
@@ -462,11 +471,190 @@ fn cs_integrate(@builtin(global_invocation_id) id: vec3<u32>) {
 // cancels the inverse square exactly and leaves a smooth integrand that sixteen samples take
 // well. Their offset within each step comes from the pixel and the frame counter alone, so a
 // frame repeats, and the temporal filter averages the offsets of successive frames.
+//
+// Sixteen a beam while the ray crosses eight beams or fewer -- the most any pixel paid while
+// eight was the cap -- and past that the same hundred and twenty-eight shared among the ones it
+// crosses, down to four each: a pixel looking through forty lamps' shafts in a row pays for the
+// forty, but not sixteen times over. Each shaft is noisier and the temporal filter's average of
+// successive frames' offsets is the same; the ray alone sets the count, so a frame repeats.
 
 // The scene's depth, which is where a view ray stops.
 @group(1) @binding(9) var scene_depth: texture_depth_2d;
 
+// A spot light whose shaft is drawn here, brightest at the camera first (fog.rs's BeamRecord).
+struct FogBeam {
+    // The sphere round its cone, out to its range: centre and radius.
+    sphere: vec4<f32>,
+    // xyz: the cone's apex, w: the tangent of its outer half-angle, or -1 for a cone too wide
+    // to test as one (NARROW_CONE in fog.rs)
+    apex: vec4<f32>,
+    // xyz: where it points, w: its range
+    axis: vec4<f32>,
+    // Its index in the frame's lights.
+    light: u32,
+    // The cosine of its cone's outer half-angle, which is where the shaft ends sideways.
+    cos_outer: f32,
+    padding: vec2<u32>,
+};
+
+@group(1) @binding(10) var<storage, read> fog_beams: array<FogBeam>;
+// Each tile's count, then each tile's run of beam indices `beam_tiles.z` long (`cs_bin_beams`).
+@group(1) @binding(11) var<storage, read> beam_lists: array<u32>;
+
+// The samples a beam takes along a view ray: at most, as many as a pixel spends on all of its
+// beams while they are that many or more, and at least.
 const BEAM_SAMPLES: u32 = 16u;
+const BEAM_SAMPLE_BUDGET: u32 = 128u;
+const BEAM_MIN_SAMPLES: u32 = 4u;
+
+// ---- Which beams reach which tile ---------------------------------------------------------
+//
+// A workgroup a tile. The tile is a pyramid from the camera through the tile's corners, ended
+// at the farthest thing drawn in it: the scene's depth, the largest of its pixels, which a
+// shaft cannot be seen past. Where a pixel of the tile is sky there is no end. A beam is listed
+// where the sphere round its cone meets that pyramid, and -- up to sixty degrees across, past
+// which the sphere is as tight -- where the cone does too: no side of the tile has all of the
+// cone, flat-ended at its range, outside it. That is exact for each side, and loose only where a
+// cone passes a tile's corner; a pixel it lets through that the cone misses finds that out in
+// `cone_interval` for the price of a quadratic.
+//
+// The beams are tested sixty-four at a time, one a thread, and the ones that pass are packed
+// into the list by a prefix sum across the workgroup, so the list is in the frame's order --
+// brightest first -- whatever order the threads finish in, and a full list keeps the brightest.
+// Nothing here is a race: the far depth is an atomic maximum, which is the same whichever
+// thread gets there first. The lists repeat bit for bit.
+
+@group(1) @binding(12) var<storage, read_write> beam_lists_out: array<u32>;
+
+var<workgroup> bin_far: atomic<u32>;
+var<workgroup> bin_hits: array<u32, 64>;
+var<workgroup> bin_listed: u32;
+// The tile's four sides as planes facing in (xyz the normal, w the offset), and in the fifth
+// the camera and how far the farthest of the tile's scene is from it (w: -1 for no end).
+var<workgroup> bin_planes: array<vec4<f32>, 5>;
+
+// The world point at a place on the screen, in pixels, and a depth.
+fn bin_unproject(pixel: vec2<f32>, size: vec2<f32>, depth: f32) -> vec3<f32> {
+    let ndc = vec2<f32>(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0);
+    let point = fog.inverse_view_proj * vec4<f32>(ndc, depth, 1.0);
+    return point.xyz / point.w;
+}
+
+@compute @workgroup_size(64)
+fn cs_bin_beams(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) thread: u32,
+) {
+    let tiles = fog.beam_tiles.xy;
+    let tile = group.xy;
+    let index = tile.y * tiles.x + tile.x;
+    let size = textureDimensions(scene_depth);
+    if thread == 0u {
+        atomicStore(&bin_far, 0u);
+        bin_listed = 0u;
+    }
+    workgroupBarrier();
+    // The farthest depth in the tile. Depths are positive, so their bits order as they do.
+    let first = tile * BEAM_TILE;
+    var far = 0.0;
+    for (var i = thread; i < BEAM_TILE * BEAM_TILE; i += 64u) {
+        let pixel = first + vec2<u32>(i % BEAM_TILE, i / BEAM_TILE);
+        if all(pixel < size) {
+            far = max(far, textureLoad(scene_depth, vec2<i32>(pixel), 0));
+        }
+    }
+    atomicMax(&bin_far, bitcast<u32>(far));
+    workgroupBarrier();
+    if thread == 0u {
+        let screen = vec2<f32>(size);
+        let low = vec2<f32>(first);
+        let high = min(vec2<f32>(first + BEAM_TILE), screen);
+        let camera = fog.camera.xyz;
+        // Clockwise on the screen: top left, top right, bottom right, bottom left.
+        let corners = array<vec2<f32>, 4>(low, vec2<f32>(high.x, low.y), high, vec2<f32>(low.x, high.y));
+        var rays: array<vec3<f32>, 4>;
+        for (var c = 0u; c < 4u; c++) {
+            rays[c] = bin_unproject(corners[c], screen, 1.0) - camera;
+        }
+        let inside = rays[0] + rays[1] + rays[2] + rays[3];
+        for (var c = 0u; c < 4u; c++) {
+            var normal = normalize(cross(rays[c], rays[(c + 1u) % 4u]));
+            if dot(normal, inside) < 0.0 {
+                normal = -normal;
+            }
+            bin_planes[c] = vec4<f32>(normal, -dot(normal, camera));
+        }
+        // How far the tile's farthest surface can be: the farthest corner at its depth, which
+        // no pixel of the tile at that depth or nearer is beyond.
+        let deepest = bitcast<f32>(atomicLoad(&bin_far));
+        var reach = -1.0;
+        if deepest < 1.0 {
+            reach = 0.0;
+            for (var c = 0u; c < 4u; c++) {
+                reach = max(reach, length(bin_unproject(corners[c], screen, deepest) - camera));
+            }
+        }
+        bin_planes[4] = vec4<f32>(camera, reach);
+    }
+    workgroupBarrier();
+    let capacity = fog.beam_tiles.z;
+    let lists = tiles.x * tiles.y + index * capacity;
+    for (var base = 0u; base < fog.counts.w; base += 64u) {
+        let b = base + thread;
+        var hit = 0u;
+        if b < fog.counts.w {
+            let beam = fog_beams[b];
+            let sphere = beam.sphere;
+            var meets = true;
+            for (var c = 0u; c < 4u; c++) {
+                meets = meets && dot(bin_planes[c].xyz, sphere.xyz) + bin_planes[c].w >= -sphere.w;
+            }
+            if beam.apex.w >= 0.0 {
+                // The furthest into the tile the cone reaches past each side: its apex, or the
+                // rim of its end, a disc `range * tan` across round `apex + axis * range`.
+                let end = beam.apex.xyz + beam.axis.xyz * beam.axis.w;
+                let rim = beam.axis.w * beam.apex.w;
+                for (var c = 0u; c < 4u; c++) {
+                    let n = bin_planes[c].xyz;
+                    let across = sqrt(max(1.0 - dot(n, beam.axis.xyz) * dot(n, beam.axis.xyz), 0.0));
+                    let furthest = max(dot(n, beam.apex.xyz), dot(n, end) + rim * across);
+                    meets = meets && furthest + bin_planes[c].w >= 0.0;
+                }
+            }
+            let end = bin_planes[4];
+            if end.w >= 0.0 {
+                meets = meets && length(sphere.xyz - end.xyz) - sphere.w <= end.w;
+            }
+            hit = select(0u, 1u, meets);
+        }
+        // Where this thread's beam goes in the list: how many of the ones before it passed.
+        bin_hits[thread] = hit;
+        workgroupBarrier();
+        for (var stride = 1u; stride < 64u; stride <<= 1u) {
+            var add = 0u;
+            if thread >= stride {
+                add = bin_hits[thread - stride];
+            }
+            workgroupBarrier();
+            bin_hits[thread] += add;
+            workgroupBarrier();
+        }
+        let slot = bin_listed + bin_hits[thread] - hit;
+        if hit == 1u && slot < capacity {
+            beam_lists_out[lists + slot] = b;
+        }
+        workgroupBarrier();
+        if thread == 63u {
+            bin_listed += bin_hits[63];
+        }
+        if workgroupUniformLoad(&bin_listed) >= capacity {
+            break;
+        }
+    }
+    if thread == 0u {
+        beam_lists_out[index] = min(bin_listed, capacity);
+    }
+}
 
 @vertex
 fn vs_beams(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -584,8 +772,10 @@ fn beam_transmittance(uv: vec2<f32>, view_depth: f32) -> f32 {
 
 // The light one beam scatters towards the camera along the view ray through this pixel, from
 // the camera out to `t_end`.
-fn beam_scattering(beam: vec4<u32>, ray: vec3<f32>, t_end: f32, frag: vec4<f32>, uv: vec2<f32>, offset: f32) -> vec3<f32> {
-    let light = local_light(beam.x);
+// The stretch of the view ray through this pixel that is inside a beam's cone and range, out
+// to `t_end`: where it starts and ends (empty where x >= y), and in z the square of how far the
+// ray passes from the lamp.
+fn beam_stretch(light: LocalLight, cos_outer: f32, ray: vec3<f32>, t_end: f32) -> vec3<f32> {
     let apex = light.position_range.xyz;
     let range = light.position_range.w;
     let origin = fog.camera.xyz;
@@ -594,15 +784,27 @@ fn beam_scattering(beam: vec4<u32>, ray: vec3<f32>, t_end: f32, frag: vec4<f32>,
     let closest = -dot(co, ray);
     let miss_squared = max(dot(co, co) - closest * closest, 0.0);
     if miss_squared >= range * range {
-        return vec3<f32>(0.0);
+        return vec3<f32>(1.0, -1.0, miss_squared);
     }
     let half_chord = sqrt(range * range - miss_squared);
-    let cone = cone_interval(origin, ray, apex, light.direction.xyz, bitcast<f32>(beam.y));
+    let cone = cone_interval(origin, ray, apex, light.direction.xyz, cos_outer);
     let start = max(max(closest - half_chord, 0.0), cone.x);
     let end = min(min(closest + half_chord, t_end), cone.y);
+    return vec3<f32>(start, end, miss_squared);
+}
+
+fn beam_scattering(beam: FogBeam, ray: vec3<f32>, t_end: f32, frag: vec4<f32>, uv: vec2<f32>, offset: f32, samples: u32) -> vec3<f32> {
+    let light = local_light(beam.light);
+    let apex = light.position_range.xyz;
+    let origin = fog.camera.xyz;
+    let stretch = beam_stretch(light, beam.cos_outer, ray, t_end);
+    let start = stretch.x;
+    let end = stretch.y;
     if start >= end {
         return vec3<f32>(0.0);
     }
+    let miss_squared = stretch.z;
+    let closest = -dot(origin - apex, ray);
     // Equiangular: the angle the ray subtends at the light, from where the stretch starts to
     // where it ends, cut into equal steps. `closest` is how far along the ray it passes the
     // light, and `miss` by how much.
@@ -617,11 +819,18 @@ fn beam_scattering(beam: vec4<u32>, ray: vec3<f32>, t_end: f32, frag: vec4<f32>,
     var optical_depth = 0.0;
     var previous = reach;
     var scattered = vec3<f32>(0.0);
-    for (var i = 0u; i < BEAM_SAMPLES; i++) {
-        let angle = mix(first, last, (f32(i) + offset) / f32(BEAM_SAMPLES));
+    for (var i = 0u; i < samples; i++) {
+        let angle = mix(first, last, (f32(i) + offset) / f32(samples));
         let t = closest + miss * tan(angle);
         let position = origin + ray * t;
-        let air = air_at(position, cluster_of(frag, position));
+        // Without fog volumes the air is the height fog's, and a sample need not find its
+        // cluster to learn that there are none in it.
+        var air: Air;
+        if fog.counts.x == 0u {
+            air = height_air(position);
+        } else {
+            air = air_at(position, cluster_of(frag, position));
+        }
         var transmittance = 0.0;
         if t < reach {
             transmittance = beam_transmittance(uv, t * forward);
@@ -642,9 +851,9 @@ fn beam_scattering(beam: vec4<u32>, ray: vec3<f32>, t_end: f32, frag: vec4<f32>,
         scattered += air.albedo
             * (air.density * arriving * transmittance * fog_phase(dot(-ray, l), air.anisotropy));
     }
-    // Each step is (last - first) / BEAM_SAMPLES of angle, which is that over `miss` of
+    // Each step is (last - first) / samples of angle, which is that over `miss` of
     // distance divided by the square of the distance to the light.
-    return light.color.rgb * scattered * ((last - first) / (f32(BEAM_SAMPLES) * miss));
+    return light.color.rgb * scattered * ((last - first) / (f32(samples) * miss));
 }
 
 @fragment
@@ -666,9 +875,22 @@ fn fs_beams(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // this pixel's samples sit.
     let noise = fract(52.9829189 * fract(dot(floor(frag.xy), vec2<f32>(0.06711056, 0.00583715))));
     let offset = fract(noise + fog.jitter.w);
+    // The beams this pixel's tile lists (`cs_bin_beams`), and no others.
+    let tile = vec2<u32>(frag.xy) / BEAM_TILE;
+    let index = tile.y * fog.beam_tiles.x + tile.x;
+    let listed = beam_lists[index];
+    let run = fog.beam_tiles.x * fog.beam_tiles.y + index * fog.beam_tiles.z;
+    // How many of them the ray crosses, which is what shares the budget.
+    var crossed = 0u;
+    for (var k = 0u; k < listed; k++) {
+        let beam = fog_beams[beam_lists[run + k]];
+        let stretch = beam_stretch(local_light(beam.light), beam.cos_outer, ray, t_end);
+        crossed += select(0u, 1u, stretch.x < stretch.y);
+    }
+    let samples = clamp(BEAM_SAMPLE_BUDGET / max(crossed, 1u), BEAM_MIN_SAMPLES, BEAM_SAMPLES);
     var light = vec3<f32>(0.0);
-    for (var b = 0u; b < min(fog.counts.w, MAX_FOG_BEAMS); b++) {
-        light += beam_scattering(fog.beams[b], ray, t_end, frag, uv, offset);
+    for (var k = 0u; k < listed; k++) {
+        light += beam_scattering(fog_beams[beam_lists[run + k]], ray, t_end, frag, uv, offset, samples);
     }
     return vec4<f32>(light, 0.0);
 }

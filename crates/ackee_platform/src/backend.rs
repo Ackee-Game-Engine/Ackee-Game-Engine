@@ -322,6 +322,27 @@ mod tests {
         assert_eq!(pad_button(Button::LeftTrigger2), None, "triggers are axes");
     }
 
+    /// Starts gilrs on this machine and reads its pads for a moment (`--ignored`: it touches
+    /// the real devices). Whatever is plugged in is printed.
+    #[test]
+    #[ignore]
+    fn the_machines_pads_can_be_read() {
+        let mut backend = GamepadBackend::new();
+        let mut input = Input::default();
+        for _ in 0..30 {
+            backend.poll(&mut input, true);
+            backend.play_rumble(&mut input);
+            input.end_frame();
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        println!(
+            "gilrs available: {}, pads: {}, family: {:?}",
+            backend.available(),
+            input.pad_count(),
+            input.pad_family()
+        );
+    }
+
     #[test]
     fn a_disabled_backend_leaves_input_alone() {
         let mut backend = GamepadBackend::disabled();

@@ -33,6 +33,7 @@ pub mod faces;
 pub mod fog;
 pub mod foliage;
 mod frame_generation;
+mod frame_meshes;
 mod geometry;
 mod gpu_scene;
 mod gpu_timing;

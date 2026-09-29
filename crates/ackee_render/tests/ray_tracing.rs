@@ -778,8 +778,7 @@ fn a_tile_streaming_out_leaves_the_shared_terrain_indices_alone() {
         return;
     };
     // Three 64 m tiles in a row, all within the ray distance of a camera over the middle one.
-    let asset =
-        TerrainAsset::from_heights((3, 1), vec![TerrainLayer::new("ground")], |_, _| 13107);
+    let asset = TerrainAsset::from_heights((3, 1), vec![TerrainLayer::new("ground")], |_, _| 13107);
     let terrain = renderer.create_terrain(&TerrainDesc {
         tiles: asset.manifest.tiles,
         world_size: 192.0,
@@ -814,7 +813,11 @@ fn a_tile_streaming_out_leaves_the_shared_terrain_indices_alone() {
     ));
     renderer.set_post_settings(traced(true));
     renderer.render_world(&world).unwrap();
-    assert_eq!(renderer.stats().ray_terrain_tiles, 3, "every tile is in reach");
+    assert_eq!(
+        renderer.stats().ray_terrain_tiles,
+        3,
+        "every tile is in reach"
+    );
     let written = renderer
         .read_ray_terrain_indices()
         .expect("a traced frame with terrain writes the shared run");
@@ -826,7 +829,11 @@ fn a_tile_streaming_out_leaves_the_shared_terrain_indices_alone() {
     assert!(renderer.remove_terrain_tile(terrain, 0, 0));
     assert!(renderer.remove_terrain_tile(terrain, 2, 0));
     renderer.render_world(&world).unwrap();
-    assert_eq!(renderer.stats().ray_terrain_tiles, 1, "the middle tile stays");
+    assert_eq!(
+        renderer.stats().ray_terrain_tiles,
+        1,
+        "the middle tile stays"
+    );
 
     // A mesh uploaded now is placed at the next frame. Its indices must go somewhere free.
     let _sphere = renderer.upload_mesh(&MeshData::sphere(1.0, 64, 48));
@@ -836,7 +843,8 @@ fn a_tile_streaming_out_leaves_the_shared_terrain_indices_alone() {
         .expect("the middle tile keeps the run");
     let overwritten = written.iter().zip(&after).filter(|(a, b)| a != b).count();
     assert_eq!(
-        overwritten, 0,
+        overwritten,
+        0,
         "the tile still standing builds from the same indices, but {overwritten} of {} were \
          written over",
         written.len()

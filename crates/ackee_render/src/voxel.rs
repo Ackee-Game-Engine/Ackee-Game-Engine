@@ -26,8 +26,8 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use ackee_core::Handle;
 use ackee_core::math::{Mat4, Vec2, Vec3};
-use ackee_core::{Handle, Pool};
 use bytemuck::{Pod, Zeroable};
 
 use crate::gpu_scene::Aabb;
@@ -533,7 +533,7 @@ impl VoxelClipmap {
         view: VoxelView,
         objects: &[VoxelObject],
         grounds: &[VoxelGround<'_>],
-        meshes: &Pool<GpuMesh>,
+        meshes: crate::frame_meshes::Meshes<'_>,
     ) {
         let VoxelView {
             camera,

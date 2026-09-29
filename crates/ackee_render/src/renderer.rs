@@ -2119,6 +2119,9 @@ pub struct Renderer {
     cloth: crate::cloth_pass::ClothGpu,
     cloth_cpu: crate::cloth_pass::ClothCpu,
     cloth_scratch: crate::cloth_pass::ClothCpuScratch,
+    /// The copies those garments are drawn from, which are the frame's rather than the mesh
+    /// pool's ([`crate::frame_meshes`]).
+    cloth_meshes: crate::frame_meshes::FrameMeshes,
     /// What [`Renderer::step_cloth`] has been told to advance by, if anything.
     cloth_step: Option<f32>,
     /// Every groom uploaded, with its rest guides, child offsets and generated cards.
@@ -3154,6 +3157,7 @@ impl Renderer {
             cloth,
             cloth_cpu: Default::default(),
             cloth_scratch: Default::default(),
+            cloth_meshes: Default::default(),
             cloth_step: None,
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
@@ -6784,6 +6788,9 @@ impl Renderer {
     /// rewritten each frame from the particles the engine handed in. The same path runs on the
     /// Full tier wherever positions are supplied, because a deterministic replay has to draw the
     /// same frame on both tiers and the only way to promise that is to draw it the same way.
+    ///
+    /// The copies are the frame's own ([`crate::frame_meshes`]): the mesh pool is only read
+    /// here, for the painted mesh a copy is made from.
     fn prepare_supplied_cloth(
         &mut self,
         cloth: &[(Entity, Mat4, crate::cloth::ClothRenderer)],
@@ -6794,8 +6801,7 @@ impl Renderer {
         let mut scratch = std::mem::take(&mut self.cloth_scratch);
         registry.begin(self.frame_number);
         if !cloth.is_empty() {
-            // What the frame actually asks for, gathered before anything reaches into the mesh
-            // pool to change it.
+            // What the frame actually asks for, gathered before any copy is made or written.
             let wanted: Vec<(Entity, u32, Handle<GpuMesh>, Mat4)> = entries
                 .iter()
                 .filter_map(|(entity, model, mesh, _, _, _, slot)| {
@@ -6820,7 +6826,7 @@ impl Renderer {
                     Some((entity, *slot, *mesh, *model))
                 })
                 .collect();
-            // The copies themselves, which is the one step that needs the pool to change.
+            // The copies themselves, into the frame's own meshes.
             for &(entity, slot, mesh, _) in &wanted {
                 if registry.copy_of(entity, slot, mesh).is_some() {
                     continue;
@@ -6828,7 +6834,7 @@ impl Renderer {
                 let Some(clone) = self.clone_mesh_for_cloth(mesh) else {
                     continue;
                 };
-                let handle = self.meshes.insert(clone);
+                let handle = self.cloth_meshes.insert(clone);
                 registry.insert(entity, slot, mesh, handle);
             }
             for (entity, slot, mesh, model) in wanted {
@@ -6846,7 +6852,7 @@ impl Renderer {
                     model,
                     &mut scratch,
                 );
-                let Some(target) = self.meshes.get(copy) else {
+                let Some(target) = self.cloth_meshes.get(copy) else {
                     continue;
                 };
                 self.queue.write_buffer(
@@ -6857,7 +6863,7 @@ impl Renderer {
                 let particles = painted.particle_count();
                 // The cloth moved: the box it is culled by is the one it moved into rather than
                 // the one it was authored in.
-                if let Some(target) = self.meshes.get_mut(copy) {
+                if let Some(target) = self.cloth_meshes.get_mut(copy) {
                     target.bounds = bounds;
                 }
                 registry.touch(entity, slot, particles);
@@ -6865,7 +6871,7 @@ impl Renderer {
             }
         }
         for dropped in registry.retire() {
-            self.meshes.remove(dropped);
+            self.cloth_meshes.remove(dropped);
         }
         self.cloth_cpu = registry;
         self.cloth_scratch = scratch;
@@ -9951,7 +9957,9 @@ impl Renderer {
             };
             let model = &model;
             let desc = &self.materials.get(material).expect("filtered above").desc;
-            let gpu_mesh = self.meshes.get(mesh).expect("filtered above");
+            let gpu_mesh = crate::frame_meshes::Meshes::new(&self.meshes, &self.cloth_meshes)
+                .get(mesh)
+                .expect("filtered above");
             let bind_bounds = gpu_mesh.bounds;
             // A skinned draw's bounds are not its bind pose's: an arm raised leaves the box its
             // vertices were authored in. They come from the palette, joint sphere by joint
@@ -10354,7 +10362,9 @@ impl Renderer {
                     .as_ref()
                     .expect("a meshlet draw has an arena")
                     .placement(draw.mesh);
-                let mesh = self.meshes.get(draw.mesh).expect("filtered above");
+                let mesh = crate::frame_meshes::Meshes::new(&self.meshes, &self.cloth_meshes)
+                    .get(draw.mesh)
+                    .expect("filtered above");
                 let arena = placement
                     .vertices
                     .expect("a mesh with meshlets has an arena range");
@@ -10734,8 +10744,9 @@ impl Renderer {
                 self.indirect_buffer = create_indirect_buffer(&self.device, self.indirect_capacity);
             }
             let mut args = Vec::with_capacity(forward_batches.len() * 20);
+            let meshes = crate::frame_meshes::Meshes::new(&self.meshes, &self.cloth_meshes);
             for b in &forward_batches {
-                let mesh = self.meshes.get(b.key.2).expect("filtered above");
+                let mesh = meshes.get(b.key.2).expect("filtered above");
                 args.extend_from_slice(
                     wgpu::util::DrawIndexedIndirectArgs {
                         index_count: mesh.index_count,
@@ -11189,7 +11200,7 @@ impl Renderer {
                 },
                 &voxel_objects,
                 &voxel_grounds,
-                &self.meshes,
+                crate::frame_meshes::Meshes::new(&self.meshes, &self.cloth_meshes),
             );
         }
         // Foliage: the trees of every layer that casts shadows, as ordinary instances of their
@@ -11405,7 +11416,8 @@ impl Renderer {
             ref ray_reconstruction_guides,
             ref camera_effects,
             subsurface: ref mut subsurface_gpu,
-            ref meshes,
+            meshes: ref asset_meshes,
+            ref cloth_meshes,
             ref materials,
             ref shadow_maps,
             ref shadow_bind_group,
@@ -11459,6 +11471,8 @@ impl Renderer {
         // Every pass below that reaches into the arena also needs the ray scene, which only
         // exists on a device that has one.
         let arena = geometry.as_ref();
+        // What a draw names: an asset, or a copy the frame made (a garment's).
+        let meshes = crate::frame_meshes::Meshes::new(asset_meshes, cloth_meshes);
 
         let mut graph = RenderGraph::new();
         // The frame's one skinning pass, before anything that draws or traces: every pass
@@ -11748,7 +11762,7 @@ impl Renderer {
                     foliage_sets,
                     &foliage_frame,
                     index,
-                    meshes,
+                    asset_meshes,
                     materials,
                 );
             }
@@ -12198,7 +12212,7 @@ impl Renderer {
                             &screen_space.view_group,
                             foliage_sets,
                             foliage_frame,
-                            meshes,
+                            asset_meshes,
                             materials,
                         );
                     };
@@ -12534,7 +12548,7 @@ impl Renderer {
                     frame_bind_group,
                     foliage_sets,
                     &foliage_frame,
-                    meshes,
+                    asset_meshes,
                     materials,
                 );
             }

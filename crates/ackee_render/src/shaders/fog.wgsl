@@ -494,7 +494,11 @@ struct FogBeam {
     light: u32,
     // The cosine of its cone's outer half-angle, which is where the shaft ends sideways.
     cos_outer: f32,
-    padding: vec2<u32>,
+    // The multiplier on its shaft (the light's `volumetric`), and how far from the lamp the
+    // shaft fades in over (fog.rs's `near_fade`: a few of the lamp's radii, two metres for a
+    // light the viewer carries).
+    volumetric: f32,
+    fade: f32,
 };
 
 @group(1) @binding(10) var<storage, read> fog_beams: array<FogBeam>;
@@ -848,12 +852,15 @@ fn beam_scattering(beam: FogBeam, ray: vec3<f32>, t_end: f32, frag: vec4<f32>, u
         }
         let l = normalize(apex - position);
         arriving *= beam_shadow(light, position, l);
+        if beam.fade > 0.0 {
+            arriving *= smoothstep(0.0, beam.fade, length(position - apex));
+        }
         scattered += air.albedo
             * (air.density * arriving * transmittance * fog_phase(dot(-ray, l), air.anisotropy));
     }
     // Each step is (last - first) / samples of angle, which is that over `miss` of
     // distance divided by the square of the distance to the light.
-    return light.color.rgb * scattered * ((last - first) / (f32(samples) * miss));
+    return light.color.rgb * scattered * (beam.volumetric * (last - first) / (f32(samples) * miss));
 }
 
 @fragment

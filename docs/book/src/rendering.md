@@ -673,6 +673,11 @@ axis and fades to nothing at `outer_degrees`:
 spot_light: Some((intensity: 400.0, range: 15.0, inner_degrees: 20.0, outer_degrees: 30.0)),
 ```
 
+In fog a spot light draws a shaft ([below](#fog)). `volumetric` (the inspector's **Fog
+intensity**, 1 by default) scales that shaft and nothing else: a flashlight at 0.5 lights a
+tunnel at full strength while the air in front of it is a soft cone, and 0 draws no shaft at all.
+Gameplay can change it every frame with `set_field(entity, "SpotLight", "volumetric", ...)`.
+
 Point and spot lights fall off with the square of the distance, as real lights do, so a light
 1 m away is four times as bright as the same light 2 m away. Lights whose range doesn't reach
 into the view are skipped. Ackee sorts lights into a grid of cells across the view (clustered
@@ -1619,6 +1624,10 @@ list fills, the brightest at the camera are kept, and a light the viewer carries
 — always. Where a pixel looks through more than eight shafts at once they share the sixteen
 samples each would take (never fewer than four each), so a dense grid of lamps costs what it
 must and not sixteen times over. `Renderer::fog_beams` says how many shafts the last frame drew.
+A shaft fades in over the first few of its lamp's radii, where a real lens is not the point the
+inverse square assumes, and over the first two metres of a light the camera carries: without
+that, a flashlight's first metres of fog were brighter than the tunnel it lit and filled the
+lower middle of the view.
 [ADR 0061](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0061-a-shaft-for-every-spot-light.md)
 has the numbers.
 

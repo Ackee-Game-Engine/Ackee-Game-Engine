@@ -378,6 +378,11 @@ pub struct SpotLight {
     /// [`Renderer::photometric_profile`](crate::Renderer::photometric_profile) gave it.
     /// `None` is the plain cone with a soft edge.
     pub profile: Option<u32>,
+    /// How much of its light the fog scatters, as a multiplier on its shaft (ADR 0061): 1 is
+    /// the air's own answer, less is a subtler shaft, 0 none. What it lights is lit the same
+    /// whatever this is, so a flashlight can light a tunnel without the fog in front of it
+    /// outshining the tunnel.
+    pub volumetric: f32,
 }
 
 impl Component for SpotLight {}
@@ -394,6 +399,7 @@ impl Default for SpotLight {
             temperature: crate::grading::NEUTRAL_TEMPERATURE,
             radius: 0.0,
             profile: None,
+            volumetric: 1.0,
         }
     }
 }

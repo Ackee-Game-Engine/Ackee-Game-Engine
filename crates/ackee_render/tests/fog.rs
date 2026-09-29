@@ -1046,3 +1046,77 @@ fn a_lamp_leaves_its_bulbs_highlight_on_a_toon_road() {
          leaves {small}: it is the bulb's, not a painted disc the size of the sun's"
     );
 }
+
+/// A spot light's `volumetric` scales its shaft and nothing else: at a half the shaft is half as
+/// bright, at zero there is none (and no beam), and the floor it lights is lit the same.
+#[test]
+fn a_spot_lights_fog_intensity_scales_its_shaft_and_not_its_light() {
+    let _guard = gpu_lock();
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 180;
+    let Some(mut renderer) = sized_renderer(WIDTH, HEIGHT, Tier::Full) else {
+        return;
+    };
+    renderer.set_fog(lamp_fog());
+    let floor = renderer.upload_mesh(&MeshData::plane(40.0, 1.0));
+    let grey = renderer.create_material(MaterialDesc {
+        base_color: [0.5, 0.5, 0.5, 1.0],
+        roughness: 1.0,
+        ..Default::default()
+    });
+    let mut shot = |volumetric: f32| {
+        let mut world = dark_world(100.0);
+        world.spawn_bundle((
+            Transform {
+                translation: Vec3::new(0.0, -3.0, -15.0),
+                ..Default::default()
+            },
+            MeshRenderer {
+                mesh: floor,
+                material: grey,
+            },
+        ));
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 3.0, -15.0).looking_to(Vec3::NEG_Y, Vec3::Z),
+            SpotLight {
+                color: [1.0; 3],
+                intensity: 200000.0,
+                range: 10.0,
+                inner_angle: 10f32.to_radians(),
+                outer_angle: 20f32.to_radians(),
+                volumetric,
+                ..Default::default()
+            },
+        ));
+        for _ in 0..6 {
+            render(&mut renderer, &world);
+        }
+        let image = render(&mut renderer, &world);
+        (image, renderer.fog_beams())
+    };
+    let (full, beams) = shot(1.0);
+    let (half, _) = shot(0.5);
+    let (none, no_beams) = shot(0.0);
+    assert_eq!((beams, no_beams), (1, 0));
+    // In the air a metre under the lamp, and on the floor where the cone lands (seen through the
+    // shaft, so what the shaft adds is taken out with the image that has none).
+    let half_height = 15.0 * 30f32.to_radians().tan();
+    let row = |y: f32| (HEIGHT as f32 * 0.5 - y * HEIGHT as f32 / (2.0 * half_height)) as u32;
+    let air = |image: &ImageData| glow(image, (WIDTH / 2, row(2.0)), 2);
+    let (a_full, a_half, a_none) = (air(&full), air(&half), air(&none));
+    assert!(
+        a_none < a_full * 0.02,
+        "no shaft at zero: {a_none} of {a_full}"
+    );
+    let ratio = (a_half - a_none) / (a_full - a_none);
+    assert!(
+        (ratio - 0.5).abs() < 0.03,
+        "half the shaft at a half: {ratio}"
+    );
+    let ground = |image: &ImageData| light_at(image, WIDTH / 2, row(-2.95) + 1);
+    assert!(
+        ground(&none) > 0.05,
+        "the floor under the lamp is lit without a shaft ({})",
+        ground(&none)
+    );
+}

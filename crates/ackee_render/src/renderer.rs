@@ -1179,6 +1179,8 @@ struct LocalLight {
     two_sided: bool,
     /// Spot lights: the photometric profile's layer.
     profile: Option<u32>,
+    /// Spot lights: the multiplier on the shaft the fog draws for it.
+    volumetric: f32,
 }
 
 impl Default for LocalLight {
@@ -1199,6 +1201,7 @@ impl Default for LocalLight {
             half_size: [0.0; 2],
             two_sided: false,
             profile: None,
+            volumetric: 1.0,
         }
     }
 }
@@ -7815,6 +7818,7 @@ impl Renderer {
                     shadows: l.shadows,
                     radius: l.radius,
                     profile: l.profile,
+                    volumetric: l.volumetric.max(0.0),
                     ..Default::default()
                 }
             });
@@ -8732,6 +8736,8 @@ impl Renderer {
                                 range: light.range,
                                 intensity: light.intensity
                                     * (0.2126 * r + 0.7152 * g + 0.0722 * b).max(0.0),
+                                radius: light.radius,
+                                volumetric: light.volumetric,
                             }
                         })
                         .collect();

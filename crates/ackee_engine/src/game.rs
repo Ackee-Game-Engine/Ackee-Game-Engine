@@ -2064,6 +2064,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 temperature: light.temperature,
                 radius: light.radius,
                 profile,
+                volumetric: light.volumetric.max(0.0),
             },
         );
     }

@@ -345,6 +345,8 @@ struct SpotLightFields {
     inner_degrees: f32,
     outer_degrees: f32,
     shadows: bool,
+    /// The multiplier on its shaft through the fog.
+    volumetric: f32,
 }
 
 impl Mirror<SpotLight> for SpotLightFields {
@@ -356,6 +358,7 @@ impl Mirror<SpotLight> for SpotLightFields {
             inner_degrees: l.inner_angle.to_degrees(),
             outer_degrees: l.outer_angle.to_degrees(),
             shadows: l.shadows,
+            volumetric: l.volumetric,
         }
     }
 }
@@ -368,6 +371,7 @@ impl WritableMirror<SpotLight> for SpotLightFields {
         l.inner_angle = self.inner_degrees.to_radians();
         l.outer_angle = self.outer_degrees.to_radians();
         l.shadows = self.shadows;
+        l.volumetric = self.volumetric.max(0.0);
     }
 }
 

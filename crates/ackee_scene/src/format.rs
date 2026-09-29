@@ -3112,6 +3112,11 @@ pub struct SpotLightDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[reflect(asset, label = "Photometric profile")]
     pub profile: Option<String>,
+    /// How much of its light the fog scatters, as a multiplier on its shaft: 1 is the air's
+    /// own answer, less a subtler shaft. What it lights is lit the same.
+    #[serde(skip_serializing_if = "is_one_f32")]
+    #[reflect(label = "Fog intensity", step = 0.05, range(0.0, 4.0))]
+    pub volumetric: f32,
 }
 
 impl Default for SpotLightDesc {
@@ -3126,6 +3131,7 @@ impl Default for SpotLightDesc {
             temperature: 6500.0,
             radius: 0.0,
             profile: None,
+            volumetric: 1.0,
         }
     }
 }

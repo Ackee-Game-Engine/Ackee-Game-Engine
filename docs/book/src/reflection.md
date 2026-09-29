@@ -182,7 +182,7 @@ fields) this way while one of its callbacks is running; call the method directly
 | `Camera2d` | `height`, `clear_color`, `active` |
 | `DirectionalLight` | `color`, `intensity`, `ambient`, `shadows` |
 | `PointLight` | `color`, `intensity`, `range`, `shadows` |
-| `SpotLight` | `color`, `intensity`, `range`, `inner_degrees`, `outer_degrees`, `shadows` |
+| `SpotLight` | `color`, `intensity`, `range`, `inner_degrees`, `outer_degrees`, `shadows`, `volumetric` |
 | `Sprite` | `color`, `size`, `anchor`, `layer`, `flip_x`, `flip_y` |
 | `ParticleEmitter` | `emitting`, `rate`, `lifetime`, `speed`, `direction`, `spread_degrees`, `gravity`, `drag`, `size`, `color_start`, `color_end` |
 | `Animator` | `speed`, `playing` |

@@ -169,7 +169,9 @@ struct BeamRecord {
     axis: [f32; 4],
     light: u32,
     cos_outer: f32,
-    padding: [u32; 2],
+    /// The multiplier on the shaft, and how far from the lamp it fades in over.
+    volumetric: f32,
+    fade: f32,
 }
 
 /// The widest cone the binning pass tests as a cone, as the cosine of its half-angle: sixty
@@ -281,6 +283,10 @@ pub(crate) struct FogBeam {
     pub apex: Vec3,
     pub axis: Vec3,
     pub range: f32,
+    /// The multiplier on its shaft ([`crate::SpotLight::volumetric`]).
+    pub volumetric: f32,
+    /// How far from the lamp its shaft fades in over ([`near_fade`]).
+    pub fade: f32,
 }
 
 /// A spot light the frame could draw a shaft for ([`select_beams`]).
@@ -297,6 +303,10 @@ pub(crate) struct BeamSource {
     pub range: f32,
     /// How bright it is along its axis: candela times the luminance of its colour.
     pub intensity: f32,
+    /// The radius of its lamp.
+    pub radius: f32,
+    /// The multiplier on its shaft ([`crate::SpotLight::volumetric`]).
+    pub volumetric: f32,
 }
 
 /// What the beams are chosen against: where the camera is, what it sees, and the air.
@@ -331,6 +341,30 @@ pub(crate) fn cone_sphere(apex: Vec3, direction: Vec3, cos_outer: f32, range: f3
 /// A light within this far of the camera is one the viewer carries -- a torch, a headlamp --
 /// and its shaft comes before every other beam in every tile.
 const CARRIED: f32 = 2.0;
+
+/// How far from a carried light its shaft fades in over, in metres.
+const CARRIED_FADE: f32 = 2.0;
+
+/// How many of its lamp's radii from a lamp its shaft fades in over.
+const LAMP_FADE: f32 = 4.0;
+
+/// How far from its lamp a shaft fades in over: four of the lamp's radii, and two metres for a
+/// light the viewer carries.
+///
+/// The shaft is integrated as though the light came from a point, whose inverse square grows
+/// without bound at the lamp; a real lamp's comes from its whole lens, and a few radii from it
+/// the air is lit less than the square says. For a torch it is also the air the viewer looks
+/// out through, the first metres of it filling the lower middle of the frame: in dense fog those
+/// were brighter than anything the torch lit (Fogbound's mine), where an eye -- and every game
+/// that draws a flashlight's shaft -- sees the air in front of the lamp as a faint haze.
+pub(crate) fn near_fade(radius: f32, carried: bool) -> f32 {
+    let lamp = LAMP_FADE * radius.max(0.0);
+    if carried {
+        lamp.max(CARRIED_FADE)
+    } else {
+        lamp
+    }
+}
 
 /// The spot lights whose shafts a frame draws, brightest at the camera first.
 ///
@@ -370,6 +404,10 @@ pub(crate) fn select_beams(sources: &[BeamSource], view: &BeamView<'_>) -> Vec<F
     let mut kept: Vec<(bool, f32, FogBeam)> = sources
         .iter()
         .filter_map(|source| {
+            // A light whose shaft is turned off draws none.
+            if source.volumetric <= 0.0 {
+                return None;
+            }
             let sphere = cone_sphere(
                 source.apex,
                 source.direction,
@@ -398,7 +436,7 @@ pub(crate) fn select_beams(sources: &[BeamSource], view: &BeamView<'_>) -> Vec<F
                 return None;
             }
             let carried = source.apex.distance(view.camera) < CARRIED;
-            let score = beam_score(source, sphere, view.camera, density);
+            let score = beam_score(source, sphere, view.camera, density) * source.volumetric;
             Some((
                 carried,
                 score,
@@ -409,6 +447,8 @@ pub(crate) fn select_beams(sources: &[BeamSource], view: &BeamView<'_>) -> Vec<F
                     apex: source.apex,
                     axis: source.direction,
                     range: source.range,
+                    volumetric: source.volumetric,
+                    fade: near_fade(source.radius, carried),
                 },
             ))
         })
@@ -945,7 +985,8 @@ impl FogGpu {
                         axis: beam.axis.extend(beam.range.max(1e-3)).to_array(),
                         light: beam.light,
                         cos_outer: beam.cos_outer,
-                        padding: [0; 2],
+                        volumetric: beam.volumetric,
+                        fade: beam.fade,
                     }
                 })
                 .collect();
@@ -1201,6 +1242,8 @@ mod tests {
             cos_outer: 46f32.to_radians().cos(),
             range: 12.0,
             intensity,
+            radius: 0.0,
+            volumetric: 1.0,
         }
     }
 
@@ -1294,6 +1337,8 @@ mod tests {
             cos_outer: 4.5f32.to_radians().cos(),
             range: 400.0,
             intensity: 1.1e8,
+            radius: 0.5,
+            volumetric: 1.0,
         });
         sources.push(BeamSource {
             light: 41,
@@ -1303,10 +1348,22 @@ mod tests {
             cos_outer: 28f32.to_radians().cos(),
             range: 30.0,
             intensity: 2000.0,
+            radius: 0.03,
+            volumetric: 0.3,
         });
         let beams = select_beams(&sources, &view(&[]));
         assert_eq!(beams.len(), 42);
+        // The torch leads even with its shaft turned down to 0.3.
         assert_eq!(lights(&beams[..2]), [41, 40], "{:?}", lights(&beams));
+        // Its shaft fades in over the two metres in front of the viewer, the lighthouse's over
+        // four of its lamp's radii, and a street lamp's with no radius not at all.
+        assert_eq!(beams[0].fade, 2.0);
+        assert_eq!(beams[1].fade, 2.0);
+        assert_eq!(beams[2].fade, 0.0);
+        // Turned off, the torch has no shaft.
+        sources[41].volumetric = 0.0;
+        assert_eq!(lights(&select_beams(&sources, &view(&[]))[..1]), [40]);
+        assert_eq!(select_beams(&sources, &view(&[])).len(), 41);
     }
 
     #[test]

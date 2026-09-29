@@ -83,7 +83,24 @@ eight they share the 128 samples eight beams took, never fewer than four each. E
 noisier where forty overlap; the temporal filter averages successive frames' offsets as it did.
 The count is a function of the ray alone, so a frame repeats.
 
-### The blob: a lamp's toon highlight is its bulb's
+### A shaft fades in near its lamp, and a light can turn its own down
+Shaft Nine's dressed tunnels showed the other side of a shaft drawn per pixel: the player's
+flashlight, at the chest, filled the lower middle of every frame with a white cone brighter than
+anything it lit. The equiangular integral takes the light as a point, whose inverse square has
+no bound at the lamp, and a torch's first metres of fog are what the eye looks out through. Two
+changes:
+- **A fade near the lamp.** Each sample is weighted by `smoothstep(0, fade, distance to the
+  lamp)`, with `fade` four of the lamp's `radius` (within a few radii a real lens lights the air
+  less than a point would) and two metres for a light the viewer carries. A street lamp with a
+  25 cm head fades over its first metre, the lighthouse over two; a lamp with no radius not at
+  all.
+- **`SpotLight::volumetric`** (the scene's `volumetric`, the inspector's *Fog intensity*,
+  reflected for `set_field`), a multiplier on the shaft alone, 1 by default so no light changes.
+  At 0 the light draws no beam. The order a full list keeps scales with it. Fogbound's flashlight
+  sets 0.5, thinned further by the weather's fog as its whole light used to be, and now lights
+  what it points at at full strength in a fog wave.
+
+
 The blob had nothing to do with the fog. It is on the wet road (the fog bank preset's wetness
 0.35) with or without fog and is gone on a dry one: toon shading ([ADR 0053](0053-toon-shading-and-outlines.md))
 gave every light the one painted highlight it gives the sun — a disc where the half vector is
@@ -136,6 +153,8 @@ current `lamp_post` and its lens, the posts on Main Street turned to reach over 
   in which a lamp lights no cone. The new passes are the Full tier's.
 - The beams' two storage buffers bring the beams pass to six storage buffers a fragment stage, of
   the eight the Full tier requires.
+- In Shaft Nine's tunnels the flashlight's beam is a soft cone and the tunnel reads in it. A
+  scene that saves a spot light writes `volumetric` only where it is not 1.
 - A lamp's highlight in toon shading follows its bulb's `radius`; a lamp with no radius has a
   point's highlight, which on a matte surface is next to nothing.
 - Every scene with an atmosphere and a camera looking down renders differently where the table

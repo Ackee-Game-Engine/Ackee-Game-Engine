@@ -39,6 +39,7 @@ pub mod grading;
 pub mod graph;
 pub mod hair;
 mod hair_pass;
+pub mod mega_geometry;
 pub mod meshlets;
 mod morphs;
 mod overlay;

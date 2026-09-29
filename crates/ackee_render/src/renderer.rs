@@ -13650,6 +13650,11 @@ async fn request_device(
         experimental_features,
         ..Default::default()
     };
+    // RTX Mega Geometry's extensions (with NGX's beside them) where they were asked for and
+    // the adapter has them (crate::mega_geometry).
+    if let Some(device) = crate::mega_geometry::request_device(adapter, &descriptor) {
+        return Ok(device);
+    }
     // The same device with NGX's Vulkan extensions added, where DLSS can run on it; the plain
     // one everywhere else, and wherever that fails.
     if let Some(device) = crate::dlss_device::request_device(adapter, &descriptor) {

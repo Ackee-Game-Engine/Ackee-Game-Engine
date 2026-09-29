@@ -83,6 +83,18 @@ pub(crate) fn request_device(
     None
 }
 
+/// NGX's Vulkan device extensions where DLSS was asked for and [`request_device`] would make a
+/// DLSS device on `adapter`; empty everywhere else. For a device another path makes that must
+/// carry them too: RTX Mega Geometry's ([`crate::mega_geometry`]).
+pub(crate) fn ngx_device_extensions(adapter: &wgpu::Adapter) -> Vec<std::ffi::CString> {
+    #[cfg(windows)]
+    if dlss_asked_for() {
+        return windows::ngx_device_extensions(adapter);
+    }
+    let _ = adapter;
+    Vec::new()
+}
+
 /// Whether `device` has what NGX needs of it: on Vulkan, every instance and device extension
 /// NGX asks for; on D3D12, nothing. The reason names what is missing. Only called where DLSS
 /// was asked for and the adapter could run it.
@@ -211,6 +223,16 @@ mod windows {
                 None
             }
         }
+    }
+
+    pub(super) fn ngx_device_extensions(adapter: &wgpu::Adapter) -> Vec<std::ffi::CString> {
+        let _ngx = ngx_lock();
+        if !vulkan_candidate(adapter)
+            || !missing_instance_extensions(adapter).is_ok_and(|missing| missing.is_empty())
+        {
+            return Vec::new();
+        }
+        dlss::vulkan_device_extensions(adapter).unwrap_or_default()
     }
 
     pub(super) fn ngx_extensions_enabled(

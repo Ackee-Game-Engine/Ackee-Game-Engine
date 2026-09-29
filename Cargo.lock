@@ -392,6 +392,7 @@ dependencies = [
  "ackee_terrain",
  "ackee_upscale",
  "ackee_vfs",
+ "ash",
  "bytemuck",
  "fontdue",
  "glam 0.33.7",

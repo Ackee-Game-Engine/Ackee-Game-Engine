@@ -104,6 +104,9 @@ bevy_mikktspace = "1.0"
 # CPU BC5, BC6H and BC7 encoding (cooking) and decoding (GPUs without BC support).
 block_compression = { version = "0.10", default-features = false, features = ["bc15", "bc6h", "bc7"] }
 bytemuck = { version = "1.25", features = ["derive"] }
+# Gamepads: Windows.Gaming.Input on Windows (which also sees XInput pads, and Steam Input's
+# virtual ones), evdev on Linux, IOKit on macOS. MIT or Apache-2.0.
+gilrs = "0.11"
 glam = { version = "0.33", features = ["bytemuck"] }
 gltf = { version = "1.4", features = [
     # The material extensions Phase 19 reads. The four the crate has no typed API for --

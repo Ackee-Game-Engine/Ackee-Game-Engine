@@ -32,8 +32,8 @@
 # Needs: rustup with the stable, 1.96 and nightly (miri) toolchains and the
 # wasm32-unknown-unknown target; CMake and Ninja; mdbook; jq; on Windows, Visual Studio or
 # its Build Tools, and WSL with g++-13, g++-14, clang-18, clang-tools-18, cmake and
-# ninja-build, plus Rust, CMake and Mesa's EGL and llvmpipe for downlevel-gl. The Rust jobs on
-# Linux and macOS need those machines.
+# ninja-build, plus Rust, CMake, Mesa's EGL and llvmpipe and libudev-dev (gamepads) for
+# downlevel-gl. The Rust jobs on Linux and macOS need those machines.
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)

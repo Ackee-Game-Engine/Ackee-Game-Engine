@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use ackee_platform::Input;
+use ackee_platform::{GamepadBackend, Input};
 use ackee_render::{RenderError, Renderer};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -146,6 +146,8 @@ struct Runner {
     pending: Option<(Arc<Window>, RendererFuture)>,
     error: Option<EngineError>,
     shown_status: String,
+    /// The machine's gamepads, read at the start of every frame.
+    pads: GamepadBackend,
 }
 
 pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
@@ -156,6 +158,7 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
         pending: None,
         error: None,
         shown_status: String::new(),
+        pads: GamepadBackend::new(),
     };
     event_loop
         .run_app(&mut runner)
@@ -225,6 +228,10 @@ impl ApplicationHandler for Runner {
             Err(e) => return self.fail(event_loop, EngineError::Window(e)),
         };
 
+        // A touchpad scrolls in pixels, which the input turns into lines at this scale.
+        if let Some(input) = self.app.world.resource_mut::<Input>() {
+            input.set_scale_factor(window.scale_factor() as f32);
+        }
         let size = window.inner_size();
         let vsync = self.app.window.vsync;
         let hdr = self.app.window.hdr;
@@ -260,14 +267,35 @@ impl ApplicationHandler for Runner {
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(focused) => self.pads.set_focused(focused),
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
                     renderer.resize(size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {
+                // Pads are read at the start of the frame, as the window's own events arrive
+                // before it. A replay plays its own recorded pads; the ones on the desk are
+                // not read into it.
+                let live = self
+                    .app
+                    .world
+                    .resource::<crate::game::InputReplay>()
+                    .is_none()
+                    && self
+                        .app
+                        .world
+                        .resource::<crate::netplay::TickInputReplay>()
+                        .is_none();
+                if let Some(input) = self.app.world.resource_mut::<Input>() {
+                    self.pads.poll(input, live);
+                }
                 if let Err(e) = self.app.frame() {
                     return self.fail(event_loop, e);
+                }
+                // The rumble gameplay asked for this frame.
+                if let Some(input) = self.app.world.resource_mut::<Input>() {
+                    self.pads.play_rumble(input);
                 }
                 if let (Some(window), Some(status)) = (
                     &self.window,

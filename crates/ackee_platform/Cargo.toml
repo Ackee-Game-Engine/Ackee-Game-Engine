@@ -15,5 +15,9 @@ ron.workspace = true
 serde.workspace = true
 winit = { workspace = true, features = ["serde"] }
 
+# Gamepads are read on native targets; a web build has none yet (Phase 11 is deferred).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+gilrs.workspace = true
+
 [lints]
 workspace = true

@@ -1,4 +1,7 @@
 //! Named input actions and axes, and input recordings for deterministic replays.
+//!
+//! Bindings name keys, mouse buttons, pad buttons and pad axes. Pad bindings read the
+//! player's pad ([`Input::active_pad`]): the one used last.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -6,6 +9,7 @@ use std::path::Path;
 use ackee_core::math::Vec2;
 use serde::{Deserialize, Serialize};
 
+use crate::gamepad::{AxisDirection, InputDevice, PadAxis, PadButton, PadFamily, PadStick};
 use crate::{Input, KeyCode, MouseButton};
 
 /// The height gameplay's UI units are measured against (`ackee_scene::ui::UI_HEIGHT`, which
@@ -13,10 +17,62 @@ use crate::{Input, KeyCode, MouseButton};
 const UI_HEIGHT: f32 = 720.0;
 
 /// A physical input an action can be bound to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// ```ron
+/// "Fire": [Mouse(Left), PadAxis(axis: RightTrigger)],
+/// "Jump": [Key(Space), PadButton(South)],
+/// "Lean": [PadAxis(axis: LeftStickX, direction: Negative, threshold: 0.7)],
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Binding {
     Key(KeyCode),
     Mouse(MouseButton),
+    /// The mouse wheel turned one way this frame: pressed on every frame it turns, never
+    /// held. Weapon cycling is `[MouseWheel(Up)]` and `[MouseWheel(Down)]`.
+    MouseWheel(WheelDirection),
+    /// A button of the player's pad.
+    PadButton(PadButton),
+    /// An axis of the player's pad pushed past `threshold` one way: a trigger, or a stick
+    /// direction. The axis is read with its deadzone applied, and the binding is pressed on
+    /// the frame it crosses the threshold.
+    PadAxis {
+        axis: PadAxis,
+        #[serde(default)]
+        direction: AxisDirection,
+        #[serde(default = "default_threshold")]
+        threshold: f32,
+    },
+}
+
+/// Which way the mouse wheel turned. Up is the wheel turned away from the player; left and
+/// right are a tilting wheel's or a touchpad's sideways scroll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WheelDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl WheelDirection {
+    /// Did the wheel turn this way this frame?
+    fn turned(self, input: &Input) -> bool {
+        let wheel = input.scroll_delta();
+        match self {
+            Self::Up => wheel.y > 0.0,
+            Self::Down => wheel.y < 0.0,
+            Self::Left => wheel.x < 0.0,
+            Self::Right => wheel.x > 0.0,
+        }
+    }
+}
+
+fn default_threshold() -> f32 {
+    0.5
+}
+
+fn default_scale() -> f32 {
+    1.0
 }
 
 impl Binding {
@@ -24,6 +80,16 @@ impl Binding {
         match self {
             Self::Key(key) => input.key_down(key),
             Self::Mouse(button) => input.mouse_down(button),
+            // A wheel is never held: it is down on the frames it turns.
+            Self::MouseWheel(direction) => direction.turned(input),
+            Self::PadButton(button) => input.pad_down(button),
+            Self::PadAxis {
+                axis,
+                direction,
+                threshold,
+            } => input
+                .active_pad_state()
+                .is_some_and(|p| along(p.axis(axis), direction) >= threshold),
         }
     }
 
@@ -31,16 +97,90 @@ impl Binding {
         match self {
             Self::Key(key) => input.key_pressed(key),
             Self::Mouse(button) => input.mouse_pressed(button),
+            Self::MouseWheel(direction) => direction.turned(input),
+            Self::PadButton(button) => input.pad_pressed(button),
+            Self::PadAxis {
+                axis,
+                direction,
+                threshold,
+            } => input.active_pad_state().is_some_and(|p| {
+                along(p.axis(axis), direction) >= threshold
+                    && along(p.previous_axis(axis), direction) < threshold
+            }),
+        }
+    }
+
+    /// The device the binding belongs to.
+    pub fn device(self) -> InputDevice {
+        match self {
+            Self::Key(_) | Self::Mouse(_) | Self::MouseWheel(_) => InputDevice::KeyboardMouse,
+            Self::PadButton(_) | Self::PadAxis { .. } => InputDevice::Gamepad,
+        }
+    }
+
+    /// A stable name for the binding, for button prompts: a key's code (`Space`, `KeyW`),
+    /// `Mouse` and the button (`MouseLeft`), or `Pad` and the button or the direction of an
+    /// axis (`PadSouth`, `PadRightTrigger`, `PadLeftStickUp`). A game maps these to its
+    /// glyphs, per pad family.
+    pub fn name(self) -> String {
+        match self {
+            Self::Key(key) => format!("{key:?}"),
+            Self::Mouse(button) => format!("Mouse{button:?}"),
+            Self::MouseWheel(direction) => format!("MouseWheel{direction:?}"),
+            Self::PadButton(button) => format!("Pad{button:?}"),
+            Self::PadAxis {
+                axis, direction, ..
+            } => {
+                let positive = direction == AxisDirection::Positive;
+                let (stick, way) = match axis {
+                    PadAxis::LeftTrigger | PadAxis::RightTrigger => {
+                        return format!("Pad{axis:?}");
+                    }
+                    PadAxis::LeftStickX => ("Left", if positive { "Right" } else { "Left" }),
+                    PadAxis::LeftStickY => ("Left", if positive { "Up" } else { "Down" }),
+                    PadAxis::RightStickX => ("Right", if positive { "Right" } else { "Left" }),
+                    PadAxis::RightStickY => ("Right", if positive { "Up" } else { "Down" }),
+                };
+                format!("Pad{stick}Stick{way}")
+            }
         }
     }
 }
 
-/// An axis in `[-1, 1]` driven by two sets of bindings.
+/// A value read along a direction: positive as it is, negative flipped.
+fn along(value: f32, direction: AxisDirection) -> f32 {
+    match direction {
+        AxisDirection::Positive => value,
+        AxisDirection::Negative => -value,
+    }
+}
+
+/// An analog pad axis that drives an [`AxisBinding`], scaled (-1 inverts it).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AnalogBinding {
+    pub axis: PadAxis,
+    #[serde(default = "default_scale")]
+    pub scale: f32,
+}
+
+/// An axis in `[-1, 1]` driven by two sets of bindings, and by analog pad axes.
+///
+/// The keys and buttons give -1, 0 or 1 as before; each analog axis adds its value (with its
+/// deadzone, times its scale) and the sum is clamped, so a keyboard and a stick both move the
+/// player and neither moves them faster than full speed.
+///
+/// ```ron
+/// "MoveForward": (negative: [Key(KeyS)], positive: [Key(KeyW)], analog: [(axis: LeftStickY)]),
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AxisBinding {
     pub negative: Vec<Binding>,
     pub positive: Vec<Binding>,
+    /// Left out of a file, the axis has no analog input: maps from before there were pads
+    /// load, and are written, as they were.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub analog: Vec<AnalogBinding>,
 }
 
 /// The actions and axes a client sends to the server every tick in networked play (the
@@ -95,7 +235,8 @@ impl InputMap {
             .is_some_and(|b| b.iter().any(|b| b.pressed(input)))
     }
 
-    /// `-1`, `0` or `1` depending on which side of the axis is held (both cancel out).
+    /// The axis's value in `[-1, 1]`: `-1`, `0` or `1` from the side whose keys or buttons are
+    /// held (both cancel out), plus its analog pad axes, clamped.
     pub fn axis(&self, input: &Input, axis: &str) -> f32 {
         let Some(binding) = self.axes.get(axis) else {
             return 0.0;
@@ -107,7 +248,52 @@ impl InputMap {
                 0.0
             }
         };
-        side(&binding.positive) - side(&binding.negative)
+        let digital = side(&binding.positive) - side(&binding.negative);
+        if binding.analog.is_empty() {
+            return digital;
+        }
+        let analog: f32 = input.active_pad_state().map_or(0.0, |pad| {
+            binding
+                .analog
+                .iter()
+                .map(|a| pad.axis(a.axis) * a.scale)
+                .sum()
+        });
+        (digital + analog).clamp(-1.0, 1.0)
+    }
+
+    /// The names ([`Binding::name`]) of what an action is bound to on one device, in the
+    /// map's order, for button prompts. For an axis: its positive bindings, then its negative
+    /// ones, then its analog axes as their stick (`PadLeftStick`) or trigger.
+    pub fn binding_names(&self, name: &str, device: InputDevice) -> Vec<String> {
+        let of_device = |bindings: &[Binding]| -> Vec<String> {
+            bindings
+                .iter()
+                .filter(|b| b.device() == device)
+                .map(|b| b.name())
+                .collect()
+        };
+        if let Some(bindings) = self.actions.get(name) {
+            return of_device(bindings);
+        }
+        let Some(axis) = self.axes.get(name) else {
+            return Vec::new();
+        };
+        let mut names = of_device(&axis.positive);
+        names.extend(of_device(&axis.negative));
+        if device == InputDevice::Gamepad {
+            for analog in &axis.analog {
+                let name = match analog.axis.stick() {
+                    Some(PadStick::Left) => "PadLeftStick".to_owned(),
+                    Some(PadStick::Right) => "PadRightStick".to_owned(),
+                    None => format!("Pad{:?}", analog.axis),
+                };
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
     }
 }
 
@@ -141,6 +327,11 @@ pub enum MouseInput {
         button: MouseButton,
         down: bool,
     },
+    /// The wheel turned this far this frame, in lines: `dy` positive up, `dx` positive right.
+    Wheel {
+        dx: f32,
+        dy: f32,
+    },
 }
 
 /// Something the mouse did at a given frame.
@@ -150,28 +341,127 @@ pub struct MouseEvent {
     pub input: MouseInput,
 }
 
-/// Keyboard and mouse input over time, recorded from a session or written by hand for tests.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Something a pad did.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum PadInput {
+    /// A pad arrived in the slot.
+    Connected {
+        #[serde(default)]
+        family: PadFamily,
+        /// It can rumble.
+        #[serde(default)]
+        rumble: bool,
+    },
+    /// The pad in the slot went.
+    Disconnected,
+    /// A button went down or up. The triggers are recorded as their axes, not as buttons.
+    Button { button: PadButton, down: bool },
+    /// An axis came to this raw value (before the deadzones, which are applied as it plays).
+    Axis { axis: PadAxis, value: f32 },
+}
+
+/// Something a pad did at a given frame, in a slot (0 to 7).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PadEvent {
+    pub frame: u64,
+    pub pad: u8,
+    pub input: PadInput,
+}
+
+/// The newest recording format; 2 added pads. A file names its version only from 2 on, and
+/// only when it has pads in it, so that a recording without any is written exactly as
+/// version 1 wrote it.
+pub const INPUT_RECORDING_VERSION: u32 = 2;
+
+/// What a recording file holds: the fields of [`InputRecording`] that are saved.
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
+struct RecordingFile {
+    /// 0 when the file does not say, which is version 1.
+    #[serde(skip_serializing_if = "is_zero")]
+    version: u32,
+    events: Vec<KeyEvent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mouse: Vec<MouseEvent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pads: Vec<PadEvent>,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+impl From<InputRecording> for RecordingFile {
+    fn from(recording: InputRecording) -> Self {
+        Self {
+            version: if recording.pads.is_empty() {
+                0
+            } else {
+                INPUT_RECORDING_VERSION
+            },
+            events: recording.events,
+            mouse: recording.mouse,
+            pads: recording.pads,
+        }
+    }
+}
+
+impl TryFrom<RecordingFile> for InputRecording {
+    type Error = String;
+
+    fn try_from(file: RecordingFile) -> Result<Self, String> {
+        if file.version > INPUT_RECORDING_VERSION {
+            return Err(format!(
+                "the recording is format version {}; this engine reads up to \
+                 {INPUT_RECORDING_VERSION}",
+                file.version
+            ));
+        }
+        Ok(Self {
+            events: file.events,
+            mouse: file.mouse,
+            pads: file.pads,
+            ..Default::default()
+        })
+    }
+}
+
+/// Keyboard, mouse and pad input over time, recorded from a session or written by hand for
+/// tests.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(into = "RecordingFile", try_from = "RecordingFile")]
 pub struct InputRecording {
     pub events: Vec<KeyEvent>,
     /// Left out of a file, there is no mouse in it: recordings from before there was one still
     /// load, and still say the same thing.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mouse: Vec<MouseEvent>,
+    /// Left out of a file, there are no pads in it (format version 1). A file with pads in it
+    /// says `version: 2` ([`INPUT_RECORDING_VERSION`]).
+    pub pads: Vec<PadEvent>,
     /// Where the cursor was when it was last recorded, so that only its moves are. Public so
     /// that a recording can still be written as a literal with `..Default::default()`; it is
     /// not part of what a recording says, and is neither saved nor compared.
     #[doc(hidden)]
-    #[serde(skip)]
     pub last_cursor: Option<Vec2>,
+    /// What was last recorded of each pad, so that only changes are. Like `last_cursor`, not
+    /// part of what the recording says.
+    #[doc(hidden)]
+    pub last_pads: [Option<RecordedPad>; crate::MAX_PADS],
+}
+
+/// What a recording last said about a pad.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RecordedPad {
+    family: PadFamily,
+    axes: [f32; 6],
 }
 
 /// Two recordings are the same if they say the same thing happened: where one of them last
 /// saw the cursor while it was being made is not part of what it says.
 impl PartialEq for InputRecording {
     fn eq(&self, other: &Self) -> bool {
-        self.events == other.events && self.mouse == other.mouse
+        self.events == other.events && self.mouse == other.mouse && self.pads == other.pads
     }
 }
 
@@ -184,6 +474,7 @@ impl InputRecording {
         recording.events.sort_by_key(|e| e.frame);
         // Stable, so that a press and a release written on the same frame stay in that order.
         recording.mouse.sort_by_key(|e| e.frame);
+        recording.pads.sort_by_key(|e| e.frame);
         Ok(recording)
     }
 
@@ -215,6 +506,17 @@ impl InputRecording {
                 MouseInput::Leave => input.set_cursor_position(None),
                 MouseInput::Motion { dx, dy } => input.add_mouse_motion(Vec2::new(dx, dy)),
                 MouseInput::Button { button, down } => input.set_mouse_button(button, down),
+                MouseInput::Wheel { dx, dy } => input.add_scroll(Vec2::new(dx, dy)),
+            }
+        }
+        let start = self.pads.partition_point(|e| e.frame < frame);
+        for event in self.pads[start..].iter().take_while(|e| e.frame == frame) {
+            let slot = usize::from(event.pad);
+            match event.input {
+                PadInput::Connected { family, rumble } => input.connect_pad(slot, family, rumble),
+                PadInput::Disconnected => input.disconnect_pad(slot),
+                PadInput::Button { button, down } => input.set_pad_button(slot, button, down),
+                PadInput::Axis { axis, value } => input.set_pad_axis(slot, axis, value),
             }
         }
     }
@@ -256,6 +558,13 @@ impl InputRecording {
                 dy: motion.y,
             });
         }
+        let wheel = input.scroll_delta();
+        if wheel != Vec2::ZERO {
+            mouse(MouseInput::Wheel {
+                dx: wheel.x,
+                dy: wheel.y,
+            });
+        }
         for button in input.pressed_buttons() {
             mouse(MouseInput::Button { button, down: true });
         }
@@ -266,12 +575,77 @@ impl InputRecording {
             });
         }
         self.last_cursor = cursor;
+        self.record_pads(frame, input);
+    }
+
+    /// Records what each pad did this frame: arrivals and departures, the axes that moved,
+    /// and the buttons pressed and released (both, for a tap inside the frame).
+    fn record_pads(&mut self, frame: u64, input: &Input) {
+        for slot in 0..crate::MAX_PADS {
+            let Some(pad) = input.pad(slot) else {
+                continue;
+            };
+            let events = &mut self.pads;
+            let mut push = |what| {
+                events.push(PadEvent {
+                    frame,
+                    pad: slot as u8,
+                    input: what,
+                });
+            };
+            let last = &mut self.last_pads[slot];
+            if !pad.connected() {
+                if last.take().is_some() {
+                    push(PadInput::Disconnected);
+                }
+                continue;
+            }
+            let recorded = match last {
+                Some(recorded) if recorded.family == pad.family() => recorded,
+                _ => {
+                    push(PadInput::Connected {
+                        family: pad.family(),
+                        rumble: pad.can_rumble(),
+                    });
+                    last.insert(RecordedPad {
+                        family: pad.family(),
+                        axes: [0.0; 6],
+                    })
+                }
+            };
+            // The axes before the buttons, so that a stick is where it was when a button was
+            // pressed with it. The trigger buttons follow from the trigger axes.
+            for axis in PadAxis::ALL {
+                let value = pad.raw_axis(axis);
+                let i = axis.index() as usize;
+                if value != recorded.axes[i] {
+                    recorded.axes[i] = value;
+                    push(PadInput::Axis { axis, value });
+                }
+            }
+            for button in PadButton::ALL {
+                if button.trigger_axis().is_some() {
+                    continue;
+                }
+                if pad.button_pressed(button) {
+                    push(PadInput::Button { button, down: true });
+                }
+                if pad.button_released(button) {
+                    push(PadInput::Button {
+                        button,
+                        down: false,
+                    });
+                }
+            }
+        }
     }
 
     /// The last frame with an event, if any.
     pub fn last_frame(&self) -> Option<u64> {
         let keys = self.events.iter().map(|e| e.frame);
-        keys.chain(self.mouse.iter().map(|e| e.frame)).max()
+        keys.chain(self.mouse.iter().map(|e| e.frame))
+            .chain(self.pads.iter().map(|e| e.frame))
+            .max()
     }
 }
 
@@ -416,5 +790,244 @@ mod tests {
 
         let text = ron::to_string(&recording).unwrap();
         assert_eq!(ron::from_str::<InputRecording>(&text).unwrap(), recording);
+    }
+
+    const PAD_MAP: &str = r#"(
+        actions: {
+            "Jump": [Key(Space), PadButton(South)],
+            "Fire": [Mouse(Left), PadAxis(axis: RightTrigger)],
+            "LeanLeft": [PadAxis(axis: LeftStickX, direction: Negative, threshold: 0.7)],
+        },
+        axes: {
+            "MoveForward": (negative: [Key(KeyS)], positive: [Key(KeyW)], analog: [(axis: LeftStickY)]),
+            "Turn": (analog: [(axis: RightStickX, scale: -1.0)]),
+        },
+    )"#;
+
+    #[test]
+    fn pad_buttons_and_axes_drive_actions() {
+        let map: InputMap = ron::from_str(PAD_MAP).unwrap();
+        let mut input = Input::default();
+        input.connect_pad(0, PadFamily::Xbox, true);
+        input.set_pad_button(0, PadButton::South, true);
+        assert!(map.action_pressed(&input, "Jump") && map.action_down(&input, "Jump"));
+        // The trigger fires past the default threshold of one half, and is pressed once.
+        input.set_pad_axis(0, PadAxis::RightTrigger, 0.4);
+        assert!(!map.action_down(&input, "Fire"));
+        input.set_pad_axis(0, PadAxis::RightTrigger, 0.9);
+        assert!(map.action_down(&input, "Fire") && map.action_pressed(&input, "Fire"));
+        input.end_frame();
+        assert!(map.action_down(&input, "Fire") && !map.action_pressed(&input, "Fire"));
+        // A stick direction with its own threshold, read past the deadzone.
+        input.set_pad_axis(0, PadAxis::LeftStickX, -0.6);
+        assert!(!map.action_down(&input, "LeanLeft"));
+        input.set_pad_axis(0, PadAxis::LeftStickX, -0.9);
+        assert!(map.action_pressed(&input, "LeanLeft"));
+    }
+
+    #[test]
+    fn an_axis_sums_keys_and_sticks_and_clamps() {
+        let map: InputMap = ron::from_str(PAD_MAP).unwrap();
+        let mut input = Input::default();
+        assert_eq!(map.axis(&input, "MoveForward"), 0.0, "no pad reads zero");
+        input.connect_pad(3, PadFamily::PlayStation, false);
+        input.set_pad_axis(3, PadAxis::LeftStickY, 0.1);
+        assert_eq!(map.axis(&input, "MoveForward"), 0.0, "inside the deadzone");
+        input.set_pad_axis(3, PadAxis::LeftStickY, 0.55);
+        let half = map.axis(&input, "MoveForward");
+        assert!((half - 0.5).abs() < 1e-5, "{half}");
+        input.set_key(KeyCode::KeyW, true);
+        assert_eq!(
+            map.axis(&input, "MoveForward"),
+            1.0,
+            "clamped, never faster"
+        );
+        input.set_key(KeyCode::KeyS, true);
+        assert!(
+            (map.axis(&input, "MoveForward") - half).abs() < 1e-6,
+            "keys cancel"
+        );
+        input.set_pad_axis(3, PadAxis::RightStickX, 1.0);
+        assert_eq!(map.axis(&input, "Turn"), -1.0, "a scale of -1 inverts");
+    }
+
+    #[test]
+    fn binding_names_for_prompts() {
+        let map: InputMap = ron::from_str(PAD_MAP).unwrap();
+        let names = |name, device| map.binding_names(name, device);
+        assert_eq!(names("Jump", InputDevice::KeyboardMouse), ["Space"]);
+        assert_eq!(names("Jump", InputDevice::Gamepad), ["PadSouth"]);
+        assert_eq!(names("Fire", InputDevice::KeyboardMouse), ["MouseLeft"]);
+        assert_eq!(names("Fire", InputDevice::Gamepad), ["PadRightTrigger"]);
+        assert_eq!(
+            names("LeanLeft", InputDevice::Gamepad),
+            ["PadLeftStickLeft"]
+        );
+        assert_eq!(
+            names("MoveForward", InputDevice::KeyboardMouse),
+            ["KeyW", "KeyS"]
+        );
+        assert_eq!(names("MoveForward", InputDevice::Gamepad), ["PadLeftStick"]);
+        assert!(names("Missing", InputDevice::Gamepad).is_empty());
+    }
+
+    #[test]
+    fn maps_without_pads_load_and_save_as_they_did() {
+        let map: InputMap = ron::from_str(MAP).unwrap();
+        assert!(map.axes["MoveForward"].analog.is_empty());
+        let text = ron::to_string(&map).unwrap();
+        assert!(!text.contains("analog") && !text.contains("Pad"), "{text}");
+        let pads: InputMap = ron::from_str(PAD_MAP).unwrap();
+        let again: InputMap = ron::from_str(&ron::to_string(&pads).unwrap()).unwrap();
+        assert_eq!(again, pads);
+    }
+
+    /// A session with a pad: plugged in, a stick pushed, a trigger pulled, a button tapped
+    /// inside one frame, then unplugged.
+    fn pad_session() -> InputRecording {
+        let event = |frame, input| PadEvent {
+            frame,
+            pad: 1,
+            input,
+        };
+        let axis = |axis, value| PadInput::Axis { axis, value };
+        let button = |button, down| PadInput::Button { button, down };
+        InputRecording {
+            pads: vec![
+                event(
+                    0,
+                    PadInput::Connected {
+                        family: PadFamily::PlayStation,
+                        rumble: true,
+                    },
+                ),
+                event(1, axis(PadAxis::LeftStickY, 0.8)),
+                event(1, axis(PadAxis::RightStickX, -0.25)),
+                event(2, axis(PadAxis::RightTrigger, 0.75)),
+                event(3, button(PadButton::South, true)),
+                event(3, button(PadButton::South, false)),
+                event(4, axis(PadAxis::LeftStickY, 0.0)),
+                event(4, axis(PadAxis::RightTrigger, 0.0)),
+                event(6, PadInput::Disconnected),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn pads_are_recorded_and_replay_byte_identically() {
+        let recording = pad_session();
+        let mut input = Input::default();
+        let mut rerecorded = InputRecording::default();
+        let mut seen = Vec::new();
+        for frame in 0..8 {
+            recording.apply(frame, &mut input);
+            rerecorded.record(frame, &input);
+            seen.push((
+                input.active_pad(),
+                input.pad_axis(PadAxis::LeftStickY) > 0.5,
+                input.pad_down(PadButton::RightTrigger),
+                input.pad_pressed(PadButton::South),
+                input.last_device(),
+            ));
+            input.end_frame();
+        }
+        use InputDevice::*;
+        assert_eq!(seen[0], (Some(1), false, false, false, KeyboardMouse));
+        assert_eq!(seen[1], (Some(1), true, false, false, Gamepad));
+        assert_eq!(seen[2], (Some(1), true, true, false, Gamepad));
+        assert_eq!(seen[3], (Some(1), true, true, true, Gamepad));
+        assert_eq!(seen[4], (Some(1), false, false, false, Gamepad));
+        assert_eq!(seen[6], (None, false, false, false, Gamepad));
+        assert_eq!(rerecorded, recording, "recording the replay reproduces it");
+        assert_eq!(recording.last_frame(), Some(6));
+
+        // Saved, a recording with pads names its format version; loaded, it is the same.
+        let text =
+            ron::ser::to_string_pretty(&recording, ron::ser::PrettyConfig::new().depth_limit(2))
+                .unwrap();
+        assert!(text.contains("version: 2"), "{text}");
+        assert_eq!(ron::from_str::<InputRecording>(&text).unwrap(), recording);
+        let again = ron::ser::to_string_pretty(
+            &ron::from_str::<InputRecording>(&text).unwrap(),
+            ron::ser::PrettyConfig::new().depth_limit(2),
+        )
+        .unwrap();
+        assert_eq!(again, text, "byte for byte");
+    }
+
+    #[test]
+    fn the_wheel_is_recorded_and_drives_actions() {
+        let map: InputMap = ron::from_str(
+            r#"(actions: {
+                "NextWeapon": [Key(KeyQ), MouseWheel(Down)],
+                "PreviousWeapon": [MouseWheel(Up)],
+            })"#,
+        )
+        .unwrap();
+        let event = |frame, dy| MouseEvent {
+            frame,
+            input: MouseInput::Wheel { dx: 0.0, dy },
+        };
+        // A notch down, a touchpad's half line up, two notches down in one frame.
+        let recording = InputRecording {
+            mouse: vec![event(1, -1.0), event(3, 0.5), event(4, -2.0)],
+            ..Default::default()
+        };
+        let mut input = Input::default();
+        let mut rerecorded = InputRecording::default();
+        let mut seen = Vec::new();
+        for frame in 0..6 {
+            recording.apply(frame, &mut input);
+            rerecorded.record(frame, &input);
+            seen.push((
+                input.scroll_delta().y,
+                map.action_pressed(&input, "NextWeapon"),
+                map.action_down(&input, "PreviousWeapon"),
+            ));
+            input.end_frame();
+        }
+        assert_eq!(seen[0], (0.0, false, false));
+        assert_eq!(seen[1], (-1.0, true, false));
+        assert_eq!(seen[2], (0.0, false, false), "a wheel is never held");
+        assert_eq!(seen[3], (0.5, false, true));
+        assert_eq!(seen[4], (-2.0, true, false));
+        assert_eq!(rerecorded, recording, "recording the replay reproduces it");
+        assert_eq!(
+            map.binding_names("PreviousWeapon", InputDevice::KeyboardMouse),
+            ["MouseWheelUp"]
+        );
+        let text = ron::to_string(&recording).unwrap();
+        assert!(text.contains("Wheel(dx:0.0,dy:-1.0)"), "{text}");
+        assert_eq!(ron::from_str::<InputRecording>(&text).unwrap(), recording);
+
+        // A touchpad's pixels become lines at the window's scale.
+        let mut input = Input::default();
+        input.set_scale_factor(2.0);
+        input.handle_window_event(&winit::event::WindowEvent::MouseWheel {
+            device_id: winit::event::DeviceId::dummy(),
+            delta: winit::event::MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(
+                0.0, 160.0,
+            )),
+            phase: winit::event::TouchPhase::Moved,
+        });
+        assert_eq!(input.scroll_delta(), Vec2::new(0.0, 2.0));
+    }
+
+    #[test]
+    fn recording_versions() {
+        // Version 1 files, which never named a version, load; one without pads is still
+        // written without a version or a pad in it.
+        let old: InputRecording =
+            ron::from_str("(events: [(frame: 0, key: KeyW, down: true)])").unwrap();
+        let text = ron::to_string(&old).unwrap();
+        assert!(
+            !text.contains("version") && !text.contains("pads"),
+            "{text}"
+        );
+        assert!(ron::from_str::<InputRecording>("(version: 1, events: [])").is_ok());
+        // A format from a newer engine is refused rather than half read.
+        let newer = ron::from_str::<InputRecording>("(version: 3, events: [])");
+        assert!(newer.unwrap_err().to_string().contains("version 3"));
     }
 }

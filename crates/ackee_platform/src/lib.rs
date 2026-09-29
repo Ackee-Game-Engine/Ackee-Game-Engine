@@ -4,12 +4,22 @@
 //! turns platform events into an [`Input`] resource that gameplay code reads.
 
 mod actions;
+#[cfg(not(target_arch = "wasm32"))]
+mod backend;
+mod gamepad;
 
 use std::collections::HashSet;
 
 use ackee_core::math::Vec2;
 pub use actions::{
-    AxisBinding, Binding, InputMap, InputRecording, KeyEvent, MouseEvent, MouseInput,
+    AnalogBinding, AxisBinding, Binding, INPUT_RECORDING_VERSION, InputMap, InputRecording,
+    KeyEvent, MouseEvent, MouseInput, PadEvent, PadInput, WheelDirection,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use backend::GamepadBackend;
+pub use gamepad::{
+    AxisDirection, InputDevice, MAX_PADS, PadAxis, PadButton, PadFamily, PadSettings, PadState,
+    PadStick, Rumble, radial_deadzone, trigger_deadzone,
 };
 pub use winit::event::MouseButton;
 use winit::event::{ElementState, WindowEvent};
@@ -76,7 +86,11 @@ impl Default for WindowConfig {
     }
 }
 
-/// Keyboard and mouse state for the current frame.
+/// Logical pixels of touchpad scrolling that make one line of [`Input::scroll_delta`]: about
+/// what a browser scrolls for one notch of a wheel.
+pub const WHEEL_PIXELS_PER_LINE: f32 = 40.0;
+
+/// Keyboard, mouse and gamepad state for the current frame.
 #[derive(Debug, Default, Clone)]
 pub struct Input {
     keys_down: HashSet<KeyCode>,
@@ -91,6 +105,11 @@ pub struct Input {
     mouse_motion: Vec2,
     scroll_delta: Vec2,
     window_size: Option<Vec2>,
+    /// Physical pixels per logical pixel, for turning a touchpad's pixel scrolling into lines.
+    /// Zero until the window says, which reads as 1.
+    scale_factor: f32,
+    /// Gamepads (`gamepad.rs`).
+    pads: gamepad::Pads,
 }
 
 impl Input {
@@ -140,11 +159,29 @@ impl Input {
     /// Feeds raw device motion (`DeviceEvent::MouseMotion`).
     pub fn add_mouse_motion(&mut self, delta: Vec2) {
         self.mouse_motion += delta;
+        self.mouse_moved();
     }
 
-    /// Scroll since last frame, in lines.
+    /// The mouse wheel since last frame, in lines (notches): `y` positive for the wheel turned
+    /// away from the player (up), `x` positive for right, where a wheel or a touchpad has it.
+    /// A touchpad's pixel-precise scrolling comes in fractions of a line, at
+    /// [`WHEEL_PIXELS_PER_LINE`] logical pixels a line.
     pub fn scroll_delta(&self) -> Vec2 {
         self.scroll_delta
+    }
+
+    /// Adds wheel movement, in lines (the window, a replay or a test).
+    pub fn add_scroll(&mut self, lines: Vec2) {
+        if !lines.is_finite() || lines == Vec2::ZERO {
+            return;
+        }
+        self.scroll_delta += lines;
+        self.keyboard_mouse_used();
+    }
+
+    /// Tells the input the window's scale factor, which pixel scrolling is divided by.
+    pub fn set_scale_factor(&mut self, scale_factor: f32) {
+        self.scale_factor = scale_factor;
     }
 
     /// Mouse buttons pressed this frame, in a stable order.
@@ -180,6 +217,7 @@ impl Input {
         if down {
             if self.keys_down.insert(key) {
                 self.keys_pressed.insert(key);
+                self.keyboard_mouse_used();
             }
         } else if self.keys_down.remove(&key) {
             self.keys_released.insert(key);
@@ -190,6 +228,7 @@ impl Input {
         if down {
             if self.buttons_down.insert(button) {
                 self.buttons_pressed.insert(button);
+                self.keyboard_mouse_used();
             }
         } else if self.buttons_down.remove(&button) {
             self.buttons_released.insert(button);
@@ -233,12 +272,21 @@ impl Input {
                 self.window_size = Some(Vec2::new(size.width as f32, size.height as f32));
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                self.scroll_delta += match delta {
+                let lines = match delta {
                     winit::event::MouseScrollDelta::LineDelta(x, y) => Vec2::new(*x, *y),
                     winit::event::MouseScrollDelta::PixelDelta(p) => {
-                        Vec2::new(p.x as f32, p.y as f32) / 20.0
+                        let scale = if self.scale_factor > 0.0 {
+                            self.scale_factor
+                        } else {
+                            1.0
+                        };
+                        Vec2::new(p.x as f32, p.y as f32) / (scale * WHEEL_PIXELS_PER_LINE)
                     }
                 };
+                self.add_scroll(lines);
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.scale_factor = *scale_factor as f32;
             }
             WindowEvent::Focused(false) => {
                 // Keys released while unfocused never arrive; release everything.
@@ -248,6 +296,9 @@ impl Input {
                 for button in std::mem::take(&mut self.buttons_down) {
                     self.buttons_released.insert(button);
                 }
+                // A pad is not the window's, but a game in the background should not be
+                // played by it either; the backend ignores pads until focus comes back.
+                self.release_pads();
             }
             _ => {}
         }
@@ -262,6 +313,7 @@ impl Input {
         self.cursor_delta = Vec2::ZERO;
         self.mouse_motion = Vec2::ZERO;
         self.scroll_delta = Vec2::ZERO;
+        self.end_pad_frame();
     }
 }
 

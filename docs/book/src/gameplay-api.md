@@ -63,7 +63,7 @@ A focus pull is `set_camera_focus` called every tick with a number that moves; a
 | `ctx.setting(name)` / `ctx.set_setting(name, v)` / `ctx.clear_setting(name)` | `setting(name)` / `set_setting(name, v)` / `clear_setting(name)` | Player settings: numbers kept between runs, apart from any save (ABI 1.13) |
 | `ctx.reload_scene()` | `reload_scene()` | Puts the startup scene back as its file has it, at the end of the frame (ABI 1.13) |
 | `ctx.load_scene(path)` | `load_scene(path)` | Replaces the scene with another scene file, at the end of the frame, and makes it the one `reload_scene` puts back (ABI 1.16) |
-| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `dlss_model`, `toon`, `outline`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`, `vsync`, `vsync_mode`, `frame_rate_limit`; and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `dlss_model_active`, `ray_reconstruction_model_active`, `frame_generation_available`, `dynamic_resolution_scale`, `present_mode`, `present_mode_available_fifo` (and `_fifo_relaxed`, `_mailbox`, `_immediate`), `display_refresh_rate` and `tier` (2 Full, 1 Downlevel; 0 on a host that predates it) (ABI 1.11) |
+| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `dlss_model`, `toon`, `outline`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`, `vsync`, `vsync_mode`, `frame_rate_limit`, `backend` (from the next start); and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `dlss_model_active`, `ray_reconstruction_model_active`, `frame_generation_available`, `dynamic_resolution_scale`, `present_mode`, `present_mode_available_fifo` (and `_fifo_relaxed`, `_mailbox`, `_immediate`), `display_refresh_rate`, `tier` (2 Full, 1 Downlevel; 0 on a host that predates it), `backend_active`, `backend_fell_back`, `backend_available_vulkan` and `backend_available_dx12` (ABI 1.11) |
 | `ctx.resolution()` / `ctx.set_resolution(w, h)` | `resolution()` / `set_resolution(w, h)` | The window, in physical pixels; a change applies at the end of the frame (ABI 1.11) |
 | `ctx.set_status(text)` | `set_status(text)` | Status line (shown in the window title) |
 | `ctx.elapsed()` | `elapsed()` | Seconds since the game started |
@@ -172,6 +172,27 @@ The limiter waits after a frame is presented and before the next one reads its i
 adds no latency beyond the frame's own work, and it holds its rate to within a few hundredths of
 a millisecond on Windows. See [ADR 0058](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0058-frame-pacing.md)
 for how, and what it does with frame generation.
+
+### The GPU backend
+
+Which API the window renders with — Vulkan or Direct3D 12 on Windows — is a setting by name too,
+and **the one that needs a restart**: a renderer cannot move to another backend while it runs,
+so `backend` is the choice for the *next* start. It is kept with the player's settings
+(`player_settings.ron`, under `ackee.backend`) the moment it is set, and the player reads it
+before it opens the window. An options menu says so ("takes effect when the game restarts") and
+reads `backend_active` to show what is running now. The same numbers need no new ABI: they go
+through `graphics` and `set_graphics` like every other name.
+
+| Name | Values |
+|---|---|
+| `backend` | The backend for the next start: 0 auto (Vulkan on Windows, the default measured in [ADR 0066](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0066-direct3d-12-as-a-first-class-backend.md)), 1 Vulkan, 2 Direct3D 12. NaN hands the choice back to `[window] backend`. Reads the saved choice, or what this run was started with |
+| `backend_active` | Read-only: what this run renders on, 1 Vulkan, 2 Direct3D 12, 3 GL, 4 Metal, 5 WebGPU |
+| `backend_fell_back` | Read-only: 1 where the backend asked for did not come up and the window fell back to another (the log says why) |
+| `backend_available_vulkan`, `backend_available_dx12` | Read-only: 1 where this machine has a GPU on that backend. The one running is known at once; the other is asked once, the first time a menu reads it, which takes a moment |
+
+`WGPU_BACKEND` in the environment overrides every choice, as it always has. Only the window
+takes the setting: `--screenshot`, `--simulate`, parity runs and the editor keep rendering on
+what `WGPU_BACKEND` and wgpu's defaults give them.
 
 See [Input](input.md).
 

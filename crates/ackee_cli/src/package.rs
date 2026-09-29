@@ -211,6 +211,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             close_on_escape: window.close_on_escape,
             frame_generation: window.frame_generation,
             dynamic_resolution: window.dynamic_resolution,
+            backend: window.backend,
         },
         physics: LauncherPhysics {
             layers: project.manifest.physics.layers.clone(),

@@ -14,6 +14,8 @@ pub enum RenderError {
     Readback(String),
     /// Waiting for the GPU to finish a frame failed (a lost or timed-out device).
     GpuWait(String),
+    /// A backend a window tried did not come up (Phase 28c), and why.
+    Backend(String),
 }
 
 impl fmt::Display for RenderError {
@@ -29,6 +31,7 @@ impl fmt::Display for RenderError {
             Self::NotOffscreen => write!(f, "pixel readback requires an offscreen renderer"),
             Self::Readback(e) => write!(f, "failed to read back pixels: {e}"),
             Self::GpuWait(e) => write!(f, "failed to wait for the GPU: {e}"),
+            Self::Backend(e) => write!(f, "{e}"),
         }
     }
 }

@@ -8,6 +8,7 @@
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
 //!              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
 //!              [--frame-generation | --no-frame-generation]   (the window only)
+//!              [--backend auto|vulkan|dx12]   (the window only: its GPU backend)
 //!              [--frame-rate-limit FPS]   (the window only: rendered frames a second, 0 for none)
 //!              [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution]
 //!                                      (the window only, and not while replaying)
@@ -58,7 +59,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--keep-open-on-escape] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -103,6 +104,9 @@ struct Args {
     /// `Some(None)`); otherwise `game.toml`'s `[window] dynamic_resolution`, and off without
     /// one.
     dynamic_resolution: Option<Option<DynamicResolutionConfig>>,
+    /// `--backend`; otherwise `game.toml`'s `[window] backend`, and `auto` without one. A
+    /// player's choice saved from the game's options overrides either (Phase 28c).
+    backend: Option<ackee_engine::render::backend::BackendChoice>,
     close_on_escape: bool,
     profile: Option<PathBuf>,
     pack: Option<PathBuf>,
@@ -219,6 +223,14 @@ fn parse_args() -> Result<Args, String> {
                 )?)?));
             }
             "--no-dynamic-resolution" => args.dynamic_resolution = Some(None),
+            "--backend" => {
+                let text = value("--backend")?;
+                args.backend = Some(
+                    ackee_engine::render::backend::BackendChoice::parse(&text).ok_or_else(
+                        || format!("--backend expects auto, vulkan or dx12, got `{text}`"),
+                    )?,
+                );
+            }
             // A game with a pause menu of its own wants the key.
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
@@ -326,6 +338,10 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     args.hdr = config.window.hdr;
     args.frame_generation
         .get_or_insert(config.window.frame_generation);
+    if args.backend.is_none() {
+        args.backend =
+            ackee_engine::render::backend::BackendChoice::parse(config.window.backend.name());
+    }
     let dynamic = config.window.dynamic_resolution;
     args.dynamic_resolution
         .get_or_insert(dynamic.enabled.then_some(DynamicResolutionConfig {
@@ -922,6 +938,22 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // is made for it. Screenshots and captures above are made as every headless
             // renderer is, the same with or without the DLSS libraries beside the player.
             ackee_engine::render::allow_dlss(true);
+            // The GPU backend the window renders with (Phase 28c): the player's own choice from
+            // the game's options where it made one, then `--backend` or `game.toml`, then auto.
+            // `WGPU_BACKEND` still overrides all three inside the renderer.
+            let saved = app
+                .world()
+                .resource::<ackee_engine::scene::PlayerSettings>()
+                .and_then(|settings| {
+                    settings
+                        .values
+                        .get(ackee_engine::render::backend::BACKEND_SETTING)
+                        .copied()
+                })
+                .and_then(ackee_engine::render::backend::BackendChoice::from_index);
+            ackee_engine::render::backend::prefer_backend(
+                saved.or(args.backend).unwrap_or_default(),
+            );
             // NVIDIA's driver keeps its DLSS settings per game under this id, so a game names
             // its own; one without keeps the id Ackee was built with, shared by every such game.
             match &args.dlss_project_id {

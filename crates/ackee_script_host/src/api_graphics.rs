@@ -10,6 +10,7 @@ use std::ffi::{c_char, c_void};
 
 use ackee_ecs::World;
 use ackee_platform::Input;
+use ackee_render::backend;
 use ackee_render::presentation::{self, present_mode_index};
 use ackee_render::{ReflectionMode, Renderer, VsyncMode};
 use ackee_scene::{
@@ -43,6 +44,18 @@ const BLENDED: [&str; 14] = [
 /// Reads a setting: gameplay's own choice where it has made one, and otherwise what the live
 /// renderer is doing. Switches read back as 0 or 1.
 fn get(world: &World, name: &str) -> f32 {
+    // The backend for the next start (Phase 28c): the player's saved choice, or what this run
+    // was asked for. 0 auto, 1 Vulkan, 2 D3D12.
+    if name == "backend" {
+        let saved = world
+            .resource::<PlayerSettings>()
+            .and_then(|settings| settings.values.get(backend::BACKEND_SETTING).copied())
+            .and_then(backend::BackendChoice::from_index);
+        let asked = world
+            .resource::<Renderer>()
+            .and_then(|renderer| renderer.backend_outcome().chosen);
+        return saved.or(asked).unwrap_or_default().index() as f32;
+    }
     if let Some(value) = world
         .resource::<GraphicsOverrides>()
         .and_then(|overrides| overrides.0.get(name))
@@ -145,6 +158,19 @@ fn get(world: &World, name: &str) -> f32 {
             ackee_render::Tier::Full => 2.0,
             ackee_render::Tier::Downlevel => 1.0,
         },
+        // Read-only (Phase 28c): the backend this run renders on, 1 Vulkan, 2 D3D12, 3 GL,
+        // 4 Metal, 5 WebGPU; whether it fell back from the one asked for; and whether this
+        // machine has a GPU on each backend a menu could offer (asked once, the first time).
+        "backend_active" => backend::backend_index(renderer.backend_outcome().active) as f32,
+        "backend_fell_back" => f32::from(!renderer.backend_outcome().fell_back.is_empty()),
+        "backend_available_vulkan" => f32::from(backend::available(
+            ackee_render::wgpu::Backend::Vulkan,
+            Some(renderer.backend_outcome().active),
+        )),
+        "backend_available_dx12" => f32::from(backend::available(
+            ackee_render::wgpu::Backend::Dx12,
+            Some(renderer.backend_outcome().active),
+        )),
         _ => match name
             .strip_prefix("present_mode_available_")
             .and_then(presentation::present_mode_named)
@@ -167,6 +193,36 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
     // keeps a storm from darkening anything, since the player's choice has the last word and
     // an override, once made, had no way of being unmade. Only a blended setting can be
     // handed back; the others are written to the renderer and have nothing to go back to.
+    // The backend takes effect at the next start, so it is kept with the player's settings
+    // (`player_settings.ron`) rather than written to anything running; NaN hands the choice
+    // back to `[window] backend` (Phase 28c).
+    if name == "backend" {
+        let choice = match value.is_nan() {
+            true => None,
+            false => match backend::BackendChoice::from_index(f64::from(value)) {
+                Some(choice) => Some(choice),
+                None => return false,
+            },
+        };
+        if world.resource::<PlayerSettings>().is_none() {
+            world.insert_resource(PlayerSettings::default());
+        }
+        let settings = world
+            .resource_mut::<PlayerSettings>()
+            .expect("inserted above");
+        let changed = match choice {
+            Some(choice) => {
+                let value = f64::from(choice.index());
+                settings
+                    .values
+                    .insert(backend::BACKEND_SETTING.to_owned(), value)
+                    != Some(value)
+            }
+            None => settings.values.remove(backend::BACKEND_SETTING).is_some(),
+        };
+        settings.dirty |= changed;
+        return true;
+    }
     if value.is_nan() {
         if !BLENDED.contains(&name) {
             return false;
@@ -215,7 +271,11 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "dynamic_resolution_scale"
         | "present_mode"
         | "display_refresh_rate"
-        | "tier" => return false,
+        | "tier"
+        | "backend_active"
+        | "backend_fell_back"
+        | "backend_available_vulkan"
+        | "backend_available_dx12" => return false,
         _ if name.starts_with("present_mode_available_") => return false,
         // Written straight to the renderer, like frame generation: a window's surface takes
         // the present mode at once (ADR 0058), and any other renderer stores it.
@@ -784,6 +844,84 @@ mod tests {
         assert_eq!(get(&world, "dynamic_resolution"), 0.0);
         // The numbers are kept while it is off.
         assert_eq!(get(&world, "dynamic_resolution_budget"), 8.3);
+    }
+
+    /// Phase 28c: the backend is chosen for the next start, so it is kept with the player's
+    /// settings rather than written to the renderer, and needs no renderer at all; NaN hands
+    /// the choice back to `[window] backend`.
+    #[test]
+    fn the_backend_is_a_setting_for_the_next_start() {
+        let mut world = World::new();
+        assert_eq!(
+            get(&world, "backend"),
+            0.0,
+            "auto until something says otherwise"
+        );
+        assert!(set(&mut world, "backend", 2.0));
+        assert_eq!(get(&world, "backend"), 2.0);
+        let settings = world
+            .resource::<PlayerSettings>()
+            .expect("made on first write");
+        assert_eq!(settings.values.get(backend::BACKEND_SETTING), Some(&2.0));
+        assert!(settings.dirty, "written to disk at the end of the frame");
+        assert!(!set(&mut world, "backend", 1.5));
+        assert!(!set(&mut world, "backend", 3.0));
+        assert!(!set(&mut world, "backend", -1.0));
+        assert_eq!(
+            get(&world, "backend"),
+            2.0,
+            "a refused value changes nothing"
+        );
+        assert!(set(&mut world, "backend", 1.0));
+        assert_eq!(get(&world, "backend"), 1.0);
+        assert!(set(&mut world, "backend", f32::NAN));
+        assert_eq!(get(&world, "backend"), 0.0);
+        assert!(
+            !world
+                .resource::<PlayerSettings>()
+                .unwrap()
+                .values
+                .contains_key(backend::BACKEND_SETTING)
+        );
+        // What is running is not a setting.
+        for name in [
+            "backend_active",
+            "backend_fell_back",
+            "backend_available_vulkan",
+            "backend_available_dx12",
+        ] {
+            assert!(!set(&mut world, name, 1.0), "{name}");
+        }
+    }
+
+    /// The backend a renderer runs on reads back by name.
+    #[test]
+    fn the_active_backend_reads_back() {
+        let Some(world) = world_with_renderer() else {
+            return;
+        };
+        let renderer = world.resource::<Renderer>().unwrap();
+        let active = renderer.adapter().get_info().backend;
+        assert_eq!(
+            get(&world, "backend_active"),
+            backend::backend_index(active) as f32
+        );
+        assert_eq!(get(&world, "backend_fell_back"), 0.0);
+        assert_eq!(
+            get(&world, "backend"),
+            0.0,
+            "a headless renderer was told, not asked"
+        );
+        let available = match active {
+            ackee_render::wgpu::Backend::Vulkan => "backend_available_vulkan",
+            ackee_render::wgpu::Backend::Dx12 => "backend_available_dx12",
+            _ => return,
+        };
+        assert_eq!(
+            get(&world, available),
+            1.0,
+            "the running backend is available"
+        );
     }
 
     /// Phase 22f: Ray Reconstruction is a blended switch, on by default, and whether this

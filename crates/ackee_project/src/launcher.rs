@@ -17,6 +17,7 @@
 //! vsync = true
 //! hdr = "off"
 //! frame_generation = true   # only while on
+//! backend = "dx12"          # only where not "auto"
 //!
 //! [window.dynamic_resolution]   # only while on, or off with numbers of its own
 //! budget_ms = 16.6
@@ -131,6 +132,10 @@ pub struct LauncherWindow {
         skip_serializing_if = "crate::DynamicResolutionSetting::is_default"
     )]
     pub dynamic_resolution: crate::DynamicResolutionSetting,
+    /// The GPU backend the window renders with (`[window] backend`, Phase 28c); left out of the
+    /// file while `auto`.
+    #[serde(default, skip_serializing_if = "crate::GraphicsBackend::is_auto")]
+    pub backend: crate::GraphicsBackend,
 }
 
 impl Default for LauncherWindow {
@@ -144,6 +149,7 @@ impl Default for LauncherWindow {
             close_on_escape: true,
             frame_generation: false,
             dynamic_resolution: crate::DynamicResolutionSetting::default(),
+            backend: crate::GraphicsBackend::Auto,
         }
     }
 }

@@ -364,6 +364,10 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if !window.close_on_escape {
         command.arg("--keep-open-on-escape");
     }
+    // The GPU backend the window renders with (Phase 28c), where the project names one.
+    if !window.backend.is_auto() {
+        command.args(["--backend", window.backend.name()]);
+    }
     if project.manifest.physics.deterministic {
         command.arg("--require-deterministic");
     }

@@ -1,4 +1,15 @@
-//! What the D3D12 backend needs beside the binary (Phase 28b, [ADR 0066]).
+//! Which GPU backend a window renders with (Phase 28c), and what the D3D12 backend needs beside
+//! the binary (Phase 28b), [ADR 0066].
+//!
+//! **The backend is a setting.** `[window] backend = "auto" | "vulkan" | "dx12"` (`"d3d12"` is
+//! the same) chooses where a game's window renders, and a player's choice from the game's
+//! options (`backend` among the graphics settings by name) overrides it from the next start;
+//! the player hands the result to [`prefer_backend`] before it makes its window. `auto` is
+//! [`WINDOWS_DEFAULT`] on Windows, the backend ADR 0066 chose from measurements, and wgpu's own
+//! choice elsewhere. A backend whose device will not come up falls back to the other and then to
+//! GL, and the renderer says why ([`BackendOutcome`]). `WGPU_BACKEND` overrides all of it, as it
+//! always has. Only a window takes the preference: headless runs, the editor, parity and tests
+//! keep taking what `WGPU_BACKEND` and wgpu's defaults give them, so none of their output moves.
 //!
 //! **DXC, named rather than hoped for.** wgpu's default D3D12 compiler, `Dx12Compiler::Auto`,
 //! loads `dxcompiler.dll` by the ordinary DLL search and, where there is none, falls back to
@@ -412,9 +423,397 @@ pub(crate) fn report(backend: wgpu::Backend) {
     });
 }
 
+// ----- Phase 28c: which backend a window renders with -------------------------------------------
+
+/// Which GPU backend a window renders with: `[window] backend`, or the player's choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BackendChoice {
+    /// [`WINDOWS_DEFAULT`] on Windows; wgpu's own choice elsewhere.
+    #[default]
+    Auto,
+    Vulkan,
+    /// Direct3D 12 (Windows only; elsewhere it is taken as `Auto`, with a warning).
+    Dx12,
+}
+
+impl BackendChoice {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Vulkan, Self::Dx12];
+
+    /// `auto`, `vulkan`, `dx12` or `d3d12`, in any case.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "vulkan" => Some(Self::Vulkan),
+            "dx12" | "d3d12" => Some(Self::Dx12),
+            _ => None,
+        }
+    }
+
+    /// The name `[window] backend` takes.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Vulkan => "vulkan",
+            Self::Dx12 => "dx12",
+        }
+    }
+
+    /// The number the `backend` graphics setting reads and writes: 0 auto, 1 Vulkan, 2 D3D12.
+    pub fn index(self) -> u32 {
+        match self {
+            Self::Auto => 0,
+            Self::Vulkan => 1,
+            Self::Dx12 => 2,
+        }
+    }
+
+    /// [`Self::index`] back, for a whole number from 0 to 2.
+    pub fn from_index(value: f64) -> Option<Self> {
+        if value.fract() != 0.0 {
+            return None;
+        }
+        match value as i64 {
+            0 => Some(Self::Auto),
+            1 => Some(Self::Vulkan),
+            2 => Some(Self::Dx12),
+            _ => None,
+        }
+    }
+}
+
+/// The backend `auto` means on Windows, chosen from the measurements ADR 0066 records: Vulkan,
+/// whose D3D12 twin is at parity but slower to start (no pipeline cache in wgpu 30's D3D12
+/// backend) and not faster on the reference scenes.
+pub const WINDOWS_DEFAULT: BackendChoice = BackendChoice::Vulkan;
+
+/// The number the `backend_active` graphics setting reads for a backend: 1 Vulkan, 2 D3D12,
+/// 3 GL, 4 Metal, 5 WebGPU, 0 for none.
+pub fn backend_index(backend: wgpu::Backend) -> u32 {
+    match backend {
+        wgpu::Backend::Vulkan => 1,
+        wgpu::Backend::Dx12 => 2,
+        wgpu::Backend::Gl => 3,
+        wgpu::Backend::Metal => 4,
+        wgpu::Backend::BrowserWebGpu => 5,
+        _ => 0,
+    }
+}
+
+/// A backend's name as the engine says it: "Vulkan", "D3D12", "GL", "Metal", "WebGPU".
+pub fn backend_name(backend: wgpu::Backend) -> &'static str {
+    match backend {
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Dx12 => "D3D12",
+        wgpu::Backend::Gl => "GL",
+        wgpu::Backend::Metal => "Metal",
+        wgpu::Backend::BrowserWebGpu => "WebGPU",
+        _ => "none",
+    }
+}
+
+/// The key in a game's player settings (`player_settings.ron`) under which the `backend`
+/// graphics setting keeps the player's choice for the next start (0 auto, 1 Vulkan, 2 D3D12).
+/// The engine's, beside the game's own keys; a game has no reason to write it by that name.
+pub const BACKEND_SETTING: &str = "ackee.backend";
+
+static PREFERRED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The backend windows made from now on render with, before `WGPU_BACKEND`, which still
+/// overrides it. The player calls it with `[window] backend` or the player's saved choice
+/// before it makes its window; nothing else reads it.
+pub fn prefer_backend(choice: BackendChoice) {
+    PREFERRED.store(choice.index(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What [`prefer_backend`] was last given (`Auto` until then).
+pub fn preferred_backend() -> BackendChoice {
+    BackendChoice::from_index(f64::from(
+        PREFERRED.load(std::sync::atomic::Ordering::Relaxed),
+    ))
+    .unwrap_or_default()
+}
+
+/// `WGPU_BACKEND`, where it is set.
+fn environment_backends() -> Option<wgpu::Backends> {
+    std::env::var_os("WGPU_BACKEND")
+        .is_some()
+        .then(wgpu::Backends::from_env)
+        .flatten()
+}
+
+/// The backends a window tries in turn for `choice`: the chosen one, then the other, then GL on
+/// Windows; one attempt with wgpu's own choice elsewhere for `auto`; and exactly what
+/// `WGPU_BACKEND` says wherever it is set.
+pub fn attempt_order(
+    choice: BackendChoice,
+    windows: bool,
+    environment: Option<wgpu::Backends>,
+) -> Vec<wgpu::Backends> {
+    if let Some(backends) = environment {
+        return vec![backends];
+    }
+    let choice = match choice {
+        BackendChoice::Auto if windows => WINDOWS_DEFAULT,
+        BackendChoice::Dx12 if !windows => BackendChoice::Auto,
+        other => other,
+    };
+    match (choice, windows) {
+        (BackendChoice::Vulkan, true) => vec![
+            wgpu::Backends::VULKAN,
+            wgpu::Backends::DX12,
+            wgpu::Backends::GL,
+        ],
+        (BackendChoice::Dx12, _) => vec![
+            wgpu::Backends::DX12,
+            wgpu::Backends::VULKAN,
+            wgpu::Backends::GL,
+        ],
+        (BackendChoice::Vulkan, false) => vec![wgpu::Backends::VULKAN, wgpu::Backends::GL],
+        (BackendChoice::Auto, _) => vec![wgpu::Backends::all()],
+    }
+}
+
+/// The attempts a window makes for `choice` on this machine, in this environment.
+pub fn window_attempts(choice: BackendChoice) -> Vec<wgpu::Backends> {
+    if choice == BackendChoice::Dx12 && !cfg!(windows) {
+        tracing::warn!("[window] backend = \"dx12\" asks for Direct3D 12, which is Windows only");
+    }
+    attempt_order(choice, cfg!(windows), environment_backends())
+}
+
+/// A backend `ACKEE_BACKEND_FAIL` (a comma-separated list: `vulkan`, `dx12`, `gl`) says to treat
+/// as if its device would not come up, for testing the fallback; `None` for the others.
+pub fn forced_failure(backends: wgpu::Backends) -> Option<String> {
+    let list = std::env::var("ACKEE_BACKEND_FAIL").ok()?;
+    let failed = list.split(',').any(|name| {
+        let named = match name.trim().to_ascii_lowercase().as_str() {
+            "vulkan" => wgpu::Backends::VULKAN,
+            "dx12" | "d3d12" => wgpu::Backends::DX12,
+            "gl" => wgpu::Backends::GL,
+            _ => wgpu::Backends::empty(),
+        };
+        !named.is_empty() && backends == named
+    });
+    failed.then(|| "ACKEE_BACKEND_FAIL asks it to fail".to_owned())
+}
+
+/// The names of the backends in a set, for messages.
+fn backends_name(backends: wgpu::Backends) -> String {
+    if backends == wgpu::Backends::all() {
+        return "any backend".to_owned();
+    }
+    let names: Vec<_> = [
+        (wgpu::Backends::VULKAN, "Vulkan"),
+        (wgpu::Backends::DX12, "D3D12"),
+        (wgpu::Backends::GL, "GL"),
+        (wgpu::Backends::METAL, "Metal"),
+        (wgpu::Backends::BROWSER_WEBGPU, "WebGPU"),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| backends.contains(*flag))
+    .map(|(_, name)| name)
+    .collect();
+    names.join(" or ")
+}
+
+/// How a renderer came to be on its backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendOutcome {
+    /// What was asked for; `None` for a renderer made on an instance the caller gave, which
+    /// takes what it was told (the editor, headless runs, tests).
+    pub chosen: Option<BackendChoice>,
+    /// Whether `WGPU_BACKEND` decided instead.
+    pub from_environment: bool,
+    /// The backend the renderer runs on.
+    pub active: wgpu::Backend,
+    /// The backends tried before it and why each did not come up.
+    pub fell_back: Vec<(String, String)>,
+}
+
+impl BackendOutcome {
+    /// A renderer made on an instance it was handed.
+    pub fn told(active: wgpu::Backend) -> Self {
+        Self {
+            chosen: None,
+            from_environment: false,
+            active,
+            fell_back: Vec::new(),
+        }
+    }
+
+    /// "D3D12", or "Vulkan (D3D12 did not come up: ...)" after a fallback.
+    pub fn describe(&self) -> String {
+        let name = backend_name(self.active);
+        if self.fell_back.is_empty() {
+            return name.to_owned();
+        }
+        let why: Vec<_> = self
+            .fell_back
+            .iter()
+            .map(|(backend, why)| format!("{backend} did not come up: {why}"))
+            .collect();
+        format!("{name} ({})", why.join("; "))
+    }
+}
+
+/// Runs `attempt` on each backend in `attempts` until one comes up, returning what it made and
+/// the failures before it, or the last failure. `attempt` is told whether it is the last one,
+/// which alone may settle for a software adapter.
+pub(crate) async fn first_that_comes_up<T>(
+    attempts: &[wgpu::Backends],
+    mut attempt: impl AsyncFnMut(wgpu::Backends, bool) -> Result<T, crate::RenderError>,
+) -> Result<(T, Vec<(String, String)>), crate::RenderError> {
+    let mut failures = Vec::new();
+    let mut last_error = None;
+    for (index, &backends) in attempts.iter().enumerate() {
+        let last = index + 1 == attempts.len();
+        let result = match forced_failure(backends) {
+            Some(why) => Err(why),
+            None => attempt(backends, last).await.map_err(|error| {
+                let why = error.to_string();
+                last_error = Some(error);
+                why
+            }),
+        };
+        match result {
+            Ok(made) => return Ok((made, failures)),
+            Err(why) => {
+                if let Some(next) = attempts.get(index + 1) {
+                    tracing::warn!(
+                        reason = %why,
+                        "{} did not come up; trying {}",
+                        backends_name(backends),
+                        backends_name(*next)
+                    );
+                }
+                failures.push((backends_name(backends), why));
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        crate::RenderError::Backend("no backend was allowed to come up".to_owned())
+    }))
+}
+
+/// A hardware adapter only, for an attempt that is not the last: a software one (WARP on D3D12)
+/// is worth less than the next backend's hardware.
+pub(crate) async fn request_hardware_adapter(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Result<wgpu::Adapter, crate::RenderError> {
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: surface,
+            apply_limit_buckets: false,
+        })
+        .await
+        .map_err(crate::RenderError::NoAdapter)?;
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        return Err(crate::RenderError::Backend(format!(
+            "only a software adapter ({})",
+            adapter.get_info().name
+        )));
+    }
+    Ok(adapter)
+}
+
+/// Whether this machine has a hardware adapter on `backend`, asked once a process by making an
+/// instance of that backend alone and listing its adapters (a moment's work, done the first
+/// time an options menu asks). The backend a renderer already runs on is known without asking.
+pub fn available(backend: wgpu::Backend, active: Option<wgpu::Backend>) -> bool {
+    if active == Some(backend) {
+        return true;
+    }
+    static VULKAN: OnceLock<bool> = OnceLock::new();
+    static DX12: OnceLock<bool> = OnceLock::new();
+    let (cell, backends) = match backend {
+        wgpu::Backend::Vulkan => (&VULKAN, wgpu::Backends::VULKAN),
+        wgpu::Backend::Dx12 if cfg!(windows) => (&DX12, wgpu::Backends::DX12),
+        _ => return false,
+    };
+    *cell.get_or_init(|| {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+        });
+        pollster::block_on(instance.enumerate_adapters(backends))
+            .iter()
+            .any(|adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backend_choice_reads_as_it_is_written() {
+        for choice in BackendChoice::ALL {
+            assert_eq!(BackendChoice::parse(choice.name()), Some(choice));
+            assert_eq!(
+                BackendChoice::from_index(f64::from(choice.index())),
+                Some(choice)
+            );
+        }
+        assert_eq!(BackendChoice::parse("D3D12"), Some(BackendChoice::Dx12));
+        assert_eq!(
+            BackendChoice::parse(" Vulkan "),
+            Some(BackendChoice::Vulkan)
+        );
+        assert_eq!(BackendChoice::parse("metal"), None);
+        assert_eq!(BackendChoice::from_index(1.5), None);
+        assert_eq!(BackendChoice::from_index(3.0), None);
+        assert_eq!(BackendChoice::from_index(-1.0), None);
+    }
+
+    #[test]
+    fn each_choice_tries_what_it_names_first_and_falls_back() {
+        use wgpu::Backends as B;
+        let on_windows = |choice| attempt_order(choice, true, None);
+        assert_eq!(on_windows(BackendChoice::Dx12), [B::DX12, B::VULKAN, B::GL]);
+        assert_eq!(
+            on_windows(BackendChoice::Vulkan),
+            [B::VULKAN, B::DX12, B::GL]
+        );
+        assert_eq!(
+            on_windows(BackendChoice::Auto),
+            on_windows(WINDOWS_DEFAULT),
+            "auto is the measured default on Windows"
+        );
+        // Elsewhere there is no D3D12 to ask for, and auto is wgpu's own choice.
+        assert_eq!(attempt_order(BackendChoice::Auto, false, None), [B::all()]);
+        assert_eq!(attempt_order(BackendChoice::Dx12, false, None), [B::all()]);
+        assert_eq!(
+            attempt_order(BackendChoice::Vulkan, false, None),
+            [B::VULKAN, B::GL]
+        );
+        // WGPU_BACKEND says exactly what is tried.
+        assert_eq!(
+            attempt_order(BackendChoice::Dx12, true, Some(B::VULKAN)),
+            [B::VULKAN]
+        );
+    }
+
+    #[test]
+    fn an_outcome_says_what_it_fell_back_from() {
+        let mut outcome = BackendOutcome::told(wgpu::Backend::Dx12);
+        assert_eq!(outcome.describe(), "D3D12");
+        outcome.active = wgpu::Backend::Vulkan;
+        outcome
+            .fell_back
+            .push(("D3D12".to_owned(), "no adapter".to_owned()));
+        assert_eq!(
+            outcome.describe(),
+            "Vulkan (D3D12 did not come up: no adapter)"
+        );
+        assert_eq!(
+            backends_name(wgpu::Backends::DX12 | wgpu::Backends::VULKAN),
+            "Vulkan or D3D12"
+        );
+        assert_eq!(backend_index(wgpu::Backend::Dx12), 2);
+    }
 
     /// A PE32+ image with one section and an export table naming `D3D12SDKVersion` (and a
     /// longer name that starts the same way, which must not match).

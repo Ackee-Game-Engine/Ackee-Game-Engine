@@ -310,6 +310,12 @@ are only where the window starts: a game changes them while it runs with `vsync`
 `frame_rate_limit` by name ([V-Sync and the frame rate limit](../gameplay-api.md#v-sync-and-the-frame-rate-limit)),
 and neither changes a `--screenshot`, `--simulate` or `--capture` run.
 
+`--backend auto|vulkan|dx12` overrides `[window] backend` for one run: the GPU backend the window
+renders with, falling back to the other and then to GL where its device will not come up. A
+player's choice saved from the game's options (`backend` by name) wins over both, and
+`WGPU_BACKEND` over everything; `--screenshot` and `--simulate` runs keep what `WGPU_BACKEND` gives
+them. `ackee run` passes the project's.
+
 `--frame-generation` and `--no-frame-generation` override `[window] frame_generation` for one
 run. Only a window generates frames; a `--screenshot` or `--simulate` run keeps the setting and
 never generates one ([Frame generation](../upscaling.md#frame-generation)). With `--frames N` a

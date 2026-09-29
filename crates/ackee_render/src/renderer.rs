@@ -1810,6 +1810,8 @@ pub struct Renderer {
     caps: RenderCaps,
     /// What the adapter supports, before any [`Renderer::set_tier`].
     detected_caps: RenderCaps,
+    /// How the renderer came to be on its backend ([`Renderer::backend_outcome`]).
+    backend_outcome: crate::backend::BackendOutcome,
     /// Transient textures for the frame graph (the depth buffer).
     graph_pool: TexturePool,
     shader_sources: ShaderSources,
@@ -2151,8 +2153,13 @@ impl std::fmt::Debug for Renderer {
 
 impl Renderer {
     /// Creates a renderer that presents to a window.
+    ///
+    /// The window renders on the backend [`crate::backend::prefer_backend`] chose (`[window]
+    /// backend`, Phase 28c), falling back to the other and then to GL where its device will not
+    /// come up; `WGPU_BACKEND` overrides the choice. [`Renderer::backend_outcome`] says what
+    /// happened. `target` is cloned for each backend tried.
     pub async fn with_surface(
-        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        target: impl Into<wgpu::SurfaceTarget<'static>> + Clone,
         width: u32,
         height: u32,
         vsync: bool,
@@ -2165,18 +2172,41 @@ impl Renderer {
     /// `hdr` is what `[window] hdr` in `ackee.toml` asks for. A display that has no HDR
     /// format gets the sRGB one it always had, because a game must render either way.
     pub async fn with_surface_hdr(
-        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        target: impl Into<wgpu::SurfaceTarget<'static>> + Clone,
         width: u32,
         height: u32,
         vsync: bool,
         hdr: bool,
     ) -> Result<Self, RenderError> {
-        let instance = Self::create_instance();
-        let surface = instance
-            .create_surface(target)
-            .map_err(RenderError::CreateSurface)?;
-        let adapter = request_adapter(&instance, Some(&surface)).await?;
-        let (device, queue) = request_device(&adapter).await?;
+        let choice = crate::backend::preferred_backend();
+        let attempts = crate::backend::window_attempts(choice);
+        let ((surface, adapter, device, queue), fell_back) =
+            crate::backend::first_that_comes_up(&attempts, async |backends, last| {
+                let instance = Self::create_instance_on(backends);
+                let surface = instance
+                    .create_surface(target.clone())
+                    .map_err(RenderError::CreateSurface)?;
+                let adapter = match last {
+                    true => request_adapter(&instance, Some(&surface)).await?,
+                    false => {
+                        crate::backend::request_hardware_adapter(&instance, Some(&surface)).await?
+                    }
+                };
+                let (device, queue) = request_device(&adapter).await?;
+                Ok((surface, adapter, device, queue))
+            })
+            .await?;
+        let backend_outcome = crate::backend::BackendOutcome {
+            chosen: Some(choice),
+            from_environment: std::env::var_os("WGPU_BACKEND").is_some(),
+            active: adapter.get_info().backend,
+            fell_back,
+        };
+        tracing::info!(
+            asked = choice.name(),
+            backend = %backend_outcome.describe(),
+            "the window renders on"
+        );
 
         let caps = surface.get_capabilities(&adapter);
         let format = crate::grading::surface_format(&caps.formats, hdr);
@@ -2213,6 +2243,7 @@ impl Renderer {
         );
         renderer.vsync_mode = vsync_mode;
         renderer.present_modes = caps.present_modes;
+        renderer.backend_outcome = backend_outcome;
         Ok(renderer)
     }
 
@@ -2220,6 +2251,40 @@ impl Renderer {
     pub async fn headless(width: u32, height: u32) -> Result<Self, RenderError> {
         let instance = Self::create_instance();
         Self::offscreen(&instance, None, width, height).await
+    }
+
+    /// An offscreen renderer made as a window's is (Phase 28c): on the backend `choice` names,
+    /// falling back to the other and then to GL, with `WGPU_BACKEND` overriding; for tests of
+    /// the choice and for tools that measure what a window would run on.
+    pub async fn headless_on_choice(
+        choice: crate::backend::BackendChoice,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, RenderError> {
+        let attempts = crate::backend::window_attempts(choice);
+        let (mut renderer, fell_back) =
+            crate::backend::first_that_comes_up(&attempts, async |backends, last| {
+                let instance = Self::create_instance_on(backends);
+                if !last {
+                    // A software adapter is worth less than the next backend's hardware.
+                    crate::backend::request_hardware_adapter(&instance, None).await?;
+                }
+                Self::offscreen(&instance, None, width, height).await
+            })
+            .await?;
+        renderer.backend_outcome = crate::backend::BackendOutcome {
+            chosen: Some(choice),
+            from_environment: std::env::var_os("WGPU_BACKEND").is_some(),
+            active: renderer.adapter.get_info().backend,
+            fell_back,
+        };
+        Ok(renderer)
+    }
+
+    /// How this renderer came to be on its backend: what was asked for, and what did not come
+    /// up first (Phase 28c).
+    pub fn backend_outcome(&self) -> &crate::backend::BackendOutcome {
+        &self.backend_outcome
     }
 
     /// Creates a renderer that draws into an offscreen texture on an adapter that can also
@@ -2330,6 +2395,7 @@ impl Renderer {
         height: u32,
     ) -> Self {
         let adapter_info = adapter.get_info();
+        let adapter_backend = adapter_info.backend;
         let mut caps = RenderCaps::detect(&adapter);
         // The adapter says what it could do; the device says what was asked for. A renderer
         // sharing another's device (the editor's client viewports) inherits that answer.
@@ -2935,6 +3001,7 @@ impl Renderer {
             upscaler_resets: 0,
             caps,
             detected_caps: caps,
+            backend_outcome: crate::backend::BackendOutcome::told(adapter_backend),
             graph_pool: TexturePool::new(),
             shader_sources,
             shader_stamp: None,

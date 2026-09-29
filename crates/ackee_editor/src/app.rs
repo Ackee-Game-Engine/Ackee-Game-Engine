@@ -2833,10 +2833,18 @@ impl EditorApp {
                 );
                 if let Some(renderer) = self.editor.world().resource::<Renderer>() {
                     let info = renderer.info();
+                    // The backend too (Phase 28c), since D3D12 and Vulkan now both run.
+                    let backend = ackee_engine::render::backend::backend_name(
+                        renderer.backend_outcome().active,
+                    );
                     let label = if info.ray_query {
-                        format!("{} · {} · RT", info.adapter_name, info.tier.name())
+                        format!(
+                            "{} · {backend} · {} · RT",
+                            info.adapter_name,
+                            info.tier.name()
+                        )
                     } else {
-                        format!("{} · {}", info.adapter_name, info.tier.name())
+                        format!("{} · {backend} · {}", info.adapter_name, info.tier.name())
                     };
                     ui.label(RichText::new(label).monospace().size(10.5))
                         .on_hover_text(if info.ray_query {

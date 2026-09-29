@@ -18,6 +18,7 @@
 //! vsync = true
 //! hdr = "off"       # or "auto", to present to an HDR display
 //! frame_generation = false   # true presents a generated frame between rendered ones
+//! backend = "auto"  # or "vulkan" or "dx12": the GPU backend the window renders with
 //! # Hold a GPU frame budget by moving the render scale (the windowed player only); `true`
 //! # takes the defaults shown, and `false` or leaving it out keeps the scale fixed.
 //! dynamic_resolution = { budget_ms = 16.6, min = 0.5, max = 1.0 }
@@ -390,6 +391,12 @@ pub struct WindowSection {
     /// the windowed player does, outside a replay; headless runs, replays, screenshots, parity
     /// and the editor keep the fixed scale. Off by default.
     pub dynamic_resolution: DynamicResolutionSetting,
+    /// The GPU backend the windowed player renders with (Phase 28c): `auto` (the default: the
+    /// backend measured as the better one on Windows, and wgpu's choice elsewhere), `vulkan`
+    /// or `dx12` (`d3d12` too). A player's choice in the game's options overrides it from the
+    /// next start, and `WGPU_BACKEND` overrides both. Headless runs, parity and the editor keep
+    /// what `WGPU_BACKEND` gives them.
+    pub backend: GraphicsBackend,
 }
 
 impl Default for WindowSection {
@@ -403,7 +410,36 @@ impl Default for WindowSection {
             close_on_escape: true,
             frame_generation: false,
             dynamic_resolution: DynamicResolutionSetting::default(),
+            backend: GraphicsBackend::Auto,
         }
+    }
+}
+
+/// `[window] backend` (Phase 28c).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphicsBackend {
+    /// The backend ADR 0066 measured as the better one on Windows; wgpu's choice elsewhere.
+    #[default]
+    Auto,
+    Vulkan,
+    /// Direct3D 12; `d3d12` reads as the same.
+    #[serde(alias = "d3d12")]
+    Dx12,
+}
+
+impl GraphicsBackend {
+    /// The name the file and the player's `--backend` take.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Vulkan => "vulkan",
+            Self::Dx12 => "dx12",
+        }
+    }
+
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
     }
 }
 
@@ -759,6 +795,10 @@ pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String
     if !unchanged && (!dynamic.is_default() || table.contains_key("dynamic_resolution")) {
         table["dynamic_resolution"] = dynamic.to_item();
     }
+    // The backend, where it is not `auto` or was already written.
+    if !window.backend.is_auto() || table.contains_key("backend") {
+        table["backend"] = value(window.backend.name());
+    }
 
     fn section<'a>(document: &'a mut DocumentMut, name: &str) -> &'a mut Table {
         if !document.get(name).is_some_and(Item::is_table) {
@@ -940,6 +980,41 @@ mod tests {
         let saved = update_settings(&saved, &manifest).unwrap();
         assert!(saved.contains("frame_generation = false"), "{saved}");
         assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
+    }
+
+    /// `[window] backend` (Phase 28c): `auto` unless a file says otherwise, `d3d12` read as
+    /// `dx12`, anything else refused, and written back only where it is not `auto` or was there.
+    #[test]
+    fn backend_parses_and_round_trips() {
+        let base = "[project]\nname = \"g\"\nlanguage = \"rust\"\n[window]\nwidth = 800\n";
+        let manifest = Manifest::parse(base).unwrap();
+        assert_eq!(manifest.window.backend, GraphicsBackend::Auto);
+        assert!(
+            !update_settings(base, &manifest)
+                .unwrap()
+                .contains("backend")
+        );
+        for (text, backend) in [
+            ("vulkan", GraphicsBackend::Vulkan),
+            ("dx12", GraphicsBackend::Dx12),
+            ("d3d12", GraphicsBackend::Dx12),
+            ("auto", GraphicsBackend::Auto),
+        ] {
+            let file = format!("{base}backend = \"{text}\"\n");
+            assert_eq!(
+                Manifest::parse(&file).unwrap().window.backend,
+                backend,
+                "{text}"
+            );
+        }
+        assert!(Manifest::parse(&format!("{base}backend = \"metal\"\n")).is_err());
+        let mut d3d12 = manifest.clone();
+        d3d12.window.backend = GraphicsBackend::Dx12;
+        let saved = update_settings(base, &d3d12).unwrap();
+        assert!(saved.contains("backend = \"dx12\""), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), d3d12);
+        let saved = update_settings(&saved, &manifest).unwrap();
+        assert!(saved.contains("backend = \"auto\""), "{saved}");
     }
 
     /// `[project] dlss_project_id`: optional, GUID-like when present, and every id

@@ -44,10 +44,15 @@ fn d3d12_reports_its_tiers() {
         return;
     };
     assert!(native.queried, "D3D12 is asked on Windows");
-    let level = native.feature_level.expect("every D3D12 device has a feature level");
+    let level = native
+        .feature_level
+        .expect("every D3D12 device has a feature level");
     assert!(level.major >= 11, "{level}");
     let model = native.shader_model.expect("the shader model query answers");
-    assert!(model.major >= 6 || renderer.caps().tier != Tier::Full, "{model}");
+    assert!(
+        model.major >= 6 || renderer.caps().tier != Tier::Full,
+        "{model}"
+    );
     assert_eq!(
         native.dx12_ultimate,
         level >= ackee_render::native_caps::Version::new(12, 2)
@@ -89,9 +94,15 @@ fn vulkan_reports_the_equivalents() {
     }
     assert!(native.queried);
     assert_eq!(native.feature_level, None, "a D3D12 notion");
-    assert_eq!(native.sampler_feedback_tier, None, "Vulkan has no sampler feedback");
+    assert_eq!(
+        native.sampler_feedback_tier, None,
+        "Vulkan has no sampler feedback"
+    );
     if renderer.caps().ray_query {
-        assert!(native.ray_query, "wgpu traces, so VK_KHR_ray_query is there");
+        assert!(
+            native.ray_query,
+            "wgpu traces, so VK_KHR_ray_query is there"
+        );
     }
     if renderer.caps().mesh_shaders {
         assert_eq!(native.mesh_shader_tier, 1, "VK_EXT_mesh_shader");

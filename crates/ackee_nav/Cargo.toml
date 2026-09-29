@@ -1,0 +1,16 @@
+[package]
+name = "ackee_nav"
+description = "Navigation: navigation meshes baked from colliders in tiles per agent type, off-mesh links, area costs, a 3D grid for flyers, and the path, point, height and raycast queries."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_core.workspace = true
+glam.workspace = true
+
+[lints]
+workspace = true

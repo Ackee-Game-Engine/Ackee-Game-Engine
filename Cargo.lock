@@ -278,6 +278,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_nav"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "glam 0.33.7",
+]
+
+[[package]]
 name = "ackee_net"
 version = "0.1.0"
 dependencies = [

@@ -428,6 +428,73 @@ fn packages_carry_the_d3d12_shader_compiler() {
     );
 }
 
+/// A packaged game carries the Agility SDK's D3D12 runtime in `D3D12\` when this installation
+/// has one, with its licence, and never the debug layer, which Microsoft's terms keep to
+/// developers' machines (Phase 28b). Without one the game runs on the system's runtime, so its
+/// absence is no error and no note.
+#[test]
+#[cfg(windows)]
+fn packages_carry_the_agility_sdk_runtime_when_it_is_beside_the_tools() {
+    let dir = scratch("package-agility");
+    let out_dir = dir.join("blaster");
+    let agility_dir = dir.join("agility");
+    std::fs::create_dir_all(agility_dir.join("D3D12")).unwrap();
+
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    let real_player = bin_dir.join(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    let player = if real_player.is_file() {
+        real_player
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_ackee"))
+    };
+    let package = || {
+        Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args([
+                "package",
+                "samples/blaster_rust",
+                "--out",
+                out_dir.to_str().unwrap(),
+            ])
+            .current_dir(repo())
+            .env(
+                "CARGO_TARGET_DIR",
+                repo().join("target/ackee-test-modules/cli-agility"),
+            )
+            .env("ACKEE_PLAYER", &player)
+            .env("ACKEE_AGILITY_DIR", &agility_dir)
+            .output()
+            .unwrap()
+    };
+
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        !out_dir.join("D3D12").join("D3D12Core.dll").exists(),
+        "a runtime came from nowhere"
+    );
+
+    std::fs::write(agility_dir.join("D3D12/D3D12Core.dll"), b"stub").unwrap();
+    std::fs::write(agility_dir.join("D3D12/AGILITY-LICENSE.txt"), b"terms").unwrap();
+    std::fs::write(agility_dir.join("D3D12/D3D12SDKLayers.dll"), b"debug").unwrap();
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in ["D3D12Core.dll", "AGILITY-LICENSE.txt"] {
+        assert!(out_dir.join("D3D12").join(file).is_file(), "missing {file}");
+    }
+    assert!(
+        !out_dir.join("D3D12/D3D12SDKLayers.dll").exists(),
+        "the debug layer is for developers' machines"
+    );
+    assert!(
+        text(&out).contains("Agility SDK"),
+        "the package said nothing about it: {}",
+        text(&out)
+    );
+}
+
 /// A packaged game carries DLSS when this installation has it: the `ackee_ngx.dll` shim,
 /// NVIDIA's `nvngx_dlss.dll`, whichever of the Ray Reconstruction and Frame Generation
 /// libraries are beside them, the SDK's licence and its notices. Both of the pair or neither:

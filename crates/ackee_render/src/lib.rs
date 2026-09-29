@@ -13,6 +13,7 @@
 
 pub mod animation;
 pub mod atmosphere;
+pub mod backend;
 mod camera_effects;
 mod caps;
 pub mod cloth;

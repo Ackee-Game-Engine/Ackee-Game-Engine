@@ -28,6 +28,9 @@ wgpu.workspace = true
 # nothing to the build; Windows only, as the DLSS path is.
 [target.'cfg(windows)'.dependencies]
 ash.workspace = true
+# Keeps DXC's `dxil.dll` loaded by its full path, so the compiler the renderer names finds it
+# wherever the pair lives (Phase 28b, `backend.rs`). Already in the build for ackee_upscale.
+libloading.workspace = true
 
 [dev-dependencies]
 # The hair tests compare the compute simulation against the CPU one. The renderer itself does

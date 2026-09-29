@@ -2182,8 +2182,14 @@ D3D12 has one catch worth knowing about: ray queries are Shader Model 6.5, and w
 HLSL with FXC — which stops at Shader Model 5.1 — unless DXC is there to be found. So on D3D12 a
 card that has the hardware reports the capability *missing* until you give it a compiler.
 
-The compiler is two files, `dxcompiler.dll` and `dxil.dll`, which live next to the executable;
-wgpu finds them there by itself. **`ackee package` copies them into the game for you** when the
+The compiler is two files, `dxcompiler.dll` and `dxil.dll`. The renderer looks for them itself
+and hands the pair it finds to wgpu by path, in this order: **beside the executable**, where a
+packaged game has them; the directory **`ACKEE_DXC_DIR`** names; and **the Windows SDK's**
+redistributables (`Windows Kits\10\Redist\D3D\x64`), which a developer's machine has and a
+player's does not. Nothing needs to be on `PATH`. (wgpu's own default would load whatever
+`dxcompiler.dll` the DLL search turned up, and take FXC without a word where there was none.)
+`WGPU_DX12_COMPILER` still overrides the choice, and `ACKEE_DXC=off` compiles with FXC as a
+machine without DXC would. **`ackee package` copies them into the game for you** when the
 Ackee you package with has them, so a shipped game traces on D3D12 the same way the editor
 does. `ackee package` says which way it went:
 
@@ -2212,11 +2218,21 @@ for x64 and x86 — not arm64, so Windows on ARM takes the screen-space path —
 writes a `DXC-LICENSE.txt` next to them that `ackee package` carries into the game.
 
 When ray tracing is off on a card that looks like it should trace, the log says what is
-missing:
+missing — once for the compiler, and once each for ray tracing and for mesh shaders, which are
+Shader Model 6.5 too and fall back to the compute cull without it:
 
 ```
+WARN ackee_render::backend: D3D12 has no DXC: ray tracing and mesh shaders are off (...)
+  reason="no DXC (dxcompiler.dll and dxil.dll) beside the executable, in ACKEE_DXC_DIR or ..."
 INFO ackee_render::renderer: ray tracing is off; reflections take the screen-space path
   reason="the D3D12 backend needs DXC for Shader Model 6.5: ..."
+INFO ackee_render::renderer: mesh shaders are off; meshlets take the compute cull
+```
+
+With it, the log says which one it took and where from:
+
+```
+INFO ackee_render::backend: D3D12 compiles with DXC dir=C:\...\my_game from="beside the executable"
 ```
 
 Vulkan needs none of this. The engine asks the adapter rather than checking a list of backends,

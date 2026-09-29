@@ -16,6 +16,8 @@ samples/blaster_rust/dist/blaster_rust/
   dxcompiler.dll          Windows: the shader compiler D3D12 traces rays with
   dxil.dll                Windows: what signs its shaders
   DXC-LICENSE.txt         Windows: the terms those two are redistributed under
+  D3D12/D3D12Core.dll     Windows, with the Agility SDK fetched: a newer D3D12 runtime
+  D3D12/AGILITY-LICENSE.txt  Windows, with the Agility SDK fetched: the terms it ships under
   ackee_ngx.dll           Windows, with DLSS set up: the DLSS shim
   nvngx_dlss.dll          Windows, with DLSS set up: NVIDIA DLSS (and nvngx_dlssd.dll,
                           nvngx_dlssg.dll when the SDK had them)
@@ -30,6 +32,19 @@ On Windows the folder also gets `dxcompiler.dll`, `dxil.dll` and `DXC-LICENSE.tx
 Ackee you packaged with has them: the shader compiler D3D12 needs to trace rays, without which
 the game's reflections fall back to the screen-space path. `scripts/fetch-dxc.ps1` puts them
 beside `ackee_player`, and [Reflections](rendering.md#reflections) explains the rest.
+
+The DirectX 12 **Agility SDK** is optional equipment of the same kind. It is Microsoft's D3D12
+runtime, `D3D12Core.dll`, shipped in a `D3D12\` folder beside the game so that the game runs on
+that runtime rather than on whatever the player's Windows has; with DXC 1.9 it is what brings
+Shader Model 6.9. `scripts/fetch-agility.ps1` takes it out of the `Microsoft.Direct3D.D3D12`
+NuGet package at a pinned version into `D3D12\` beside the tools, with the package's licence as
+`AGILITY-LICENSE.txt`, and `ackee package` carries both (never the debug layer,
+`D3D12SDKLayers.dll`, which is for developers' machines). At start the renderer reads the SDK
+version out of the file, hands both to wgpu, and falls back to the system runtime where Windows
+will not load it — builds from before August 2023 — or where the system's is newer. A game
+without it runs on the system runtime and loses nothing it had. Its licence asks what DXC's
+does (an application with functionality of its own, terms that protect Microsoft as much,
+Microsoft indemnified, notices kept); the roadmap's "Before a public release" lists them.
 
 The same goes for NVIDIA DLSS: when the DLSS shim and `nvngx_dlss.dll` are beside the Ackee you
 package with, the game gets them, NVIDIA's Ray Reconstruction and Frame Generation libraries if

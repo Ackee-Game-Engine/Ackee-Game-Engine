@@ -1542,6 +1542,25 @@ to people outside this repository.
     outright, and declares itself pre-release with a 30-day term. Same files, same version,
     terms that do not allow this. Worth writing down because the GitHub download is the obvious
     place to look and the wrong one.
+  - *Where the renderer finds it* (Phase 28b): beside the executable, then `ACKEE_DXC_DIR`, then
+    the Windows SDK's own directory, which only a developer's machine has. The last is a
+    convenience for running from a checkout and ships nothing; what reaches players is only
+    what `ackee package` copied beside the game.
+- [ ] **The DirectX 12 Agility SDK runtime** (Phase 28b). `scripts/fetch-agility.ps1` takes
+  `D3D12Core.dll` from the `Microsoft.Direct3D.D3D12` NuGet package at a pinned version (1.619.6)
+  into `D3D12\` beside the tools, with the licence text the package carries as
+  `AGILITY-LICENSE.txt`, and `ackee package` copies both into a game's `D3D12\` when they are
+  there; nothing is vendored into the repository and no build reaches the network. The package's
+  terms are the "Microsoft Software License Terms for Microsoft DirectX": object code on its
+  distributable list may ship inside an application with significant primary functionality of
+  its own, on end-user terms at least as protective, with Microsoft indemnified, its notices kept
+  and no Microsoft trademark used to suggest endorsement — **the same flow-down and indemnity
+  debt as DXC's**, owed by Ackee's `LICENSE` the same way. The debug layer,
+  `D3D12SDKLayers.dll`, is for developers' machines and is never packaged (`fetch-agility.ps1`
+  does not copy it and `ackee package` would not carry it). Still to do before a release: read
+  the package's own licence file in full against the distributable list (the NuGet page was read
+  on 2026-09-29; the file inside the package was not, since nothing has been downloaded yet), and
+  confirm `D3D12Core.dll` is on that list for x64 and ARM64.
 - [ ] **The NVIDIA DLSS libraries and the shim that loads them, and AMD's FidelityFX code**
   (Phase 22, [ADR 0047](adr/0047-temporal-upscalers.md)). `ackee package` copies
   `ackee_ngx.dll` and `nvngx_dlss.dll` (Super Resolution and DLAA) into Windows games when both

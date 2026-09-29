@@ -73,6 +73,26 @@ pub fn dxc_libraries() -> Option<[PathBuf; 2]> {
     (compiler.is_file() && signer.is_file()).then_some([compiler, signer])
 }
 
+/// The Agility SDK's D3D12 runtime a packaged game may carry, if this installation has one:
+/// `D3D12Core.dll` in a `D3D12` directory in `ACKEE_AGILITY_DIR` or beside this executable,
+/// which is where `scripts/fetch-agility.ps1` puts it (Phase 28b).
+///
+/// Optional in every sense. The renderer hands it to wgpu's Independent Devices support when it
+/// sits in `D3D12\` beside the player, and falls back to the system's runtime where it will not
+/// load; a game without it runs on the system's runtime, with whatever Shader Model that has.
+/// The debug layer, `D3D12SDKLayers.dll`, is for developers' machines and is never carried.
+pub fn agility_runtime() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let dir = match std::env::var_os("ACKEE_AGILITY_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::current_exe().ok()?.parent()?.to_path_buf(),
+    };
+    let runtime = dir.join("D3D12").join("D3D12Core.dll");
+    runtime.is_file().then_some(runtime)
+}
+
 /// The libraries a packaged game needs for DLSS, if this installation has them, from
 /// `ACKEE_DLSS_DIR` or beside this executable: `ackee_ngx.dll` and `nvngx_dlss.dll` first, then
 /// whichever of `nvngx_dlssd.dll` (Ray Reconstruction) and `nvngx_dlssg.dll` (Frame

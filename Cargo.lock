@@ -396,6 +396,7 @@ dependencies = [
  "bytemuck",
  "fontdue",
  "glam 0.33.7",
+ "libloading",
  "naga",
  "pollster",
  "tracing",

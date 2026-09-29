@@ -2298,19 +2298,25 @@ impl Renderer {
     /// Vulkan -- an NVIDIA GPU picked on Vulkan, the `ackee_ngx` shim beside the executable --
     /// the instance carries the Vulkan extensions NGX needs, which can only be enabled here.
     /// Everywhere else it is the plain instance, created exactly as without DLSS.
+    ///
+    /// D3D12 is given DXC by path and the Agility SDK where one is beside the executable
+    /// ([`crate::backend`], Phase 28b), rather than wgpu's default compiler, which quietly
+    /// takes FXC.
     pub fn create_instance() -> wgpu::Instance {
-        crate::dlss_device::create_instance(
-            wgpu::InstanceDescriptor::new_without_display_handle_from_env,
-        )
+        crate::dlss_device::create_instance(crate::backend::instance_descriptor)
     }
 
     /// [`Renderer::create_instance`] on `backends` alone, whatever `WGPU_BACKEND` says; the
     /// other options still come from the environment. For tools and tests that want a backend
     /// without changing the process's environment.
     pub fn create_instance_on(backends: wgpu::Backends) -> wgpu::Instance {
-        crate::dlss_device::create_instance(move || wgpu::InstanceDescriptor {
-            backends,
-            ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+        crate::dlss_device::create_instance(move || {
+            let mut descriptor = wgpu::InstanceDescriptor {
+                backends,
+                ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+            };
+            crate::backend::equip_d3d12(&mut descriptor);
+            descriptor
         })
     }
 
@@ -2384,6 +2390,16 @@ impl Renderer {
             tracing::info!(
                 reason,
                 "ray tracing is off; reflections take the screen-space path"
+            );
+        }
+        // On D3D12 mesh shaders hang on the same compiler, and say so too (Phase 28b).
+        crate::backend::report(adapter_info.backend);
+        if let Some(reason) = RenderCaps::why_no_mesh_shaders(&adapter)
+            .filter(|_| caps.gpu_driven && adapter_info.backend == wgpu::Backend::Dx12)
+        {
+            tracing::info!(
+                reason,
+                "mesh shaders are off; meshlets take the compute cull"
             );
         }
         let shader_sources = ShaderSources::Builtin;

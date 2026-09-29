@@ -949,6 +949,11 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
              `scripts/fetch-dxc.ps1` copies them from the Windows SDK."
         );
     }
+    // The Agility SDK is optional equipment: worth a line when it travels, since it ships
+    // Microsoft's runtime and licence with the game, and nothing when it does not.
+    if !packaged.agility.is_empty() {
+        println!(r"  with the Agility SDK's D3D12 runtime (D3D12\D3D12Core.dll)");
+    }
     // DLSS is a choice the game makes at run time, and FSR stands in wherever it is missing, so
     // its absence is not worth a note; its presence is worth a line, since it ships NVIDIA's
     // files and their licence with the game.

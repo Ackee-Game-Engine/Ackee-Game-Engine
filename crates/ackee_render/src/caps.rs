@@ -349,6 +349,41 @@ impl RenderCaps {
         Some("the adapter does not offer ray queries")
     }
 
+    /// Why an adapter that could draw meshlets with mesh shaders does not, or `None` when there
+    /// is nothing to explain. On D3D12 mesh shaders are Shader Model 6.5, like ray queries, so a
+    /// missing DXC turns them off too and the compute cull draws the same frame instead.
+    pub fn why_no_mesh_shaders(adapter: &wgpu::Adapter) -> Option<&'static str> {
+        Self::why_no_mesh_shaders_from_parts(
+            adapter.features(),
+            &adapter.limits(),
+            adapter.get_info().backend,
+            Self::mesh_shaders_forced_off() || Self::gpu_driven_forced_off(),
+        )
+    }
+
+    /// [`Self::why_no_mesh_shaders`] over its parts, so it can be tested without a GPU.
+    pub fn why_no_mesh_shaders_from_parts(
+        features: wgpu::Features,
+        limits: &wgpu::Limits,
+        backend: wgpu::Backend,
+        forced_off: bool,
+    ) -> Option<&'static str> {
+        if forced_off {
+            return Some("ACKEE_MESH_SHADERS or ACKEE_GPU_DRIVEN asks for the fallback");
+        }
+        if features.contains(Self::MESH_SHADER_FEATURES) {
+            return (!Self::mesh_shader_limits(limits))
+                .then_some("the adapter's mesh shader limits are below the renderer's floor");
+        }
+        if backend == wgpu::Backend::Dx12 {
+            return Some(concat!(
+                "the D3D12 backend needs DXC for Shader Model 6.5: put dxcompiler.dll ",
+                "and dxil.dll beside the executable",
+            ));
+        }
+        Some("the adapter does not offer mesh shaders")
+    }
+
     /// The capabilities of an adapter, honouring `ACKEE_RENDER_TIER` and `ACKEE_RAY_TRACING`.
     pub fn detect(adapter: &wgpu::Adapter) -> Self {
         let requested = std::env::var("ACKEE_RENDER_TIER").ok();
@@ -432,10 +467,11 @@ impl RenderCaps {
             max_texture_size: limits.max_texture_dimension_2d,
             compressed_textures: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
             float_render_targets: true,
-            // wgpu 30 implements ray queries on Vulkan only: its D3D12 backend reports the
-            // feature as missing even on an adapter whose hardware has raytracing tier 1.1.
-            // The check is the adapter's answer, not a backend list, so a later wgpu that
-            // adds D3D12 or Metal turns this on with no change here.
+            // The adapter's answer, not a backend list. wgpu 30 traces on Vulkan and on D3D12
+            // (DXR 1.1, raytracing tier 1.1 and Shader Model 6.5), and its D3D12 backend only
+            // reports the feature where DXC compiles for it: with FXC it is missing on hardware
+            // that has it, which [`RenderCaps::why_no_ray_query`] explains (Phase 28b names
+            // DXC rather than hoping for it, `crate::backend`).
             ray_query: full && features.contains(Self::RAY_QUERY_FEATURES),
             bindless_materials: full && features.contains(Self::BINDLESS_FEATURES),
             // The Full tier is compute, storage buffers and indirect draws, which is exactly
@@ -631,6 +667,33 @@ mod tests {
         assert!(!vulkan.contains("dxcompiler.dll"), "{vulkan}");
         let forced = why(ray, wgpu::Backend::Dx12, true).expect("an explanation");
         assert!(forced.contains("ACKEE_RAY_TRACING"), "{forced}");
+    }
+
+    /// Mesh shaders on D3D12 hang on DXC exactly as ray queries do, and say so.
+    #[test]
+    fn a_dx12_adapter_without_mesh_shaders_is_told_about_dxc() {
+        let big = wgpu::Limits::default().using_recommended_minimum_mesh_shader_values();
+        let plain = wgpu::Limits::default();
+        let mesh = RenderCaps::MESH_SHADER_FEATURES;
+        let none = wgpu::Features::empty();
+        let why = |features, limits, backend, forced| {
+            RenderCaps::why_no_mesh_shaders_from_parts(features, limits, backend, forced)
+        };
+        assert_eq!(why(mesh, &big, wgpu::Backend::Dx12, false), None);
+        let dx12 = why(none, &big, wgpu::Backend::Dx12, false).expect("an explanation");
+        assert!(
+            dx12.contains("dxcompiler.dll") && dx12.contains("dxil.dll"),
+            "{dx12}"
+        );
+        let vulkan = why(none, &big, wgpu::Backend::Vulkan, false).expect("an explanation");
+        assert!(!vulkan.contains("dxcompiler.dll"), "{vulkan}");
+        assert!(
+            why(mesh, &plain, wgpu::Backend::Vulkan, false).is_some_and(|w| w.contains("limits"))
+        );
+        assert!(
+            why(mesh, &big, wgpu::Backend::Dx12, true)
+                .is_some_and(|w| w.contains("ACKEE_MESH_SHADERS"))
+        );
     }
 
     /// DLSS is an axis on top of Full like the others: the override and the tier come first,

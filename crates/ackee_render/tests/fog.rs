@@ -960,3 +960,89 @@ fn a_hundred_beams_repeat_byte_for_byte() {
     }
     assert_ne!(first[0], first[9], "and the lamps did swing");
 }
+
+/// The highlight a lamp leaves on a wet road under toon shading is its bulb's: a bigger bulb
+/// leaves a wider one, as it does under the physical shading.
+///
+/// It used to be the painted highlight the toon look gives the sun -- a disc about fifteen
+/// degrees across in reflection, the same whatever lit it. Under a street lamp a few metres up
+/// that is a lit disc on the road a metre wide, brighter than the lamp's pool round it, and it
+/// is what Fogbound showed under every lamp on a wet night: a bright round blob where the cone
+/// meets the road, the same size for every lamp. The fog has nothing to do with it; the wet
+/// road does. The highlight here is measured as what a smooth road adds over a matte one.
+#[test]
+fn a_lamp_leaves_its_bulbs_highlight_on_a_toon_road() {
+    let _guard = gpu_lock();
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 180;
+    let Some(mut renderer) = sized_renderer(WIDTH, HEIGHT, Tier::Full) else {
+        return;
+    };
+    renderer.set_toon(Some(ackee_render::ToonSettings::default()));
+    let floor = renderer.upload_mesh(&MeshData::plane(60.0, 1.0));
+    let road = |renderer: &mut Renderer, roughness: f32| {
+        renderer.create_material(MaterialDesc {
+            base_color: [0.05, 0.05, 0.05, 1.0],
+            roughness,
+            metallic: 0.0,
+            ..Default::default()
+        })
+    };
+    let (wet, matte) = (road(&mut renderer, 0.3), road(&mut renderer, 1.0));
+    // The column of the frame through the lamp's reflection, as the road's light rises over a
+    // matte road's.
+    let mut highlight = |radius: f32| -> Vec<f32> {
+        let mut shot = |material| {
+            let mut world = dark_world(100.0);
+            for (transform, _) in world.query::<(&mut Transform, &Camera)>() {
+                *transform = Transform::from_xyz(0.0, 1.8, 0.0)
+                    .looking_at(Vec3::new(0.0, 0.0, -4.0), Vec3::Y);
+            }
+            world.spawn_bundle((
+                Transform::default(),
+                MeshRenderer {
+                    mesh: floor,
+                    material,
+                },
+            ));
+            world.spawn_bundle((
+                Transform::from_xyz(0.0, 4.6, -8.0),
+                ackee_render::PointLight {
+                    color: [1.0; 3],
+                    intensity: 60000.0,
+                    range: 15.0,
+                    radius,
+                    ..Default::default()
+                },
+            ));
+            for _ in 0..4 {
+                render(&mut renderer, &world);
+            }
+            render(&mut renderer, &world)
+        };
+        let (smooth, rough) = (shot(wet), shot(matte));
+        save(&smooth, &format!("toon_lamp_highlight_{radius}.png"));
+        (0..HEIGHT)
+            .map(|y| (light_at(&smooth, WIDTH / 2, y) - light_at(&rough, WIDTH / 2, y)).max(0.0))
+            .collect()
+    };
+    let width = |profile: &[f32]| {
+        let (upper, lower, peak) = half_max_edges(profile);
+        assert!(peak > 0.01, "a wet road shows a highlight at all ({peak})");
+        lower - upper
+    };
+    let small = width(&highlight(0.05));
+    let large = width(&highlight(0.6));
+    eprintln!("the highlights are {small} and {large} pixels tall");
+    // The painted disc was 74 pixels tall under the small bulb and 89 under the large one: two
+    // fifths of the frame, and all but the same for both.
+    assert!(
+        small < HEIGHT as f32 / 4.0,
+        "a five-centimetre bulb leaves a highlight {small} pixels tall, a quarter of the frame"
+    );
+    assert!(
+        large > small * 1.4,
+        "a bulb twelve times as wide leaves a highlight {large} pixels tall where the small one \
+         leaves {small}: it is the bulb's, not a painted disc the size of the sun's"
+    );
+}

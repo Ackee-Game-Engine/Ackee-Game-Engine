@@ -1933,6 +1933,14 @@ fn toon_shadow_trust(geometry_normal: vec3<f32>, l: vec3<f32>, lean: f32) -> f32
 // floor: the sun and the other directional lights fill the side they miss with a tinted
 // fraction of themselves, which is the painted shadow; a lamp does not, or it would glow
 // through the wall it is behind.
+//
+// `lamp` says which highlight: the painted disc for the sun and the sky's other lights, and for
+// a lamp the physical lobe of its bulb -- `lobe_roughness` widened by the bulb and `spread` the
+// energy that widening costs (`punctual_geometry`). The disc is the size of the sun's
+// highlight whatever lights it, about fifteen degrees across in reflection, and under a lamp a
+// few metres up that is not a glint but a lit disc on the ground a metre wide: on a wet street
+// at night, the brightest thing in the lamp's pool and nothing like the lamp. A bulb's own
+// reflection is a small bright image that a rough surface spreads thin, which is the lobe.
 fn toon_light(
     n: vec3<f32>,
     v: vec3<f32>,
@@ -1944,6 +1952,9 @@ fn toon_light(
     metallic: f32,
     roughness: f32,
     fill: f32,
+    lamp: bool,
+    lobe_roughness: f32,
+    spread: f32,
 ) -> vec3<f32> {
     let n_dot_l = clamp(dot(n, l), 0.0, 1.0);
     // The shadow is a step of its own rather than banded with the n.l, and its filtered edge
@@ -1956,6 +1967,11 @@ fn toon_light(
     // A metal has no diffuse to band, and in a painting it is its colour all the same: it
     // takes the bands at a little over half its albedo, and its reflections come on top.
     let diffuse = albedo * (1.0 - 0.4 * metallic) * shade / PI;
+    if lamp {
+        let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+        let lobe = light_contribution(n, v, l_spec, vec3<f32>(spread), vec3<f32>(0.0), 1.0, lobe_roughness, f0);
+        return diffuse * radiance + lobe * shadowed * radiance;
+    }
     // The highlight: a disc where the half vector is within the highlight's size of the
     // normal, a little larger on a rougher surface, and brighter the smoother the surface is --
     // squared, so that a painted plank has next to none and wet stone or metal has one.
@@ -1993,10 +2009,10 @@ fn toon_direct(
     let visible = max(main_shadow.r, max(main_shadow.g, main_shadow.b));
     let tint = select(vec3<f32>(1.0), main_shadow / max(visible, 1e-4), visible > 0.01);
     let believed = mix(1.0, visible, toon_shadow_trust(geometry_normal, l, lean));
-    var direct = toon_light(n, v, l, l, frame.light_color.rgb * tint, believed, albedo, metallic, roughness, 1.0);
+    var direct = toon_light(n, v, l, l, frame.light_color.rgb * tint, believed, albedo, metallic, roughness, 1.0, false, roughness, 1.0);
     for (var i = 0u; i < frame.light_counts.x; i++) {
         let d = normalize(-frame.extra_directions[i].xyz);
-        direct += toon_light(n, v, d, d, frame.extra_colors[i].rgb, 1.0, albedo, metallic, roughness, 1.0);
+        direct += toon_light(n, v, d, d, frame.extra_colors[i].rgb, 1.0, albedo, metallic, roughness, 1.0, false, roughness, 1.0);
     }
     if frame.light_counts.y > 0u {
         let range = cluster_range(cluster_of(clip_position, position));
@@ -2036,6 +2052,9 @@ fn toon_direct(
                 metallic,
                 roughness,
                 0.0,
+                true,
+                geometry.widened,
+                geometry.spread,
             );
         }
     }

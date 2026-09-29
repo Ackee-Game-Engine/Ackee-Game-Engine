@@ -730,6 +730,41 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_click_is_recorded_bound_and_replayed() {
+        let press = |frame, down| MouseEvent {
+            frame,
+            input: MouseInput::Button {
+                button: MouseButton::Middle,
+                down,
+            },
+        };
+        let recording = InputRecording {
+            mouse: vec![press(1, true), press(2, false)],
+            ..Default::default()
+        };
+        // Through a file, so the button's name survives the text format.
+        let text = ron::to_string(&recording).unwrap();
+        let recording: InputRecording = ron::from_str(&text).unwrap();
+        let mut map = InputMap::default();
+        map.actions.insert(
+            "Melee".to_owned(),
+            vec![Binding::Mouse(MouseButton::Middle)],
+        );
+
+        let mut input = Input::default();
+        let mut seen = Vec::new();
+        for frame in 0..3 {
+            recording.apply(frame, &mut input);
+            seen.push((
+                map.action_pressed(&input, "Melee"),
+                map.action_down(&input, "Melee"),
+            ));
+            input.end_frame();
+        }
+        assert_eq!(seen, vec![(false, false), (true, true), (false, false)]);
+    }
+
+    #[test]
     fn a_mouse_is_recorded_in_ui_units_and_replays_in_any_window() {
         let event = |frame, input| MouseEvent { frame, input };
         let recording = InputRecording {

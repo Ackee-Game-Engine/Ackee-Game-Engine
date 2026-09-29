@@ -960,6 +960,125 @@ protected:
         return api().scene_load(context().host, path.data(), path.size()) == ACKEE_OK;
     }
 
+    // ----- ABI 1.17: gamepads -----------------------------------------------------------------
+    //
+    // Every pad is read through one layout, named by position (`PadButton::South` is A on an
+    // Xbox pad, cross on a PlayStation one). On a host older than 1.17 every call answers as if
+    // no pad were connected, since its table has none of them.
+
+    [[nodiscard]] bool has_pads() const { return api().abi_minor >= ACKEE_GAMEPAD_MINOR; }
+    /// How many pads are connected.
+    [[nodiscard]] std::uint32_t pad_count() const {
+        return has_pads() ? api().pad_count(context().host) : 0;
+    }
+    /// Is the pad connected? For `Pad::player()`: is there a pad at all.
+    [[nodiscard]] bool pad_connected(Pad pad = Pad::player()) const {
+        return has_pads() && api().pad_connected(context().host, pad.raw());
+    }
+    /// Is the button held?
+    [[nodiscard]] bool pad_down(PadButton button, Pad pad = Pad::player()) const {
+        return has_pads() &&
+               api().pad_button_down(context().host, pad.raw(), static_cast<std::uint32_t>(button));
+    }
+    /// Was the button pressed this frame? A tap between two frames still counts.
+    [[nodiscard]] bool pad_pressed(PadButton button, Pad pad = Pad::player()) const {
+        return has_pads() && api().pad_button_pressed(context().host, pad.raw(),
+                                                      static_cast<std::uint32_t>(button));
+    }
+    /// Was the button released this frame?
+    [[nodiscard]] bool pad_released(PadButton button, Pad pad = Pad::player()) const {
+        return has_pads() && api().pad_button_released(context().host, pad.raw(),
+                                                       static_cast<std::uint32_t>(button));
+    }
+    /// An axis with the deadzones applied (zero without a pad).
+    [[nodiscard]] float pad_axis(PadAxis axis, Pad pad = Pad::player()) const {
+        return has_pads()
+                   ? api().pad_axis(context().host, pad.raw(), static_cast<std::uint32_t>(axis))
+                   : 0.0f;
+    }
+    /// A stick as a vector: the radial deadzone applied, length 0 to 1, up and right positive,
+    /// and no response curve, so that a game shapes its own look and aim.
+    [[nodiscard]] Vec2 pad_stick(PadStick stick, Pad pad = Pad::player()) const {
+        AckeeVec2 out{};
+        if (has_pads()) {
+            api().pad_stick(context().host, pad.raw(), static_cast<std::uint32_t>(stick), &out);
+        }
+        return Vec2{out.x, out.y};
+    }
+    /// Whose labels the pad's buttons carry; nothing without a pad.
+    [[nodiscard]] std::optional<PadFamily> pad_family(Pad pad = Pad::player()) const {
+        if (!has_pads()) {
+            return std::nullopt;
+        }
+        const std::uint32_t family = api().pad_family(context().host, pad.raw());
+        if (family < ACKEE_PAD_FAMILY_GENERIC || family > ACKEE_PAD_FAMILY_NINTENDO) {
+            return std::nullopt;
+        }
+        return static_cast<PadFamily>(family);
+    }
+    /// Rumbles the pad: the heavy, low-frequency motor and the light, high-frequency one from
+    /// 0 to 1 for `seconds`. Replaces what it was doing; zeroes stop it. False when there is no
+    /// such pad. A pad without motors, a replay and a headless run accept it and feel nothing.
+    bool rumble(float strong, float weak, float seconds, Pad pad = Pad::player()) {
+        return has_pads() && api().pad_rumble(context().host, pad.raw(), strong, weak, seconds);
+    }
+    /// Sets the deadzones every pad is read with: the sticks' radial deadzone (default 0.15)
+    /// and how far a trigger is pulled to count as a button (default 0.3).
+    void set_pad_deadzones(float stick_deadzone, float trigger_threshold) {
+        if (has_pads()) {
+            api().pad_set_deadzones(context().host, stick_deadzone, trigger_threshold);
+        }
+    }
+    /// What the player last touched, for switching button prompts.
+    [[nodiscard]] InputDevice last_input_device() const {
+        if (!has_pads()) {
+            return InputDevice::KeyboardMouse;
+        }
+        return api().last_input_device(context().host) == ACKEE_INPUT_DEVICE_GAMEPAD
+                   ? InputDevice::Gamepad
+                   : InputDevice::KeyboardMouse;
+    }
+    /// How far the mouse wheel turned this frame, in lines (notches): `y` positive for the wheel
+    /// turned away from the player, `x` positive for right. A touchpad's pixel scrolling comes as
+    /// fractions of a line. Zero on a host older than 1.17.
+    [[nodiscard]] Vec2 mouse_wheel() const {
+        AckeeVec2 out{};
+        if (has_pads()) {
+            api().mouse_wheel(context().host, &out);
+        }
+        return Vec2{out.x, out.y};
+    }
+    /// The names of what the project's input map binds an action or axis to on a device, in the
+    /// map's order, for button prompts: key codes (`Space`, `KeyE`), mouse buttons
+    /// (`MouseLeft`), pad buttons (`PadSouth`), pad axis directions (`PadRightTrigger`,
+    /// `PadLeftStickUp`) and sticks (`PadLeftStick`).
+    [[nodiscard]] std::vector<std::string> binding_names(std::string_view name,
+                                                         InputDevice device) const {
+        std::vector<std::string> names;
+        if (!has_pads()) {
+            return names;
+        }
+        for (std::uint32_t index = 0;; ++index) {
+            std::string text(64, '\0');
+            std::size_t length =
+                api().input_binding_name(context().host, name.data(), name.size(),
+                                         static_cast<std::uint32_t>(device), index, text.data(),
+                                         text.size());
+            if (length == 0) {
+                break;
+            }
+            if (length > text.size()) {
+                text.resize(length);
+                length = api().input_binding_name(context().host, name.data(), name.size(),
+                                                  static_cast<std::uint32_t>(device), index,
+                                                  text.data(), text.size());
+            }
+            text.resize(length);
+            names.push_back(std::move(text));
+        }
+        return names;
+    }
+
     // ----- ABI 1.14: characters ---------------------------------------------------------------
     //
     // Animation graphs, rigs, sockets, blendshapes, faces and variants. All of it is simulation

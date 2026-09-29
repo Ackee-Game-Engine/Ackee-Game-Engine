@@ -46,7 +46,9 @@
 //! clock: reading and setting the whole state, presets by name, the time of day, where the sun
 //! is, the weather events of the tick, and looping sounds with their volume and their stop.
 //! 1.16 adds loading another scene file in the running one's place: a game with more than
-//! one level.
+//! one level. 1.17 adds gamepads: buttons, analog axes and sticks with their deadzones,
+//! rumble, which device the player last touched and which family of pad it is, the names
+//! of an input map's bindings for button prompts, and the mouse wheel.
 
 #![allow(non_camel_case_types)]
 
@@ -55,9 +57,12 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 16;
+pub const ACKEE_API_VERSION_MINOR: u32 = 17;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
+/// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
+/// [`AckeeApi::input_binding_name`]) and [`AckeeApi::mouse_wheel`].
+pub const ACKEE_GAMEPAD_MINOR: u32 = 17;
 
 /// First minor version with the character calls (animation graphs, rigs, sockets, blendshapes,
 /// faces and variants). A module that may be loaded by an older host checks
@@ -229,6 +234,68 @@ pub const ACKEE_KEY_F1: u32 = 56;
 pub const ACKEE_MOUSE_LEFT: u32 = 1;
 pub const ACKEE_MOUSE_RIGHT: u32 = 2;
 pub const ACKEE_MOUSE_MIDDLE: u32 = 3;
+
+// ----- Gamepads (ABI 1.17) -----------------------------------------------------------------
+//
+// Every pad is read through one layout, named by where a button is rather than what it says:
+// south is A on an Xbox pad, cross on a PlayStation one and B on a Nintendo one. Pads are
+// numbered for the calls that take one: 0 is the player's pad (the one used last), 1 to 8
+// the pads by the slot they connected in, each keeping its number while it stays.
+
+/// The player's pad: whichever was used last.
+pub const ACKEE_PAD_PLAYER: u32 = 0;
+/// The most pads there are numbers for (1 to 8).
+pub const ACKEE_PAD_MAX: u32 = 8;
+
+/// The bottom face button: A on Xbox, cross on PlayStation, B on Nintendo.
+pub const ACKEE_PAD_BUTTON_SOUTH: u32 = 0;
+/// The right face button: B on Xbox, circle on PlayStation, A on Nintendo.
+pub const ACKEE_PAD_BUTTON_EAST: u32 = 1;
+/// The left face button: X on Xbox, square on PlayStation, Y on Nintendo.
+pub const ACKEE_PAD_BUTTON_WEST: u32 = 2;
+/// The top face button: Y on Xbox, triangle on PlayStation, X on Nintendo.
+pub const ACKEE_PAD_BUTTON_NORTH: u32 = 3;
+pub const ACKEE_PAD_BUTTON_LEFT_BUMPER: u32 = 4;
+pub const ACKEE_PAD_BUTTON_RIGHT_BUMPER: u32 = 5;
+/// The left trigger pulled past the trigger threshold (see [`AckeeApi::pad_set_deadzones`]).
+pub const ACKEE_PAD_BUTTON_LEFT_TRIGGER: u32 = 6;
+pub const ACKEE_PAD_BUTTON_RIGHT_TRIGGER: u32 = 7;
+/// View or Back, Share or Create, minus.
+pub const ACKEE_PAD_BUTTON_SELECT: u32 = 8;
+/// Menu or Start, Options, plus.
+pub const ACKEE_PAD_BUTTON_START: u32 = 9;
+/// Clicking the left stick.
+pub const ACKEE_PAD_BUTTON_LEFT_STICK: u32 = 10;
+pub const ACKEE_PAD_BUTTON_RIGHT_STICK: u32 = 11;
+pub const ACKEE_PAD_BUTTON_DPAD_UP: u32 = 12;
+pub const ACKEE_PAD_BUTTON_DPAD_DOWN: u32 = 13;
+pub const ACKEE_PAD_BUTTON_DPAD_LEFT: u32 = 14;
+pub const ACKEE_PAD_BUTTON_DPAD_RIGHT: u32 = 15;
+
+/// Stick axes run from -1 to 1 with up and right positive; triggers from 0 to 1.
+pub const ACKEE_PAD_AXIS_LEFT_X: u32 = 0;
+pub const ACKEE_PAD_AXIS_LEFT_Y: u32 = 1;
+pub const ACKEE_PAD_AXIS_RIGHT_X: u32 = 2;
+pub const ACKEE_PAD_AXIS_RIGHT_Y: u32 = 3;
+pub const ACKEE_PAD_AXIS_LEFT_TRIGGER: u32 = 4;
+pub const ACKEE_PAD_AXIS_RIGHT_TRIGGER: u32 = 5;
+
+pub const ACKEE_PAD_STICK_LEFT: u32 = 0;
+pub const ACKEE_PAD_STICK_RIGHT: u32 = 1;
+
+/// [`AckeeApi::pad_family`]: no pad.
+pub const ACKEE_PAD_FAMILY_NONE: u32 = 0;
+/// A pad nobody recognised; Xbox-style prompts suit most.
+pub const ACKEE_PAD_FAMILY_GENERIC: u32 = 1;
+/// An Xbox pad, anything XInput, and every pad Steam Input hands a game.
+pub const ACKEE_PAD_FAMILY_XBOX: u32 = 2;
+pub const ACKEE_PAD_FAMILY_PLAYSTATION: u32 = 3;
+pub const ACKEE_PAD_FAMILY_NINTENDO: u32 = 4;
+
+/// [`AckeeApi::last_input_device`]: the keyboard or the mouse.
+pub const ACKEE_INPUT_DEVICE_KEYBOARD_MOUSE: u32 = 0;
+/// [`AckeeApi::last_input_device`]: a gamepad.
+pub const ACKEE_INPUT_DEVICE_GAMEPAD: u32 = 1;
 
 pub const ACKEE_ALIGN_LEFT: u32 = 0;
 pub const ACKEE_ALIGN_CENTER: u32 = 1;
@@ -1792,6 +1859,74 @@ pub struct AckeeApi {
     /// is read: the error is logged and the scene is left as it was.
     pub scene_load:
         unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> AckeeStatus,
+
+    // ----- ABI 1.17: gamepads -------------------------------------------------------------
+    // `pad` is `ACKEE_PAD_PLAYER` (0) for the player's pad, the one used last, or 1 to 8 for
+    // a pad by its slot. A pad that is not there reads as nothing held and every axis at
+    // rest. Everything a pad does is recorded and replayed with the keyboard and mouse.
+    /// How many pads are connected.
+    pub pad_count: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// Is the pad connected? For `ACKEE_PAD_PLAYER`: is there any pad at all.
+    pub pad_connected: unsafe extern "C" fn(host: *mut c_void, pad: u32) -> bool,
+    /// Is the button (an `ACKEE_PAD_BUTTON_*` constant) held?
+    pub pad_button_down: unsafe extern "C" fn(host: *mut c_void, pad: u32, button: u32) -> bool,
+    /// Was the button pressed this frame? A press and a release between two frames still
+    /// counts.
+    pub pad_button_pressed: unsafe extern "C" fn(host: *mut c_void, pad: u32, button: u32) -> bool,
+    /// Was the button released this frame?
+    pub pad_button_released: unsafe extern "C" fn(host: *mut c_void, pad: u32, button: u32) -> bool,
+    /// An axis (an `ACKEE_PAD_AXIS_*` constant) with the deadzones applied: a stick axis in
+    /// [-1, 1], up and right positive, a trigger in [0, 1]. Zero for no pad.
+    pub pad_axis: unsafe extern "C" fn(host: *mut c_void, pad: u32, axis: u32) -> f32,
+    /// A stick (`ACKEE_PAD_STICK_LEFT` or `_RIGHT`) as a vector: the radial deadzone applied
+    /// and rescaled so that its length runs from 0 just past the deadzone to 1 at full
+    /// deflection, up and right positive, **no response curve**. A game shapes it itself
+    /// (look sensitivity, acceleration, aim assist): the engine imposes none.
+    pub pad_stick:
+        unsafe extern "C" fn(host: *mut c_void, pad: u32, stick: u32, out: *mut AckeeVec2),
+    /// Whose labels the pad's buttons carry (`ACKEE_PAD_FAMILY_*`), for button prompts;
+    /// `ACKEE_PAD_FAMILY_NONE` without one.
+    pub pad_family: unsafe extern "C" fn(host: *mut c_void, pad: u32) -> u32,
+    /// Rumbles the pad: the heavy, low-frequency motor and the light, high-frequency one from
+    /// 0 to 1, for `seconds` (at most 10). It replaces what the pad was doing, so zeroes stop
+    /// it. False when there is no such pad; true otherwise, whether or not the pad can rumble
+    /// (a replay, a headless run and a pad without motors all accept it and feel nothing).
+    pub pad_rumble: unsafe extern "C" fn(
+        host: *mut c_void,
+        pad: u32,
+        strong: f32,
+        weak: f32,
+        seconds: f32,
+    ) -> bool,
+    /// Sets the deadzones every pad is read with: the stick's radial deadzone (default 0.15)
+    /// and how far a trigger is pulled to count as a button (default 0.3). They are clamped
+    /// to [0, 0.9] and [0.05, 1]; an options menu can offer them.
+    pub pad_set_deadzones:
+        unsafe extern "C" fn(host: *mut c_void, stick_deadzone: f32, trigger_threshold: f32),
+    /// What the player last touched (`ACKEE_INPUT_DEVICE_*`): a key, a mouse button, the wheel
+    /// or a real mouse movement make it the keyboard and mouse; a pad button, a stick pushed
+    /// well over or a trigger pulled make it a pad. A game switches its prompts on it.
+    pub last_input_device: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// The name of the `index`-th binding the project's input map gives an action or axis on a
+    /// device (`ACKEE_INPUT_DEVICE_*`), for a button prompt: a key code (`Space`, `KeyE`), a
+    /// mouse button (`MouseLeft`), a pad button (`PadSouth`, `PadRightBumper`, `PadDPadUp`),
+    /// a pad axis direction (`PadRightTrigger`, `PadLeftStickUp`) or, for an axis's analog
+    /// input, a stick (`PadLeftStick`). Writes up to `capacity` bytes of UTF-8 to `out` (not
+    /// NUL-terminated) and returns the full length; 0 when there is no such binding.
+    pub input_binding_name: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        device: u32,
+        index: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// How far the mouse wheel turned this frame, in lines (notches): `y` positive for the
+    /// wheel turned away from the player, `x` positive for right on a tilting wheel or a
+    /// touchpad. A touchpad's pixel scrolling comes as fractions of a line. Recorded and
+    /// replayed like every other input.
+    pub mouse_wheel: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeVec2),
 }
 
 /// Result of [`AckeeApi::move_character`].

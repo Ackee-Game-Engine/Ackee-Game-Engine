@@ -734,6 +734,90 @@ AckeeStatus fake_scene_load(void*, const char* path, size_t length) {
     return ACKEE_OK;
 }
 
+// ABI 1.17: one PlayStation pad in slot 2, the player's, with south held, north just pressed,
+// east just released, the left stick pushed up and right, and the right trigger half pulled.
+// The input map binds "Jump" to space and south and "Move" to W and the left stick.
+struct FakePads {
+    float stick_deadzone = 0.15f;
+    float trigger_threshold = 0.3f;
+    float strong = 0.0f;
+    float weak = 0.0f;
+    float seconds = 0.0f;
+    std::uint32_t rumbled = 0;
+};
+FakePads g_pads;
+
+bool fake_pad_here(std::uint32_t pad) { return pad == ACKEE_PAD_PLAYER || pad == 3; }
+std::uint32_t fake_pad_count(void*) { return 1; }
+bool fake_pad_connected(void*, std::uint32_t pad) { return fake_pad_here(pad); }
+bool fake_pad_button_down(void*, std::uint32_t pad, std::uint32_t button) {
+    return fake_pad_here(pad) &&
+           (button == ACKEE_PAD_BUTTON_SOUTH || button == ACKEE_PAD_BUTTON_NORTH);
+}
+bool fake_pad_button_pressed(void*, std::uint32_t pad, std::uint32_t button) {
+    return fake_pad_here(pad) && button == ACKEE_PAD_BUTTON_NORTH;
+}
+bool fake_pad_button_released(void*, std::uint32_t pad, std::uint32_t button) {
+    return fake_pad_here(pad) && button == ACKEE_PAD_BUTTON_EAST;
+}
+float fake_pad_axis(void*, std::uint32_t pad, std::uint32_t axis) {
+    if (!fake_pad_here(pad)) {
+        return 0.0f;
+    }
+    switch (axis) {
+    case ACKEE_PAD_AXIS_LEFT_X: return 0.6f;
+    case ACKEE_PAD_AXIS_LEFT_Y: return 0.8f;
+    case ACKEE_PAD_AXIS_RIGHT_TRIGGER: return 0.5f;
+    default: return 0.0f;
+    }
+}
+void fake_pad_stick(void*, std::uint32_t pad, std::uint32_t stick, AckeeVec2* out) {
+    *out = fake_pad_here(pad) && stick == ACKEE_PAD_STICK_LEFT ? AckeeVec2{0.6f, 0.8f}
+                                                                : AckeeVec2{0.0f, 0.0f};
+}
+std::uint32_t fake_pad_family(void*, std::uint32_t pad) {
+    return fake_pad_here(pad) ? ACKEE_PAD_FAMILY_PLAYSTATION : ACKEE_PAD_FAMILY_NONE;
+}
+bool fake_pad_rumble(void*, std::uint32_t pad, float strong, float weak, float seconds) {
+    if (!fake_pad_here(pad)) {
+        return false;
+    }
+    g_pads.strong = strong;
+    g_pads.weak = weak;
+    g_pads.seconds = seconds;
+    ++g_pads.rumbled;
+    return true;
+}
+void fake_pad_set_deadzones(void*, float stick, float trigger) {
+    g_pads.stick_deadzone = stick;
+    g_pads.trigger_threshold = trigger;
+}
+std::uint32_t fake_last_input_device(void*) { return ACKEE_INPUT_DEVICE_GAMEPAD; }
+void fake_mouse_wheel(void*, AckeeVec2* out) { *out = AckeeVec2{0.0f, -2.0f}; }
+std::size_t fake_input_binding_name(void*,
+                                    const char* name,
+                                    std::size_t length,
+                                    std::uint32_t device,
+                                    std::uint32_t index,
+                                    char* out,
+                                    std::size_t capacity) {
+    const std::string_view action(name, length);
+    std::string_view binding;
+    if (action == "Jump") {
+        binding = device == ACKEE_INPUT_DEVICE_GAMEPAD ? "PadSouth" : "Space";
+    } else if (action == "Move") {
+        binding = device == ACKEE_INPUT_DEVICE_GAMEPAD ? "PadLeftStick" : "KeyW";
+    } else if (action == "Long") {
+        // Longer than the SDK's first buffer, so that it has to ask again.
+        binding = "PadAVeryLongBindingNameThatDoesNotFitInSixtyFourBytesOfBufferAtAll";
+    }
+    if (index != 0 || binding.empty()) {
+        return 0;
+    }
+    std::memcpy(out, binding.data(), std::min(capacity, binding.size()));
+    return binding.size();
+}
+
 // ABI 1.14: a character with one animation graph, one rig, one socket, blendshapes, a face and
 // a variant. Entity 7 is the character; everything else has none of it, which is how the
 // wrappers' "no such component" answers are checked.
@@ -1125,6 +1209,24 @@ struct FrontEndProbe : ackee::Component {
     using ackee::Component::setting;
 };
 
+// ABI 1.17: every gamepad wrapper.
+struct PadProbe : ackee::Component {
+    using ackee::Component::binding_names;
+    using ackee::Component::has_pads;
+    using ackee::Component::last_input_device;
+    using ackee::Component::mouse_wheel;
+    using ackee::Component::pad_axis;
+    using ackee::Component::pad_connected;
+    using ackee::Component::pad_count;
+    using ackee::Component::pad_down;
+    using ackee::Component::pad_family;
+    using ackee::Component::pad_pressed;
+    using ackee::Component::pad_released;
+    using ackee::Component::pad_stick;
+    using ackee::Component::rumble;
+    using ackee::Component::set_pad_deadzones;
+};
+
 // ABI 1.14: every character wrapper, so the fakes above see the arguments the SDK sent.
 struct CharacterProbe : ackee::Component {
     using ackee::Component::animation_event_fired;
@@ -1317,6 +1419,20 @@ const AckeeApi g_api{
     fake_sound_stop,
     // ABI 1.16.
     fake_scene_load,
+    // ABI 1.17.
+    fake_pad_count,
+    fake_pad_connected,
+    fake_pad_button_down,
+    fake_pad_button_pressed,
+    fake_pad_button_released,
+    fake_pad_axis,
+    fake_pad_stick,
+    fake_pad_family,
+    fake_pad_rumble,
+    fake_pad_set_deadzones,
+    fake_last_input_device,
+    fake_input_binding_name,
+    fake_mouse_wheel,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -1872,6 +1988,76 @@ int main() {
         check(answer == 42 && g_calls.function == "Other.answer" && g_calls.argument == 1.5f,
               "call_function passes arguments and reads the result");
         reflected->destruct(reflected_memory.get());
+    }
+
+    // ABI 1.17: gamepads, on this host and on one from before them.
+    {
+        PadProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_pads(), "the fake host is ABI 1.17 or newer");
+        check(probe.pad_count() == 1 && probe.pad_connected(), "one pad, the player's");
+        check(probe.pad_connected(ackee::Pad::slot(2)) && !probe.pad_connected(ackee::Pad::slot(0)),
+              "a pad by its slot");
+        check(probe.pad_down(ackee::PadButton::South) && !probe.pad_down(ackee::PadButton::West),
+              "pad_down reads the player's pad");
+        check(probe.pad_pressed(ackee::PadButton::North) && !probe.pad_pressed(ackee::PadButton::South),
+              "pad_pressed is this frame's presses");
+        check(probe.pad_released(ackee::PadButton::East), "pad_released is this frame's releases");
+        check(!probe.pad_down(ackee::PadButton::South, ackee::Pad::slot(5)),
+              "a pad that is not there holds nothing");
+        check(probe.pad_axis(ackee::PadAxis::RightTrigger) == 0.5f, "pad_axis reads a trigger");
+        const ackee::Vec2 stick = probe.pad_stick(ackee::PadStick::Left);
+        check(stick.x == 0.6f && stick.y == 0.8f, "pad_stick is the stick's vector");
+        check(probe.pad_family() == ackee::PadFamily::PlayStation, "the pad's family, for prompts");
+        check(!probe.pad_family(ackee::Pad::slot(5)).has_value(), "no pad, no family");
+        check(probe.rumble(0.75f, 0.25f, 0.2f) && g_pads.strong == 0.75f && g_pads.weak == 0.25f &&
+                  g_pads.seconds == 0.2f,
+              "rumble reaches the engine with both motors");
+        check(!probe.rumble(1.0f, 1.0f, 1.0f, ackee::Pad::slot(5)), "no pad, no rumble");
+        probe.set_pad_deadzones(0.2f, 0.4f);
+        check(g_pads.stick_deadzone == 0.2f && g_pads.trigger_threshold == 0.4f,
+              "set_pad_deadzones reaches the engine");
+        check(probe.last_input_device() == ackee::InputDevice::Gamepad,
+              "the device the player last touched");
+        check(probe.binding_names("Jump", ackee::InputDevice::Gamepad) ==
+                  std::vector<std::string>{"PadSouth"},
+              "a binding's name on the pad");
+        check(probe.binding_names("Jump", ackee::InputDevice::KeyboardMouse) ==
+                  std::vector<std::string>{"Space"},
+              "and on the keyboard");
+        check(probe.binding_names("Long", ackee::InputDevice::Gamepad).at(0).size() == 66,
+              "a long name is read whole");
+        check(probe.binding_names("Nothing", ackee::InputDevice::Gamepad).empty(),
+              "an unbound action has no names");
+        check(probe.mouse_wheel().y == -2.0f && probe.mouse_wheel().x == 0.0f,
+              "mouse_wheel is this frame's wheel, in lines");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        // A host from before 1.17 has none of these calls; the SDK must not reach for them.
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_GAMEPAD_MINOR - 1;
+        old_api.pad_count = nullptr;
+        old_api.pad_connected = nullptr;
+        old_api.pad_button_down = nullptr;
+        old_api.pad_stick = nullptr;
+        old_api.pad_rumble = nullptr;
+        old_api.last_input_device = nullptr;
+        old_api.input_binding_name = nullptr;
+        old_api.mouse_wheel = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        const std::uint32_t rumbles = g_pads.rumbled;
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_pads() && probe.pad_count() == 0 && !probe.pad_connected() &&
+                  !probe.pad_down(ackee::PadButton::South),
+              "an older host has no pads");
+        check(probe.pad_stick(ackee::PadStick::Left).x == 0.0f && !probe.rumble(1.0f, 1.0f, 1.0f) &&
+                  g_pads.rumbled == rumbles,
+              "and nothing rumbles");
+        check(probe.last_input_device() == ackee::InputDevice::KeyboardMouse &&
+                  probe.binding_names("Jump", ackee::InputDevice::Gamepad).empty() &&
+                  probe.mouse_wheel().y == 0.0f,
+              "and the keyboard is all there is, without a wheel");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 
     ackee::log_info("{} + {} = {}", 1, 2, 3);

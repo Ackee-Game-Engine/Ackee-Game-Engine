@@ -16,10 +16,14 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 16
+#define ACKEE_API_VERSION_MINOR 17
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
+
+// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
+// [`AckeeApi::input_binding_name`]) and [`AckeeApi::mouse_wheel`].
+#define ACKEE_GAMEPAD_MINOR 17
 
 // First minor version with the character calls (animation graphs, rigs, sockets, blendshapes,
 // faces and variants). A module that may be loaded by an older host checks
@@ -269,6 +273,88 @@
 #define ACKEE_MOUSE_RIGHT 2
 
 #define ACKEE_MOUSE_MIDDLE 3
+
+// The player's pad: whichever was used last.
+#define ACKEE_PAD_PLAYER 0
+
+// The most pads there are numbers for (1 to 8).
+#define ACKEE_PAD_MAX 8
+
+// The bottom face button: A on Xbox, cross on PlayStation, B on Nintendo.
+#define ACKEE_PAD_BUTTON_SOUTH 0
+
+// The right face button: B on Xbox, circle on PlayStation, A on Nintendo.
+#define ACKEE_PAD_BUTTON_EAST 1
+
+// The left face button: X on Xbox, square on PlayStation, Y on Nintendo.
+#define ACKEE_PAD_BUTTON_WEST 2
+
+// The top face button: Y on Xbox, triangle on PlayStation, X on Nintendo.
+#define ACKEE_PAD_BUTTON_NORTH 3
+
+#define ACKEE_PAD_BUTTON_LEFT_BUMPER 4
+
+#define ACKEE_PAD_BUTTON_RIGHT_BUMPER 5
+
+// The left trigger pulled past the trigger threshold (see [`AckeeApi::pad_set_deadzones`]).
+#define ACKEE_PAD_BUTTON_LEFT_TRIGGER 6
+
+#define ACKEE_PAD_BUTTON_RIGHT_TRIGGER 7
+
+// View or Back, Share or Create, minus.
+#define ACKEE_PAD_BUTTON_SELECT 8
+
+// Menu or Start, Options, plus.
+#define ACKEE_PAD_BUTTON_START 9
+
+// Clicking the left stick.
+#define ACKEE_PAD_BUTTON_LEFT_STICK 10
+
+#define ACKEE_PAD_BUTTON_RIGHT_STICK 11
+
+#define ACKEE_PAD_BUTTON_DPAD_UP 12
+
+#define ACKEE_PAD_BUTTON_DPAD_DOWN 13
+
+#define ACKEE_PAD_BUTTON_DPAD_LEFT 14
+
+#define ACKEE_PAD_BUTTON_DPAD_RIGHT 15
+
+// Stick axes run from -1 to 1 with up and right positive; triggers from 0 to 1.
+#define ACKEE_PAD_AXIS_LEFT_X 0
+
+#define ACKEE_PAD_AXIS_LEFT_Y 1
+
+#define ACKEE_PAD_AXIS_RIGHT_X 2
+
+#define ACKEE_PAD_AXIS_RIGHT_Y 3
+
+#define ACKEE_PAD_AXIS_LEFT_TRIGGER 4
+
+#define ACKEE_PAD_AXIS_RIGHT_TRIGGER 5
+
+#define ACKEE_PAD_STICK_LEFT 0
+
+#define ACKEE_PAD_STICK_RIGHT 1
+
+// [`AckeeApi::pad_family`]: no pad.
+#define ACKEE_PAD_FAMILY_NONE 0
+
+// A pad nobody recognised; Xbox-style prompts suit most.
+#define ACKEE_PAD_FAMILY_GENERIC 1
+
+// An Xbox pad, anything XInput, and every pad Steam Input hands a game.
+#define ACKEE_PAD_FAMILY_XBOX 2
+
+#define ACKEE_PAD_FAMILY_PLAYSTATION 3
+
+#define ACKEE_PAD_FAMILY_NINTENDO 4
+
+// [`AckeeApi::last_input_device`]: the keyboard or the mouse.
+#define ACKEE_INPUT_DEVICE_KEYBOARD_MOUSE 0
+
+// [`AckeeApi::last_input_device`]: a gamepad.
+#define ACKEE_INPUT_DEVICE_GAMEPAD 1
 
 #define ACKEE_ALIGN_LEFT 0
 
@@ -1340,6 +1426,59 @@ typedef struct {
     // A file that is missing or does not parse is found out at the end of the frame, when it
     // is read: the error is logged and the scene is left as it was.
     AckeeStatus (*scene_load)(void *host, const char *path, size_t length);
+    // How many pads are connected.
+    uint32_t (*pad_count)(void *host);
+    // Is the pad connected? For `ACKEE_PAD_PLAYER`: is there any pad at all.
+    bool (*pad_connected)(void *host, uint32_t pad);
+    // Is the button (an `ACKEE_PAD_BUTTON_*` constant) held?
+    bool (*pad_button_down)(void *host, uint32_t pad, uint32_t button);
+    // Was the button pressed this frame? A press and a release between two frames still
+    // counts.
+    bool (*pad_button_pressed)(void *host, uint32_t pad, uint32_t button);
+    // Was the button released this frame?
+    bool (*pad_button_released)(void *host, uint32_t pad, uint32_t button);
+    // An axis (an `ACKEE_PAD_AXIS_*` constant) with the deadzones applied: a stick axis in
+    // [-1, 1], up and right positive, a trigger in [0, 1]. Zero for no pad.
+    float (*pad_axis)(void *host, uint32_t pad, uint32_t axis);
+    // A stick (`ACKEE_PAD_STICK_LEFT` or `_RIGHT`) as a vector: the radial deadzone applied
+    // and rescaled so that its length runs from 0 just past the deadzone to 1 at full
+    // deflection, up and right positive, **no response curve**. A game shapes it itself
+    // (look sensitivity, acceleration, aim assist): the engine imposes none.
+    void (*pad_stick)(void *host, uint32_t pad, uint32_t stick, AckeeVec2 *out);
+    // Whose labels the pad's buttons carry (`ACKEE_PAD_FAMILY_*`), for button prompts;
+    // `ACKEE_PAD_FAMILY_NONE` without one.
+    uint32_t (*pad_family)(void *host, uint32_t pad);
+    // Rumbles the pad: the heavy, low-frequency motor and the light, high-frequency one from
+    // 0 to 1, for `seconds` (at most 10). It replaces what the pad was doing, so zeroes stop
+    // it. False when there is no such pad; true otherwise, whether or not the pad can rumble
+    // (a replay, a headless run and a pad without motors all accept it and feel nothing).
+    bool (*pad_rumble)(void *host, uint32_t pad, float strong, float weak, float seconds);
+    // Sets the deadzones every pad is read with: the stick's radial deadzone (default 0.15)
+    // and how far a trigger is pulled to count as a button (default 0.3). They are clamped
+    // to [0, 0.9] and [0.05, 1]; an options menu can offer them.
+    void (*pad_set_deadzones)(void *host, float stick_deadzone, float trigger_threshold);
+    // What the player last touched (`ACKEE_INPUT_DEVICE_*`): a key, a mouse button, the wheel
+    // or a real mouse movement make it the keyboard and mouse; a pad button, a stick pushed
+    // well over or a trigger pulled make it a pad. A game switches its prompts on it.
+    uint32_t (*last_input_device)(void *host);
+    // The name of the `index`-th binding the project's input map gives an action or axis on a
+    // device (`ACKEE_INPUT_DEVICE_*`), for a button prompt: a key code (`Space`, `KeyE`), a
+    // mouse button (`MouseLeft`), a pad button (`PadSouth`, `PadRightBumper`, `PadDPadUp`),
+    // a pad axis direction (`PadRightTrigger`, `PadLeftStickUp`) or, for an axis's analog
+    // input, a stick (`PadLeftStick`). Writes up to `capacity` bytes of UTF-8 to `out` (not
+    // NUL-terminated) and returns the full length; 0 when there is no such binding.
+    size_t (*input_binding_name)(void *host,
+                                 const char *name,
+                                 size_t length,
+                                 uint32_t device,
+                                 uint32_t index,
+                                 char *out,
+                                 size_t capacity);
+    // How far the mouse wheel turned this frame, in lines (notches): `y` positive for the
+    // wheel turned away from the player, `x` positive for right on a tilting wheel or a
+    // touchpad. A touchpad's pixel scrolling comes as fractions of a line. Recorded and
+    // replayed like every other input.
+    void (*mouse_wheel)(void *host, AckeeVec2 *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

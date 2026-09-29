@@ -21,6 +21,7 @@ mod api_characters;
 mod api_gameplay;
 mod api_graphics;
 mod api_hierarchy;
+mod api_input;
 mod api_media;
 mod api_net;
 mod api_physics;

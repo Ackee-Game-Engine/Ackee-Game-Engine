@@ -1063,7 +1063,7 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
-        Actor, Weatherman
+        Actor, Weatherman, Gamer
     ]
 );
 
@@ -1072,7 +1072,7 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
-        Weatherman
+        Weatherman, Gamer
     ]
 );
 
@@ -1194,3 +1194,95 @@ impl Weatherman {
 }
 
 impl Behaviour for Weatherman {}
+
+/// Every ABI 1.17 gamepad call from gameplay code. `CppGamer` in the C++ probe does exactly the
+/// same, in the same order, so the two report the same pad the same way.
+#[derive(Component, Debug, Default)]
+pub struct Gamer {
+    #[property]
+    count: i32,
+    #[property]
+    connected: bool,
+    /// Slot 2 by number, and slot 5, which is empty.
+    #[property]
+    slot2: bool,
+    #[property]
+    slot5: bool,
+    #[property]
+    south_down: bool,
+    #[property]
+    north_pressed: bool,
+    #[property]
+    east_released: bool,
+    #[property]
+    trigger_down: bool,
+    #[property]
+    trigger: f32,
+    #[property]
+    stick_x: f32,
+    #[property]
+    stick_y: f32,
+    #[property]
+    look_x: f32,
+    /// `ACKEE_PAD_FAMILY_*`.
+    #[property]
+    family: i32,
+    #[property]
+    on_pad: bool,
+    /// The input map's names for "Jump" on each device, and how many "Move" has on the pad.
+    #[property]
+    jump_pad: bool,
+    #[property]
+    jump_keys: bool,
+    #[property]
+    move_pad: i32,
+    #[property]
+    rumbled: bool,
+    #[property]
+    rumbled_nothing: bool,
+    /// The wheel this frame.
+    #[property]
+    wheel_y: f32,
+}
+
+#[ackee::functions]
+impl Gamer {
+    /// Reads the player's pad and one by its slot.
+    #[function]
+    fn read(&mut self, ctx: &mut Context<'_>) {
+        self.count = ctx.pad_count() as i32;
+        self.connected = ctx.pad_connected(Pad::PLAYER);
+        self.slot2 = ctx.pad_connected(Pad::slot(2));
+        self.slot5 = ctx.pad_connected(Pad::slot(5));
+        self.south_down = ctx.pad_down(Pad::PLAYER, PadButton::South);
+        self.north_pressed = ctx.pad_pressed(Pad::PLAYER, PadButton::North);
+        self.east_released = ctx.pad_released(Pad::slot(2), PadButton::East);
+        self.trigger_down = ctx.pad_down(Pad::PLAYER, PadButton::RightTrigger);
+        self.trigger = ctx.pad_axis(Pad::PLAYER, PadAxis::RightTrigger);
+        let stick = ctx.pad_stick(Pad::PLAYER, PadStick::Left);
+        (self.stick_x, self.stick_y) = (stick.x, stick.y);
+        self.look_x = ctx.pad_axis(Pad::PLAYER, PadAxis::RightX);
+        self.family = match ctx.pad_family(Pad::PLAYER) {
+            None => 0,
+            Some(PadFamily::Generic) => 1,
+            Some(PadFamily::Xbox) => 2,
+            Some(PadFamily::PlayStation) => 3,
+            Some(PadFamily::Nintendo) => 4,
+        };
+        self.on_pad = ctx.last_input_device() == InputDevice::Gamepad;
+        self.jump_pad = ctx.binding_names("Jump", InputDevice::Gamepad) == ["PadSouth"];
+        self.jump_keys = ctx.binding_names("Jump", InputDevice::KeyboardMouse) == ["Space"];
+        self.move_pad = ctx.binding_names("Move", InputDevice::Gamepad).len() as i32;
+        self.wheel_y = ctx.mouse_wheel().y;
+    }
+
+    /// Rumbles the player's pad and one that is not there, and widens the deadzones.
+    #[function]
+    fn shake(&mut self, ctx: &mut Context<'_>) {
+        self.rumbled = ctx.rumble(Pad::PLAYER, 0.75, 0.25, 0.2);
+        self.rumbled_nothing = ctx.rumble(Pad::slot(5), 1.0, 1.0, 1.0);
+        ctx.set_pad_deadzones(0.2, 0.4);
+    }
+}
+
+impl Behaviour for Gamer {}

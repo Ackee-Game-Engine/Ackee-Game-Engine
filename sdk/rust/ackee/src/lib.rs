@@ -42,6 +42,7 @@ mod hierarchy;
 mod key;
 mod media;
 mod net;
+mod pad;
 mod physics;
 mod ragdoll;
 mod reflect;
@@ -59,6 +60,7 @@ pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use key::Key;
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
 pub use net::{NetMode, NetOwner};
+pub use pad::{InputDevice, Pad, PadAxis, PadButton, PadFamily, PadStick};
 pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
 pub use ragdoll::{BoneHit, RagdollMode, RagdollModeKind, RagdollState};
 pub use reflect::{
@@ -78,10 +80,10 @@ pub mod ffi {
 pub mod prelude {
     pub use crate::{
         AArray, AString, Align, AnimationParameter, AssetPath, Behaviour, CharacterMove, Color,
-        Component, Context, Entity, IntoAnimationParameter, JointAxis, Key, LayerMask, LogLevel,
-        Mat4, MouseButton, NetMode, NetOwner, Precipitation, Quat, RagdollMode, RayHit, Rect,
-        Shape, ShapeHit, Sound, TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, Weather,
-        WeatherEvent,
+        Component, Context, Entity, InputDevice, IntoAnimationParameter, JointAxis, Key, LayerMask,
+        LogLevel, Mat4, MouseButton, NetMode, NetOwner, Pad, PadAxis, PadButton, PadFamily,
+        PadStick, Precipitation, Quat, RagdollMode, RayHit, Rect, Shape, ShapeHit, Sound,
+        TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, Weather, WeatherEvent,
     };
 }
 

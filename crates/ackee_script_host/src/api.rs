@@ -163,6 +163,19 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     sound_set_volume: api_weather::sound_set_volume,
     sound_stop: api_weather::sound_stop,
     scene_load: crate::api_graphics::scene_load,
+    pad_count: crate::api_input::pad_count,
+    pad_connected: crate::api_input::pad_connected,
+    pad_button_down: crate::api_input::pad_button_down,
+    pad_button_pressed: crate::api_input::pad_button_pressed,
+    pad_button_released: crate::api_input::pad_button_released,
+    pad_axis: crate::api_input::pad_axis,
+    pad_stick: crate::api_input::pad_stick,
+    pad_family: crate::api_input::pad_family,
+    pad_rumble: crate::api_input::pad_rumble,
+    pad_set_deadzones: crate::api_input::pad_set_deadzones,
+    last_input_device: crate::api_input::last_input_device,
+    input_binding_name: crate::api_input::input_binding_name,
+    mouse_wheel: crate::api_input::mouse_wheel,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.

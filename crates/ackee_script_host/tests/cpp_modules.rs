@@ -185,6 +185,21 @@ fn cpp_weather_from_gameplay_code() {
     }
 }
 
+/// ABI 1.17: gamepads from C++ gameplay code, through the same scenario the Rust probe runs
+/// (`pads_from_gameplay_code` in `rust_modules.rs`).
+#[test]
+fn cpp_pads_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_pads(&mut host, &mut world, &format!("{target}.CppGamer"));
+        host.unload_all(&mut world);
+    }
+}
+
 #[test]
 fn cpp_terrain_queries_from_gameplay_code() {
     let Some(bin) = probe_cpp_bin() else { return };

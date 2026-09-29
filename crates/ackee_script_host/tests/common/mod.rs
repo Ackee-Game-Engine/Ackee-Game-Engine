@@ -4,12 +4,15 @@
 
 mod characters;
 mod inventory;
+mod pads;
 mod weather;
 
 #[allow(unused_imports)]
 pub use characters::check_character;
 #[allow(unused_imports)]
 pub use inventory::inventory_transcript;
+#[allow(unused_imports)]
+pub use pads::check_pads;
 #[allow(unused_imports)]
 pub use weather::check_weather;
 

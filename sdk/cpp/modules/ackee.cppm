@@ -55,6 +55,14 @@ using ackee::Weather;
 using ackee::WeatherEvent;
 using ackee::WeatherEventKind;
 
+// Gamepads (ABI 1.17).
+using ackee::InputDevice;
+using ackee::Pad;
+using ackee::PadAxis;
+using ackee::PadButton;
+using ackee::PadFamily;
+using ackee::PadStick;
+
 // Physics (ABI 1.5), ragdolls (ABI 1.6), networking (ABI 1.7) and terrain (ABI 1.8).
 using ackee::JointAxis;
 using ackee::net_server;

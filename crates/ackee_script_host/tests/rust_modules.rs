@@ -192,6 +192,18 @@ fn weather_from_gameplay_code() {
     host.unload_all(&mut world);
 }
 
+/// ABI 1.17: gamepads from Rust gameplay code. The C++ half is `cpp_pads_from_gameplay_code`,
+/// and both go through `common::check_pads`.
+#[test]
+fn pads_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_pads(&mut host, &mut world, "probe_rust.Gamer");
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn properties_can_be_set_and_are_type_checked() {
     let path = common::probe_rust("a");

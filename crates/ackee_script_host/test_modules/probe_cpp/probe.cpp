@@ -723,3 +723,70 @@ public:
                     ACKEE_FUNCTION(watch_sky), ACKEE_FUNCTION(listen))
 };
 ACKEE_REGISTER(CppWeather);
+
+// Every ABI 1.17 gamepad call from gameplay code. `Gamer` in the Rust probe does exactly the
+// same, in the same order, so the two report the same pad the same way.
+class CppGamer : public ackee::Component {
+    ACKEE_COMPONENT(CppGamer)
+public:
+    ACKEE_PROPERTY(std::int32_t, count) = 0;
+    ACKEE_PROPERTY(bool, connected) = false;
+    // Slot 2 by number, and slot 5, which is empty.
+    ACKEE_PROPERTY(bool, slot2) = false;
+    ACKEE_PROPERTY(bool, slot5) = false;
+    ACKEE_PROPERTY(bool, south_down) = false;
+    ACKEE_PROPERTY(bool, north_pressed) = false;
+    ACKEE_PROPERTY(bool, east_released) = false;
+    ACKEE_PROPERTY(bool, trigger_down) = false;
+    ACKEE_PROPERTY(float, trigger) = 0.0f;
+    ACKEE_PROPERTY(float, stick_x) = 0.0f;
+    ACKEE_PROPERTY(float, stick_y) = 0.0f;
+    ACKEE_PROPERTY(float, look_x) = 0.0f;
+    // ACKEE_PAD_FAMILY_*.
+    ACKEE_PROPERTY(std::int32_t, family) = 0;
+    ACKEE_PROPERTY(bool, on_pad) = false;
+    // The input map's names for "Jump" on each device, and how many "Move" has on the pad.
+    ACKEE_PROPERTY(bool, jump_pad) = false;
+    ACKEE_PROPERTY(bool, jump_keys) = false;
+    ACKEE_PROPERTY(std::int32_t, move_pad) = 0;
+    ACKEE_PROPERTY(bool, rumbled) = false;
+    ACKEE_PROPERTY(bool, rumbled_nothing) = false;
+    // The wheel this frame.
+    ACKEE_PROPERTY(float, wheel_y) = 0.0f;
+
+    // Reads the player's pad and one by its slot.
+    void read() {
+        count = static_cast<std::int32_t>(pad_count());
+        connected = pad_connected();
+        slot2 = pad_connected(ackee::Pad::slot(2));
+        slot5 = pad_connected(ackee::Pad::slot(5));
+        south_down = pad_down(ackee::PadButton::South);
+        north_pressed = pad_pressed(ackee::PadButton::North);
+        east_released = pad_released(ackee::PadButton::East, ackee::Pad::slot(2));
+        trigger_down = pad_down(ackee::PadButton::RightTrigger);
+        trigger = pad_axis(ackee::PadAxis::RightTrigger);
+        const ackee::Vec2 stick = pad_stick(ackee::PadStick::Left);
+        stick_x = stick.x;
+        stick_y = stick.y;
+        look_x = pad_axis(ackee::PadAxis::RightX);
+        const std::optional<ackee::PadFamily> kind = pad_family();
+        family = kind ? static_cast<std::int32_t>(*kind) : 0;
+        on_pad = last_input_device() == ackee::InputDevice::Gamepad;
+        jump_pad = binding_names("Jump", ackee::InputDevice::Gamepad) ==
+                   std::vector<std::string>{"PadSouth"};
+        jump_keys = binding_names("Jump", ackee::InputDevice::KeyboardMouse) ==
+                    std::vector<std::string>{"Space"};
+        move_pad = static_cast<std::int32_t>(binding_names("Move", ackee::InputDevice::Gamepad).size());
+        wheel_y = mouse_wheel().y;
+    }
+
+    // Rumbles the player's pad and one that is not there, and widens the deadzones.
+    void shake() {
+        rumbled = rumble(0.75f, 0.25f, 0.2f);
+        rumbled_nothing = rumble(1.0f, 1.0f, 1.0f, ackee::Pad::slot(5));
+        set_pad_deadzones(0.2f, 0.4f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(read), ACKEE_FUNCTION(shake))
+};
+ACKEE_REGISTER(CppGamer);

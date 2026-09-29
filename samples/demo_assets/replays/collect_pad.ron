@@ -1,0 +1,20 @@
+// The route of collect.ron played on a gamepad: the left stick walks, south jumps, the right
+// stick orbits the camera (frames at 60 Hz). Used by `a_pad_plays_the_recorded_route` in
+// crates/ackee_engine/tests/demo.rs.
+(
+    version: 2,
+    events: [],
+    pads: [
+        (frame: 0, pad: 0, input: Connected(family: Xbox, rumble: true)),
+        (frame: 0, pad: 0, input: Axis(axis: LeftStickY, value: 1.0)),
+        (frame: 45, pad: 0, input: Button(button: South, down: true)),
+        (frame: 47, pad: 0, input: Button(button: South, down: false)),
+        (frame: 140, pad: 0, input: Axis(axis: LeftStickY, value: 0.0)),
+        (frame: 150, pad: 0, input: Axis(axis: RightStickX, value: 1.0)),
+        (frame: 180, pad: 0, input: Axis(axis: RightStickX, value: 0.0)),
+        (frame: 180, pad: 0, input: Axis(axis: LeftStickY, value: 1.0)),
+        (frame: 240, pad: 0, input: Axis(axis: LeftStickX, value: 1.0)),
+        (frame: 270, pad: 0, input: Axis(axis: LeftStickX, value: 0.0)),
+        (frame: 300, pad: 0, input: Axis(axis: LeftStickY, value: 0.0)),
+    ],
+)

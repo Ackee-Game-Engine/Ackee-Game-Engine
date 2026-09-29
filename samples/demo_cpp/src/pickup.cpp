@@ -32,6 +32,8 @@ public:
             if (entity_name(other) == "Player") {
                 set_global("score", global("score") + static_cast<double>(value.get()));
                 play_sound("sounds/pickup.wav", 0.8f);
+                // A short, light buzz on a pad; nothing on a keyboard, in a replay or headless.
+                rumble(0.25f, 0.6f, 0.12f);
                 spawn_prefab("prefabs/sparkle.ron", ackee::Transform::from_translation(get_transform().translation));
                 despawn(entity());
                 break;

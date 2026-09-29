@@ -1,13 +1,15 @@
-// Input map shared by demo_rust and demo_cpp.
+// Input map shared by demo_rust and demo_cpp: the keyboard, and a gamepad in the standard layout
+// (south is A on an Xbox pad, cross on a PlayStation one). The sticks add to the keys and the
+// sum is clamped, so either moves the player at full speed and a half-pushed stick walks.
 (
     actions: {
-        "Jump": [Key(Space)],
-        "Save": [Key(F5)],
-        "Load": [Key(F9)],
+        "Jump": [Key(Space), PadButton(South)],
+        "Save": [Key(F5), PadButton(Start)],
+        "Load": [Key(F9), PadButton(Select)],
     },
     axes: {
-        "MoveForward": (negative: [Key(KeyS), Key(ArrowDown)], positive: [Key(KeyW), Key(ArrowUp)]),
-        "MoveRight": (negative: [Key(KeyA), Key(ArrowLeft)], positive: [Key(KeyD), Key(ArrowRight)]),
-        "CameraOrbit": (negative: [Key(KeyQ)], positive: [Key(KeyE)]),
+        "MoveForward": (negative: [Key(KeyS), Key(ArrowDown)], positive: [Key(KeyW), Key(ArrowUp)], analog: [(axis: LeftStickY)]),
+        "MoveRight": (negative: [Key(KeyA), Key(ArrowLeft)], positive: [Key(KeyD), Key(ArrowRight)], analog: [(axis: LeftStickX)]),
+        "CameraOrbit": (negative: [Key(KeyQ), PadButton(LeftBumper)], positive: [Key(KeyE), PadButton(RightBumper)], analog: [(axis: RightStickX)]),
     },
 )

@@ -156,6 +156,7 @@ pub enum Preset {
     LightProbes,
     ReflectionProbe,
     WindZone,
+    ReverbZone,
     TriggerBox,
     TriggerSphere,
     BlockingVolume,
@@ -198,7 +199,7 @@ impl PresetCategory {
 }
 
 impl Preset {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Empty,
         Self::Cube,
         Self::Sphere,
@@ -221,6 +222,7 @@ impl Preset {
         Self::LightProbes,
         Self::ReflectionProbe,
         Self::WindZone,
+        Self::ReverbZone,
         Self::TriggerBox,
         Self::TriggerSphere,
         Self::BlockingVolume,
@@ -245,6 +247,7 @@ impl Preset {
             | Self::LightProbes
             | Self::ReflectionProbe
             | Self::WindZone
+            | Self::ReverbZone
             | Self::TriggerBox
             | Self::TriggerSphere
             | Self::BlockingVolume => PresetCategory::Volumes,
@@ -280,6 +283,7 @@ impl Preset {
             Self::LightProbes => "A grid of light probes for baked indirect light",
             Self::ReflectionProbe => "A captured cube map for reflections inside a box",
             Self::WindZone => "Wind for foliage, cloth, hair and particles",
+            Self::ReverbZone => "How the world sounds inside a box or a sphere: a tunnel, a hall",
             Self::TriggerBox => "A box that reports what enters and leaves it, and blocks nothing",
             Self::TriggerSphere => "A sphere that reports what enters and leaves it",
             Self::BlockingVolume => "An invisible box that stops bodies and characters",
@@ -310,6 +314,7 @@ impl Preset {
             Self::LightProbes => "Light Probe Volume",
             Self::ReflectionProbe => "Reflection Probe",
             Self::WindZone => "Wind Zone",
+            Self::ReverbZone => "Reverb Zone",
             Self::TriggerBox => "Trigger Box",
             Self::TriggerSphere => "Trigger Sphere",
             Self::BlockingVolume => "Blocking Volume",
@@ -466,6 +471,14 @@ impl Preset {
             Self::WindZone => EntityDesc {
                 wind_zone: Some(ackee_engine::scene::format::WindZoneDesc::default()),
                 ..named("Wind Zone")
+            },
+            Self::ReverbZone => EntityDesc {
+                transform: TransformDesc {
+                    translation: [0.0, 3.0, 0.0],
+                    ..Default::default()
+                },
+                reverb_zone: Some(ackee_engine::scene::format::ReverbZoneDesc::default()),
+                ..named("Reverb Zone")
             },
             Self::TriggerBox | Self::TriggerSphere | Self::BlockingVolume => {
                 let (name, shape, sensor) = match self {

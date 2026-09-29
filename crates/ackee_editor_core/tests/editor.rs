@@ -1528,6 +1528,65 @@ fn render_volumes_draw_their_shape_and_their_blend() {
     assert!(editor.gizmo_lines(find(&editor, "Everywhere")).is_empty());
 }
 
+/// A reverb zone draws its box or sphere and, inside it, where it is heard at full strength;
+/// the Reverb Zone preset places one.
+#[test]
+fn reverb_zones_draw_their_shape_and_their_blend() {
+    use ackee_editor_core::Preset;
+    use ackee_editor_core::gizmos::GizmoShape;
+
+    let dir = root().join("target/ackee-test-scratch/editor/reverb-zones");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [
+    (name: Some("Station"), transform: (translation: (0.0, 2.0, 0.0)), reverb_zone: Some((
+        half_extents: (4.0, 2.0, 4.0), preset: Station, blend: 1.0))),
+    (name: Some("Cavern"), reverb_zone: Some((shape: Sphere, radius: 12.0, preset: Cavern,
+        blend: 0.0))),
+])"#,
+    )
+    .unwrap();
+    let mut editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            scene: Some(dir.join("level.ron")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let station = editor.gizmo_lines(find(&editor, "Station"));
+    assert_eq!(station.len(), 24, "two boxes of twelve edges");
+    assert_eq!(
+        station
+            .iter()
+            .filter(|l| l.shape == GizmoShape::ReverbZoneInner)
+            .count(),
+        12
+    );
+    assert!(station.iter().all(|l| (l.from.y - 2.0).abs() <= 2.0 + 1e-3));
+
+    let cavern = editor.gizmo_lines(find(&editor, "Cavern"));
+    assert!(!cavern.is_empty());
+    assert!(
+        cavern
+            .iter()
+            .all(|l| l.shape == GizmoShape::ReverbZone && (l.from.length() - 12.0).abs() < 1e-3)
+    );
+
+    let placed = editor
+        .create(Preset::ReverbZone.entity(), "Create")
+        .unwrap();
+    assert!(
+        editor
+            .description(placed)
+            .is_some_and(|desc| desc.reverb_zone.is_some())
+    );
+    assert!(!editor.gizmo_lines(placed).is_empty());
+}
+
 /// The weather the editor's panel and the assistant's tools drive: the presets it can offer,
 /// the scene's state, and the running state that play mode edits instead of the file.
 #[test]

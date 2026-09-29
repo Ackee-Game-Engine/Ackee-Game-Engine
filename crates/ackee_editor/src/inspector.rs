@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use ackee_engine::asset::{MeshData, load_gltf};
 use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Reflect, TypeDesc};
+use ackee_engine::scene::format::ReverbZoneDesc;
 use ackee_engine::scene::format::{
     AnimatorDesc, AxisMode, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
     CombineRule, DEFAULT_LAYER, EntityDesc, JointAxisDesc, JointDesc, JointKind, JointMotorDesc,
@@ -361,6 +362,16 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                 );
                 optional(
                     ui,
+                    "Reverb Zone",
+                    &mut desc.reverb_zone,
+                    !inherited(|t| t.reverb_zone.is_some()),
+                    |ui, zone| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.reverb_zone.as_ref()));
+                        reflected_ui(ui, "reverb zone", zone, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
                     "Nav Link",
                     &mut desc.nav_link,
                     !inherited(|t| t.nav_link.is_some()),
@@ -611,6 +622,7 @@ fn component_icon(title: &str) -> (Icon, Color32) {
         "Sprite" => (Icon::Image, Color32::from_rgb(0xF0, 0x96, 0x6E)),
         "Particles" => (Icon::Particles, Color32::from_rgb(0xFF, 0x96, 0x3C)),
         "Wind Zone" => (Icon::Wind, theme::BLUE),
+        "Reverb Zone" => (Icon::Sound, Color32::from_rgb(0x78, 0xC8, 0xB4)),
         _ => (Icon::Box, theme::TEXT_SECONDARY),
     }
 }
@@ -2797,7 +2809,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 30] = [
+        let engine: [(&str, bool, AddComponent); 31] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -2873,6 +2885,9 @@ fn add_component_menu(
             }),
             ("Wind Zone", desc.wind_zone.is_some(), |d| {
                 d.wind_zone = Some(WindZoneDesc::default())
+            }),
+            ("Reverb Zone", desc.reverb_zone.is_some(), |d| {
+                d.reverb_zone = Some(ReverbZoneDesc::default())
             }),
             ("Nav Link", desc.nav_link.is_some(), |d| {
                 d.nav_link = Some(ackee_engine::scene::navigation::NavLinkDesc::default())

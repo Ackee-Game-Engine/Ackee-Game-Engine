@@ -82,6 +82,10 @@ pub enum GizmoShape {
     NavLink,
     /// A `nav_area` box.
     NavArea,
+    /// A `reverb_zone`'s box or sphere.
+    ReverbZone,
+    /// Where a `reverb_zone` is at full strength: its face pulled in by the blend.
+    ReverbZoneInner,
 }
 
 /// A world-space line.
@@ -312,6 +316,39 @@ pub fn nav_area_lines(
         Vec3::from(area.size).abs() * 0.5,
         GizmoShape::NavArea,
     )
+}
+
+/// A `reverb_zone`'s box or sphere, and inside it where the zone is heard at full strength.
+pub fn reverb_zone_lines(
+    transform: &Transform,
+    zone: &ackee_engine::scene::format::ReverbZoneDesc,
+) -> Vec<GizmoLine> {
+    use ackee_engine::scene::format::ReverbZoneShapeDesc;
+    let matrix = transform.matrix();
+    // The blend is metres in the world, whatever the entity's scale (as the engine measures
+    // it), so the inner shape is pulled in by the blend over the scale.
+    let blend = zone.blend.max(0.0);
+    let scale = transform.scale.abs().max(Vec3::splat(1e-6));
+    let mut lines = Vec::new();
+    match zone.shape {
+        ReverbZoneShapeDesc::Box => {
+            let half = Vec3::from(zone.half_extents).abs();
+            lines.extend(box_lines(&matrix, half, GizmoShape::ReverbZone));
+            let inner = half - Vec3::splat(blend) / scale;
+            if blend > 0.0 && inner.min_element() > 0.0 {
+                lines.extend(box_lines(&matrix, inner, GizmoShape::ReverbZoneInner));
+            }
+        }
+        ReverbZoneShapeDesc::Sphere => {
+            let radius = zone.radius.abs();
+            let inner = radius - blend * 3.0 / (scale.x + scale.y + scale.z);
+            lines.extend(sphere_lines(&matrix, radius, GizmoShape::ReverbZone));
+            if blend > 0.0 && inner > 0.0 {
+                lines.extend(sphere_lines(&matrix, inner, GizmoShape::ReverbZoneInner));
+            }
+        }
+    }
+    lines
 }
 
 /// The twelve edges of a box with these half extents, in a transform's space.
@@ -1052,6 +1089,9 @@ impl Editor {
             }
             if let Some(area) = &desc.nav_area {
                 lines.extend(nav_area_lines(&transform, area));
+            }
+            if let Some(zone) = &desc.reverb_zone {
+                lines.extend(reverb_zone_lines(&transform, zone));
             }
         }
         lines

@@ -1563,6 +1563,10 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
         GizmoShape::Horizon => Stroke::new(1.0, Color32::from_white_alpha(60)),
         GizmoShape::NavLink => Stroke::new(1.8, Color32::from_rgb(255, 215, 60)),
         GizmoShape::NavArea => Stroke::new(1.4, Color32::from_rgb(70, 150, 255)),
+        GizmoShape::ReverbZone => Stroke::new(1.4, Color32::from_rgb(120, 200, 180)),
+        GizmoShape::ReverbZoneInner => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 200, 180, 110))
+        }
     }
 }
 

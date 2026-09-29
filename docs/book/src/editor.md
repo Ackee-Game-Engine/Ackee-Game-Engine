@@ -123,7 +123,8 @@ as it is everywhere else.
   the top. Click one to place it in front of the camera, or drag it into the scene view to put
   it on the surface under the cursor. Besides the primitives, lights and cameras there are rect
   and disc lights, a sky atmosphere, a fog volume, a decal, a post process volume, light probe
-  and reflection probe volumes, a wind zone, trigger boxes and spheres and a blocking volume.
+  and reflection probe volumes, a wind zone, a reverb zone, trigger boxes and spheres and a
+  blocking volume.
 - **Hierarchy:** the scene as a tree, with a filter and an icon for what each entity is
   (light, camera, mesh, physics body, script, sprite, particles). Create entities from presets (Empty, Cube,
   Sphere, Plane, Capsule, Physics Cube, Directional Light, Point Light, Spot Light, Camera,
@@ -146,7 +147,8 @@ as it is everywhere else.
 - **Inspector:** edits every engine component (transform, mesh, material, camera, directional,
   point, spot, rect and disc light, light probes, reflection probe, sky atmosphere, fog volume,
   decal, terrain, streaming source, rigid body, collider, joint, character controller,
-  replicated, sprite, 2D camera, particles, wind zone, animator, ragdoll, character, socket) and
+  replicated, sprite, 2D camera, particles, wind zone, reverb zone, animator, ragdoll, character,
+  socket) and
   gameplay
   component properties. Each component is a card that folds away, with its icon, a language
   tag on gameplay components (Rust in the mark's orange, C++ in its blue) and a menu at its
@@ -475,6 +477,11 @@ is below the horizon, which is the half of the day that body is down.
 **Wind zones** are an entity section (**Add component > Wind Zone**): a box or a sphere of
 local wind, written in the entity's own frame, that adds to the weather's wind or replaces it
 inside its edge falloff — a fan, a vent, or the shelter of a barn.
+
+**Reverb zones** are another (**Add component > Reverb Zone**, or **Place Actors > Volumes >
+Reverb Zone**): a box or a sphere with a preset (tunnel, station, stope, chapel, cavern, or its
+own numbers), a blend distance and a priority, drawn as its shape with a fainter one inside where
+it is heard in full ([Audio](audio.md#reverb-zones)).
 
 ## Upscaling
 

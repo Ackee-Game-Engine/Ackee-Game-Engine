@@ -490,6 +490,22 @@ impl<'a> RenderGraph<'a> {
         timer: Option<&mut dyn PassTimer>,
         before: Vec<wgpu::CommandBuffer>,
     ) -> Result<Recorded, GraphError> {
+        self.record_submitting(device, pool, timer, before, &mut |commands| {
+            queue.submit(commands);
+        })
+    }
+
+    /// [`RenderGraph::record`], with what a submitting group has submitted before it going
+    /// through `submit` rather than straight to the queue: the render thread's generating
+    /// window submits around the copies of the thread that presents its images (Phase 23).
+    pub fn record_submitting(
+        self,
+        device: &wgpu::Device,
+        pool: &mut TexturePool,
+        timer: Option<&mut dyn PassTimer>,
+        before: Vec<wgpu::CommandBuffer>,
+        submit: &mut dyn FnMut(Vec<wgpu::CommandBuffer>),
+    ) -> Result<Recorded, GraphError> {
         let compiled = self.compile()?;
         pool.prepare(device, &compiled.slot_descs);
         pool.ensure_placeholder(device);
@@ -569,7 +585,7 @@ impl<'a> RenderGraph<'a> {
         if submitted_early {
             {
                 ackee_core::profile_scope!("render submit before the upscaler");
-                queue.submit(std::mem::take(&mut commands));
+                submit(std::mem::take(&mut commands));
             }
             let rest: Vec<Segment<'a>> = segments
                 .iter_mut()

@@ -2080,16 +2080,21 @@ impl FrameHalf {
         }
     }
 
-    /// Draws a packet: here, at once, on a synchronous renderer; with a render thread, hands
-    /// it over with the frame half and the commands asked for since, and returns what the draw
-    /// before it came to. The frame half must be here, which reading the packet made sure of.
+    /// Draws a packet: here, at once, on a synchronous renderer; with a render thread, takes
+    /// the frame half back from the draw before (the packet was read while that one was being
+    /// drawn), hands it over with the packet and the commands asked for since, and returns what
+    /// the draw before came to.
     fn draw(&mut self, packet: FramePacket) -> Result<(), RenderError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.thread.is_some() {
+            self.take_back();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(thread) = self.thread.as_mut() {
             let frame = self
                 .here
                 .take()
-                .expect("the frame half is taken back before a frame is read");
+                .expect("the frame half is here once it is taken back");
             // What the main thread reads while the frame half is away.
             self.published.take();
             let _ = self.published.set(FramePublished::of(&frame));
@@ -6655,10 +6660,10 @@ impl Renderer {
     /// the default): `[window] pipelined_rendering`, which the windowed runner turns on
     /// (Phase 23, step 5).
     ///
-    /// Pipelined, [`Renderer::render_world`] reads the frame and hands it to the thread, which
-    /// draws and presents it while the main thread simulates the next; the next
-    /// `render_world` first waits for that draw. So a frame is on screen one frame later, and
-    /// the simulation never runs more than one frame ahead of the draw. What only the frame
+    /// Pipelined, [`Renderer::render_world`] reads the frame, waits for the thread to finish the
+    /// frame before, and hands the new one over; the thread draws and presents it while the
+    /// main thread simulates the next. So a frame is on screen one frame later, and the
+    /// simulation never runs more than one frame ahead of the draw. What only the frame
     /// half knows -- the render size and scale, dynamic resolution, frame generation's log --
     /// reads back as the frame before the one being drawn left it; the settings and the
     /// commands (a resize, a shader reload) go with the next packet. Frame generation's real
@@ -7057,6 +7062,8 @@ impl RenderFrame {
     /// renderer's own. `None` when the window has none to give this frame (hidden, timed out,
     /// or reconfigured because it changed), and the frame is skipped.
     fn acquire(&mut self) -> Result<Option<Acquired>, RenderError> {
+        // Where a frame waits for the display or the GPU to give back an image.
+        ackee_core::profile_scope!("acquire");
         match &mut self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(texture) => {
@@ -7085,6 +7092,7 @@ impl RenderFrame {
 
     /// Presents an acquired texture whose commands are submitted, and notes it.
     fn present(&mut self, acquired: Acquired, generated: bool) -> Result<(), RenderError> {
+        ackee_core::profile_scope!("present");
         match acquired {
             Acquired::Surface(texture) => self.queue.present(texture),
             Acquired::Recording(texture) => {
@@ -9617,14 +9625,14 @@ impl Renderer {
             .resource::<ackee_core::Time>()
             .map_or(1.0 / 60.0, ackee_core::Time::delta_secs);
         let physical_camera = camera.and_then(|(_, camera)| camera.physical);
-        // With a render thread, the frame half comes back from the draw before this one first:
-        // this frame is read at the size that draw left, and handed over next.
-        self.frame.take_back();
         self.refresh_hidden(world);
         let extract_scope = ackee_core::profile::scope("render extract");
         let settings = self.take_frame_settings(frame_delta, physical_camera);
         let changes = std::mem::take(&mut self.assets.pending);
-        // The size the frame half will draw at, which is what the camera's aspect follows.
+        // The size the frame half will draw at, which is what the camera's aspect follows. With
+        // a render thread this frame is read while the frame before is still being drawn, so
+        // it is the size the frame before that left (a frame staler, which only a resize or
+        // dynamic resolution's rounding moves).
         let render_size = self.render_size();
         let packet = self.extract(world, camera, settings, changes, render_size);
         drop(extract_scope);

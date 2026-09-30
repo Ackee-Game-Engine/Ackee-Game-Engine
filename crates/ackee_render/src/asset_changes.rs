@@ -48,7 +48,9 @@ pub(crate) struct AssetChanges {
     pub changes: Vec<AssetChange>,
 }
 
-/// A packet carries its changes to whichever thread draws it.
+/// A packet carries its changes to whichever thread draws it (not on the web, where wgpu's
+/// handles are not `Send`).
+#[cfg(not(target_arch = "wasm32"))]
 const _: () = {
     const fn sendable<T: Send + 'static>() {}
     sendable::<AssetChanges>();

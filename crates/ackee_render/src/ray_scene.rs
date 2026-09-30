@@ -796,7 +796,9 @@ impl RayScene {
         self.forced_instance_limit = limit;
     }
 
-    /// The index run every terrain tile's grid shares, once the first tile has been met.
+    /// The index run every terrain tile's grid shares, once the first tile has been met. Read
+    /// back by a test only, which the web has no way to run.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn terrain_indices(&self) -> Option<ArenaRange> {
         self.terrain_indices
     }

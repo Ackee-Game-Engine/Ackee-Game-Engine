@@ -1701,7 +1701,9 @@ struct DynamicRequest {
     held: bool,
 }
 
-/// The packet can go to another thread, which is what it is owned for.
+/// The packet can go to another thread, which is what it is owned for. Not on the web, where
+/// wgpu's handles are not `Send` and there is no render thread to send it to.
+#[cfg(not(target_arch = "wasm32"))]
 const _: () = {
     const fn owned_and_sendable<T: Send + 'static>() {}
     owned_and_sendable::<FramePacket>();

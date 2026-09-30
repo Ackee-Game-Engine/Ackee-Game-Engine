@@ -20,6 +20,12 @@
 //! `DXGI_FEATURE_PRESENT_ALLOW_TEARING` offers only FIFO and Mailbox), Immediate stands in. That
 //! is the V-Sync switch most games show; `Tearing` is there for a player who wants the last
 //! fraction of a refresh and does not mind the tear.
+//!
+//! The waits the windowed runner paces frames with live here too ([`wait_until`],
+//! [`SleepMargin`]), since a render thread waits with them as well: for frame generation's real
+//! frame ([`RealFramePacer`]).
+
+use std::time::Duration;
 
 /// Frames a second a frame rate limit may ask for (`frame_rate_limit` by name); 0, no limit,
 /// is the one value outside it that is taken.
@@ -123,10 +129,244 @@ pub fn present_mode_index(mode: wgpu::PresentMode) -> u32 {
     }
 }
 
+/// How far ahead of a deadline to stop sleeping and spin: a little more than the timer has
+/// overslept lately.
+///
+/// A sleep that oversleeps by more than the margin raises it at once; the margin then comes
+/// back down slowly (1/32 of the way a sleep) towards what the sleeps are doing now, so one bad
+/// sleep costs some spinning for a second or so rather than a late frame every so often.
+#[derive(Debug, Clone, Copy)]
+pub struct SleepMargin {
+    /// The oversleep being allowed for.
+    oversleep: Duration,
+}
+
+impl Default for SleepMargin {
+    fn default() -> Self {
+        Self {
+            oversleep: Duration::from_millis(1),
+        }
+    }
+}
+
+impl SleepMargin {
+    /// What is added to the oversleep, for the timer's noise.
+    const SLACK: Duration = Duration::from_micros(200);
+    /// The shortest margin: under this a sleep saves nothing worth the risk.
+    pub const MIN: Duration = Duration::from_micros(300);
+    /// The longest: a timer that bad is spun past rather than trusted.
+    pub const MAX: Duration = Duration::from_millis(3);
+
+    /// How far ahead of a deadline the sleep stops.
+    pub fn margin(self) -> Duration {
+        (self.oversleep + Self::SLACK).clamp(Self::MIN, Self::MAX)
+    }
+
+    /// Notes how much a sleep overslept.
+    pub fn observe(&mut self, oversleep: Duration) {
+        let oversleep = oversleep.min(Self::MAX);
+        if oversleep > self.oversleep {
+            self.oversleep = oversleep;
+        } else {
+            self.oversleep -= (self.oversleep - oversleep) / 32;
+        }
+    }
+}
+
+/// Waits until `deadline` on the profiler's clock ([`ackee_core::profile::now`]): a sleep to
+/// within `margin` of it, and a spin for the rest. Returns how long it waited.
+///
+/// On Windows `std::thread::sleep` is a high-resolution waitable timer (Windows 10 1803 and
+/// later), which oversleeps by about half a millisecond with no `timeBeginPeriod`; the margin
+/// follows how much the sleeps have overslept lately, so the spin is about as short as the timer
+/// allows ([ADR 0058](../../../docs/adr/0058-frame-pacing.md)).
+pub fn wait_until(deadline: Duration, margin: &mut SleepMargin) -> Duration {
+    wait(deadline, margin, None, || false)
+}
+
+/// [`wait_until`], stopping early as soon as `stop` says so; `stop` is asked at least once a
+/// millisecond. Returns how long it waited.
+pub fn wait_until_or(
+    deadline: Duration,
+    margin: &mut SleepMargin,
+    stop: impl FnMut() -> bool,
+) -> Duration {
+    wait(deadline, margin, Some(Duration::from_millis(1)), stop)
+}
+
+/// The wait both of those are: sleeps of at most `look`, where there is one.
+fn wait(
+    deadline: Duration,
+    margin: &mut SleepMargin,
+    look: Option<Duration>,
+    mut stop: impl FnMut() -> bool,
+) -> Duration {
+    let began = ackee_core::profile::now();
+    loop {
+        let now = ackee_core::profile::now();
+        let Some(left) = deadline.checked_sub(now).filter(|left| !left.is_zero()) else {
+            return now.saturating_sub(began);
+        };
+        if stop() {
+            return now.saturating_sub(began);
+        }
+        let keep = margin.margin();
+        if left > keep {
+            let asked = look.map_or(left - keep, |look| (left - keep).min(look));
+            std::thread::sleep(asked);
+            let slept = ackee_core::profile::now().saturating_sub(now);
+            margin.observe(slept.saturating_sub(asked));
+        } else {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+/// When the render thread presents frame generation's real frame (Phase 23, step 5): halfway
+/// between the generated frame just presented and the next one.
+///
+/// A generating frame presents its generated frame at the end of its draw and leaves the real
+/// one waiting; where the display does not pace presents (no V-Sync), the render thread holds it
+/// for half the smoothed interval between generated frames, so the two alternate evenly. It
+/// measures generated to generated, which the synchronous pacer (ADR 0048) could not: there the
+/// hold sat inside the interval and fed back into itself, while on a render thread it overlaps
+/// the next frame's simulation. The main thread waiting for the frame half ends the hold at
+/// once, since holding then would delay the next frame rather than space the two. A gap over
+/// 250 ms (a load, a window being dragged) is not taken as a frame's, and the hold is at most
+/// 25 ms.
+#[derive(Debug, Default)]
+pub struct RealFramePacer {
+    /// The smoothed interval between generated frames, in seconds, once one was measured.
+    interval: Option<f64>,
+    margin: SleepMargin,
+}
+
+impl RealFramePacer {
+    /// How much of each new interval the smoothed one takes.
+    const SMOOTHING: f64 = 0.125;
+    /// The longest the real frame is held.
+    pub const MAX_HOLD: Duration = Duration::from_millis(25);
+    /// A gap longer than this is not a frame's.
+    const MAX_INTERVAL: Duration = Duration::from_millis(250);
+
+    /// When the real frame is due, given the presents so far (oldest first) the last of which
+    /// is the generated frame just presented; `None` where there is nothing to hold for yet.
+    pub fn due(
+        &mut self,
+        mut presents: impl DoubleEndedIterator<Item = crate::PresentRecord>,
+    ) -> Option<Duration> {
+        let generated = presents.next_back().filter(|present| present.generated)?;
+        if let Some(gap) = presents
+            .rev()
+            .find(|present| present.generated)
+            .and_then(|previous| generated.at.checked_sub(previous.at))
+            .filter(|gap| *gap <= Self::MAX_INTERVAL)
+        {
+            let seconds = gap.as_secs_f64();
+            self.interval = Some(match self.interval {
+                Some(smoothed) => smoothed + (seconds - smoothed) * Self::SMOOTHING,
+                None => seconds,
+            });
+        }
+        let hold = Duration::from_secs_f64(self.interval? / 2.0).min(Self::MAX_HOLD);
+        Some(generated.at + hold)
+    }
+
+    /// Waits until `due`, or until `stop` says to present at once.
+    pub fn wait(&mut self, due: Duration, stop: impl FnMut() -> bool) -> Duration {
+        wait_until_or(due, &mut self.margin, stop)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use wgpu::PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
+
+    fn ms(value: f64) -> Duration {
+        Duration::from_secs_f64(value / 1000.0)
+    }
+
+    #[test]
+    fn the_sleep_margin_rises_at_once_and_falls_slowly() {
+        let mut margin = SleepMargin::default();
+        assert_eq!(margin.margin(), ms(1.2));
+        margin.observe(ms(2.0));
+        assert_eq!(margin.margin(), ms(2.2), "a bad sleep raises it at once");
+        for _ in 0..32 {
+            margin.observe(ms(0.5));
+        }
+        let after = margin.margin().as_secs_f64() * 1000.0;
+        assert!(
+            after > 1.2 && after < 2.2,
+            "{after} ms after a second of good sleeps"
+        );
+        for _ in 0..1000 {
+            margin.observe(ms(0.5));
+        }
+        assert!((margin.margin().as_secs_f64() * 1000.0 - 0.7).abs() < 0.01);
+        for _ in 0..1000 {
+            margin.observe(Duration::ZERO);
+        }
+        assert_eq!(margin.margin(), SleepMargin::MIN, "never under the floor");
+        margin.observe(Duration::from_secs(1));
+        assert_eq!(margin.margin(), SleepMargin::MAX, "nor over the ceiling");
+    }
+
+    /// The real frame is held half the smoothed interval between generated frames after the
+    /// generated one, from the second generated frame on.
+    #[test]
+    fn the_real_frame_is_due_halfway_to_the_next_generated_frame() {
+        let present = |at: f64, generated| crate::PresentRecord {
+            at: ms(at),
+            generated,
+        };
+        let mut pacer = RealFramePacer::default();
+        assert_eq!(pacer.due([present(0.0, false)].into_iter()), None);
+        assert_eq!(
+            pacer.due([present(0.0, true)].into_iter()),
+            None,
+            "one generated frame is no interval"
+        );
+        // Generated frames 10 ms apart: the real one 5 ms after the last.
+        let due = pacer
+            .due([present(0.0, true), present(5.0, false), present(10.0, true)].into_iter())
+            .unwrap();
+        assert!((due.as_secs_f64() * 1000.0 - 15.0).abs() < 1e-6);
+        // Smoothed: one interval of 18 ms moves it an eighth of the way.
+        let due = pacer
+            .due([present(10.0, true), present(15.0, false), present(28.0, true)].into_iter())
+            .unwrap();
+        assert!((due.as_secs_f64() * 1000.0 - (28.0 + 11.0 / 2.0)).abs() < 1e-6);
+        // A hitch is not an interval, and the hold is capped.
+        let mut slow = RealFramePacer::default();
+        let due = slow
+            .due([present(0.0, true), present(100.0, true)].into_iter())
+            .unwrap();
+        assert_eq!(due, ms(100.0) + RealFramePacer::MAX_HOLD);
+        assert_eq!(
+            slow.due([present(100.0, true), present(400.0, true)].into_iter()),
+            Some(ms(400.0) + RealFramePacer::MAX_HOLD),
+            "a 300 ms gap keeps the interval there was"
+        );
+        // The last present was real: nothing to hold.
+        assert_eq!(
+            pacer.due([present(28.0, true), present(30.0, false)].into_iter()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_wait_stops_when_asked() {
+        let mut margin = SleepMargin::default();
+        let start = ackee_core::profile::now();
+        let mut looks = 0;
+        let waited = wait_until_or(start + Duration::from_secs(5), &mut margin, || {
+            looks += 1;
+            looks > 3
+        });
+        assert!(waited < Duration::from_millis(500), "{waited:?}");
+    }
 
     #[test]
     fn modes_are_numbered_as_the_names_say() {

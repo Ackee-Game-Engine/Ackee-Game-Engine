@@ -31,6 +31,8 @@ use std::time::Duration;
 use ackee_render::{RenderError, Renderer};
 
 pub use ackee_render::presentation::FRAME_RATE_LIMIT_RANGE;
+/// The wait and its margin live beside the render thread's, which waits with them too.
+pub use ackee_render::presentation::{SleepMargin, wait_until};
 
 /// With V-Sync on, a limit at least this share of the display's refresh rate is left to V-Sync:
 /// a limit of 60 on a display at 59.94 Hz would otherwise fight the display for a frame now
@@ -87,71 +89,6 @@ impl FrameLimiter {
     /// Forgets the grid: the next frame starts at once and the grid starts from it.
     pub fn reset(&mut self) {
         self.started = None;
-    }
-}
-
-/// How far ahead of a deadline to stop sleeping and spin: a little more than the timer has
-/// overslept lately.
-///
-/// A sleep that oversleeps by more than the margin raises it at once; the margin then comes
-/// back down slowly (1/32 of the way a sleep) towards what the sleeps are doing now, so one bad
-/// sleep costs some spinning for a second or so rather than a late frame every so often.
-#[derive(Debug, Clone, Copy)]
-pub struct SleepMargin {
-    /// The oversleep being allowed for.
-    oversleep: Duration,
-}
-
-impl Default for SleepMargin {
-    fn default() -> Self {
-        Self {
-            oversleep: Duration::from_millis(1),
-        }
-    }
-}
-
-impl SleepMargin {
-    /// What is added to the oversleep, for the timer's noise.
-    const SLACK: Duration = Duration::from_micros(200);
-    /// The shortest margin: under this a sleep saves nothing worth the risk.
-    const MIN: Duration = Duration::from_micros(300);
-    /// The longest: a timer that bad is spun past rather than trusted.
-    const MAX: Duration = Duration::from_millis(3);
-
-    /// How far ahead of a deadline the sleep stops.
-    pub fn margin(self) -> Duration {
-        (self.oversleep + Self::SLACK).clamp(Self::MIN, Self::MAX)
-    }
-
-    /// Notes how much a sleep overslept.
-    pub fn observe(&mut self, oversleep: Duration) {
-        let oversleep = oversleep.min(Self::MAX);
-        if oversleep > self.oversleep {
-            self.oversleep = oversleep;
-        } else {
-            self.oversleep -= (self.oversleep - oversleep) / 32;
-        }
-    }
-}
-
-/// Waits until `deadline` on the profiler's clock: a sleep to within `margin` of it, and a spin
-/// for the rest. Returns how long it waited.
-pub fn wait_until(deadline: Duration, margin: &mut SleepMargin) -> Duration {
-    let began = ackee_core::profile::now();
-    loop {
-        let now = ackee_core::profile::now();
-        let Some(left) = deadline.checked_sub(now).filter(|left| !left.is_zero()) else {
-            return now.saturating_sub(began);
-        };
-        let keep = margin.margin();
-        if left > keep {
-            let asked = left - keep;
-            std::thread::sleep(asked);
-            let slept = ackee_core::profile::now().saturating_sub(now);
-            margin.observe(slept.saturating_sub(asked));
-        } else {
-            std::hint::spin_loop();
-        }
     }
 }
 
@@ -379,32 +316,6 @@ mod tests {
         limiter.reset();
         assert_eq!(limiter.next_start(ms(60.0), interval), None);
         assert_eq!(limiter.next_start(ms(61.0), interval), Some(ms(70.0)));
-    }
-
-    #[test]
-    fn the_sleep_margin_rises_at_once_and_falls_slowly() {
-        let mut margin = SleepMargin::default();
-        assert_eq!(margin.margin(), ms(1.2));
-        margin.observe(ms(2.0));
-        assert_eq!(margin.margin(), ms(2.2), "a bad sleep raises it at once");
-        for _ in 0..32 {
-            margin.observe(ms(0.5));
-        }
-        let after = margin.margin().as_secs_f64() * 1000.0;
-        assert!(
-            after > 1.2 && after < 2.2,
-            "{after} ms after a second of good sleeps"
-        );
-        for _ in 0..1000 {
-            margin.observe(ms(0.5));
-        }
-        assert!((margin.margin().as_secs_f64() * 1000.0 - 0.7).abs() < 0.01);
-        for _ in 0..1000 {
-            margin.observe(Duration::ZERO);
-        }
-        assert_eq!(margin.margin(), SleepMargin::MIN, "never under the floor");
-        margin.observe(Duration::from_secs(1));
-        assert_eq!(margin.margin(), SleepMargin::MAX, "nor over the ceiling");
     }
 
     #[test]

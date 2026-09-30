@@ -29,8 +29,53 @@ pub const MAX_MATERIAL_PARAMETERS: usize = 32;
 pub const WIND_PARAMETER: &str = "wind";
 
 /// Every named parameter's value, by slot: what a frame is drawn with, while the names and
-/// their slots stay with the table.
+/// their slots stay with [`MaterialParameterSlots`].
 pub(crate) type MaterialParameterValues = [[f32; 4]; MAX_MATERIAL_PARAMETERS];
+
+/// Every slot's value before anything set it. A parameter nobody set is one, not zero: a
+/// material that multiplies by an unset parameter is a material that has not changed.
+pub(crate) const UNSET_PARAMETERS: MaterialParameterValues = [[1.0; 4]; MAX_MATERIAL_PARAMETERS];
+
+/// The parameters' names, by slot (Phase 23, step 3).
+///
+/// The table is in two: the names and their slots stay with the assets half, which hands a
+/// slot out when a material or a script first names a parameter, and the values travel with
+/// each frame's settings ([`MaterialParameterValues`]) to the frame half, which uploads them
+/// ([`MaterialParameterTable`]).
+#[derive(Debug, Default)]
+pub(crate) struct MaterialParameterSlots {
+    /// Slot to name. A name keeps its slot for the life of the renderer.
+    names: Vec<String>,
+}
+
+impl MaterialParameterSlots {
+    /// The slot a name has, giving it one if it has none. `None` when the table is full.
+    pub fn slot(&mut self, name: &str) -> Option<u32> {
+        if let Some(index) = self.names.iter().position(|n| n == name) {
+            return Some(index as u32);
+        }
+        if self.names.len() == MAX_MATERIAL_PARAMETERS {
+            ackee_core::log::warn!(
+                name,
+                limit = MAX_MATERIAL_PARAMETERS,
+                "too many global material parameters; this one is ignored"
+            );
+            return None;
+        }
+        self.names.push(name.to_owned());
+        Some((self.names.len() - 1) as u32)
+    }
+
+    /// The slot a name already has, without giving it one.
+    pub fn existing_slot(&self, name: &str) -> Option<u32> {
+        self.names.iter().position(|n| n == name).map(|i| i as u32)
+    }
+
+    /// Every name with a slot, in slot order.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+}
 
 /// The uniform the shaders read (`common/parameters.wgsl`).
 #[repr(C)]
@@ -65,11 +110,10 @@ impl EngineParameters {
     }
 }
 
-/// The parameter table and the buffer it is uploaded into.
+/// The values a frame draws with and the buffer they are uploaded into: the frame half's half
+/// of the table ([`MaterialParameterSlots`] is the other).
 pub(crate) struct MaterialParameterTable {
-    /// Slot to name. A name keeps its slot for the life of the renderer.
-    names: Vec<String>,
-    values: [[f32; 4]; MAX_MATERIAL_PARAMETERS],
+    values: MaterialParameterValues,
     engine: EngineParameters,
     buffer: wgpu::Buffer,
     /// A value changed since the last upload.
@@ -79,10 +123,7 @@ pub(crate) struct MaterialParameterTable {
 impl MaterialParameterTable {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
-            names: Vec::new(),
-            // A parameter nobody set is one, not zero: a material that multiplies by an unset
-            // parameter is a material that has not changed.
-            values: [[1.0; 4]; MAX_MATERIAL_PARAMETERS],
+            values: UNSET_PARAMETERS,
             engine: EngineParameters { mip_bias: 0.0 },
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee material parameters"),
@@ -100,60 +141,6 @@ impl MaterialParameterTable {
 
     pub fn buffer(&self) -> &wgpu::Buffer {
         &self.buffer
-    }
-
-    /// The slot a name has, giving it one if it has none. `None` when the table is full.
-    pub fn slot(&mut self, name: &str) -> Option<u32> {
-        if let Some(index) = self.names.iter().position(|n| n == name) {
-            return Some(index as u32);
-        }
-        if self.names.len() == MAX_MATERIAL_PARAMETERS {
-            ackee_core::log::warn!(
-                name,
-                limit = MAX_MATERIAL_PARAMETERS,
-                "too many global material parameters; this one is ignored"
-            );
-            return None;
-        }
-        self.names.push(name.to_owned());
-        Some((self.names.len() - 1) as u32)
-    }
-
-    /// The slot a name already has, without giving it one.
-    pub fn existing_slot(&self, name: &str) -> Option<u32> {
-        self.names.iter().position(|n| n == name).map(|i| i as u32)
-    }
-
-    /// Sets a parameter, giving it a slot if it has none. Returns whether the value changed.
-    pub fn set(&mut self, name: &str, value: [f32; 4]) -> bool {
-        let Some(slot) = self.slot(name) else {
-            return false;
-        };
-        let slot = slot as usize;
-        if self.values[slot] == value {
-            return false;
-        }
-        self.values[slot] = value;
-        self.dirty = true;
-        true
-    }
-
-    pub fn get(&self, name: &str) -> Option<[f32; 4]> {
-        self.existing_slot(name)
-            .map(|slot| self.values[slot as usize])
-    }
-
-    /// Every parameter with a slot, in the order the slots were handed out.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, [f32; 4])> {
-        self.names
-            .iter()
-            .enumerate()
-            .map(|(slot, name)| (name.as_str(), self.values[slot]))
-    }
-
-    /// Every slot's value, for a frame to carry.
-    pub fn values(&self) -> MaterialParameterValues {
-        self.values
     }
 
     /// Sets every slot's value from a frame, marking the table for upload only where one
@@ -199,7 +186,7 @@ impl MaterialParameterTable {
 impl std::fmt::Debug for MaterialParameterTable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MaterialParameterTable")
-            .field("names", &self.names)
+            .field("mip_bias", &self.engine.mip_bias)
             .finish_non_exhaustive()
     }
 }

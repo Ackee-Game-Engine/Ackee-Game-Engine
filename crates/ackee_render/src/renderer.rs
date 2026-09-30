@@ -1607,17 +1607,20 @@ pub(crate) struct FramePools {
     grooms: PoolSnapshot<GpuGroom>,
 }
 
-/// What the schedule set for a frame, rather than what the world holds: copied out of the
-/// renderer when the frame is read, so the draw is handed every value it draws with.
+/// What the schedule set for a frame, rather than what the world holds.
 ///
-/// The draw starts by writing these back over the renderer's own
-/// ([`Renderer::apply_frame_settings`]), which on one thread changes nothing; once the renderer
-/// is split in two (Phase 23, step 3) it is how the frame half hears what the world's half was
-/// told. The setters still do at once what must follow a change -- a resize, a new shadow
-/// atlas, a rebuilt bind group, an upload -- and moving that to the frame half is the split's
-/// work, not this one's. The colour grading and the surface-state image travel as `Arc`s the
-/// renderer holds until they are set again, so a frame carries them without copying a lookup
-/// table or an image, and they upload with the frame that first draws them.
+/// The renderer keeps one as the main thread's own copy of every setting ([`Renderer`]'s
+/// `settings`, Phase 23, step 3): the setters write it and the getters read it back, so what a
+/// script or a menu reads is what it wrote whatever the frame half has got to. Each frame is
+/// read with a copy of it, and the draw brings the frame half up to that copy
+/// ([`Renderer::apply_frame_settings`]), doing on a change what a change needs -- a resize, a
+/// new shadow atlas, a rebuilt bind group, a reconfigured surface, an upload -- and nothing
+/// where nothing changed. A synchronous renderer also applies each setting to its frame half
+/// the moment it is set, so what only the frame half knows (the render size above all) reads
+/// back at once, as it always has, and the draw finds nothing left to do; a render thread would
+/// apply them with the packet instead. The colour grading and the surface-state image travel as
+/// `Arc`s held until they are set again, so a frame carries them without copying a lookup table
+/// or an image, and they upload with the frame that first draws them.
 #[derive(Debug, Clone)]
 pub(crate) struct FrameSettings {
     post: crate::post::PostSettings,
@@ -1656,6 +1659,46 @@ pub(crate) struct FrameSettings {
     /// The profiler's frame when the world was read, which is the frame the GPU's timings
     /// are filed under.
     profiler_frame: Option<u64>,
+    /// The render scales asked for ([`Renderer::set_render_scale`], and the quality mode's).
+    render_scale: RenderScale,
+    /// DLSS switched on over the device's capability, and the model it runs.
+    dlss: bool,
+    dlss_model: ackee_upscale::dlss::DlssModel,
+    /// Frame generation, V-Sync and dynamic resolution as asked for.
+    frame_generation: bool,
+    vsync: crate::VsyncMode,
+    dynamic: DynamicRequest,
+    debug_view: DebugView,
+    /// The pupil's override, and whether it was handed back to the light since the last frame
+    /// (which starts the adaptation over).
+    pupil: Option<f32>,
+    pupil_reset: bool,
+    voxels: VoxelSettings,
+    probes: ProbeSettings,
+    gpu_driven: bool,
+    ray_tracing: bool,
+    deterministic_streaming: bool,
+    display_brightness: crate::grading::DisplayBrightness,
+    scene_lists_clustered: bool,
+}
+
+/// The render scales a renderer is asked to draw at: `scale` without an upscaler, `upscale`
+/// while one draws, and whether `upscale` was set by name since the quality mode chose it
+/// (see [`Renderer::set_render_scale`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RenderScale {
+    scale: f32,
+    upscale: f32,
+    upscale_by_name: bool,
+}
+
+/// Dynamic resolution as asked for: whether it runs, its budget and bounds, and whether it is
+/// held (see [`Renderer::set_dynamic_resolution`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DynamicRequest {
+    enabled: bool,
+    settings: crate::DynamicResolution,
+    held: bool,
 }
 
 /// The packet can go to another thread, which is what it is owned for.
@@ -1953,8 +1996,14 @@ pub struct Renderer {
     /// layout where it was, so a bind group that followed the tier would be built with ten
     /// entries against a layout of thirteen and the device would refuse it.
     material_surface_maps: bool,
-    /// Named values every material shader reads, in one uniform every material points at.
+    /// Named values every material shader reads, in one uniform every material points at: the
+    /// values the frame last drew with and their buffer.
     parameters: crate::parameters::MaterialParameterTable,
+    /// Their names, by slot, which the values in [`FrameSettings`] are indexed by.
+    parameter_slots: crate::parameters::MaterialParameterSlots,
+    /// Every setting as the main thread last set it, which is what the getters read and what
+    /// each frame is read with (see [`FrameSettings`]).
+    settings: FrameSettings,
     /// Depth of field and motion blur.
     camera_effects: crate::camera_effects::CameraEffectsGpu,
     /// The diffusion profiles a scene uses, and the blur that scatters by them.
@@ -2144,12 +2193,6 @@ pub struct Renderer {
     /// it and what has walked through it. Allocated with the renderer and zero until a scene
     /// feeds it ([`Renderer::set_surface_state`]).
     surface_state: crate::surface_state::SurfaceStateGpu,
-    /// The image the schedule last set, which every frame after draws with until it is set
-    /// again ([`Renderer::set_surface_state`]).
-    surface_image: Option<std::sync::Arc<crate::surface_state::SurfaceStateImage>>,
-    /// The grade the schedule last set ([`Renderer::set_grading`]); the post chain's own copy
-    /// is the one the frame last drew with.
-    grading: std::sync::Arc<crate::grading::ColorGrading>,
     /// The grade the frame last drew with, by identity, so an unchanged one costs no
     /// comparison of its lookup table.
     drawn_grading: std::sync::Arc<crate::grading::ColorGrading>,
@@ -2368,6 +2411,7 @@ impl Renderer {
             height.max(1),
         );
         renderer.vsync_mode = vsync_mode;
+        renderer.settings.vsync = vsync_mode;
         renderer.present_modes = caps.present_modes;
         renderer.backend_outcome = backend_outcome;
         Ok(renderer)
@@ -3108,6 +3152,64 @@ impl Renderer {
             },
         );
 
+        let dynamic = crate::dynamic_resolution::DynamicResolutionState::default();
+        let frame_generation = crate::frame_generation::FrameGeneration::new();
+        // The main thread's copy of every setting starts where the frame half does.
+        let settings = FrameSettings {
+            post: post.settings,
+            fog: crate::fog::FogSettings::default(),
+            shadows: shadow_settings,
+            toon: None,
+            outline: None,
+            atmosphere: None,
+            environment_intensity: environment.intensity,
+            wind: WindFrame::default(),
+            previous_wind_seconds: 0.0,
+            foliage_sway: Default::default(),
+            parameters: crate::parameters::UNSET_PARAMETERS,
+            precipitation: precipitation.frame(),
+            clouds: clouds.frame(),
+            grading: Default::default(),
+            surface: None,
+            material_table_stale: false,
+            capture_jitter: None,
+            hair: HairSettings::default(),
+            virtual_geometry: VirtualSettings::default(),
+            debug_lines: Vec::new(),
+            hair_step: None,
+            cloth_step: None,
+            frame_delta: 1.0 / 60.0,
+            physical_camera: None,
+            profiler_frame: None,
+            render_scale: RenderScale {
+                scale: 1.0,
+                upscale: 1.0,
+                upscale_by_name: false,
+            },
+            dlss: true,
+            dlss_model: ackee_upscale::dlss::DlssModel::Auto,
+            frame_generation: frame_generation.enabled(),
+            vsync: Default::default(),
+            dynamic: DynamicRequest {
+                enabled: dynamic.enabled,
+                settings: dynamic.settings,
+                held: dynamic.held,
+            },
+            debug_view: DebugView::None,
+            pupil: None,
+            pupil_reset: false,
+            voxels: voxels
+                .as_ref()
+                .map_or_else(VoxelSettings::default, VoxelClipmap::settings),
+            probes: probes
+                .as_ref()
+                .map_or_else(ProbeSettings::default, ProbeVolumes::settings),
+            gpu_driven: caps.gpu_driven,
+            ray_tracing: caps.ray_query,
+            deterministic_streaming: false,
+            display_brightness: post.brightness,
+            scene_lists_clustered: true,
+        };
         let mut renderer = Self {
             post,
             upscale,
@@ -3118,8 +3220,8 @@ impl Renderer {
             ray_reconstructed: false,
             upscale_key: None,
             upscale_fallbacks_logged: [false; 2],
-            frame_generation: crate::frame_generation::FrameGeneration::new(),
-            dynamic: Default::default(),
+            frame_generation,
+            dynamic,
             vsync_mode: Default::default(),
             present_modes: Vec::new(),
             frame_rate_limit: 0.0,
@@ -3184,6 +3286,8 @@ impl Renderer {
             material_layout,
             material_surface_maps,
             parameters,
+            parameter_slots: Default::default(),
+            settings,
             camera_effects,
             subsurface,
             photometric_profiles,
@@ -3241,8 +3345,6 @@ impl Renderer {
             soft_dot: Handle::from_raw_parts(u32::MAX, 0),
             terrain,
             surface_state,
-            surface_image: None,
-            grading: Default::default(),
             drawn_grading: Default::default(),
             terrains: SharedPool::new(),
             foliage,
@@ -3357,6 +3459,7 @@ impl Renderer {
         self.info.ray_query = self.ray_tracing();
         self.info.dlss = self.dlss();
         self.gpu_driven = self.caps.gpu_driven;
+        self.settings.gpu_driven = self.caps.gpu_driven;
         // An upscaler draws on one tier and not the other, and the scale it draws at goes
         // with it.
         if self.post.settings.anti_aliasing.upscales() {
@@ -3378,6 +3481,7 @@ impl Renderer {
         if enabled && !self.caps.gpu_driven {
             return Err("this GPU cannot drive its own culling".into());
         }
+        self.settings.gpu_driven = enabled;
         self.gpu_driven = enabled;
         Ok(())
     }
@@ -3399,6 +3503,7 @@ impl Renderer {
         // The capability itself does not move: the bind group layouts and the shaders were
         // built for a device that traces, and go on holding the bindings whether or not a
         // frame uses them. What moves is whether frames trace.
+        self.settings.ray_tracing = enabled;
         self.ray_tracing = enabled;
         self.info.ray_query = enabled;
         Ok(())
@@ -3514,16 +3619,12 @@ impl Renderer {
         if enabled && !self.detected_caps.dlss {
             return Err("this device cannot run DLSS".into());
         }
-        if enabled == self.dlss_enabled {
+        if enabled == self.settings.dlss {
             return Ok(());
         }
-        self.dlss_enabled = enabled;
-        self.info.dlss = self.dlss();
-        if self.post.settings.anti_aliasing == AntiAliasing::Dlss {
-            self.log_upscale_fallback(AntiAliasing::Dlss);
-            // The upscaler in use is the other one now, and so may be the render size.
-            self.apply_render_size();
-        }
+        self.settings.dlss = enabled;
+        self.info.dlss = enabled && self.caps.dlss;
+        self.apply_sizing();
         Ok(())
     }
 
@@ -3541,12 +3642,13 @@ impl Renderer {
     /// as a new quality mode does. Ray Reconstruction has no CNN model: while it draws, the
     /// choice waits for Super Resolution.
     pub fn set_dlss_model(&mut self, model: ackee_upscale::dlss::DlssModel) {
+        self.settings.dlss_model = model;
         self.dlss_model = model;
     }
 
     /// The DLSS model asked for ([`Renderer::set_dlss_model`]).
     pub fn dlss_model(&self) -> ackee_upscale::dlss::DlssModel {
-        self.dlss_model
+        self.settings.dlss_model
     }
 
     /// The model DLSS Super Resolution runs: `Transformer` or `Cnn`, never `Auto`; `None` while
@@ -3760,6 +3862,7 @@ impl Renderer {
     /// it off.
     #[doc(hidden)]
     pub fn set_scene_lists_clustered(&mut self, clustered: bool) {
+        self.settings.scene_lists_clustered = clustered;
         self.scene_lists_clustered = clustered;
     }
 
@@ -3819,7 +3922,8 @@ impl Renderer {
 
     /// Multiplies the environment's sky and lighting (1 by default).
     pub fn set_environment_intensity(&mut self, intensity: f32) {
-        self.environment.intensity = intensity.max(0.0);
+        self.settings.environment_intensity = intensity.max(0.0);
+        self.environment.intensity = self.settings.environment_intensity;
     }
 
     /// Whether frames record GPU timings per graph pass while the profiler runs (the device
@@ -3845,37 +3949,47 @@ impl Renderer {
     /// Adds line segments to draw over the next frame, hidden behind scene geometry unless
     /// `on_top`. The queue is cleared once that frame is rendered.
     pub fn draw_debug_lines(&mut self, lines: impl IntoIterator<Item = crate::DebugLine>) {
-        self.queued_debug_lines.extend(lines);
+        self.settings.debug_lines.extend(lines);
     }
 
     /// Shows a debug view instead of the lit scene (or the scene again with
     /// [`DebugView::None`]). Debug views skip bloom and tonemapping, so their colors are exact.
     /// How finely the voxel clipmap holds the scene.
     pub fn voxel_settings(&self) -> VoxelSettings {
-        self.voxels
-            .as_ref()
-            .map_or_else(VoxelSettings::default, VoxelClipmap::settings)
+        self.settings.voxels
     }
 
     /// Sets how finely the voxel clipmap holds the scene. It takes effect next frame.
     pub fn set_voxel_settings(&mut self, settings: VoxelSettings) {
-        if let Some(voxels) = &mut self.voxels {
-            voxels.set_settings(settings);
+        // Kept only where there is a clipmap to hold it, so it reads back as the default
+        // where there is none.
+        if self.voxels.is_some() {
+            self.settings.voxels = settings;
+            self.apply_gi_settings(self.settings.voxels, self.settings.probes);
         }
     }
 
     /// Whether the probes trace the clipmap, and how far apart they sit.
     pub fn probe_settings(&self) -> ProbeSettings {
-        self.probes
-            .as_ref()
-            .map_or_else(ProbeSettings::default, ProbeVolumes::settings)
+        self.settings.probes
     }
 
     /// Sets the probe grid. It takes effect next frame, and turning it on builds the voxel
     /// clipmap too, since that is what the probes trace.
     pub fn set_probe_settings(&mut self, settings: ProbeSettings) {
+        if self.probes.is_some() {
+            self.settings.probes = settings;
+            self.apply_gi_settings(self.settings.voxels, self.settings.probes);
+        }
+    }
+
+    /// The frame half's clipmap and probes follow the settings.
+    fn apply_gi_settings(&mut self, voxel_settings: VoxelSettings, probe_settings: ProbeSettings) {
+        if let Some(voxels) = &mut self.voxels {
+            voxels.set_settings(voxel_settings);
+        }
         if let Some(probes) = &mut self.probes {
-            probes.set_settings(settings);
+            probes.set_settings(probe_settings);
         }
     }
 
@@ -4020,6 +4134,13 @@ impl Renderer {
     }
 
     pub fn set_debug_view(&mut self, view: DebugView) {
+        self.settings.debug_view = view;
+        self.apply_debug_view(view);
+    }
+
+    /// The frame half draws the view: the post chain is made again for one that changes what
+    /// it shows.
+    fn apply_debug_view(&mut self, view: DebugView) {
         if view == self.debug_view {
             return;
         }
@@ -4030,7 +4151,7 @@ impl Renderer {
     }
 
     pub fn debug_view(&self) -> DebugView {
-        self.debug_view
+        self.settings.debug_view
     }
 
     /// Whether an environment lights the scene.
@@ -4711,8 +4832,8 @@ impl Renderer {
     /// every set shares; a layer's `wind_strength` is what scales it per layer.
     pub fn set_foliage_wind(&mut self, foliage: Handle<crate::GpuFoliage>, seconds: f32) {
         if self.foliage_sets.contains(foliage) {
-            let sway = self.foliage_sway.entry(foliage).or_default();
-            crate::foliage::set_wind(sway, seconds, self.wind);
+            let sway = self.settings.foliage_sway.entry(foliage).or_default();
+            crate::foliage::set_wind(sway, seconds, self.settings.wind);
         }
     }
 
@@ -4722,7 +4843,7 @@ impl Renderer {
 
     pub fn destroy_foliage(&mut self, foliage: Handle<crate::GpuFoliage>) {
         self.foliage_sets.remove(foliage);
-        self.foliage_sway.remove(&foliage);
+        self.settings.foliage_sway.remove(&foliage);
     }
 
     /// Draw counts from the last rendered frame.
@@ -4780,20 +4901,90 @@ impl Renderer {
         } else {
             1.0
         };
-        if self.upscale_mode() {
+        let asked = &mut self.settings.render_scale;
+        if self.settings.post.anti_aliasing.upscales() {
             let scale = scale.min(1.0);
-            if scale == self.upscale_scale && self.upscale_scale_by_name {
+            if scale == asked.upscale && asked.upscale_by_name {
                 return;
             }
-            self.upscale_scale = scale;
-            self.upscale_scale_by_name = true;
+            asked.upscale = scale;
+            asked.upscale_by_name = true;
         } else {
-            if scale == self.render_scale {
+            if scale == asked.scale {
                 return;
             }
-            self.render_scale = scale;
+            asked.scale = scale;
         }
-        self.apply_render_size();
+        self.apply_sizing();
+    }
+
+    /// Brings the frame half's post settings, render scales and DLSS switch up to what was
+    /// asked for, doing what each change needs: the histories a new mode or reflection path
+    /// cannot reproject start over, the fallbacks are said, and the render size is worked out
+    /// again where an upscaler, a scale or DLSS moved it, which resizes the post chain -- or,
+    /// where only the post settings changed, the post chain is made again at the size it has.
+    /// Nothing is done where nothing changed.
+    fn apply_sizing(&mut self) {
+        let FrameSettings {
+            post: settings,
+            render_scale: asked,
+            dlss,
+            dlss_model,
+            ..
+        } = self.settings;
+        self.apply_sizing_from(settings, asked, dlss, dlss_model);
+    }
+
+    fn apply_sizing_from(
+        &mut self,
+        settings: crate::post::PostSettings,
+        asked: RenderScale,
+        dlss: bool,
+        dlss_model: ackee_upscale::dlss::DlssModel,
+    ) {
+        self.dlss_model = dlss_model;
+        let previous = self.post.settings;
+        let post_changed = settings != previous;
+        let scale_changed = asked
+            != RenderScale {
+                scale: self.render_scale,
+                upscale: self.upscale_scale,
+                upscale_by_name: self.upscale_scale_by_name,
+            };
+        let dlss_changed = dlss != self.dlss_enabled;
+        if !(post_changed || scale_changed || dlss_changed) {
+            return;
+        }
+        if settings.anti_aliasing != previous.anti_aliasing {
+            self.screen_space.reset_history();
+        }
+        if settings.reflections != previous.reflections
+            && let Some(traced) = self.ray_reflections.as_mut()
+        {
+            traced.reset_history();
+        }
+        self.render_scale = asked.scale;
+        self.upscale_scale = asked.upscale;
+        self.upscale_scale_by_name = asked.upscale_by_name;
+        self.dlss_enabled = dlss;
+        self.post.settings = settings;
+        let mut resize = scale_changed;
+        if dlss_changed && settings.anti_aliasing == AntiAliasing::Dlss {
+            // The upscaler in use is the other one now, and so may be the render size.
+            self.log_upscale_fallback(AntiAliasing::Dlss);
+            resize = true;
+        }
+        if post_changed && (settings.anti_aliasing.upscales() || previous.anti_aliasing.upscales())
+        {
+            // Into or out of an upscaler, the render size may move with it, and that resizes
+            // the post-processing on its own.
+            self.log_upscale_fallback(settings.anti_aliasing);
+            resize = true;
+        }
+        let resized = resize && self.apply_render_size();
+        if post_changed && !resized {
+            self.post.resize(&self.device, self.width, self.height);
+        }
     }
 
     /// Works the render size out from the output's and the scale in force (or NGX's
@@ -5365,12 +5556,13 @@ impl Renderer {
     /// stores it, reads it back, and draws exactly what it draws without it. See
     /// [`crate::frame_generation`] (in the crate's source) for what a generating frame does.
     pub fn set_frame_generation(&mut self, enabled: bool) {
+        self.settings.frame_generation = enabled;
         self.frame_generation.set_enabled(enabled);
     }
 
     /// What [`Renderer::set_frame_generation`] last set; off by default.
     pub fn frame_generation(&self) -> bool {
-        self.frame_generation.enabled()
+        self.settings.frame_generation
     }
 
     /// Whether this renderer can generate frames: it presents (a window), draws on the Full
@@ -5461,6 +5653,12 @@ impl Renderer {
     /// [`Renderer::render_world`], and a real frame frame generation leaves waiting is kept in
     /// the generator's own texture until [`Renderer::present_pending`] acquires again.
     pub fn set_vsync_mode(&mut self, mode: crate::VsyncMode) {
+        self.settings.vsync = mode;
+        self.apply_vsync_mode(mode);
+    }
+
+    /// The window's surface takes the present mode for `mode`, where it is not what it has.
+    fn apply_vsync_mode(&mut self, mode: crate::VsyncMode) {
         self.vsync_mode = mode;
         let present_mode = mode.choose(&self.present_modes);
         if let Target::Surface { surface, config } = &mut self.target
@@ -5475,7 +5673,7 @@ impl Renderer {
     /// What [`Renderer::set_vsync_mode`] last asked for; [`VsyncMode::On`](crate::VsyncMode)
     /// by default.
     pub fn vsync_mode(&self) -> crate::VsyncMode {
-        self.vsync_mode
+        self.settings.vsync
     }
 
     /// The present mode the window's surface uses, or `None` for a renderer without one
@@ -5526,12 +5724,21 @@ impl Renderer {
     /// (headless runs, screenshots, captures, parity, `ackee render`, the editor) stores it,
     /// reads it back, and draws at the scale it draws at without it. Off by default.
     pub fn set_dynamic_resolution(&mut self, enabled: bool) {
-        self.dynamic.enabled = enabled;
+        self.settings.dynamic.enabled = enabled;
+        self.apply_dynamic_request(self.settings.dynamic);
     }
 
     /// What [`Renderer::set_dynamic_resolution`] last set.
     pub fn dynamic_resolution(&self) -> bool {
-        self.dynamic.enabled
+        self.settings.dynamic.enabled
+    }
+
+    /// The frame half's controller takes what was asked for; it starts, stops and sizes the
+    /// frame at the next draw.
+    fn apply_dynamic_request(&mut self, request: DynamicRequest) {
+        self.dynamic.enabled = request.enabled;
+        self.dynamic.settings = request.settings;
+        self.dynamic.held = request.held;
     }
 
     /// Sets dynamic resolution's frame budget and bounds, sanitized
@@ -5539,19 +5746,21 @@ impl Renderer {
     /// it is off. While an upscaler draws, the upper bound is at most 1; while DLSS does, the
     /// bounds are also kept inside the range NGX evaluates the quality mode at.
     pub fn set_dynamic_resolution_settings(&mut self, settings: crate::DynamicResolution) {
-        self.dynamic.settings = settings.sanitized();
+        self.settings.dynamic.settings = settings.sanitized();
+        self.apply_dynamic_request(self.settings.dynamic);
     }
 
     /// The frame budget and bounds dynamic resolution holds to.
     pub fn dynamic_resolution_settings(&self) -> crate::DynamicResolution {
-        self.dynamic.settings
+        self.settings.dynamic.settings
     }
 
     /// Holds the scale although this renderer presents: the windowed runner does this for a
     /// run that must reproduce itself (a replay, on a fixed time step), which then draws at
     /// the scale it would draw at with dynamic resolution off.
     pub fn hold_dynamic_resolution(&mut self, held: bool) {
-        self.dynamic.held = held;
+        self.settings.dynamic.held = held;
+        self.apply_dynamic_request(self.settings.dynamic);
     }
 
     /// Whether the controller is choosing the render scale: dynamic resolution is asked for,
@@ -5820,12 +6029,20 @@ impl Renderer {
 
     /// How bright the display is taken to be, for the HDR encodings.
     pub fn display_brightness(&self) -> crate::grading::DisplayBrightness {
-        self.post.brightness
+        self.settings.display_brightness
     }
 
     pub fn set_display_brightness(&mut self, brightness: crate::grading::DisplayBrightness) {
-        self.post.brightness = brightness;
-        self.post.write_grading(&self.queue);
+        self.settings.display_brightness = brightness;
+        self.apply_display_brightness(brightness);
+    }
+
+    /// The composite's grading uniform takes the brightness, where it is a new one.
+    fn apply_display_brightness(&mut self, brightness: crate::grading::DisplayBrightness) {
+        if brightness != self.post.brightness {
+            self.post.brightness = brightness;
+            self.post.write_grading(&self.queue);
+        }
     }
 
     /// The layer a photometric profile has, uploading it if the scene has not used it yet.
@@ -5862,15 +6079,15 @@ impl Renderer {
 
     /// Tonemapping, colour grading and the film effects.
     pub fn grading(&self) -> &crate::grading::ColorGrading {
-        &self.grading
+        &self.settings.grading
     }
 
     /// Sets the grade. A lookup table is uploaded with the next frame, and a new grade is held
     /// (in an `Arc` every frame shares) only when it differs from the last, so this is cheap to
     /// call with the same grade and not a per-frame call with a new one.
     pub fn set_grading(&mut self, grading: crate::grading::ColorGrading) {
-        if *self.grading != grading {
-            self.grading = std::sync::Arc::new(grading);
+        if *self.settings.grading != grading {
+            self.settings.grading = std::sync::Arc::new(grading);
         }
     }
 
@@ -5882,7 +6099,7 @@ impl Renderer {
     /// `None` once [`MAX_MATERIAL_PARAMETERS`](crate::MAX_MATERIAL_PARAMETERS) names are in
     /// use.
     pub fn material_parameter_slot(&mut self, name: &str) -> Option<u32> {
-        self.parameters.slot(name)
+        self.parameter_slots.slot(name)
     }
 
     /// Sets a global material parameter, giving it a slot if it has none.
@@ -5890,19 +6107,26 @@ impl Renderer {
     /// Every material that named it multiplies by the new value on the next frame: this
     /// writes four floats into one uniform buffer and rebuilds nothing.
     pub fn set_material_parameter(&mut self, name: &str, value: [f32; 4]) {
-        self.parameters.set(name, value);
+        if let Some(slot) = self.parameter_slots.slot(name) {
+            self.settings.parameters[slot as usize] = value;
+            self.parameters.set_values(&self.settings.parameters);
+        }
     }
 
     /// A global material parameter's value, if anything has ever set it or named it.
     pub fn material_parameter(&self, name: &str) -> Option<[f32; 4]> {
-        self.parameters.get(name)
+        self.parameter_slots
+            .existing_slot(name)
+            .map(|slot| self.settings.parameters[slot as usize])
     }
 
     /// Every global material parameter with a slot, in the order the slots were handed out.
     pub fn material_parameters(&self) -> Vec<(String, [f32; 4])> {
-        self.parameters
+        self.parameter_slots
+            .names()
             .iter()
-            .map(|(name, value)| (name.to_owned(), value))
+            .zip(self.settings.parameters)
+            .map(|(name, value)| (name.clone(), value))
             .collect()
     }
 
@@ -5931,19 +6155,21 @@ impl Renderer {
         }
         let wind = WindFrame {
             direction: Vec3::new(wind.direction.x, 0.0, wind.direction.z)
-                .normalize_or(self.wind.direction),
+                .normalize_or(self.settings.wind.direction),
             speed: wind.speed.max(0.0),
             gust: wind.gust.clamp(0.0, 1.0),
             seconds: wind.seconds,
         };
-        self.previous_wind_seconds = self.wind.seconds;
+        self.settings.previous_wind_seconds = self.settings.wind.seconds;
+        self.settings.wind = wind;
+        self.previous_wind_seconds = self.settings.previous_wind_seconds;
         self.wind = wind;
-        self.parameters.set(crate::WIND_PARAMETER, wind.packed());
+        self.set_material_parameter(crate::WIND_PARAMETER, wind.packed());
     }
 
     /// The wind the next frame will be drawn in.
     pub fn wind(&self) -> WindFrame {
-        self.wind
+        self.settings.wind
     }
 
     /// Sets what falls on this frame and every frame after it: rain, snow, or nothing.
@@ -5964,12 +6190,13 @@ impl Renderer {
             }
             finite
         });
+        self.settings.precipitation = sane;
         self.precipitation.set_frame(&self.queue, sane);
     }
 
     /// What is falling, or `None` for nothing.
     pub fn precipitation(&self) -> Option<PrecipitationFrame> {
-        self.precipitation.frame()
+        self.settings.precipitation
     }
 
     /// Sets the cloud deck this frame and every frame after it is drawn under.
@@ -5999,12 +6226,13 @@ impl Renderer {
             }
             finite
         });
+        self.settings.clouds = sane;
         self.clouds.set(sane);
     }
 
     /// The deck overhead, or `None` for a clear sky.
     pub fn clouds(&self) -> Option<crate::clouds::CloudsFrame> {
-        self.clouds.frame()
+        self.settings.clouds
     }
 
     /// The cloud shadow map as the last frame left it: one byte a texel, row-major from the
@@ -6043,14 +6271,14 @@ impl Renderer {
     /// `crates/ackee_render/tests/surface_state.rs` checks. The renderer never sets it itself.
     pub fn set_surface_state(&mut self, state: Option<crate::SurfaceStateFrame<'_>>) {
         // Held until the frame uploads it; copied only where it is a new picture.
-        self.surface_image = state.and_then(|state| {
-            crate::surface_state::SurfaceStateImage::accept(state, self.surface_image.as_ref())
+        self.settings.surface = state.and_then(|state| {
+            crate::surface_state::SurfaceStateImage::accept(state, self.settings.surface.as_ref())
         });
     }
 
     /// Whether a scene has fed any surface state.
     pub fn surface_state(&self) -> bool {
-        self.surface_image.is_some()
+        self.settings.surface.is_some()
     }
 
     /// The frame uniform's `surface_weather`: the seconds the puddles ripple at, how hard it is
@@ -6128,16 +6356,23 @@ impl Renderer {
     ///
     /// The offset is in clip space, so half a pixel is `1 / width` across.
     pub fn set_capture_jitter(&mut self, jitter: Option<Vec2>) {
+        self.settings.capture_jitter = jitter;
         self.capture_jitter = jitter;
     }
 
     /// The fog the scene is under.
     pub fn fog(&self) -> crate::fog::FogSettings {
-        self.fog_settings
+        self.settings.fog
     }
 
     /// Sets it. Density zero is no fog, and renders the frame a scene without fog always did.
     pub fn set_fog(&mut self, settings: crate::fog::FogSettings) {
+        self.settings.fog = settings;
+        self.apply_fog(settings);
+    }
+
+    /// The frame half's froxel volume turns on or off with the fog.
+    fn apply_fog(&mut self, settings: crate::fog::FogSettings) {
         if settings == self.fog_settings {
             return;
         }
@@ -6174,103 +6409,109 @@ impl Renderer {
 
     /// Toon shading, or `None` for the physical shading.
     pub fn toon(&self) -> Option<crate::toon::ToonSettings> {
-        self.toon
+        self.settings.toon
     }
 
     /// Sets it. The settings are three vectors in the frame uniform, so this rebuilds nothing
     /// and costs nothing to change every frame.
     pub fn set_toon(&mut self, settings: Option<crate::toon::ToonSettings>) {
+        self.settings.toon = settings;
         self.toon = settings;
     }
 
     /// Ink outlines, or `None` for none.
     pub fn outline(&self) -> Option<crate::toon::OutlineSettings> {
-        self.outline
+        self.settings.outline
     }
 
     /// Sets them. Outlines read the depth and normal pre-pass, so turning them on asks for it
     /// the way ambient occlusion does; `None` takes their pass out of the frame graph.
     pub fn set_outline(&mut self, settings: Option<crate::toon::OutlineSettings>) {
+        self.settings.outline = settings;
         self.outline = settings;
     }
 
     /// The air the scene is under, or `None` for the cube-map sky.
     pub fn atmosphere(&self) -> Option<crate::atmosphere::AtmosphereSettings> {
-        self.atmosphere_settings
+        self.settings.atmosphere
     }
 
     /// Sets it. A procedural sky replaces the skybox and lights the scene from its own tables,
     /// so a scene with both keeps its cube map for nothing; `None` goes back to it.
     pub fn set_atmosphere(&mut self, settings: Option<crate::atmosphere::AtmosphereSettings>) {
+        self.settings.atmosphere = settings;
+        if self.apply_atmosphere(settings) {
+            self.rebuild_frame_bind_group();
+        }
+    }
+
+    /// The frame half's sky follows the settings. Returns whether the frame bind group has to
+    /// be made again: it holds the sky-view and froxel views, and which of them is bound is
+    /// what turning the atmosphere on or off decides.
+    fn apply_atmosphere(
+        &mut self,
+        settings: Option<crate::atmosphere::AtmosphereSettings>,
+    ) -> bool {
         if settings == self.atmosphere_settings {
-            return;
+            return false;
         }
         self.atmosphere_settings = settings;
         let enabled = settings.is_some();
-        if self.atmosphere.enabled != enabled {
-            self.atmosphere.enabled = enabled;
-            // The frame group holds the sky-view and froxel views, and which of them is bound
-            // is what `enabled` decides.
-            self.rebuild_frame_bind_group();
+        if self.atmosphere.enabled == enabled {
+            return false;
         }
+        self.atmosphere.enabled = enabled;
+        true
     }
 
     /// How far the main light's shadows reach, how finely they are sampled and how soft
     /// they are.
     pub fn shadow_settings(&self) -> crate::shadows::ShadowSettings {
-        self.shadow_settings
+        self.settings.shadows
     }
 
     /// Sets them. A change of resolution or cascade count rebuilds the shadow maps and the
     /// frame bind group that holds them, so this is not a per-frame call; the distance and the
     /// two filters are read afresh each frame and cost nothing to change.
     pub fn set_shadow_settings(&mut self, settings: crate::shadows::ShadowSettings) {
+        self.settings.shadows = settings;
+        if self.apply_shadow_settings(settings) {
+            self.rebuild_frame_bind_group();
+        }
+    }
+
+    /// The frame half's shadow maps follow the settings. Returns whether they were made again,
+    /// which the frame bind group that holds them has to be as well.
+    fn apply_shadow_settings(&mut self, settings: crate::shadows::ShadowSettings) -> bool {
         if settings == self.shadow_settings {
-            return;
+            return false;
         }
         let rebuild = settings.reallocates(&self.shadow_settings);
         self.shadow_settings = settings;
         if rebuild {
             self.shadow_maps =
                 ShadowMaps::new(&self.device, self.caps.tier == Tier::Full, &settings);
-            self.rebuild_frame_bind_group();
         }
+        rebuild
     }
 
     pub fn post_settings(&self) -> crate::post::PostSettings {
-        self.post.settings
+        self.settings.post
     }
 
     pub fn set_post_settings(&mut self, settings: crate::post::PostSettings) {
-        let previous = self.post.settings;
-        if settings.anti_aliasing != previous.anti_aliasing {
-            self.screen_space.reset_history();
-        }
-        if settings.reflections != previous.reflections
-            && let Some(traced) = self.ray_reflections.as_mut()
-        {
-            traced.reset_history();
-        }
+        let previous = self.settings.post;
         // Choosing an upscaler, or another quality for one, sets the scale it draws at; a
         // scale set by name afterwards still has the last word.
-        let upscales = settings.anti_aliasing.upscales();
-        if upscales
+        if settings.anti_aliasing.upscales()
             && (!previous.anti_aliasing.upscales()
                 || previous.upscaler_quality != settings.upscaler_quality)
         {
-            self.upscale_scale = settings.upscaler_quality.render_scale().min(1.0);
-            self.upscale_scale_by_name = false;
+            self.settings.render_scale.upscale = settings.upscaler_quality.render_scale().min(1.0);
+            self.settings.render_scale.upscale_by_name = false;
         }
-        self.post.settings = settings;
-        if upscales || previous.anti_aliasing.upscales() {
-            self.log_upscale_fallback(settings.anti_aliasing);
-            // Into or out of an upscaler, the render size may move with it, and that resizes
-            // the post-processing on its own.
-            if self.apply_render_size() {
-                return;
-            }
-        }
-        self.post.resize(&self.device, self.width, self.height);
+        self.settings.post = settings;
+        self.apply_sizing();
     }
 
     // ----- Resources ---------------------------------------------------------------------
@@ -6339,6 +6580,11 @@ impl Renderer {
     /// a parity screenshot — and leaves it off for a run on the wall clock, where waiting for
     /// the disk is the one thing a frame must not do.
     pub fn set_deterministic_streaming(&mut self, deterministic: bool) {
+        self.settings.deterministic_streaming = deterministic;
+        self.apply_deterministic_streaming(deterministic);
+    }
+
+    fn apply_deterministic_streaming(&mut self, deterministic: bool) {
         if let Some(culler) = self.virtual_culler.as_mut() {
             culler.set_wait_for_requests(deterministic);
         }
@@ -6355,6 +6601,15 @@ impl Renderer {
     /// How virtual geometry picks its cut of a DAG and how many pages it keeps resident, from
     /// the scene's `environment`.
     pub fn set_virtual_geometry(&mut self, settings: VirtualSettings) {
+        self.settings.virtual_geometry = settings;
+        self.apply_virtual_settings(settings);
+    }
+
+    /// The frame half's traversal and streamer follow the settings.
+    fn apply_virtual_settings(&mut self, settings: VirtualSettings) {
+        if settings == self.virtual_settings {
+            return;
+        }
         self.virtual_settings = settings;
         if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
             virtual_geometry.set_streaming(settings.streaming);
@@ -6362,7 +6617,7 @@ impl Renderer {
     }
 
     pub fn virtual_geometry_settings(&self) -> VirtualSettings {
-        self.virtual_settings
+        self.settings.virtual_geometry
     }
 
     /// Uploads a mesh. Its blendshapes, if it has any, answer to their own names.
@@ -6857,10 +7112,11 @@ impl Renderer {
     }
 
     pub fn hair_settings(&self) -> HairSettings {
-        self.hair_settings
+        self.settings.hair
     }
 
     pub fn set_hair_settings(&mut self, settings: HairSettings) {
+        self.settings.hair = settings;
         self.hair_settings = settings;
     }
 
@@ -6874,7 +7130,7 @@ impl Renderer {
     /// has no fixed step wants.
     pub fn step_hair(&mut self, delta: f32) {
         if delta.is_finite() && delta > 0.0 {
-            *self.hair_step.get_or_insert(0.0) += delta;
+            *self.settings.hair_step.get_or_insert(0.0) += delta;
         }
     }
 
@@ -7108,7 +7364,7 @@ impl Renderer {
     /// cloth on the frame's own step.
     pub fn step_cloth(&mut self, delta: f32) {
         if delta.is_finite() && delta > 0.0 {
-            *self.cloth_step.get_or_insert(0.0) += delta;
+            *self.settings.cloth_step.get_or_insert(0.0) += delta;
         }
     }
 
@@ -7345,7 +7601,7 @@ impl Renderer {
         );
         let view = texture.create_view(&Default::default());
         // A new texture may be the one that lengthens the bindless array.
-        self.material_table_dirty = true;
+        self.settings.material_table_stale = true;
         self.textures.insert(GpuTexture {
             _texture: texture,
             view,
@@ -7368,7 +7624,7 @@ impl Renderer {
     pub fn create_material(&mut self, desc: MaterialDesc) -> Handle<Material> {
         let profile = self.subsurface_index(&desc);
         let material = self.build_material(desc, profile);
-        self.material_table_dirty = true;
+        self.settings.material_table_stale = true;
         self.materials.insert(material)
     }
 
@@ -7386,7 +7642,7 @@ impl Renderer {
         // again would need it back.
         rebuilt.wrinkles = slot.wrinkles;
         *slot = rebuilt;
-        self.material_table_dirty = true;
+        self.settings.material_table_stale = true;
         true
     }
 
@@ -7443,8 +7699,16 @@ impl Renderer {
     /// the frame the cut lands on, and an eye in a photograph of a lighting setup wants the
     /// pupil the photograph had. This is the override; everything else follows the scene.
     pub fn set_pupil(&mut self, radius: Option<f32>) {
+        self.settings.pupil = radius;
+        self.settings.pupil_reset |= radius.is_none();
+        self.apply_pupil(radius, radius.is_none());
+    }
+
+    /// The frame half's pupil takes the override, and starts its adaptation over where it was
+    /// handed back to the light.
+    fn apply_pupil(&mut self, radius: Option<f32>, reset: bool) {
         self.pupil_override = radius;
-        if radius.is_none() {
+        if reset {
             self.pupil.reset();
         }
     }
@@ -7597,7 +7861,7 @@ impl Renderer {
         let removed = self.materials.remove(handle).is_some();
         // The table keeps a slot per material handle, so a freed one is zeroed rather than
         // shifting every material after it: entries must stay where the handles point.
-        self.material_table_dirty |= removed;
+        self.settings.material_table_stale |= removed;
         removed
     }
 
@@ -7998,7 +8262,7 @@ impl Renderer {
                 .expect("iterated above") = rebuilt;
         }
         // The texture kept its slot, but the view behind it is a different texture now.
-        self.material_table_dirty = true;
+        self.settings.material_table_stale = true;
         true
     }
 
@@ -8051,79 +8315,121 @@ impl Renderer {
         physical_camera: Option<crate::exposure::PhysicalCamera>,
     ) -> FrameSettings {
         FrameSettings {
-            post: self.post.settings,
-            fog: self.fog_settings,
-            shadows: self.shadow_settings,
-            toon: self.toon,
-            outline: self.outline,
-            atmosphere: self.atmosphere_settings,
-            environment_intensity: self.environment.intensity,
-            wind: self.wind,
-            previous_wind_seconds: self.previous_wind_seconds,
-            foliage_sway: self.foliage_sway.clone(),
-            parameters: self.parameters.values(),
-            precipitation: self.precipitation.frame(),
-            clouds: self.clouds.frame(),
-            grading: std::sync::Arc::clone(&self.grading),
-            surface: self.surface_image.clone(),
-            material_table_stale: std::mem::take(&mut self.material_table_dirty),
-            capture_jitter: self.capture_jitter,
-            hair: self.hair_settings,
-            virtual_geometry: self.virtual_settings,
-            debug_lines: std::mem::take(&mut self.queued_debug_lines),
-            hair_step: self.hair_step.take(),
-            cloth_step: self.cloth_step.take(),
+            debug_lines: std::mem::take(&mut self.settings.debug_lines),
+            hair_step: self.settings.hair_step.take(),
+            cloth_step: self.settings.cloth_step.take(),
+            material_table_stale: std::mem::take(&mut self.settings.material_table_stale),
+            pupil_reset: std::mem::take(&mut self.settings.pupil_reset),
             frame_delta,
             physical_camera,
             profiler_frame: ackee_core::profile::current_frame(),
+            ..self.settings.clone()
         }
     }
 
-    /// Writes a frame's settings over the renderer's own before the frame is drawn, so the
-    /// draw, and everything it calls, reads them where it always has.
+    /// Brings the frame half up to a frame's settings before the frame is drawn, so the draw,
+    /// and everything it calls, reads them where it always has. Each change does what it needs
+    /// (see [`FrameSettings`]); a synchronous renderer applied them as they were set, and finds
+    /// nothing to do here but the per-frame values.
     fn apply_frame_settings(&mut self, settings: FrameSettings) {
-        self.post.settings = settings.post;
-        self.fog_settings = settings.fog;
-        self.shadow_settings = settings.shadows;
-        self.toon = settings.toon;
-        self.outline = settings.outline;
-        self.atmosphere_settings = settings.atmosphere;
-        self.environment.intensity = settings.environment_intensity;
-        self.wind = settings.wind;
-        self.previous_wind_seconds = settings.previous_wind_seconds;
-        self.foliage_sway = settings.foliage_sway;
-        self.parameters.set_values(&settings.parameters);
-        self.precipitation
-            .set_frame(&self.queue, settings.precipitation);
-        self.clouds.set(settings.clouds);
+        let FrameSettings {
+            post,
+            fog,
+            shadows,
+            toon,
+            outline,
+            atmosphere,
+            environment_intensity,
+            wind,
+            previous_wind_seconds,
+            foliage_sway,
+            parameters,
+            precipitation,
+            clouds,
+            grading,
+            surface,
+            material_table_stale,
+            capture_jitter,
+            hair,
+            virtual_geometry,
+            debug_lines,
+            hair_step,
+            cloth_step,
+            frame_delta,
+            physical_camera,
+            profiler_frame,
+            render_scale,
+            dlss,
+            dlss_model,
+            frame_generation,
+            vsync,
+            dynamic,
+            debug_view,
+            pupil,
+            pupil_reset,
+            voxels,
+            probes,
+            gpu_driven,
+            ray_tracing,
+            deterministic_streaming,
+            display_brightness,
+            scene_lists_clustered,
+        } = settings;
+        self.apply_sizing_from(post, render_scale, dlss, dlss_model);
+        let mut rebind = self.apply_shadow_settings(shadows);
+        rebind |= self.apply_atmosphere(atmosphere);
+        if rebind {
+            self.rebuild_frame_bind_group();
+        }
+        self.apply_fog(fog);
+        self.toon = toon;
+        self.outline = outline;
+        self.environment.intensity = environment_intensity;
+        self.wind = wind;
+        self.previous_wind_seconds = previous_wind_seconds;
+        self.foliage_sway = foliage_sway;
+        self.parameters.set_values(&parameters);
+        self.precipitation.set_frame(&self.queue, precipitation);
+        self.clouds.set(clouds);
         // The grade and the surface state upload here, with the frame, where their setters
         // used to upload as they were called: each only where it is not what the GPU has.
-        if !std::sync::Arc::ptr_eq(&self.drawn_grading, &settings.grading) {
-            if self.post.grading != *settings.grading {
+        if !std::sync::Arc::ptr_eq(&self.drawn_grading, &grading) {
+            if self.post.grading != *grading {
                 self.post
-                    .set_grading(&self.device, &self.queue, (*settings.grading).clone());
+                    .set_grading(&self.device, &self.queue, (*grading).clone());
             }
-            self.drawn_grading = settings.grading;
+            self.drawn_grading = grading;
         }
-        self.surface_state.set(
-            &self.queue,
-            settings.surface.as_deref().map(|image| image.frame()),
-        );
+        self.surface_state
+            .set(&self.queue, surface.as_deref().map(|image| image.frame()));
         // The terrain's own passes bind a light's or a view's uniform at group 0, so the
         // window has to reach them through the terrain uniform as well, or the shadow of a
         // footprint would be cast by ground that had not been pressed down.
         self.terrain.set_surface_window(self.surface_state.window());
         // Kept until a frame that traces rebuilds the table, as before.
-        self.material_table_dirty |= settings.material_table_stale;
-        self.capture_jitter = settings.capture_jitter;
-        self.hair_settings = settings.hair;
-        self.virtual_settings = settings.virtual_geometry;
-        self.queued_debug_lines = settings.debug_lines;
-        self.hair_step = settings.hair_step;
-        self.cloth_step = settings.cloth_step;
-        self.frame_delta = settings.frame_delta;
-        self.frame_camera_physical = settings.physical_camera;
-        self.profiler_frame = settings.profiler_frame;
+        self.material_table_dirty |= material_table_stale;
+        self.capture_jitter = capture_jitter;
+        self.hair_settings = hair;
+        self.apply_virtual_settings(virtual_geometry);
+        self.queued_debug_lines = debug_lines;
+        self.hair_step = hair_step;
+        self.cloth_step = cloth_step;
+        self.frame_delta = frame_delta;
+        self.frame_camera_physical = physical_camera;
+        self.profiler_frame = profiler_frame;
+        self.frame_generation.set_enabled(frame_generation);
+        if vsync != self.vsync_mode {
+            self.apply_vsync_mode(vsync);
+        }
+        self.apply_dynamic_request(dynamic);
+        self.apply_debug_view(debug_view);
+        self.apply_pupil(pupil, pupil_reset);
+        self.apply_gi_settings(voxels, probes);
+        self.gpu_driven = gpu_driven;
+        self.ray_tracing = ray_tracing;
+        self.apply_deterministic_streaming(deterministic_streaming);
+        self.apply_display_brightness(display_brightness);
+        self.scene_lists_clustered = scene_lists_clustered;
     }
 
     /// The draws one mesh turns into: itself, or the level of detail its size on screen

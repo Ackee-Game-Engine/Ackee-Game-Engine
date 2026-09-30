@@ -79,6 +79,8 @@ pub const SECTIONS: &[&str] = &[
     "nav_link",
     "nav_area",
     "reverb_zone",
+    "room",
+    "portal",
 ];
 
 pub const TOOLS: &[ToolDesc] = &[

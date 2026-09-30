@@ -615,6 +615,61 @@ impl Default for ReverbZoneDesc {
     }
 }
 
+/// A `room` entity section: one cell of an interior, for room and portal culling
+/// ([ADR 0064](../../../docs/adr/0064-rooms-and-portals.md)).
+///
+/// A room is a box in the entity's frame, so the entity's rotation turns it and its scale
+/// scales it. Rooms are joined by [`PortalDesc`]s; what lies in rooms the camera cannot see
+/// through an open portal is left out of the frame, and what lies outside every room -- the
+/// street, the buildings' shells -- is always drawn. A room is the space inside the walls:
+/// its box stops at their inner faces, so a wall between two rooms belongs to neither and is
+/// drawn whenever the outside is.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct RoomDesc {
+    /// Half-extents in metres, in the entity's frame.
+    #[reflect(label = "Half extents")]
+    pub half_extents: [f32; 3],
+    /// Where the box's centre is, in the entity's frame. A room fitted to a group's children
+    /// is rarely centred on the group's origin.
+    pub offset: [f32; 3],
+}
+
+impl Default for RoomDesc {
+    fn default() -> Self {
+        Self {
+            half_extents: [4.0, 1.5, 4.0],
+            offset: [0.0; 3],
+        }
+    }
+}
+
+/// A `portal` entity section: an opening between two rooms, or between a room and the
+/// outside -- a doorway, a window, a stair's well ([ADR 0064](../../../docs/adr/0064-rooms-and-portals.md)).
+///
+/// The opening is a rectangle of `size` in the entity's X and Y, centred on it and facing
+/// along its Z, so a portal is placed like a door: in the wall, turned with it. Which rooms
+/// it joins is found from where it stands: the room its front (+Z) looks into within a metre,
+/// and the room behind it; a side with no room is the outside. A closed portal is a door shut:
+/// nothing is seen through it. Gameplay opens and closes it as `Portal.open`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct PortalDesc {
+    /// Width and height of the opening in metres, in the entity's frame.
+    pub size: [f32; 2],
+    /// Whether the room beyond can be seen through it.
+    pub open: bool,
+}
+
+impl Default for PortalDesc {
+    fn default() -> Self {
+        Self {
+            size: [1.0, 2.1],
+            open: true,
+        }
+    }
+}
+
 /// The storm: for now, how often it strikes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
@@ -993,6 +1048,12 @@ pub struct EntityDesc {
     /// [`ReverbZoneDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reverb_zone: Option<ReverbZoneDesc>,
+    /// A cell of an interior, for room and portal culling (see [`RoomDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<RoomDesc>,
+    /// An opening between rooms, or between a room and the outside (see [`PortalDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portal: Option<PortalDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -4761,7 +4822,9 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         wind_zone,
         nav_link,
         nav_area,
-        reverb_zone
+        reverb_zone,
+        room,
+        portal
     );
     for component in &instance.components {
         match merged
@@ -6167,6 +6230,8 @@ mod tests {
             nav_link: Some(crate::navigation::NavLinkDesc::default()),
             nav_area: Some(crate::navigation::NavAreaDesc::default()),
             reverb_zone: Some(ReverbZoneDesc::default()),
+            room: Some(RoomDesc::default()),
+            portal: Some(PortalDesc::default()),
             ..Default::default()
         };
         let merged = merge_prefab(template, &instance);

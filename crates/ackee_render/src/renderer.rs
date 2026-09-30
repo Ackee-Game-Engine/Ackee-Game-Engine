@@ -1634,6 +1634,9 @@ pub(crate) struct FrameSettings {
     grading: std::sync::Arc<crate::grading::ColorGrading>,
     /// The surface-state image, likewise shared.
     surface: Option<std::sync::Arc<crate::surface_state::SurfaceStateImage>>,
+    /// Whether a material or texture changed since the last frame took the flag, so the ray
+    /// scene's material table is rebuilt from this frame's pools.
+    material_table_stale: bool,
     capture_jitter: Option<Vec2>,
     hair: HairSettings,
     virtual_geometry: VirtualSettings,
@@ -7989,6 +7992,7 @@ impl Renderer {
             clouds: self.clouds.frame(),
             grading: std::sync::Arc::clone(&self.grading),
             surface: self.surface_image.clone(),
+            material_table_stale: std::mem::take(&mut self.material_table_dirty),
             capture_jitter: self.capture_jitter,
             hair: self.hair_settings,
             virtual_geometry: self.virtual_settings,
@@ -8034,6 +8038,8 @@ impl Renderer {
         // window has to reach them through the terrain uniform as well, or the shadow of a
         // footprint would be cast by ground that had not been pressed down.
         self.terrain.set_surface_window(self.surface_state.window());
+        // Kept until a frame that traces rebuilds the table, as before.
+        self.material_table_dirty |= settings.material_table_stale;
         self.capture_jitter = settings.capture_jitter;
         self.hair_settings = settings.hair;
         self.virtual_settings = settings.virtual_geometry;

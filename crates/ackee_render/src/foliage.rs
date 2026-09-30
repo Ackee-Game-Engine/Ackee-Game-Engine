@@ -140,12 +140,24 @@ pub struct GpuFoliage {
     patches: HashMap<u64, Patch>,
     /// Per layer, a sphere around one instance at scale 1: radius and its center's height.
     bounds: Vec<(f32, f32)>,
+}
+
+/// How a foliage set sways in a frame ([`crate::Renderer::set_foliage_wind`]).
+///
+/// Set every frame, so it travels with the frame's settings rather than living in the set:
+/// a set changed every frame would be copied every frame the moment a render thread holds a
+/// snapshot of the pool (Phase 23, step 3).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FoliageSway {
     /// This frame's and last frame's time, in seconds.
     time: (f32, f32),
     /// The wind the whole frame is drawn in ([`crate::Renderer::set_wind`]), which is what
     /// says which way the layers lean and how far; a layer's own `wind_strength` scales it.
     wind: crate::WindFrame,
 }
+
+/// Every foliage set's sway, by set.
+pub(crate) type FoliageSways = HashMap<Handle<GpuFoliage>, FoliageSway>;
 
 /// Every foliage set's per-frame buffers, by set (Phase 23, step 2): the wind uniform, the
 /// candidates, the visible instances by level and the indirect draws, and the shadow
@@ -588,8 +600,6 @@ impl FoliageGpu {
             desc: desc.clone(),
             patches: HashMap::new(),
             bounds,
-            time: (0.0, 0.0),
-            wind: crate::WindFrame::default(),
         }
     }
 
@@ -743,6 +753,7 @@ impl FoliageGpu {
         foliage: &PoolSnapshot<GpuFoliage>,
         buffers: &mut FoliageLayers,
         placed: &[Handle<GpuFoliage>],
+        sways: &FoliageSways,
         meshes: &PoolSnapshot<GpuMesh>,
         (camera, view_proj): (Vec3, &Mat4),
         cascades: &[Mat4],
@@ -762,9 +773,8 @@ impl FoliageGpu {
                 desc,
                 patches,
                 bounds,
-                time,
-                wind,
             } = set;
+            let FoliageSway { time, wind } = sways.get(&handle).copied().unwrap_or_default();
             let layers = buffers
                 .sets
                 .entry(handle)
@@ -1267,9 +1277,9 @@ pub(crate) fn remove_patch(foliage: &mut GpuFoliage, key: u64) -> bool {
 }
 
 /// Sets the time foliage sways at (seconds, rising every frame) and the wind it sways in.
-pub(crate) fn set_wind(foliage: &mut GpuFoliage, seconds: f32, wind: crate::WindFrame) {
-    foliage.time = (seconds, foliage.time.0);
-    foliage.wind = wind;
+pub(crate) fn set_wind(sway: &mut FoliageSway, seconds: f32, wind: crate::WindFrame) {
+    sway.time = (seconds, sway.time.0);
+    sway.wind = wind;
 }
 
 #[cfg(test)]

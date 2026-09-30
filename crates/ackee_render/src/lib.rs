@@ -12,6 +12,7 @@
 //! development.
 
 pub mod animation;
+mod asset_changes;
 pub mod atmosphere;
 pub mod backend;
 mod camera_effects;

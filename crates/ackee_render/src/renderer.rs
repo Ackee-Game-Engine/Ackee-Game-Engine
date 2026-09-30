@@ -1582,6 +1582,9 @@ pub(crate) struct FramePacket {
     pub(crate) settings: FrameSettings,
     /// The asset pools as they stood when the world was read.
     pub(crate) pools: FramePools,
+    /// What the assets half changed since the last packet: the meshes for the arena, and the
+    /// changes the frame's own state is built from ([`crate::asset_changes`]).
+    pub(crate) changes: crate::asset_changes::AssetChanges,
 }
 
 /// The asset pools a frame draws from: snapshots of the renderer's own
@@ -1626,6 +1629,8 @@ pub(crate) struct FrameSettings {
     environment_intensity: f32,
     wind: WindFrame,
     previous_wind_seconds: f32,
+    /// How each foliage set sways ([`Renderer::set_foliage_wind`]).
+    foliage_sway: crate::foliage::FoliageSways,
     /// The material parameters' values; their slots stay with their names.
     parameters: crate::parameters::MaterialParameterValues,
     precipitation: Option<PrecipitationFrame>,
@@ -2063,6 +2068,13 @@ pub struct Renderer {
     environment: crate::environment::EnvironmentGpu,
     /// Baked indirect light.
     light_probes: crate::probes::LightProbesGpu,
+    /// Whether an environment was set, and whether a probe volume was, as the assets half
+    /// knows at once; the frame's own state follows by message.
+    environment_present: bool,
+    light_probes_present: bool,
+    /// The diffusion profiles materials have been given indices for, as the assets half
+    /// hands them out; the subsurface pass's table follows by message.
+    diffusion_profiles: crate::subsurface::DiffusionProfiles,
     /// The depth and motion pre-pass, ambient occlusion and TAA.
     screen_space: ScreenSpace,
     /// What the frame bind group's screen-space and traced textures were last made for.
@@ -2146,6 +2158,8 @@ pub struct Renderer {
     foliage_sets: SharedPool<crate::foliage::GpuFoliage>,
     /// The sets' per-frame buffers, which are the frame's.
     foliage_layers: crate::foliage::FoliageLayers,
+    /// How each set sways this frame ([`Renderer::set_foliage_wind`]).
+    foliage_sway: crate::foliage::FoliageSways,
     /// The scene as voxels around the camera, for dynamic global illumination. `None` where
     /// the GPU has no compute shaders or storage buffers, whatever tier is set.
     voxels: Option<VoxelClipmap>,
@@ -2170,9 +2184,10 @@ pub struct Renderer {
     /// traces nor drives itself. Like the clipmap it follows the adapter rather than the tier,
     /// so toggling the tier doesn't have to refill it.
     geometry: Option<GeometryArena>,
-    /// The meshes uploaded since the last frame, for the frame to place in the arena
-    /// (ADR 0065): the uploads' side of the arena, and the only part of it they touch.
-    arena_uploads: Vec<crate::geometry::ArenaCommand>,
+    /// What the assets half changed since the last frame was read, for the next packet to
+    /// carry: the meshes to place in the arena (ADR 0065), the uploads' side of the arena and
+    /// the only part of it they touch, and the changes the frame's own state is built from.
+    pending: crate::asset_changes::AssetChanges,
     /// The frame's one skinning pass: blendshapes and joints into the arena, once, for every
     /// view that reads them. `None` without an arena to pose into, which is the Downlevel
     /// tier, where a vertex shader skins as it always did.
@@ -3141,6 +3156,9 @@ impl Renderer {
             local_shadow_matrices,
             environment,
             light_probes,
+            environment_present: false,
+            light_probes_present: false,
+            diffusion_profiles: Default::default(),
             screen_space,
             frame_textures,
             adapter,
@@ -3230,12 +3248,13 @@ impl Renderer {
             foliage,
             foliage_sets: SharedPool::new(),
             foliage_layers: Default::default(),
+            foliage_sway: Default::default(),
             voxels,
             mesh_storage,
             probes,
             reflection_probes,
             geometry,
-            arena_uploads: Vec::new(),
+            pending: Default::default(),
             skinning,
             morph_weights,
             morph_weight_capacity: 1,
@@ -3569,8 +3588,12 @@ impl Renderer {
     /// its sky behind everything, or goes back to the hemisphere ambient light and the clear
     /// color. Both tiers shade it the same way.
     pub fn set_environment(&mut self, environment: Option<&ackee_asset::environment::Environment>) {
-        self.environment.set(&self.device, &self.queue, environment);
-        self.rebuild_frame_bind_group();
+        let textures =
+            crate::environment::EnvironmentTextures::upload(&self.device, &self.queue, environment);
+        self.environment_present = textures.present();
+        self.pending
+            .changes
+            .push(crate::asset_changes::AssetChange::Environment(textures));
     }
 
     /// Lights surfaces inside a baked light probe volume (see [`ackee_asset::load_light_probes`])
@@ -3578,8 +3601,8 @@ impl Renderer {
     /// uses the environment or the hemisphere ambient term. Both tiers read the probes the
     /// same way.
     pub fn set_light_probes(&mut self, volume: Option<&ackee_asset::probes::ProbeVolumeData>) {
-        self.light_probes.set(&self.device, &self.queue, volume);
-        self.rebuild_frame_bind_group();
+        let probes = crate::probes::LightProbesGpu::uploaded(&self.device, &self.queue, volume);
+        self.set_light_probe_volume(probes);
     }
 
     /// The same, for a scene whose baked light follows the clock: two keyframes of one volume
@@ -3600,14 +3623,59 @@ impl Renderer {
         b: &ackee_asset::probes::ProbeVolumeData,
         t: f32,
     ) {
-        self.light_probes
-            .set_blend(&self.device, &self.queue, Some(a), Some(b), t);
-        self.rebuild_frame_bind_group();
+        let probes =
+            crate::probes::LightProbesGpu::blended(&self.device, &self.queue, Some(a), Some(b), t);
+        self.set_light_probe_volume(probes);
+    }
+
+    /// Hands an uploaded probe volume to the frame, which binds it from the next frame on.
+    fn set_light_probe_volume(&mut self, probes: crate::probes::LightProbesGpu) {
+        self.light_probes_present = probes.present();
+        self.pending
+            .changes
+            .push(crate::asset_changes::AssetChange::LightProbes(probes));
     }
 
     /// Whether a light probe volume lights the scene.
     pub fn has_light_probes(&self) -> bool {
-        self.light_probes.present()
+        self.light_probes_present
+    }
+
+    /// Brings the frame's own state up to what the assets half changed since the last frame
+    /// ([`crate::asset_changes`]), in the order it was changed.
+    fn apply_asset_changes(&mut self, changes: Vec<crate::asset_changes::AssetChange>) {
+        use crate::asset_changes::AssetChange;
+        let mut rebind = false;
+        for change in changes {
+            match change {
+                AssetChange::MeshReplaced(handle) => {
+                    if let Some(scene) = self.ray_scene.as_mut() {
+                        // The BLAS built from the old range is now a BLAS of the wrong mesh.
+                        scene.invalidate_mesh(handle);
+                    }
+                    // The morph groups are keyed by handle and hold the *old* mesh's delta
+                    // texture, which is now a texture of the wrong shapes -- and which they
+                    // would otherwise keep alive.
+                    self.morph_groups
+                        .retain(|(mesh, _), _| *mesh != handle.to_bits());
+                    self.screen_space.invalidate_morph_mesh(handle.to_bits());
+                }
+                AssetChange::Environment(textures) => {
+                    self.environment.replace(&self.device, textures);
+                    rebind = true;
+                }
+                AssetChange::LightProbes(probes) => {
+                    self.light_probes = probes;
+                    rebind = true;
+                }
+                AssetChange::DiffusionProfile(profile) => {
+                    self.subsurface.profile_index(profile);
+                }
+            }
+        }
+        if rebind {
+            self.rebuild_frame_bind_group();
+        }
     }
 
     fn rebuild_frame_bind_group(&mut self) {
@@ -3967,7 +4035,7 @@ impl Renderer {
 
     /// Whether an environment lights the scene.
     pub fn has_environment(&self) -> bool {
-        self.environment.present
+        self.environment_present
     }
 
     pub fn shader_sources(&self) -> &ShaderSources {
@@ -4642,9 +4710,9 @@ impl Renderer {
     /// Which way it sways and how far is the frame's own wind ([`Renderer::set_wind`]), which
     /// every set shares; a layer's `wind_strength` is what scales it per layer.
     pub fn set_foliage_wind(&mut self, foliage: Handle<crate::GpuFoliage>, seconds: f32) {
-        let wind = self.wind;
-        if let Some(set) = self.foliage_sets.get_mut(foliage) {
-            crate::foliage::set_wind(set, seconds, wind);
+        if self.foliage_sets.contains(foliage) {
+            let sway = self.foliage_sway.entry(foliage).or_default();
+            crate::foliage::set_wind(sway, seconds, self.wind);
         }
     }
 
@@ -4654,6 +4722,7 @@ impl Renderer {
 
     pub fn destroy_foliage(&mut self, foliage: Handle<crate::GpuFoliage>) {
         self.foliage_sets.remove(foliage);
+        self.foliage_sway.remove(&foliage);
     }
 
     /// Draw counts from the last rendered frame.
@@ -5777,12 +5846,18 @@ impl Renderer {
         &mut self,
         profile: crate::subsurface::DiffusionProfile,
     ) -> Option<u32> {
-        self.subsurface.profile_index(profile)
+        let (index, added) = self.diffusion_profiles.index(profile);
+        if added {
+            self.pending
+                .changes
+                .push(crate::asset_changes::AssetChange::DiffusionProfile(profile));
+        }
+        index
     }
 
     /// The diffusion profiles the scene has, in index order.
     pub fn diffusion_profiles(&self) -> &[crate::subsurface::DiffusionProfile] {
-        self.subsurface.profiles()
+        self.diffusion_profiles.list()
     }
 
     /// Tonemapping, colour grading and the film effects.
@@ -6466,7 +6541,8 @@ impl Renderer {
             downlevel,
         });
         if let Some((vertices, indices, meshlets)) = arena_copy {
-            self.arena_uploads
+            self.pending
+                .arena
                 .push(crate::geometry::ArenaCommand::Place(
                     crate::geometry::ArenaUpload {
                         mesh: handle,
@@ -7534,7 +7610,7 @@ impl Renderer {
     /// building a material that changes the renderer.
     fn subsurface_index(&mut self, desc: &MaterialDesc) -> Option<u32> {
         desc.subsurface
-            .and_then(|profile| self.subsurface.profile_index(profile))
+            .and_then(|profile| self.diffusion_profile(profile))
     }
 
     fn build_material(&self, desc: MaterialDesc, subsurface: Option<u32>) -> Material {
@@ -7882,21 +7958,17 @@ impl Renderer {
             // The old arena ranges go back to the free list once the new mesh has taken its
             // own, when the frame places what was queued, and every structure built from the
             // old one is forgotten.
-            self.arena_uploads
+            self.pending
+                .arena
                 .push(crate::geometry::ArenaCommand::Replace {
                     from: uploaded,
                     to: handle,
                 });
         }
-        if let Some(scene) = self.ray_scene.as_mut() {
-            // The BLAS built from the old range is now a BLAS of the wrong mesh.
-            scene.invalidate_mesh(handle);
-        }
-        // The morph groups are keyed by handle and hold the *old* mesh's delta texture, which
-        // is now a texture of the wrong shapes -- and which they would otherwise keep alive.
-        self.morph_groups
-            .retain(|(mesh, _), _| *mesh != handle.to_bits());
-        self.screen_space.invalidate_morph_mesh(handle.to_bits());
+        // Every structure the frame built from the old data is forgotten, by the frame.
+        self.pending
+            .changes
+            .push(crate::asset_changes::AssetChange::MeshReplaced(handle));
         true
     }
 
@@ -7965,7 +8037,8 @@ impl Renderer {
         self.refresh_hidden(world);
         let extract_scope = ackee_core::profile::scope("render extract");
         let settings = self.take_frame_settings(frame_delta, physical_camera);
-        let packet = self.extract(world, camera, settings);
+        let changes = std::mem::take(&mut self.pending);
+        let packet = self.extract(world, camera, settings, changes);
         drop(extract_scope);
         self.draw(packet)
     }
@@ -7987,6 +8060,7 @@ impl Renderer {
             environment_intensity: self.environment.intensity,
             wind: self.wind,
             previous_wind_seconds: self.previous_wind_seconds,
+            foliage_sway: self.foliage_sway.clone(),
             parameters: self.parameters.values(),
             precipitation: self.precipitation.frame(),
             clouds: self.clouds.frame(),
@@ -8017,6 +8091,7 @@ impl Renderer {
         self.environment.intensity = settings.environment_intensity;
         self.wind = settings.wind;
         self.previous_wind_seconds = settings.previous_wind_seconds;
+        self.foliage_sway = settings.foliage_sway;
         self.parameters.set_values(&settings.parameters);
         self.precipitation
             .set_frame(&self.queue, settings.precipitation);
@@ -8137,6 +8212,7 @@ impl Renderer {
         world: &World,
         camera: Option<(Transform, Camera)>,
         settings: FrameSettings,
+        changes: crate::asset_changes::AssetChanges,
     ) -> FramePacket {
         let alpha = interpolation_alpha(world);
         // The main light casts the shadows and gives the ambient light: the first with
@@ -8400,6 +8476,7 @@ impl Renderer {
                     content,
                     settings,
                     pools: self.frame_pools(),
+                    changes,
                 };
             }
         };
@@ -8620,6 +8697,7 @@ impl Renderer {
             content,
             settings,
             pools: self.frame_pools(),
+            changes,
         }
     }
 
@@ -9041,6 +9119,7 @@ impl Renderer {
             mut content,
             settings,
             pools,
+            changes,
         } = packet;
         let (camera, light_transform, light) = (&camera, &light_transform, &light);
         self.apply_frame_settings(settings);
@@ -9048,12 +9127,10 @@ impl Renderer {
         self.drawn = pools;
         // What was uploaded since the last frame, into the arena the frame owns.
         if let Some(arena) = self.geometry.as_mut() {
-            arena.apply(
-                &self.device,
-                &self.queue,
-                std::mem::take(&mut self.arena_uploads),
-            );
+            arena.apply(&self.device, &self.queue, changes.arena);
         }
+        // And what else changed, into what the frame built from it.
+        self.apply_asset_changes(changes.changes);
         // Earlier frames' GPU timings, if the GPU has reported them.
         if let Some(timer) = self.gpu_timer.as_mut() {
             timer.collect(&self.device);
@@ -11074,6 +11151,7 @@ impl Renderer {
             &self.drawn.foliage_sets,
             &mut self.foliage_layers,
             &content.foliage,
+            &self.foliage_sway,
             &self.drawn.meshes,
             (camera.position, &view_proj),
             &cascade_view_projs,

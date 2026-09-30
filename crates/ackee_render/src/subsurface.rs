@@ -186,9 +186,46 @@ struct SubsurfaceUniform {
     profiles: [ProfileUniform; MAX_DIFFUSION_PROFILES],
 }
 
+/// The diffusion profiles a scene has, in the order they were given indices.
+///
+/// The assets half keeps one to hand out indices as materials are made, and the frame's
+/// [`SubsurfaceGpu`] keeps another, told of each new profile by message (Phase 23, step 3), so
+/// the two agree on every index.
+#[derive(Debug, Default)]
+pub(crate) struct DiffusionProfiles {
+    profiles: Vec<DiffusionProfile>,
+}
+
+impl DiffusionProfiles {
+    /// The profiles, in index order.
+    pub fn list(&self) -> &[DiffusionProfile] {
+        &self.profiles
+    }
+
+    /// The index a profile has, adding it if the scene has not used it yet, and whether it
+    /// was added. `None` once [`MAX_DIFFUSION_PROFILES`] are in use.
+    ///
+    /// Profiles are kept rather than replaced, so a material that took an index keeps reading
+    /// the profile it asked for however many other materials are created after it.
+    pub fn index(&mut self, profile: DiffusionProfile) -> (Option<u32>, bool) {
+        if let Some(index) = self.profiles.iter().position(|p| *p == profile) {
+            return (Some(index as u32), false);
+        }
+        if self.profiles.len() == MAX_DIFFUSION_PROFILES {
+            ackee_core::log::warn!(
+                limit = MAX_DIFFUSION_PROFILES,
+                "too many diffusion profiles; this material scatters with the last one"
+            );
+            return (None, false);
+        }
+        self.profiles.push(profile);
+        (Some((self.profiles.len() - 1) as u32), true)
+    }
+}
+
 /// The profiles a scene has, and the passes that blur by them.
 pub(crate) struct SubsurfaceGpu {
-    profiles: Vec<DiffusionProfile>,
+    profiles: DiffusionProfiles,
     params: [wgpu::Buffer; 2],
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
@@ -200,7 +237,7 @@ pub(crate) struct SubsurfaceGpu {
 impl std::fmt::Debug for SubsurfaceGpu {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SubsurfaceGpu")
-            .field("profiles", &self.profiles.len())
+            .field("profiles", &self.profiles.list().len())
             .finish_non_exhaustive()
     }
 }
@@ -291,7 +328,7 @@ impl SubsurfaceGpu {
             })
         });
         Self {
-            profiles: Vec::new(),
+            profiles: DiffusionProfiles::default(),
             params,
             layout,
             pipeline,
@@ -310,32 +347,20 @@ impl SubsurfaceGpu {
 
     /// The profiles a scene has, in the order materials name them.
     pub fn profiles(&self) -> &[DiffusionProfile] {
-        &self.profiles
+        self.profiles.list()
     }
 
-    /// The index a profile has, adding it if the scene has not used it yet.
-    ///
-    /// Profiles are kept rather than replaced, so a material that took an index keeps reading
-    /// the profile it asked for however many other materials are created after it.
+    /// The index a profile has, adding it if the scene has not used it yet (see
+    /// [`DiffusionProfiles::index`]).
     pub fn profile_index(&mut self, profile: DiffusionProfile) -> Option<u32> {
-        if let Some(index) = self.profiles.iter().position(|p| *p == profile) {
-            return Some(index as u32);
-        }
-        if self.profiles.len() == MAX_DIFFUSION_PROFILES {
-            ackee_core::log::warn!(
-                limit = MAX_DIFFUSION_PROFILES,
-                "too many diffusion profiles; this material scatters with the last one"
-            );
-            return None;
-        }
-        self.profiles.push(profile);
-        self.dirty = true;
-        Some((self.profiles.len() - 1) as u32)
+        let (index, added) = self.profiles.index(profile);
+        self.dirty |= added;
+        index
     }
 
     /// Whether any material in the scene scatters.
     pub fn any(&self) -> bool {
-        !self.profiles.is_empty()
+        !self.profiles.list().is_empty()
     }
 
     /// Records the two blur passes over `hdr`, in place.
@@ -400,7 +425,7 @@ impl SubsurfaceGpu {
             ],
             profiles: [ProfileUniform::default(); MAX_DIFFUSION_PROFILES],
         };
-        for (slot, profile) in uniform.profiles.iter_mut().zip(&self.profiles) {
+        for (slot, profile) in uniform.profiles.iter_mut().zip(self.profiles.list()) {
             let d = profile.scattering_distance;
             *slot = ProfileUniform {
                 distance: [d[0], d[1], d[2], profile.radius_mm()],

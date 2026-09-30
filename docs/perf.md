@@ -2053,3 +2053,64 @@ the thread arrives.
 ```bash
 cargo test --release -p ackee_render --lib shared_pool -- --ignored --nocapture
 ```
+
+## Direct3D 12 beside Vulkan (Phase 28a)
+
+The reference scenes on both of Windows' backends, for the Windows default ADR 0066 records.
+Measured 2026-09-29 on Windows 11 25H2 with a Ryzen 5 7600, an RTX 4070 (driver 617.14), release
+builds, D3D12 compiling with the Windows SDK's DXC 1.8.2502 on the system runtime (SDK version 616,
+no Agility SDK). **The machine was not quiet**: other agents' players ran the whole time, and so did
+this phase's own D3D12 test suite, which keeps several cores busy compiling HLSL. Each scene ran
+four times on each backend, Vulkan and D3D12 alternating; the whole-frame numbers (`--frame-times`,
+which waits for the GPU every frame, so CPU plus GPU) swing by several milliseconds between runs
+and one run in four was lost to the machine outright, while the GPU's own time, the sum of the
+frame's GPU scopes from `--profile`, moves by a few hundredths. Read the GPU columns.
+
+| Scene | Vulkan GPU (median of a run's frames) | D3D12 GPU | Vulkan frame median | D3D12 frame median | Cold start to the first frame |
+|---|---|---|---|---|---|
+| The villa, 1920×1080, frames 201–400 | 4.07, 4.17, 4.57 ms (one run lost) | 3.98, 4.01, 4.03, 4.03 ms | 6.40, 7.69 ms (two runs lost) | 6.67, 6.74, 6.75, 7.46 ms | **1.1–1.5 s** Vulkan, **30–45 s** D3D12 |
+| The settled storm (seasons), 1920×1080, frames 511–660 | 4.09, 4.09, 4.17, 4.36 ms | 4.26, 4.42, 4.53, 4.76 ms | 9.59, 9.80, 10.73, 11.27 ms | 11.15, 11.64, 11.67, 12.06 ms | |
+| Fogbound's Main Street at its title camera, 1600×900, frames 301–600 | 4.60, 4.60, 4.60, 5.15 ms | 4.59, 4.65, 4.68, 4.71 ms | 8.47, 8.52, 10.31 ms (one run lost) | 8.44, 9.34, 9.48, 12.63 ms | |
+
+- **The villa's GPU frame is about 3% cheaper on D3D12** (4.0 against 4.1 ms): the forward pass
+  1.92 against 1.98 ms and the atmosphere 0.22 against 0.30.
+- **The storm's is 5–10% dearer**, and it is the forward pass: 1.52–1.63 ms against 1.30–1.33 on
+  Vulkan, with the clouds, the fog and the atmosphere within a few hundredths of each other. The
+  whole frame follows it, 1–2 ms slower on every pair of runs.
+- **Fogbound's Main Street is the same on both**, 4.6–4.7 ms, the forward pass 2.45 on each.
+- **The cold start is D3D12's real difference.** `--frames 1` on the villa, the process's wall
+  clock: 1.1 s on Vulkan, 29.8–44.9 s on D3D12, every time, not only the first. wgpu 30 compiles
+  each pipeline's HLSL with DXC when the pipeline is made and keeps nothing between runs
+  (`PIPELINE_CACHE` is Vulkan-only), so every start pays for every shader the renderer builds;
+  Vulkan's SPIR-V is cheap to make and the driver caches what it compiles from it. With FXC instead
+  of DXC a D3D12 renderer takes 149 s to build (`tests/d3d12_without_dxc.rs`). The same cost is why
+  `cargo test -p ackee_render` took 3 h 0 min with `WGPU_BACKEND=dx12` (every renderer a test makes pays it), and
+  `ackee parity` 49 and 44 min on D3D12 against 9 on Vulkan.
+- **D3D12's frames are deterministic run to run**: the storm's screenshot was byte-identical over
+  four D3D12 runs, as it was over four Vulkan ones (the two backends' frames differ from each other,
+  as two compilers and two drivers may).
+
+The warehouse and the virtual geometry gallery were not measured here; they stay Vulkan-only rows
+above. On a quiet machine the same comparison is:
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player -p villa_rust -p seasons_rust -p fogbound_rust
+target/release/ackee cook samples/villa_rust
+for backend in vulkan dx12; do
+  WGPU_BACKEND=$backend target/release/ackee_player --module target/release/villa_rust.dll \
+      --pack samples/villa_rust/dist/villa_rust.ackpak --scene level.ron --input input.ron \
+      --headless-size 1920x1080 --frames 400 --frame-times 200 --profile villa_$backend.json \
+      --screenshot villa_$backend.png --mute
+  WGPU_BACKEND=$backend target/release/ackee_player --module target/release/seasons_rust.dll \
+      --scene samples/seasons_assets/level.ron --input samples/seasons_assets/input.ron \
+      --replay samples/seasons_assets/replays/day.ron --mute --no-hot-reload \
+      --headless-size 1920x1080 --frames 660 --frame-times 510 --profile storm_$backend.json \
+      --screenshot storm_$backend.png
+  WGPU_BACKEND=$backend target/release/ackee_player --module target/release/fogbound_rust.dll \
+      --scene samples/fogbound_assets/main_street.ron --input samples/fogbound_assets/input.ron \
+      --save-dir <scratch> --mute --headless-size 1600x900 --frames 600 --frame-times 240 \
+      --profile main_street_$backend.json --screenshot main_street_$backend.png
+done
+# The GPU column is the median over the timed frames of the sum of each frame's GPU scopes in the
+# trace (thread "gpu"); the cold start is `--frames 1` under `time`.
+```

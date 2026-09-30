@@ -2249,6 +2249,52 @@ draws with FSR. [Setting up DLSS](upscaling.md#setting-up-dlss) is the DXC story
 other files, and [Ray Reconstruction](upscaling.md#ray-reconstruction) is where it and ray
 tracing meet.
 
+### Direct3D 12 and Vulkan
+
+On Windows the renderer runs on either API, with the same features on both: ray-traced
+reflections and probes, mesh shaders, bindless materials, DLSS and FSR. A game chooses in
+`ackee.toml`:
+
+```toml
+[window]
+backend = "auto"   # or "vulkan" or "dx12"
+```
+
+`auto` is Vulkan on Windows. That is a measured choice, recorded in
+[ADR 0066](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0066-direct3d-12-as-a-first-class-backend.md):
+D3D12 draws the same frames (every renderer test and parity sample passes on it, and its
+screenshots are within SSIM 0.997 of Vulkan's, with every run report identical) but starts far slower — about thirty seconds for the villa's first
+frame against one — because wgpu compiles every pipeline's HLSL with DXC at every start and has no
+pipeline cache on D3D12, and it is no faster once running (3% cheaper on the villa's GPU frame, a sixth dearer in the
+storm's forward pass, the same on Fogbound's Main Street). A player can still pick either from the
+game's options ([The GPU backend](gameplay-api.md#the-gpu-backend)), from the next start.
+
+If the backend asked for will not come up — no adapter, a driver that refuses the device — the
+window falls back to the other one and then to GL, and the log says why:
+
+```
+WARN ackee_render::backend: D3D12 did not come up; trying Vulkan reason=...
+INFO ackee_render::renderer: the window renders on asked="dx12" backend=Vulkan (D3D12 did not come up: ...)
+```
+
+`WGPU_BACKEND=dx12` (or `vulkan`, `gl`) overrides every choice for one process, and is how the
+editor, `--screenshot` runs and parity are pointed at a backend: they do not read `[window]
+backend`, so none of their output changes with it. The editor's status bar names the backend in
+use.
+
+**What D3D12 needs beside the game.** DXC, above, for ray tracing and mesh shaders, which
+`ackee package` copies in. And optionally the **Agility SDK**, Microsoft's newer D3D12 runtime
+shipped in a `D3D12\` folder beside the game, for Shader Model 6.9 and the DXR 1.2 features later
+phases use ([Cooking and packaging](packaging.md) says how it gets there). Without it the game runs
+on the runtime Windows has.
+
+**What the hardware has.** The log's `renderer initialized` line ends with what the driver
+reports underneath wgpu — on D3D12 the feature level, shader model, raytracing, variable-rate
+shading, mesh shader and sampler feedback tiers; on Vulkan the equivalent extensions — and the MCP
+server's `render.stats` returns the same as `native`. On an RTX 4070 both backends report the
+DirectX 12 Ultimate feature set. It is information only: no feature switches on it, and the
+DirectX 12 Ultimate logo is Microsoft's, used only under a licence from Microsoft.
+
 ## Editing engine shaders
 
 When you run a debug build from an Ackee source checkout with hot reload on (`ackee run`, the

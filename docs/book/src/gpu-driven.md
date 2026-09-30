@@ -48,7 +48,9 @@ indirect draw whose vertex shader fetches through the meshlet's tables. The two 
 same image — a test in the engine holds them to it — and the same culling decides what they draw.
 
 Like ray tracing, mesh shaders are a capability *on top of* the Full tier, not a third tier. Today
-that means desktop Vulkan; naga's D3D12 and Metal writers will follow.
+that means desktop Vulkan and Direct3D 12 — on D3D12 only with DXC, since mesh shaders are Shader
+Model 6.5 and the fallback compiler stops at 5.1 (see [Hardware ray tracing](rendering.md#hardware-ray-tracing),
+where the same compiler is explained). Metal will follow naga's writer.
 
 To run a session as though the GPU had neither:
 

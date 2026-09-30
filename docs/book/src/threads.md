@@ -173,6 +173,35 @@ present`). The main thread's `wait for the render thread` is how long
 it waited for the draw before; where that is most of the frame, the render thread is the
 bottleneck, and where it is nothing, the simulation is.
 
+### Recording on the workers
+
+The render thread does not record the frame alone. The render graph's passes fall into
+**recording groups** — setup (skinning, cloth, the GPU cull, hair, virtual geometry, the light
+cull), the shadow views, the ray scene's builds, GI and fog, the pre-pass, the forward pass and
+its ink, what comes before the upscaler, and the output after it — and each group records into a
+command encoder of its own and finishes it on the worker pool, the render thread taking groups
+as well. wgpu validates the commands and writes them for the GPU when an encoder finishes, so
+that is most of what moves off the render thread. The upscaler, frame generation and the UI
+record on the render thread, in order, after the pool's groups.
+
+The command buffers go to the GPU in the order the groups were declared, in one submit, so the
+GPU runs the same commands in the same order however many threads recorded them. With
+`ACKEE_THREADS=1` the groups record one after another on the render thread, and every picture is
+byte-identical to the one the default thread count makes. An upscaler or a frame generator that
+submits the encoder it is handed (DLSS's) has everything before it submitted first, and it and
+the rest of the frame record into one encoder on the render thread, as the whole frame once did.
+
+Two walks over the scene go to the pool the same way: the shadow views' caster lists, a view a
+task, and extraction's walk over the static meshes (where each stands, its level of detail and
+whether the rooms keep it). Both use `tasks::par_chunks_here`, where the calling thread works
+through the chunks itself and free workers help, so a pool busy with the simulation's systems
+never holds the frame up; the results come back in order, and the rooms' memory of where each
+mesh stands is written back on the main thread, so both walks decide what one thread would.
+
+In a trace each group is a scope named `record <group>` (`record shadows`, `record forward`, …)
+on whichever thread recorded it, with its passes and `finish encoder` inside, filed under the
+frame being drawn like the render thread's own scopes.
+
 ## Walking a query in parallel
 
 ```rust

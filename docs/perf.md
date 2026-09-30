@@ -2326,3 +2326,89 @@ cargo run --release -p ackee_render --example mega_geometry_scene -- --off   # t
 cargo run --release -p ackee_render --example mega_geometry_scene -- --still [--off]
 cargo test -p ackee_render --test mega_geometry -- --nocapture
 ```
+
+## Parallel command recording (Phase 23)
+
+What recording the frame in groups on the worker pool (the render graph's recording groups,
+`graph.rs`) and the draw's and extraction's walks on the pool (`tasks::par_chunks_here`) do to
+the render thread. Measured 2026-09-30 on Windows 11 with a Ryzen 5 7600 (12 threads, the engine's
+pool at 11), an RTX 4070 on Vulkan, release builds, windowed with V-Sync off and the render thread
+on (the default), each run 1,500 frames with frames 400 to 1,400 timed from the profile. *Before*
+is `423a6ec` (RTX Mega Geometry and room culling in, one encoder a frame), *after* is `b9d82e9`;
+before and after alternated, three runs each, and the table gives the median of the three
+medians. Nothing else ran on the machine and the GPU was idle before each set. The scenes are the
+ones in *The render thread* above (the villa; Fogbound's Shaft Nine at wave 8 and Main Street at
+wave 1 with the playtest bot, from copies of the maps with the globals written in), plus Shaft
+Nine in a 320×180 window, where the GPU has less to do.
+
+```bash
+cargo build --release -p ackee_player -p fogbound_rust -p villa_rust   # CARGO_TARGET_DIR=target/nav
+target/nav/release/ackee_player --module target/nav/release/fogbound_rust.dll \
+    --scene <shaft_nine with the globals> --input samples/fogbound_assets/input.ron \
+    --project samples/fogbound_rust/ackee.toml --save-dir <scratch> --window-size 640x360 \
+    --frames 1500 --no-vsync --mute --no-hot-reload --profile shaft.json
+```
+
+"Render thread" is its `render thread` scope a frame; "less acquire" takes out the time it
+spent in `acquire` waiting for the window to give back an image, which is the GPU's time and
+not the render thread's, leaving what the render thread itself took (its work, and its wait
+for the pool's groups). "GPU" is the sum of the frame's GPU pass timings.
+
+| Scene, window | Frame, median: before → after | Render thread | Render thread less acquire | GPU | Main thread's own work |
+|---|---:|---:|---:|---:|---:|
+| **Shaft Nine**, wave 8, **640×360** | 4.90 → 4.92 ms | 4.73 → 4.78 ms | **3.49 → 2.84 ms (−19 %)** | 4.80 → 4.79 ms | 2.22 → 1.99 ms |
+| Shaft Nine, wave 8, 320×180 | **3.50 → 2.99 ms** (286 → 334 fps) | 3.28 → 2.92 ms | **3.25 → 2.42 ms (−26 %)** | 3.05 → 3.15 ms | 1.73 → 1.52 ms |
+| Main Street, wave 1, 1600×900 | 9.95 → 9.92 ms | 9.92 → 9.89 ms | **3.52 → 2.45 ms (−30 %)** | 9.69 → 9.71 ms | 0.97 → 0.94 ms |
+| The villa, 1600×900 | 5.85 → 5.84 ms | 5.83 → 5.82 ms | **1.78 → 1.33 ms (−25 %)** | 5.71 → 5.70 ms | 0.12 → 0.10 ms |
+
+- **`render submit` falls from 1.75 to 0.25 ms** on Shaft Nine at 640×360 (2.18 to 0.24 on Main
+  Street, 1.28 to 0.16 in the villa). wgpu 30 records a pass as a list of commands and does its
+  validation and writes the GPU's commands when the encoder is *finished*, which the one-encoder
+  frame did inside `render submit`; each group now finishes its own encoder on the pool. What
+  stays is the submit itself.
+- **The render thread's own time falls by a fifth to three tenths, not by the third the roadmap
+  asked for.** The groups are recorded at once on up to twelve threads (the pool and the render
+  thread), and the frame waits for the slowest: on Shaft Nine the shadow views (0.78 ms), the
+  pre-pass (0.73), GI and fog (0.67, most of it the atmosphere's 40-odd render passes of aerial
+  perspective) and the forward pass (0.66). Recorded one after another with `ACKEE_THREADS=1`
+  the same groups take 0.42, 0.36, 0.39 and 0.30 ms: in parallel each takes about twice as long
+  with eleven helpers, and still one and a half times as long with one (measured with 1, 2, 3, 5
+  and 11), which points at the memory wgpu's encoders share (reference counts on the same bind
+  groups, pipelines and buffers) and at the frame's data being cold in another core's cache more
+  than at the number of threads. So the 1.5 ms `render submit` was worth about 0.8 ms of wall
+  time, not 1.5.
+- **The lists hardly moved.** Shaft Nine's lists are 1.1–1.2 ms before and after: its draws are
+  GPU-driven (4 to 7 forward batches and about 90 shadow draws a frame against 50,000 meshlets),
+  so what the render thread walks is 2,000 scene entries, and a walk of that size costs about
+  what handing it to the pool does. The shadow views' caster lists, a view a task, went from
+  0.16 to 0.06 ms; the draw lists' loop, the object uniforms and a precomputed bounds-and-frustum
+  pass for the loop were tried on the pool and **left out**, since none came out faster. The
+  pool's plain `par_chunks`, which blocks the calling thread until workers take the chunks, made
+  the lists *slower* while the main thread's systems held the workers; `par_chunks_here`, where
+  the caller takes chunks itself, is what the render thread and extraction use.
+- **RenderBundles were not built.** They pay where a group's draw count is large and the CPU
+  records each draw; on these scenes the heavy groups are a handful of draws or GPU-driven
+  buckets, and their cost is per render pass and per bind group, which a bundle does not save.
+- **wgpu's device upkeep, about 0.25 ms a frame, stays on the render thread.** The first
+  `device.poll` of a frame frees what the GPU has finished with (the previous frames' command
+  buffers and what they hold); moving one poll off the render thread only moved the cost to the
+  next module's poll (RTX Mega Geometry's idle frame, then the meshlets' counts). Tried and left out.
+- **Extraction's walk** (the static meshes' transforms, levels of detail and room culling) on the
+  pool takes the main thread's `render extract` from 0.47 to 0.38 ms on Shaft Nine and 0.14 to
+  0.12 on Main Street.
+- **Frame time follows where the CPU leads.** At 320×180 the render thread was Shaft Nine's
+  bottleneck (3.28 ms against the GPU's 3.05), and the frame falls by 0.51 ms, 15 %, to where the
+  GPU now sets it. At 640×360 and above every scene here is GPU-bound on the RTX 4070 (Shaft
+  Nine's GPU frame is 4.8 ms at 640×360 today, where step 5 measured the render thread's 4.7 ms
+  as the bottleneck), so the frame does not move and the render thread spends what it saved in
+  `acquire`.
+- **Against step 5's 4.7 ms.** The render thread's time on Shaft Nine at 640×360 is 4.78 ms now
+  because it waits 2 ms in `acquire` for a GPU that takes 4.8; less that wait it is 2.84 ms,
+  0.65 ms (19 %) under the same build before this item and 40 % under step 5's figure (which
+  included 0.6 ms of `acquire` of its own: 30 % under its 4.1 ms of work). The done-when's third
+  is met against step 5 and not against the build just before.
+
+Each run's frame median agreed with the other two of its set within 0.1 ms, except one of Shaft
+Nine's 640×360 runs before (5.11 against 4.90 and 4.90); "less acquire" is noisier, within
+0.35 ms of the set, since `acquire` swings with when the GPU hands an image back. The profile itself adds its scopes and
+the GPU timestamps to every run, before and after alike.

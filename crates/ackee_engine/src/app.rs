@@ -379,13 +379,16 @@ impl App {
             self.world
                 .resource_scope::<Renderer, _>(|world, renderer| renderer.render_world(world))?;
             // A window generating frames has presented the generated frame; the real one
-            // follows it, paced (`runner.rs`).
+            // follows it, paced (`runner.rs`). A render thread presents it itself, paced there
+            // ([`Renderer::set_pipelined`]).
             if let Some(pacer) = self.pacer.as_mut() {
                 let renderer = self
                     .world
                     .resource_mut::<Renderer>()
                     .expect("checked above");
-                pacer.present_real_frame(renderer)?;
+                if !renderer.pipelined() {
+                    pacer.present_real_frame(renderer)?;
+                }
             }
             // A fixed time step is what a run that must reproduce itself uses — a replay, a
             // headless capture, a parity screenshot — and virtual geometry's cluster pages are

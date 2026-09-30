@@ -52,6 +52,12 @@ pub struct WindowConfig {
     /// a run on a fixed time step (a replay); headless runs, replays and screenshots store it
     /// and draw at the fixed scale.
     pub dynamic_resolution: Option<DynamicResolutionConfig>,
+    /// Draw each frame on a render thread while the next one is simulated
+    /// (`[window] pipelined_rendering`, Phase 23): the frame is on screen a frame later (two
+    /// with frame generation) and the main thread no longer waits for the draw. On by default;
+    /// it takes effect in the window alone, and headless runs, captures and the editor draw
+    /// on the thread that simulates.
+    pub pipelined_rendering: bool,
 }
 
 /// The window's dynamic resolution: the GPU time a frame may take and the render scales
@@ -88,6 +94,7 @@ impl Default for WindowConfig {
             hdr: false,
             frame_generation: false,
             dynamic_resolution: None,
+            pipelined_rendering: true,
         }
     }
 }

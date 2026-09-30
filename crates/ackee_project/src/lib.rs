@@ -18,6 +18,7 @@
 //! vsync = true
 //! hdr = "off"       # or "auto", to present to an HDR display
 //! frame_generation = false   # true presents a generated frame between rendered ones
+//! pipelined_rendering = true # draw on a render thread (the windowed player only)
 //! backend = "auto"  # or "vulkan" or "dx12": the GPU backend the window renders with
 //! # Hold a GPU frame budget by moving the render scale (the windowed player only); `true`
 //! # takes the defaults shown, and `false` or leaving it out keeps the scale fixed.
@@ -391,6 +392,11 @@ pub struct WindowSection {
     /// the windowed player does, outside a replay; headless runs, replays, screenshots, parity
     /// and the editor keep the fixed scale. Off by default.
     pub dynamic_resolution: DynamicResolutionSetting,
+    /// Draw each frame on a render thread while the next is simulated (Phase 23): the frame
+    /// is on screen a frame later (two with frame generation) and the main thread stops
+    /// waiting for the draw. Only the windowed player does; headless runs, replays' reports,
+    /// screenshots, parity and the editor are unchanged by it. On by default.
+    pub pipelined_rendering: bool,
     /// The GPU backend the windowed player renders with (Phase 28c): `auto` (the default: the
     /// backend measured as the better one on Windows, and wgpu's choice elsewhere), `vulkan`
     /// or `dx12` (`d3d12` too). A player's choice in the game's options overrides it from the
@@ -410,6 +416,7 @@ impl Default for WindowSection {
             close_on_escape: true,
             frame_generation: false,
             dynamic_resolution: DynamicResolutionSetting::default(),
+            pipelined_rendering: true,
             backend: GraphicsBackend::Auto,
         }
     }
@@ -788,6 +795,10 @@ pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String
     if window.frame_generation || table.contains_key("frame_generation") {
         table["frame_generation"] = value(window.frame_generation);
     }
+    // The render thread likewise, where it is off or was already written.
+    if !window.pipelined_rendering || table.contains_key("pipelined_rendering") {
+        table["pipelined_rendering"] = value(window.pipelined_rendering);
+    }
     // Likewise dynamic resolution, which is also left as written while it says the same.
     let dynamic = window.dynamic_resolution;
     let unchanged = table.contains_key("dynamic_resolution")
@@ -979,6 +990,33 @@ mod tests {
         // Turned off again, the line stays and says so.
         let saved = update_settings(&saved, &manifest).unwrap();
         assert!(saved.contains("frame_generation = false"), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
+    }
+
+    /// `[window] pipelined_rendering` (Phase 23): on in files that never mention it, read where
+    /// they do, and written back only where it is off or was there.
+    #[test]
+    fn pipelined_rendering_parses_and_round_trips() {
+        let base = "[project]
+name = \"g\"
+language = \"rust\"
+[window]
+width = 800
+";
+        let manifest = Manifest::parse(base).unwrap();
+        assert!(manifest.window.pipelined_rendering, "on by default");
+        let saved = update_settings(base, &manifest).unwrap();
+        assert!(!saved.contains("pipelined_rendering"), "{saved}");
+
+        let mut off = manifest.clone();
+        off.window.pipelined_rendering = false;
+        let saved = update_settings(base, &off).unwrap();
+        assert!(saved.contains("pipelined_rendering = false"), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), off);
+
+        // Turned on again, the line stays and says so.
+        let saved = update_settings(&saved, &manifest).unwrap();
+        assert!(saved.contains("pipelined_rendering = true"), "{saved}");
         assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
     }
 

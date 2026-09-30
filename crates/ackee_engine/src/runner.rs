@@ -74,6 +74,15 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
     event_loop
         .run_app(&mut runner)
         .map_err(EngineError::EventLoop)?;
+    // The render thread stops before the shutdown systems run: they read what only the frame
+    // half knows (the presents, dynamic resolution's timings), which stopping it gives back,
+    // with the last frame drawn and presented.
+    if let Some(renderer) = runner.app.world.resource_mut::<Renderer>()
+        && let Err(error) = renderer.set_pipelined(false)
+    {
+        ackee_core::log::error!(%error, "the last frame failed");
+        runner.error.get_or_insert(error.into());
+    }
     runner.app.run_shutdown();
     runner.error.map_or(Ok(()), Err)
 }
@@ -130,6 +139,10 @@ impl Runner {
         // was given to the surface when it was made.
         renderer.set_frame_rate_limit(self.app.window.frame_rate_limit);
         renderer.set_display_refresh_rate(refresh_rate(&window));
+        // The render thread (Phase 23): each frame is drawn while the next is simulated.
+        if let Err(e) = renderer.set_pipelined(self.app.window.pipelined_rendering) {
+            return self.fail(event_loop, e.into());
+        }
         self.app.pacer = Some(FramePacer::default());
         ackee_render::insert_renderer(&mut self.app.world, renderer);
         self.app.run_startup();

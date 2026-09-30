@@ -12,6 +12,8 @@
 //!              [--frame-rate-limit FPS]   (the window only: rendered frames a second, 0 for none)
 //!              [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution]
 //!                                      (the window only, and not while replaying)
+//!              [--pipelined-rendering | --no-pipelined-rendering]
+//!                                      (the window only: draw on a render thread; on by default)
 //!              [--threads N]           (engine worker threads; 1 runs single-threaded)
 //!              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
@@ -59,7 +61,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -104,6 +106,9 @@ struct Args {
     /// `Some(None)`); otherwise `game.toml`'s `[window] dynamic_resolution`, and off without
     /// one.
     dynamic_resolution: Option<Option<DynamicResolutionConfig>>,
+    /// `--pipelined-rendering` or `--no-pipelined-rendering`; otherwise `game.toml`'s `[window]
+    /// pipelined_rendering`, and on without one (Phase 23).
+    pipelined_rendering: Option<bool>,
     /// `--backend`; otherwise `game.toml`'s `[window] backend`, and `auto` without one. A
     /// player's choice saved from the game's options overrides either (Phase 28c).
     backend: Option<ackee_engine::render::backend::BackendChoice>,
@@ -223,6 +228,8 @@ fn parse_args() -> Result<Args, String> {
                 )?)?));
             }
             "--no-dynamic-resolution" => args.dynamic_resolution = Some(None),
+            "--pipelined-rendering" => args.pipelined_rendering = Some(true),
+            "--no-pipelined-rendering" => args.pipelined_rendering = Some(false),
             "--backend" => {
                 let text = value("--backend")?;
                 args.backend = Some(
@@ -338,6 +345,8 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     args.hdr = config.window.hdr;
     args.frame_generation
         .get_or_insert(config.window.frame_generation);
+    args.pipelined_rendering
+        .get_or_insert(config.window.pipelined_rendering);
     if args.backend.is_none() {
         args.backend =
             ackee_engine::render::backend::BackendChoice::parse(config.window.backend.name());
@@ -514,6 +523,9 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         hdr: args.hdr,
         frame_generation: args.frame_generation.unwrap_or(false),
         dynamic_resolution: args.dynamic_resolution.flatten(),
+        pipelined_rendering: args
+            .pipelined_rendering
+            .unwrap_or(defaults.pipelined_rendering),
         ..defaults
     }
 }

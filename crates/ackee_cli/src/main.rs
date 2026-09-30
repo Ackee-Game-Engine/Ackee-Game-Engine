@@ -354,6 +354,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if window.frame_generation {
         command.arg("--frame-generation");
     }
+    if !window.pipelined_rendering {
+        command.arg("--no-pipelined-rendering");
+    }
     let dynamic = window.dynamic_resolution;
     if dynamic.enabled {
         command.args([

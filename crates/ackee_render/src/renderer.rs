@@ -1943,61 +1943,337 @@ pub struct Renderer {
     frame: FrameHalf,
 }
 
-/// The frame half as the synchronous [`Renderer`]'s own methods reach it (Phase 23, step 4).
+/// The frame half as the [`Renderer`]'s own methods reach it (Phase 23, steps 4 and 5).
 ///
-/// Every reach into the frame half from a `Renderer` method goes through one of these, and says
-/// by which one what it becomes when a render thread holds the frame half (step 5):
+/// On a synchronous renderer the frame half is always here, and a frame is read and drawn in
+/// one call. With a render thread ([`Renderer::set_pipelined`]) the frame half goes to the
+/// thread with each packet and comes back when the next frame is read, so while the schedule
+/// runs it is usually away, drawing the frame before. Every reach into it from a `Renderer`
+/// method goes through one of these, and says by which one what it does while it is away:
 ///
 /// - [`eager`](Self::eager): a setting applied to the frame half as it is set, so that what only
 ///   the frame half knows reads back at once. The main thread has already put the setting in its
 ///   own copy (`RenderAssets::settings`), which every packet carries and
-///   `RenderFrame::apply_frame_settings` brings the frame half up to; with the frame away the
-///   eager apply is skipped and the packet does it.
+///   `RenderFrame::apply_frame_settings` brings the frame half up to; while it is away the
+///   eager apply is skipped (`None`) and the packet does it.
 /// - [`command`](Self::command): what is not a setting -- a shader reload, a tier switch, a
-///   resize -- as a [`FrameCommand`]. Run at once here; with a thread, carried to the frame half
-///   and run before it draws the next packet.
-/// - [`published`](Self::published): a read of what only the frame half knows (the render size,
-///   the stats, frame generation's log). With a thread, a copy the frame half publishes after
-///   each draw, a frame staler.
+///   resize -- as a [`FrameCommand`]. Run at once while the frame half is here; while it is
+///   away, carried with the next packet and run on the render thread before it draws.
+/// - [`published`](Self::published): what only the frame half knows (the render size, the
+///   upscaler, frame generation's log, dynamic resolution), as [`FramePublished`]. While it is
+///   here, read from it as it is now; while it is away, the copy made when it was handed the
+///   packet it is drawing -- what the frame before that one left, a frame staler.
 /// - [`sync`](Self::sync) and [`sync_mut`](Self::sync_mut): the frame half itself, here and now:
-///   the draw, the renderer being built, GPU read-backs that wait, and the switches tests and
-///   tools turn. With a thread these wait for the frame half to come back first; the editor,
-///   headless runs and the tests are synchronous and never wait.
+///   the renderer being built, GPU read-backs, and the switches tests and tools turn.
+///   `sync_mut` takes it back from the render thread first, waiting for the draw it is doing;
+///   `sync` needs it here, which the tests, the tools and the editor, all synchronous, always
+///   have it (a pipelined renderer is taken back with [`Renderer::finish_drawing`]).
 ///
 /// Nothing else reaches it, which the compiler holds to: the field is this type, not a
 /// `RenderFrame`.
 struct FrameHalf {
-    frame: RenderFrame,
+    /// The frame half, while it is here: always on a synchronous renderer; with a render thread,
+    /// from the moment a frame is read (or a `sync_mut` takes it back) until the packet is
+    /// handed over.
+    here: Option<Box<RenderFrame>>,
+    /// What [`published`](Self::published) reads: made from the frame half on the first read
+    /// after it last changed while it is here, and the copy it left with while it is away.
+    published: std::sync::OnceLock<FramePublished>,
+    /// Commands asked for while the frame half is away, which go with the next packet.
+    commands: Vec<FrameCommand>,
+    /// The render thread, while the renderer is pipelined.
+    #[cfg(not(target_arch = "wasm32"))]
+    thread: Option<RenderThread>,
+    /// Whether the packet the render thread has will have its virtual geometry pages finished
+    /// after it is drawn (`deterministic_streaming`), so that finishing them here is done.
+    streaming_finished_there: bool,
+    /// A draw on the render thread that failed, until the next frame reports it.
+    failed: Option<RenderError>,
 }
 
 impl FrameHalf {
     fn new(frame: RenderFrame) -> Self {
-        Self { frame }
+        Self {
+            here: Some(Box::new(frame)),
+            published: std::sync::OnceLock::new(),
+            commands: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            thread: None,
+            streaming_finished_there: false,
+            failed: None,
+        }
     }
 
-    /// The frame half, to apply a setting the packet also carries.
-    fn eager(&mut self) -> &mut RenderFrame {
-        &mut self.frame
+    /// Whether the frame half is here rather than on the render thread.
+    fn is_here(&self) -> bool {
+        self.here.is_some()
     }
 
-    /// Runs a command on the frame half.
+    /// The frame half, to apply a setting the packet also carries; `None` while the render
+    /// thread has it, and the packet applies the setting there.
+    fn eager(&mut self) -> Option<&mut RenderFrame> {
+        let frame = self.here.as_deref_mut()?;
+        self.published.take();
+        Some(frame)
+    }
+
+    /// Runs a command on the frame half, or queues it for the next packet while it is away (a
+    /// queued command's error is logged on the render thread, not returned).
     fn command(&mut self, command: FrameCommand) -> Result<(), String> {
-        self.frame.run(command)
+        match self.here.as_deref_mut() {
+            Some(frame) => {
+                self.published.take();
+                frame.run(command)
+            }
+            None => {
+                self.commands.push(command);
+                Ok(())
+            }
+        }
     }
 
-    /// The frame half, to read what it alone knows.
-    fn published(&self) -> &RenderFrame {
-        &self.frame
+    /// What the frame half alone knows: as it is, while it is here; the copy it left with,
+    /// while it is away.
+    fn published(&self) -> &FramePublished {
+        self.published.get_or_init(|| {
+            FramePublished::of(
+                self.here
+                    .as_deref()
+                    .expect("a frame half that is away left a copy of what it publishes"),
+            )
+        })
     }
 
-    /// The frame half, here and now, to read.
+    /// The frame half, here and now, to read. It must be here: the render thread's is taken
+    /// back with [`Renderer::finish_drawing`].
     fn sync(&self) -> &RenderFrame {
-        &self.frame
+        self.here.as_deref().expect(
+            "this reads the frame half, which the render thread has: \
+             call Renderer::finish_drawing first",
+        )
     }
 
-    /// The frame half, here and now, to draw or change.
+    /// The frame half, here and now, to draw or change: taken back from the render thread
+    /// first, once it has drawn what it has.
     fn sync_mut(&mut self) -> &mut RenderFrame {
-        &mut self.frame
+        self.take_back();
+        self.published.take();
+        self.here
+            .as_deref_mut()
+            .expect("the frame half is here once it is taken back")
+    }
+
+    /// Waits for the render thread to draw the packet it has and takes the frame half back;
+    /// nothing where the frame half is here.
+    fn take_back(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.here.is_none()
+            && let Some(thread) = self.thread.as_mut()
+        {
+            let (frame, drawn) = thread.take_back();
+            if let Err(error) = drawn {
+                self.failed.get_or_insert(error);
+            }
+            self.here = Some(frame);
+            self.published.take();
+            self.streaming_finished_there = false;
+        }
+    }
+
+    /// Draws a packet: here, at once, on a synchronous renderer; with a render thread, hands
+    /// it over with the frame half and the commands asked for since, and returns what the draw
+    /// before it came to. The frame half must be here, which reading the packet made sure of.
+    fn draw(&mut self, packet: FramePacket) -> Result<(), RenderError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(thread) = self.thread.as_mut() {
+            let frame = self
+                .here
+                .take()
+                .expect("the frame half is taken back before a frame is read");
+            // What the main thread reads while the frame half is away.
+            self.published.take();
+            let _ = self.published.set(FramePublished::of(&frame));
+            self.streaming_finished_there = packet.settings.deterministic_streaming;
+            thread.hand_over(RenderJob {
+                frame,
+                packet,
+                commands: std::mem::take(&mut self.commands),
+            });
+            return self.failed.take().map_or(Ok(()), Err);
+        }
+        self.published.take();
+        let drawn = self
+            .here
+            .as_deref_mut()
+            .expect("a synchronous renderer always has its frame half")
+            .draw(packet);
+        match self.failed.take() {
+            Some(error) => Err(error),
+            None => drawn,
+        }
+    }
+
+    /// Whether virtual geometry's pages are finished on the render thread after the packet it
+    /// has, which makes finishing them here unnecessary.
+    fn streaming_finished_there(&self) -> bool {
+        !self.is_here() && self.streaming_finished_there
+    }
+
+    /// Starts a render thread, or stops it and takes the frame half back. Returns what the
+    /// last draw on it came to.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn set_pipelined(&mut self, pipelined: bool) -> Result<(), RenderError> {
+        match (pipelined, self.thread.is_some()) {
+            (true, false) => self.thread = Some(RenderThread::spawn()),
+            (false, true) => {
+                self.take_back();
+                if let Some(thread) = self.thread.take() {
+                    thread.join();
+                }
+                // Commands can only be queued while the frame half is away, and it is here.
+                debug_assert!(self.commands.is_empty());
+            }
+            _ => {}
+        }
+        self.failed.take().map_or(Ok(()), Err)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pipelined(&self) -> bool {
+        self.thread.is_some()
+    }
+}
+
+/// What only the frame half knows and the main thread reads back (Phase 23, step 5): the
+/// render size and scale, the upscaler, frame generation's log and whether it can run, dynamic
+/// resolution, the present mode, the caps as the frame half found them. See
+/// [`FrameHalf::published`] for when each copy is made.
+#[derive(Debug, Clone)]
+struct FramePublished {
+    info: RendererInfo,
+    caps: RenderCaps,
+    detected_caps: RenderCaps,
+    width: u32,
+    height: u32,
+    output_width: u32,
+    color_format: wgpu::TextureFormat,
+    gpu_timing_supported: bool,
+    /// Whether the frame half has a voxel clipmap and a probe grid at all (the Full tier's).
+    voxels_built: bool,
+    probes_built: bool,
+    has_probes: bool,
+    has_voxel_clipmap: bool,
+    stats: RenderStats,
+    render_scale: f32,
+    upscaling: bool,
+    spatial_upscaling: bool,
+    /// Whether DLSS draws where it is asked for ([`Renderer::upscaler_available`]).
+    dlss_available: bool,
+    active_upscaler: Option<&'static str>,
+    dlss_model_active: Option<ackee_upscale::dlss::DlssModel>,
+    ray_reconstruction_available: bool,
+    ray_reconstructed: bool,
+    mip_bias: f32,
+    target_generation: u64,
+    frame_generation_available: bool,
+    frame_generator: Option<&'static str>,
+    presented_frames: u64,
+    generated_frames: u64,
+    pending_present: bool,
+    /// The last presents ([`FramePublished::RECENT_PRESENTS`] of them), oldest first.
+    recent_presents: std::collections::VecDeque<crate::PresentRecord>,
+    present_mode: Option<wgpu::PresentMode>,
+    present_modes: Vec<wgpu::PresentMode>,
+    dynamic_running: bool,
+    dynamic_changes: u64,
+    dynamic_timing: Option<crate::FrameTiming>,
+    frame_time_ms: Option<f32>,
+    upscaler_resets: u64,
+    display: crate::grading::DisplayOutput,
+}
+
+impl FramePublished {
+    /// How many recent presents a copy keeps: enough for pacing, which looks at the last few.
+    const RECENT_PRESENTS: usize = 64;
+
+    fn of(frame: &RenderFrame) -> Self {
+        let upscaling = frame.upscaling();
+        let (active_upscaler, dlss_model_active) = {
+            let slot = frame
+                .upscaler
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match (upscaling, slot.as_ref()) {
+                (true, Some((_, active))) => (
+                    Some(active.name()),
+                    match active {
+                        ActiveUpscaler::Dlss(dlss) => dlss.active_model(),
+                        _ => None,
+                    },
+                ),
+                _ => (None, None),
+            }
+        };
+        let log = frame.frame_generation.log();
+        let recent = log.recent();
+        Self {
+            info: frame.info.clone(),
+            caps: frame.caps,
+            detected_caps: frame.detected_caps,
+            width: frame.width,
+            height: frame.height,
+            output_width: frame.output_width,
+            color_format: frame.color_format,
+            gpu_timing_supported: frame.gpu_timer.is_some(),
+            voxels_built: frame.voxels.is_some(),
+            probes_built: frame.probes.is_some(),
+            has_probes: frame.has_probes(),
+            has_voxel_clipmap: frame.has_voxel_clipmap(),
+            stats: frame.stats,
+            render_scale: frame.render_scale(),
+            upscaling,
+            spatial_upscaling: frame.spatial_upscaling(),
+            dlss_available: frame.upscaler_available(AntiAliasing::Dlss),
+            active_upscaler,
+            dlss_model_active,
+            ray_reconstruction_available: frame.ray_reconstruction_available(),
+            ray_reconstructed: frame.ray_reconstructed,
+            mip_bias: frame.parameters.mip_bias(),
+            target_generation: frame.target_generation,
+            frame_generation_available: frame.frame_generation_available(),
+            frame_generator: frame.frame_generation.generator_name(),
+            presented_frames: log.presented(),
+            generated_frames: log.generated(),
+            pending_present: frame.frame_generation.pending(),
+            recent_presents: recent
+                .iter()
+                .skip(recent.len().saturating_sub(Self::RECENT_PRESENTS))
+                .copied()
+                .collect(),
+            present_mode: match &frame.target {
+                Target::Surface { config, .. } => Some(config.present_mode),
+                Target::Offscreen { .. } | Target::Recording { .. } => None,
+            },
+            present_modes: frame.present_modes.clone(),
+            dynamic_running: frame.dynamic.controller.is_some(),
+            dynamic_changes: frame
+                .dynamic
+                .controller
+                .as_ref()
+                .map_or(0, crate::ResolutionController::changes),
+            dynamic_timing: frame.dynamic.timing(),
+            frame_time_ms: frame.dynamic.last_ms,
+            upscaler_resets: frame.upscaler_resets,
+            display: frame.post.display,
+        }
+    }
+
+    /// See [`RenderFrame::upscaler_available`].
+    fn upscaler_available(&self, mode: AntiAliasing) -> bool {
+        match mode {
+            AntiAliasing::Dlss => self.dlss_available,
+            AntiAliasing::None | AntiAliasing::Fxaa | AntiAliasing::Taa | AntiAliasing::Fsr => true,
+        }
     }
 }
 
@@ -2029,6 +2305,177 @@ const _: () = {
     const fn sendable<T: Send + 'static>() {}
     sendable::<FrameCommand>();
 };
+
+// ----- The render thread (Phase 23, step 5) ------------------------------------------------
+
+/// A packet for the render thread, with the frame half that draws it and the commands asked
+/// for since the last one.
+#[cfg(not(target_arch = "wasm32"))]
+struct RenderJob {
+    frame: Box<RenderFrame>,
+    packet: FramePacket,
+    commands: Vec<FrameCommand>,
+}
+
+/// What the render thread hands back: the frame half, and what the draw came to.
+#[cfg(not(target_arch = "wasm32"))]
+struct RenderDone {
+    frame: Box<RenderFrame>,
+    drawn: Result<(), RenderError>,
+}
+
+/// The thread a pipelined renderer draws on.
+///
+/// The frame half travels with each packet and comes back when the thread has drawn it, so
+/// there is one slot: the main thread cannot hand over the next packet before it has the frame
+/// half back, and the simulation runs at most one frame ahead of the draw.
+#[cfg(not(target_arch = "wasm32"))]
+struct RenderThread {
+    jobs: std::sync::mpsc::SyncSender<RenderJob>,
+    /// Behind a lock only so that the renderer stays `Sync`: one thread ever receives.
+    done: std::sync::Mutex<std::sync::mpsc::Receiver<RenderDone>>,
+    /// Set while the main thread waits for the frame half, which ends a hold of frame
+    /// generation's real frame at once ([`RenderFrame::present_real_frame`]).
+    waiting: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RenderThread {
+    fn spawn() -> Self {
+        let (jobs, received) = std::sync::mpsc::sync_channel(1);
+        let (finished, done) = std::sync::mpsc::sync_channel(1);
+        let waiting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handle = std::thread::Builder::new()
+            .name("ackee-render".into())
+            .spawn({
+                let waiting = std::sync::Arc::clone(&waiting);
+                move || render_thread(&received, &finished, &waiting)
+            })
+            .expect("the render thread starts");
+        Self {
+            jobs,
+            done: std::sync::Mutex::new(done),
+            waiting,
+            handle: Some(handle),
+        }
+    }
+
+    /// Hands the thread a packet to draw.
+    fn hand_over(&mut self, job: RenderJob) {
+        self.waiting
+            .store(false, std::sync::atomic::Ordering::Release);
+        if self.jobs.send(job).is_err() {
+            self.stopped();
+        }
+    }
+
+    /// Waits for the packet the thread has to be drawn, and takes the frame half back.
+    fn take_back(&mut self) -> (Box<RenderFrame>, Result<(), RenderError>) {
+        ackee_core::profile_scope!("wait for the render thread");
+        self.waiting
+            .store(true, std::sync::atomic::Ordering::Release);
+        let received = self
+            .done
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .recv();
+        match received {
+            Ok(RenderDone { frame, drawn }) => (frame, drawn),
+            Err(_) => self.stopped(),
+        }
+    }
+
+    /// Stops the thread, which has nothing of the frame half's: it is here.
+    fn join(self) {
+        let Self { jobs, handle, .. } = self;
+        drop(jobs);
+        if let Some(Err(payload)) = handle.map(std::thread::JoinHandle::join) {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    /// The thread went away with the frame half, which only a panic does: that panic, here.
+    fn stopped(&mut self) -> ! {
+        match self.handle.take().map(std::thread::JoinHandle::join) {
+            Some(Err(payload)) => std::panic::resume_unwind(payload),
+            _ => panic!("the render thread stopped with the frame half"),
+        }
+    }
+}
+
+/// The render thread: draws each packet it is handed with the frame half that comes with it,
+/// and hands the frame half back. Its profiler scopes are filed under the frame each packet
+/// was read in, on a track of their own (`ackee-render`).
+#[cfg(not(target_arch = "wasm32"))]
+fn render_thread(
+    jobs: &std::sync::mpsc::Receiver<RenderJob>,
+    done: &std::sync::mpsc::SyncSender<RenderDone>,
+    waiting: &std::sync::atomic::AtomicBool,
+) {
+    ackee_core::profile::name_thread("ackee-render");
+    let mut pacer = crate::presentation::RealFramePacer::default();
+    while let Ok(RenderJob {
+        mut frame,
+        packet,
+        commands,
+    }) = jobs.recv()
+    {
+        ackee_core::profile::file_thread_under(packet.settings.profiler_frame);
+        let finish_streaming = packet.settings.deterministic_streaming;
+        let drawn = {
+            ackee_core::profile_scope!("render thread");
+            for command in commands {
+                if let Err(error) = frame.run(command) {
+                    tracing::error!(%error, "the frame half could not do what was asked of it");
+                }
+            }
+            let drawn = frame.draw(packet);
+            // A run that must reproduce itself finishes its cluster pages after each draw,
+            // as the main thread does after a draw of its own (`App::frame`).
+            if finish_streaming {
+                frame.finish_virtual_streaming();
+            }
+            drawn.and_then(|()| frame.present_real_frame(&mut pacer, waiting))
+        };
+        ackee_core::profile::file_thread_under(None);
+        if done.send(RenderDone { frame, drawn }).is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RenderFrame {
+    /// Presents the real frame a generating frame left waiting, on the render thread: at once
+    /// where the display paces presents (V-Sync) or the main thread is waiting for the frame
+    /// half, and otherwise halfway to the next generated frame
+    /// ([`crate::presentation::RealFramePacer`]).
+    fn present_real_frame(
+        &mut self,
+        pacer: &mut crate::presentation::RealFramePacer,
+        waiting: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), RenderError> {
+        if !self.frame_generation.pending() {
+            return Ok(());
+        }
+        ackee_core::profile_scope!("frame generation present");
+        let display_paced = match &self.target {
+            Target::Surface { config, .. } => {
+                crate::presentation::waits_for_display(config.present_mode)
+            }
+            Target::Offscreen { .. } | Target::Recording { .. } => false,
+        };
+        if !display_paced
+            && let Some(due) = pacer.due(self.frame_generation.log().recent().iter().copied())
+        {
+            pacer.wait(due, || {
+                waiting.load(std::sync::atomic::Ordering::Acquire)
+            });
+        }
+        self.present_pending().map(|_| ())
+    }
+}
 
 impl RenderFrame {
     /// Runs a [`FrameCommand`]. An error leaves the frame half as it was.
@@ -2495,6 +2942,11 @@ pub(crate) struct RenderFrame {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
+        // The render thread is stopped first, which gives the frame half back.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(error) = self.frame.set_pipelined(false) {
+            tracing::warn!(%error, "the last frame drawn on the render thread failed");
+        }
         if let Some(file) = &self.frame.sync_mut().pipeline_cache
             && let Err(error) = file.save()
         {
@@ -3656,16 +4108,21 @@ impl Renderer {
 
     /// Transient textures the frame graph holds (for tests and profiling).
     pub fn pooled_textures(&self) -> usize {
-        self.frame.published().graph_pool.len()
+        self.frame.sync().graph_pool.len()
     }
 
     /// Renders for another tier: Downlevel on any GPU (to test what WebGL2-class devices
     /// see), Full only where the adapter supports it. Rebuilds the shaders.
     pub fn set_tier(&mut self, tier: Tier) -> Result<(), String> {
+        // What an upload makes follows the tier, so the main thread works the caps out as the
+        // frame half does rather than wait to read them back.
+        let caps = tier_caps(self.assets.detected_caps, tier)?;
         self.frame.command(FrameCommand::SetTier(tier))?;
-        // What an upload makes follows the tier. With a render thread the main thread would
-        // work the caps out from the tier as the frame half does, rather than read them back.
-        let caps = self.frame.published().caps;
+        // A frame half that is here has switched, and its caps are what it found it can do.
+        let caps = match self.frame.is_here() {
+            true => self.frame.published().caps,
+            false => caps,
+        };
         self.assets.settings.gpu_driven = caps.gpu_driven;
         self.assets.caps = caps;
         Ok(())
@@ -3675,28 +4132,8 @@ impl Renderer {
 impl RenderFrame {
     /// See [`Renderer::set_tier`].
     fn set_tier(&mut self, tier: Tier) -> Result<(), String> {
-        if tier == Tier::Full && self.detected_caps.tier != Tier::Full {
-            return Err("this GPU only supports the downlevel tier".into());
-        }
         let previous = self.caps;
-        self.caps = match tier {
-            Tier::Full => self.detected_caps,
-            Tier::Downlevel => RenderCaps {
-                tier,
-                compute_shaders: false,
-                storage_buffers: false,
-                indirect_draws: false,
-                // Ray queries and the GPU-driven path sit on top of Full, so the Downlevel
-                // tier never has them.
-                ray_query: false,
-                bindless_materials: false,
-                gpu_driven: false,
-                mesh_shaders: false,
-                dlss: false,
-                ray_reconstruction: false,
-                ..self.detected_caps
-            },
-        };
+        self.caps = tier_caps(self.detected_caps, tier)?;
         if let Err(error) = self.reload_shaders() {
             self.caps = previous;
             return Err(error);
@@ -3717,6 +4154,33 @@ impl RenderFrame {
     }
 }
 
+/// The caps a tier switch leaves: the device's own on the Full tier, and what the Downlevel
+/// tier does without on the Downlevel one. Worked out on both threads
+/// ([`Renderer::set_tier`]).
+fn tier_caps(detected: RenderCaps, tier: Tier) -> Result<RenderCaps, String> {
+    if tier == Tier::Full && detected.tier != Tier::Full {
+        return Err("this GPU only supports the downlevel tier".into());
+    }
+    Ok(match tier {
+        Tier::Full => detected,
+        Tier::Downlevel => RenderCaps {
+            tier,
+            compute_shaders: false,
+            storage_buffers: false,
+            indirect_draws: false,
+            // Ray queries and the GPU-driven path sit on top of Full, so the Downlevel
+            // tier never has them.
+            ray_query: false,
+            bindless_materials: false,
+            gpu_driven: false,
+            mesh_shaders: false,
+            dlss: false,
+            ray_reconstruction: false,
+            ..detected
+        },
+    })
+}
+
 impl Renderer {
     /// Culls and draws static meshes per meshlet on the GPU (`true`), or draws them the way a
     /// GPU that cannot does (`false`).
@@ -3731,7 +4195,9 @@ impl Renderer {
             return Err("this GPU cannot drive its own culling".into());
         }
         self.assets.settings.gpu_driven = enabled;
-        self.frame.eager().gpu_driven = enabled;
+        if let Some(frame) = self.frame.eager() {
+            frame.gpu_driven = enabled;
+        }
         Ok(())
     }
 
@@ -3762,8 +4228,10 @@ impl Renderer {
         // built for a device that traces, and go on holding the bindings whether or not a
         // frame uses them. What moves is whether frames trace.
         self.assets.settings.ray_tracing = enabled;
-        self.frame.eager().ray_tracing = enabled;
-        self.frame.eager().info.ray_query = enabled;
+        if let Some(frame) = self.frame.eager() {
+            frame.ray_tracing = enabled;
+            frame.info.ray_query = enabled;
+        }
         Ok(())
     }
 
@@ -3787,7 +4255,7 @@ impl Renderer {
     /// with a warning the first time.
     pub fn ray_instance_limit(&self) -> Option<u32> {
         self.frame
-            .published()
+            .sync()
             .ray_scene
             .as_ref()
             .map(RayScene::instance_limit)
@@ -3797,7 +4265,7 @@ impl Renderer {
     /// does not trace: the bindless table grows toward it as a scene's textures need.
     pub fn ray_texture_limit(&self) -> Option<u32> {
         self.frame
-            .published()
+            .sync()
             .ray_scene
             .as_ref()
             .map(|scene| scene.materials().texture_limit())
@@ -3811,7 +4279,7 @@ impl Renderer {
     /// a scene of well over a hundred thousand textures.
     pub fn ray_materials_without_maps(&self) -> &[Handle<Material>] {
         self.frame
-            .published()
+            .sync()
             .ray_scene
             .as_ref()
             .map_or(&[], |scene| scene.materials().dropped())
@@ -3902,8 +4370,9 @@ impl Renderer {
             return Ok(());
         }
         self.assets.settings.dlss = enabled;
-        let frame = self.frame.eager();
-        frame.info.dlss = enabled && frame.caps.dlss;
+        if let Some(frame) = self.frame.eager() {
+            frame.info.dlss = enabled && frame.caps.dlss;
+        }
         self.apply_sizing();
         Ok(())
     }
@@ -3932,7 +4401,9 @@ impl Renderer {
     /// choice waits for Super Resolution.
     pub fn set_dlss_model(&mut self, model: ackee_upscale::dlss::DlssModel) {
         self.assets.settings.dlss_model = model;
-        self.frame.eager().dlss_model = model;
+        if let Some(frame) = self.frame.eager() {
+            frame.dlss_model = model;
+        }
     }
 
     /// The DLSS model asked for ([`Renderer::set_dlss_model`]).
@@ -3949,25 +4420,22 @@ impl Renderer {
         if !self.upscaling() {
             return None;
         }
-        let slot = self
-            .frame
-            .published()
-            .upscaler
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match slot.as_ref() {
-            Some((_, ActiveUpscaler::Dlss(dlss))) => dlss.active_model(),
-            _ => None,
-        }
+        self.frame.published().dlss_model_active
     }
 
     /// Renders as if the GPU had no renderable 32-bit float textures (`false`), packing the
     /// screen-space passes' depth into 8-bit channels as such GPUs do, or goes back to what the
     /// GPU supports (`true`). For testing the fallback on any GPU.
     pub fn set_float_render_targets(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !self.assets.detected_caps.float_render_targets {
+            return Err("this GPU can't render to 32-bit float textures".into());
+        }
         self.frame
             .command(FrameCommand::SetFloatRenderTargets(enabled))?;
-        self.assets.caps = self.frame.published().caps;
+        match self.frame.is_here() {
+            true => self.assets.caps = self.frame.published().caps,
+            false => self.assets.caps.float_render_targets = enabled,
+        }
         Ok(())
     }
 }
@@ -4198,7 +4666,9 @@ impl Renderer {
     #[doc(hidden)]
     pub fn set_scene_lists_clustered(&mut self, clustered: bool) {
         self.assets.settings.scene_lists_clustered = clustered;
-        self.frame.eager().scene_lists_clustered = clustered;
+        if let Some(frame) = self.frame.eager() {
+            frame.scene_lists_clustered = clustered;
+        }
     }
 }
 
@@ -4262,20 +4732,22 @@ impl Renderer {
     /// Multiplies the environment's sky and lighting (1 by default).
     pub fn set_environment_intensity(&mut self, intensity: f32) {
         self.assets.settings.environment_intensity = intensity.max(0.0);
-        self.frame.eager().environment.intensity = self.assets.settings.environment_intensity;
+        if let Some(frame) = self.frame.eager() {
+            frame.environment.intensity = self.assets.settings.environment_intensity;
+        }
     }
 
     /// Whether frames record GPU timings per graph pass while the profiler runs (the device
     /// has timestamp queries inside command encoders).
     pub fn gpu_timing_supported(&self) -> bool {
-        self.frame.published().gpu_timer.is_some()
+        self.frame.published().gpu_timing_supported
     }
 
     /// Whether pipelines are built through a pipeline cache (Vulkan, with a directory set by
     /// [`crate::set_pipeline_cache_directory`]), and whether it started from a saved file.
     pub fn pipeline_cache_state(&self) -> Option<bool> {
         self.frame
-            .published()
+            .sync()
             .pipeline_cache
             .as_ref()
             .map(|file| file.loaded)
@@ -4306,11 +4778,11 @@ impl Renderer {
     pub fn set_voxel_settings(&mut self, settings: VoxelSettings) {
         // Kept only where there is a clipmap to hold it, so it reads back as the default
         // where there is none.
-        if self.frame.published().voxels.is_some() {
+        if self.frame.published().voxels_built {
             self.assets.settings.voxels = settings;
-            self.frame
-                .eager()
-                .apply_gi_settings(self.assets.settings.voxels, self.assets.settings.probes);
+            if let Some(frame) = self.frame.eager() {
+                frame.apply_gi_settings(self.assets.settings.voxels, self.assets.settings.probes);
+            }
         }
     }
 
@@ -4322,11 +4794,11 @@ impl Renderer {
     /// Sets the probe grid. It takes effect next frame, and turning it on builds the voxel
     /// clipmap too, since that is what the probes trace.
     pub fn set_probe_settings(&mut self, settings: ProbeSettings) {
-        if self.frame.published().probes.is_some() {
+        if self.frame.published().probes_built {
             self.assets.settings.probes = settings;
-            self.frame
-                .eager()
-                .apply_gi_settings(self.assets.settings.voxels, self.assets.settings.probes);
+            if let Some(frame) = self.frame.eager() {
+                frame.apply_gi_settings(self.assets.settings.voxels, self.assets.settings.probes);
+            }
         }
     }
 }
@@ -4386,7 +4858,7 @@ impl Renderer {
     /// Whether frames update the probes: this GPU can (the Full tier's compute passes) and
     /// [`ProbeSettings::enabled`] asked for it.
     pub fn has_probes(&self) -> bool {
-        self.frame.published().has_probes()
+        self.frame.published().has_probes
     }
 }
 
@@ -4446,7 +4918,7 @@ impl RenderFrame {
 
 impl Renderer {
     pub fn has_voxel_clipmap(&self) -> bool {
-        self.frame.published().has_voxel_clipmap()
+        self.frame.published().has_voxel_clipmap
     }
 }
 
@@ -4536,7 +5008,9 @@ impl Renderer {
 
     pub fn set_debug_view(&mut self, view: DebugView) {
         self.assets.settings.debug_view = view;
-        self.frame.eager().apply_debug_view(view);
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_debug_view(view);
+        }
     }
 }
 
@@ -5125,11 +5599,11 @@ impl Renderer {
     /// The last frame's cluster light lists as the CPU bins them, with the current tier's
     /// per-cluster capacity. `None` when the frame had no point or spot lights.
     pub fn light_clusters_cpu(&self) -> Option<LightClusters> {
-        let (inputs, lights) = self.frame.published().last_cluster_inputs.as_ref()?;
+        let (inputs, lights) = self.frame.sync().last_cluster_inputs.as_ref()?;
         Some(crate::clustered::cpu::bin_lights(
             &inputs.all_bounds(),
             lights,
-            self.frame.published().clusters.per_cluster(),
+            self.frame.sync().clusters.per_cluster(),
         ))
     }
 
@@ -5315,7 +5789,7 @@ impl Renderer {
     /// horizontal ratio of NGX's recommended size while DLSS draws at it), and the one
     /// [`Renderer::set_render_scale`] last set otherwise.
     pub fn render_scale(&self) -> f32 {
-        self.frame.published().render_scale()
+        self.frame.published().render_scale
     }
 }
 
@@ -5390,9 +5864,9 @@ impl Renderer {
             dlss_model,
             ..
         } = self.assets.settings;
-        self.frame
-            .eager()
-            .apply_sizing_from(settings, asked, dlss, dlss_model);
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_sizing_from(settings, asked, dlss, dlss_model);
+        }
     }
 }
 
@@ -5530,7 +6004,7 @@ impl Renderer {
     /// one. On a device that cannot, [`AntiAliasing::Fsr`] and [`AntiAliasing::Dlss`] draw
     /// with TAA at the render size and FSR 1 ([`Renderer::spatial_upscaling`]).
     pub fn upscaling(&self) -> bool {
-        self.frame.published().upscaling()
+        self.frame.published().upscaling
     }
 }
 
@@ -5548,7 +6022,7 @@ impl Renderer {
     /// and FSR 1's EASU and RCAS take the tonemapped frame to the output's size where the
     /// composite would stretch it. No history, no compute: it fits the WebGL2-class budget.
     pub fn spatial_upscaling(&self) -> bool {
-        self.frame.published().spatial_upscaling()
+        self.frame.published().spatial_upscaling
     }
 }
 
@@ -5591,13 +6065,7 @@ impl Renderer {
         if !self.upscaling() {
             return None;
         }
-        let slot = self
-            .frame
-            .published()
-            .upscaler
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        slot.as_ref().map(|(_, upscaler)| upscaler.name())
+        self.frame.published().active_upscaler
     }
 }
 
@@ -5669,7 +6137,7 @@ impl Renderer {
     /// by name. Whether a frame uses it also takes [`crate::PostSettings::ray_reconstruction`],
     /// [`AntiAliasing::Dlss`] and reflections traced that frame.
     pub fn ray_reconstruction_available(&self) -> bool {
-        self.frame.published().ray_reconstruction_available()
+        self.frame.published().ray_reconstruction_available
     }
 }
 
@@ -5746,17 +6214,17 @@ impl Renderer {
     /// its guide pass and targets, or the pre-pass's guide pipelines. None of it is until a
     /// frame draws with it.
     pub fn ray_reconstruction_resources(&self) -> bool {
-        self.frame.published().ray_reconstruction_guides.is_some()
-            || self.frame.published().screen_space.has_guide_pipelines()
+        self.frame.sync().ray_reconstruction_guides.is_some()
+            || self.frame.sync().screen_space.has_guide_pipelines()
             || self
                 .frame
-                .published()
+                .sync()
                 .meshlet_views
                 .as_ref()
                 .is_some_and(|views| views.guide_motion.is_some())
             || self
                 .frame
-                .published()
+                .sync()
                 .ray_reconstruction
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -6004,7 +6472,7 @@ impl Renderer {
     /// upscaler draws below the output's size, so textures are as sharp as they would be at
     /// the output's; exactly zero otherwise.
     pub fn texture_mip_bias(&self) -> f32 {
-        self.frame.published().parameters.mip_bias()
+        self.frame.published().mip_bias
     }
 
     /// How many phases the camera's jitter cycles through: eight for TAA, and more for an
@@ -6122,7 +6590,9 @@ impl Renderer {
     /// [`crate::frame_generation`] (in the crate's source) for what a generating frame does.
     pub fn set_frame_generation(&mut self, enabled: bool) {
         self.assets.settings.frame_generation = enabled;
-        self.frame.eager().frame_generation.set_enabled(enabled);
+        if let Some(frame) = self.frame.eager() {
+            frame.frame_generation.set_enabled(enabled);
+        }
     }
 
     /// What [`Renderer::set_frame_generation`] last set; off by default.
@@ -6135,7 +6605,7 @@ impl Renderer {
     /// format is one the generators take, it is not a browser, and no generator has failed
     /// for good on it. What `frame_generation_available` says by name.
     pub fn frame_generation_available(&self) -> bool {
-        self.frame.published().frame_generation_available()
+        self.frame.published().frame_generation_available
     }
 }
 
@@ -6154,17 +6624,17 @@ impl Renderer {
     /// The generator drawing the in-between frames (`"dlss frame generation"` or
     /// `"fsr3 frame generation"`), or `None` before one is made.
     pub fn frame_generator(&self) -> Option<&'static str> {
-        self.frame.published().frame_generation.generator_name()
+        self.frame.published().frame_generator
     }
 
     /// How many images this renderer has presented, generated ones included.
     pub fn presented_frames(&self) -> u64 {
-        self.frame.published().frame_generation.log().presented()
+        self.frame.published().presented_frames
     }
 
     /// How many of the presented images were generated frames.
     pub fn generated_frames(&self) -> u64 {
-        self.frame.published().frame_generation.log().generated()
+        self.frame.published().generated_frames
     }
 
     /// When the recent presents were (the last 65,536), oldest first, on the clock
@@ -6172,19 +6642,62 @@ impl Renderer {
     pub fn present_history(
         &self,
     ) -> impl DoubleEndedIterator<Item = crate::PresentRecord> + ExactSizeIterator + '_ {
-        self.frame
-            .published()
-            .frame_generation
-            .log()
-            .recent()
-            .iter()
-            .copied()
+        // The whole log while the frame half is here; the last few presents while it is away.
+        match self.frame.is_here() {
+            true => self.frame.sync().frame_generation.log().recent(),
+            false => &self.frame.published().recent_presents,
+        }
+        .iter()
+        .copied()
+    }
+
+    /// Draws on a render thread (`true`), or here, in the call that reads the frame (`false`,
+    /// the default): `[window] pipelined_rendering`, which the windowed runner turns on
+    /// (Phase 23, step 5).
+    ///
+    /// Pipelined, [`Renderer::render_world`] reads the frame and hands it to the thread, which
+    /// draws and presents it while the main thread simulates the next; the next
+    /// `render_world` first waits for that draw. So a frame is on screen one frame later, and
+    /// the simulation never runs more than one frame ahead of the draw. What only the frame
+    /// half knows -- the render size and scale, dynamic resolution, frame generation's log --
+    /// reads back as the frame before the one being drawn left it; the settings and the
+    /// commands (a resize, a shader reload) go with the next packet. Frame generation's real
+    /// frame is presented by the thread ([`crate::presentation::RealFramePacer`]).
+    ///
+    /// Turning it off waits for the thread's draw and stops the thread, and returns what that
+    /// draw came to. Headless runs, the editor and the tests stay synchronous; on the web
+    /// there is no thread and this does nothing.
+    pub fn set_pipelined(&mut self, pipelined: bool) -> Result<(), RenderError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.frame.set_pipelined(pipelined);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = pipelined;
+            Ok(())
+        }
+    }
+
+    /// Whether frames are drawn on a render thread ([`Renderer::set_pipelined`]).
+    pub fn pipelined(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.frame.pipelined();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    /// Waits for the render thread to finish the frame it is drawing and takes the frame half
+    /// back, so what reads it here and now (GPU read-backs, the tests' switches) can; the next
+    /// frame hands it over again. Returns what the draw came to. Nothing to wait for on a
+    /// synchronous renderer.
+    pub fn finish_drawing(&mut self) -> Result<(), RenderError> {
+        self.frame.take_back();
+        self.frame.failed.take().map_or(Ok(()), Err)
     }
 
     /// Whether a real frame is drawn and waits to be presented after the generated frame
     /// before it ([`Renderer::present_pending`]).
     pub fn has_pending_present(&self) -> bool {
-        self.frame.published().frame_generation.pending()
+        self.frame.published().pending_present
     }
 
     /// Presents the real frame a generating frame left waiting, if there is one: the caller
@@ -6243,7 +6756,9 @@ impl Renderer {
     /// the generator's own texture until [`Renderer::present_pending`] acquires again.
     pub fn set_vsync_mode(&mut self, mode: crate::VsyncMode) {
         self.assets.settings.vsync = mode;
-        self.frame.eager().apply_vsync_mode(mode);
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_vsync_mode(mode);
+        }
     }
 }
 
@@ -6272,10 +6787,7 @@ impl Renderer {
     /// The present mode the window's surface uses, or `None` for a renderer without one
     /// (headless, recording, the editor's viewports).
     pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
-        match &self.frame.published().target {
-            Target::Surface { config, .. } => Some(config.present_mode),
-            Target::Offscreen { .. } | Target::Recording { .. } => None,
-        }
+        self.frame.published().present_mode
     }
 
     /// The present modes the window's surface offers; empty without one.
@@ -6318,9 +6830,9 @@ impl Renderer {
     /// reads it back, and draws at the scale it draws at without it. Off by default.
     pub fn set_dynamic_resolution(&mut self, enabled: bool) {
         self.assets.settings.dynamic.enabled = enabled;
-        self.frame
-            .eager()
-            .apply_dynamic_request(self.assets.settings.dynamic);
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_dynamic_request(self.assets.settings.dynamic);
+        }
     }
 
     /// What [`Renderer::set_dynamic_resolution`] last set.
@@ -6346,9 +6858,9 @@ impl Renderer {
     /// bounds are also kept inside the range NGX evaluates the quality mode at.
     pub fn set_dynamic_resolution_settings(&mut self, settings: crate::DynamicResolution) {
         self.assets.settings.dynamic.settings = settings.sanitized();
-        self.frame
-            .eager()
-            .apply_dynamic_request(self.assets.settings.dynamic);
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_dynamic_request(self.assets.settings.dynamic);
+        }
     }
 
     /// The frame budget and bounds dynamic resolution holds to.
@@ -6361,49 +6873,44 @@ impl Renderer {
     /// the scale it would draw at with dynamic resolution off.
     pub fn hold_dynamic_resolution(&mut self, held: bool) {
         self.assets.settings.dynamic.held = held;
-        self.frame
-            .eager()
-            .apply_dynamic_request(self.assets.settings.dynamic);
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_dynamic_request(self.assets.settings.dynamic);
+        }
     }
 
     /// Whether the controller is choosing the render scale: dynamic resolution is asked for,
     /// this renderer presents and is not held, and a frame has been drawn since.
     pub fn dynamic_resolution_running(&self) -> bool {
-        self.frame.published().dynamic.controller.is_some()
+        self.frame.published().dynamic_running
     }
 
     /// The render scale in use: the render width over the output width while dynamic
     /// resolution runs, and [`Renderer::render_scale`] otherwise. What
     /// `dynamic_resolution_scale` reads by name.
     pub fn dynamic_resolution_scale(&self) -> f32 {
-        match self.frame.published().dynamic.controller {
-            Some(_) => {
+        match self.frame.published().dynamic_running {
+            true => {
                 self.frame.published().width as f32
                     / self.frame.published().output_width.max(1) as f32
             }
-            None => self.render_scale(),
+            false => self.render_scale(),
         }
     }
 
     /// How the frames are timed while dynamic resolution runs; `None` while it does not.
     pub fn dynamic_resolution_timing(&self) -> Option<crate::FrameTiming> {
-        self.frame.published().dynamic.timing()
+        self.frame.published().dynamic_timing
     }
 
     /// How many times dynamic resolution has changed the scale since it started running.
     pub fn dynamic_resolution_changes(&self) -> u64 {
-        self.frame
-            .published()
-            .dynamic
-            .controller
-            .as_ref()
-            .map_or(0, crate::ResolutionController::changes)
+        self.frame.published().dynamic_changes
     }
 
     /// The last frame time dynamic resolution measured, in milliseconds (see
     /// [`Renderer::dynamic_resolution_timing`] for what was measured).
     pub fn frame_time_ms(&self) -> Option<f32> {
-        self.frame.published().dynamic.last_ms
+        self.frame.published().frame_time_ms
     }
 
     /// Replaces the GPU's frame times with `source`'s, for tests and tools: after each frame
@@ -6636,7 +7143,7 @@ impl Renderer {
     /// An offscreen target -- every screenshot, every parity capture, every test -- is always
     /// sRGB, which is why a capture of an HDR window is the SDR picture.
     pub fn display_output(&self) -> crate::grading::DisplayOutput {
-        self.frame.published().post.display
+        self.frame.published().display
     }
 
     /// How bright the display is taken to be, for the HDR encodings.
@@ -6646,7 +7153,9 @@ impl Renderer {
 
     pub fn set_display_brightness(&mut self, brightness: crate::grading::DisplayBrightness) {
         self.assets.settings.display_brightness = brightness;
-        self.frame.eager().apply_display_brightness(brightness);
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_display_brightness(brightness);
+        }
     }
 }
 
@@ -6728,10 +7237,9 @@ impl Renderer {
     pub fn set_material_parameter(&mut self, name: &str, value: [f32; 4]) {
         if let Some(slot) = self.assets.parameter_slots.slot(name) {
             self.assets.settings.parameters[slot as usize] = value;
-            self.frame
-                .eager()
-                .parameters
-                .set_values(&self.assets.settings.parameters);
+            if let Some(frame) = self.frame.eager() {
+                frame.parameters.set_values(&self.assets.settings.parameters);
+            }
         }
     }
 
@@ -6786,8 +7294,10 @@ impl Renderer {
         };
         self.assets.settings.previous_wind_seconds = self.assets.settings.wind.seconds;
         self.assets.settings.wind = wind;
-        self.frame.eager().previous_wind_seconds = self.assets.settings.previous_wind_seconds;
-        self.frame.eager().wind = wind;
+        if let Some(frame) = self.frame.eager() {
+            frame.previous_wind_seconds = self.assets.settings.previous_wind_seconds;
+            frame.wind = wind;
+        }
         self.set_material_parameter(crate::WIND_PARAMETER, wind.packed());
     }
 
@@ -6815,10 +7325,9 @@ impl Renderer {
             finite
         });
         self.assets.settings.precipitation = sane;
-        self.frame
-            .eager()
-            .precipitation
-            .set_frame(&self.assets.queue, sane);
+        if let Some(frame) = self.frame.eager() {
+            frame.precipitation.set_frame(&self.assets.queue, sane);
+        }
     }
 
     /// What is falling, or `None` for nothing.
@@ -6854,7 +7363,9 @@ impl Renderer {
             finite
         });
         self.assets.settings.clouds = sane;
-        self.frame.eager().clouds.set(sane);
+        if let Some(frame) = self.frame.eager() {
+            frame.clouds.set(sane);
+        }
     }
 
     /// The deck overhead, or `None` for a clear sky.
@@ -7008,7 +7519,9 @@ impl Renderer {
     /// The offset is in clip space, so half a pixel is `1 / width` across.
     pub fn set_capture_jitter(&mut self, jitter: Option<Vec2>) {
         self.assets.settings.capture_jitter = jitter;
-        self.frame.eager().capture_jitter = jitter;
+        if let Some(frame) = self.frame.eager() {
+            frame.capture_jitter = jitter;
+        }
     }
 
     /// The fog the scene is under.
@@ -7019,7 +7532,9 @@ impl Renderer {
     /// Sets it. Density zero is no fog, and renders the frame a scene without fog always did.
     pub fn set_fog(&mut self, settings: crate::fog::FogSettings) {
         self.assets.settings.fog = settings;
-        self.frame.eager().apply_fog(settings);
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_fog(settings);
+        }
     }
 }
 
@@ -7042,7 +7557,7 @@ impl Renderer {
     /// Downlevel tier, which draws none.
     pub fn fog_beams(&self) -> usize {
         self.frame
-            .published()
+            .sync()
             .fog
             .as_ref()
             .map_or(0, |fog| fog.beams() as usize)
@@ -7053,7 +7568,7 @@ impl Renderer {
     /// ([`crate::fog::beams_per_tile`]). A tile with more keeps the brightest at the camera.
     pub fn fog_beams_per_tile(&self) -> usize {
         self.frame
-            .published()
+            .sync()
             .fog
             .as_ref()
             .map_or(0, |fog| fog.beam_capacity() as usize)
@@ -7077,7 +7592,9 @@ impl Renderer {
     /// and costs nothing to change every frame.
     pub fn set_toon(&mut self, settings: Option<crate::toon::ToonSettings>) {
         self.assets.settings.toon = settings;
-        self.frame.eager().toon = settings;
+        if let Some(frame) = self.frame.eager() {
+            frame.toon = settings;
+        }
     }
 
     /// Ink outlines, or `None` for none.
@@ -7089,7 +7606,9 @@ impl Renderer {
     /// the way ambient occlusion does; `None` takes their pass out of the frame graph.
     pub fn set_outline(&mut self, settings: Option<crate::toon::OutlineSettings>) {
         self.assets.settings.outline = settings;
-        self.frame.eager().outline = settings;
+        if let Some(frame) = self.frame.eager() {
+            frame.outline = settings;
+        }
     }
 
     /// The air the scene is under, or `None` for the cube-map sky.
@@ -7101,8 +7620,10 @@ impl Renderer {
     /// so a scene with both keeps its cube map for nothing; `None` goes back to it.
     pub fn set_atmosphere(&mut self, settings: Option<crate::atmosphere::AtmosphereSettings>) {
         self.assets.settings.atmosphere = settings;
-        if self.frame.eager().apply_atmosphere(settings) {
-            self.frame.eager().rebuild_frame_bind_group();
+        if let Some(frame) = self.frame.eager()
+            && frame.apply_atmosphere(settings)
+        {
+            frame.rebuild_frame_bind_group();
         }
     }
 }
@@ -7140,8 +7661,10 @@ impl Renderer {
     /// two filters are read afresh each frame and cost nothing to change.
     pub fn set_shadow_settings(&mut self, settings: crate::shadows::ShadowSettings) {
         self.assets.settings.shadows = settings;
-        if self.frame.eager().apply_shadow_settings(settings) {
-            self.frame.eager().rebuild_frame_bind_group();
+        if let Some(frame) = self.frame.eager()
+            && frame.apply_shadow_settings(settings)
+        {
+            frame.rebuild_frame_bind_group();
         }
     }
 }
@@ -7240,11 +7763,15 @@ impl Renderer {
     /// For tools and tests that want a finished picture rather than a frame: a screenshot of a
     /// scene whose pages were still arriving would show whatever had got there, and
     /// `ackee parity` compares screenshots.
+    ///
+    /// With a render thread, a packet drawn with deterministic streaming on
+    /// ([`Renderer::set_deterministic_streaming`]) has its pages finished on the thread after
+    /// it is drawn, so this waits for nothing; otherwise it takes the frame half back first.
     pub fn finish_virtual_streaming(&mut self) {
-        let frame = self.frame.sync_mut();
-        if let Some(virtual_geometry) = frame.virtual_geometry.as_mut() {
-            virtual_geometry.finish_streaming(&frame.queue);
+        if self.frame.streaming_finished_there() {
+            return;
         }
+        self.frame.sync_mut().finish_virtual_streaming();
     }
 
     /// Whether virtual geometry's streaming is held to a schedule rather than to the disk.
@@ -7261,13 +7788,20 @@ impl Renderer {
     /// the disk is the one thing a frame must not do.
     pub fn set_deterministic_streaming(&mut self, deterministic: bool) {
         self.assets.settings.deterministic_streaming = deterministic;
-        self.frame
-            .eager()
-            .apply_deterministic_streaming(deterministic);
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_deterministic_streaming(deterministic);
+        }
     }
 }
 
 impl RenderFrame {
+    /// See [`Renderer::finish_virtual_streaming`].
+    fn finish_virtual_streaming(&mut self) {
+        if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
+            virtual_geometry.finish_streaming(&self.queue);
+        }
+    }
+
     fn apply_deterministic_streaming(&mut self, deterministic: bool) {
         if let Some(culler) = self.virtual_culler.as_mut() {
             culler.set_wait_for_requests(deterministic);
@@ -7280,7 +7814,7 @@ impl Renderer {
     /// the request loop settle counts.
     pub fn virtual_page_reads(&self) -> u64 {
         self.frame
-            .published()
+            .sync()
             .virtual_geometry
             .as_ref()
             .map_or(0, VirtualGeometryRenderer::reads_started)
@@ -7290,7 +7824,9 @@ impl Renderer {
     /// the scene's `environment`.
     pub fn set_virtual_geometry(&mut self, settings: VirtualSettings) {
         self.assets.settings.virtual_geometry = settings;
-        self.frame.eager().apply_virtual_settings(settings);
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_virtual_settings(settings);
+        }
     }
 }
 
@@ -7828,7 +8364,9 @@ impl Renderer {
 
     pub fn set_hair_settings(&mut self, settings: HairSettings) {
         self.assets.settings.hair = settings;
-        self.frame.eager().hair_settings = settings;
+        if let Some(frame) = self.frame.eager() {
+            frame.hair_settings = settings;
+        }
     }
 
     /// Advances the hair simulation by a fixed step on the next frame.
@@ -7847,7 +8385,7 @@ impl Renderer {
 
     /// What one frame's hair came to, which is also in [`RenderStats::hair`].
     pub fn hair_stats(&self) -> crate::hair::HairStats {
-        self.frame.published().hair.stats()
+        self.frame.sync().hair.stats()
     }
 }
 
@@ -8110,7 +8648,7 @@ impl Renderer {
 
     /// What one frame's cloth came to, which is also in [`RenderStats::cloth`].
     pub fn cloth_stats(&self) -> crate::cloth::ClothStats {
-        self.frame.published().cloth_stats()
+        self.frame.sync().cloth_stats()
     }
 }
 
@@ -8346,6 +8884,9 @@ impl Renderer {
     /// without BC support see), but only turned on where the GPU supports them. Affects
     /// textures uploaded afterwards.
     pub fn set_compressed_textures(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !self.assets.detected_caps.compressed_textures {
+            return Err("this GPU doesn't support BC textures".into());
+        }
         self.frame
             .command(FrameCommand::SetCompressedTextures(enabled))?;
         self.assets.caps.compressed_textures = enabled;
@@ -8450,7 +8991,9 @@ impl Renderer {
     pub fn set_pupil(&mut self, radius: Option<f32>) {
         self.assets.settings.pupil = radius;
         self.assets.settings.pupil_reset |= radius.is_none();
-        self.frame.eager().apply_pupil(radius, radius.is_none());
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_pupil(radius, radius.is_none());
+        }
     }
 }
 
@@ -8468,7 +9011,7 @@ impl RenderFrame {
 impl Renderer {
     /// Where the pupil is now, as a fraction of an eye material's own iris radius.
     pub fn pupil(&self) -> f32 {
-        self.frame.published().pupil_radius
+        self.frame.sync().pupil_radius
     }
 }
 
@@ -9074,6 +9617,9 @@ impl Renderer {
             .resource::<ackee_core::Time>()
             .map_or(1.0 / 60.0, ackee_core::Time::delta_secs);
         let physical_camera = camera.and_then(|(_, camera)| camera.physical);
+        // With a render thread, the frame half comes back from the draw before this one first:
+        // this frame is read at the size that draw left, and handed over next.
+        self.frame.take_back();
         self.refresh_hidden(world);
         let extract_scope = ackee_core::profile::scope("render extract");
         let settings = self.take_frame_settings(frame_delta, physical_camera);
@@ -9082,7 +9628,7 @@ impl Renderer {
         let render_size = self.render_size();
         let packet = self.extract(world, camera, settings, changes, render_size);
         drop(extract_scope);
-        self.frame.sync_mut().draw(packet)
+        self.frame.draw(packet)
     }
 
     /// The frame's settings as the schedule left them, taking what accumulates between frames
@@ -10089,7 +10635,7 @@ impl Renderer {
     ) -> (Vec<u32>, Vec<u32>) {
         let (Some(mesh), Some(resident)) = (
             self.assets.virtual_meshes.get(asset),
-            self.frame.published().virtual_geometry.as_ref(),
+            self.frame.sync().virtual_geometry.as_ref(),
         ) else {
             return (Vec::new(), Vec::new());
         };
@@ -14930,9 +15476,9 @@ impl Renderer {
     }
 
     pub fn gpu_skinning(&self) -> bool {
-        self.frame.published().gpu_skinning
-            && self.frame.published().skinning.is_some()
-            && self.frame.published().skin_storage
+        self.frame.sync().gpu_skinning
+            && self.frame.sync().skinning.is_some()
+            && self.frame.sync().skin_storage
     }
 
     /// Splits the skinning pass's dispatches at `limit` copies rather than at its own bound.

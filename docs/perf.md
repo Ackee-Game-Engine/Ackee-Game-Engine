@@ -2206,3 +2206,65 @@ generator (DLSS's needs the NGX shim, not built here):
   sets the pace (the villa) the real frame is shown at 62 % of the interval: the presenting thread
   waits for the window to give back a texture, which it does when the GPU has finished with one.
   Only the GPU's own pacing could place it better; with V-Sync the display does.
+
+## Rooms and portals (Phase 23, ADR 0064)
+
+What room and portal culling saves on a building of many rooms, the stand-in for Fogbound's
+Downtown Ashford: `crates/ackee_render/examples/room_block.rs` builds nine storeys of four by three
+rooms (108 rooms, 3,139 entities), each room with ten pieces of furniture, two spot lights under its
+ceiling (one shadowed, one drawing a beam in the fog) and a lamp; 153 interior doors, two in three
+open; a window a room and a street door; a hatch from each storey to the next; fog; TAA; the sun
+with shadows unless it says otherwise. It renders headless at 1920×1080, waiting for the GPU after
+each frame, 300 frames a case after 60 to warm up, and prints medians. Measured 2026-09-30 on the
+Ryzen 5 7600 and the RTX 4070 (Vulkan), release, on a quiet machine. *Inside* is a room on the
+fifth storey looking through its open door into the next one; *the street* is before the facade,
+looking up at it. *Extract + lists* is the renderer's CPU work before it records a pass: the
+extraction and the draw lists, the shadow views' caster lists and the object buffer (`render
+extract`, `render draw lists`, `render shadow lists`, `render objects`); *render_world* adds
+recording and submitting; *GPU* is the span of the frame's GPU timestamps.
+
+With the sun casting shadows:
+
+| Case | extract | extract + lists | render_world | frame | GPU | reached, and what the frame drew |
+|---|---:|---:|---:|---:|---:|---|
+| Inside, culling off | 0.34 ms | 1.48 ms | 2.14 ms | 4.81 ms | 2.59 ms | 135 lights, 8 shadow views |
+| Inside, culling on | 0.51 ms | 1.50 ms | 2.28 ms | 4.78 ms | 2.40 ms | 3 of 108 rooms; 9 lights, 3 shadow views |
+| The street, culling off | 0.35 ms | 1.44 ms | 2.28 ms | 5.05 ms | 2.63 ms | 324 lights, 8 shadow views |
+| The street, culling on | 0.55 ms | 1.61 ms | 2.45 ms | 4.82 ms | 2.30 ms | 33 of 108 rooms; 99 lights, 8 shadow views |
+| Inside, only the 3 reached rooms built | 0.18 ms | 0.73 ms | 1.30 ms | 3.61 ms | 2.21 ms | 9 lights, 3 shadow views |
+
+Without the sun's shadows (a night map, or the sun behind cloud):
+
+| Case | extract | extract + lists | render_world | frame | GPU | reached, and what the frame drew |
+|---|---:|---:|---:|---:|---:|---|
+| Inside, culling off | 0.36 ms | 1.26 ms | 1.81 ms | 3.86 ms | 1.98 ms | 135 lights, 8 shadow views |
+| Inside, culling on | 0.35 ms | 0.64 ms | 1.19 ms | 3.06 ms | 1.78 ms | 3 of 108 rooms; 9 lights, 3 shadow views |
+| The street, culling off | 0.36 ms | 1.22 ms | 1.92 ms | 4.20 ms | 2.18 ms | 324 lights, 8 shadow views |
+| The street, culling on | 0.44 ms | 0.93 ms | 1.59 ms | 3.61 ms | 1.92 ms | 33 of 108 rooms; 99 lights, 8 shadow views |
+| Inside, only the 3 reached rooms built | 0.15 ms | 0.54 ms | 0.98 ms | 2.79 ms | 1.69 ms | 9 lights, 3 shadow views |
+
+- **Against the roadmap's bar** (inside, the CPU work before submission within 25 % of the same
+  frame with only the reached rooms in the scene): **met without the sun's shadows** -- 0.64 ms
+  against 0.54, 17 % over -- and **not met with them**, 1.50 ms against 0.73. The difference is
+  the decision ADR 0064 takes: the sun's shadows are not portal-culled, so a culled room's 1,576
+  meshes stay in the packet for the cascades (and, where rays are traced, for the acceleration
+  structure). On the GPU-driven path they cost a draw record and an object each rather than a
+  place in every cascade's caster list -- the camera's cull drops them first -- but every one of
+  them still goes through the draw's walk. With the sun's shadows the frame costs the same CPU
+  culling on as off, and the GPU and the light lists save.
+- **The lights are what it saves most**: from inside, 135 lights shade the frame and 8 spot
+  lights render shadow maps with culling off, 9 and 3 with it on; from the street 324 and 99. The
+  GPU saves 0.2--0.35 ms, and 0.8 ms of frame from inside without the sun.
+- **The walk and the tests cost** 0.1--0.2 ms of extraction a frame here. The graph is kept
+  while no room or portal moves (only whether each portal is open is read again), and where each
+  mesh stands among the rooms is worked out once and kept while it stands still, so a frame
+  pays a lookup a mesh; without the second, culling on cost 0.65 ms more extraction than off
+  (1.01 ms against 0.36 from inside, with the sun).
+- The extraction still walks every entity (0.35 ms against 0.15 ms for three rooms' worth): the
+  queries themselves, not the culling.
+
+```bash
+cargo run --release -p ackee_render --example room_block -- --frames 300
+cargo run --release -p ackee_render --example room_block -- --frames 300 --no-sun-shadows
+cargo test -p ackee_render --test rooms      # the pictures culling on and off, and threaded
+```

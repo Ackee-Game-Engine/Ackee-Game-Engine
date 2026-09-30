@@ -78,6 +78,56 @@ band the eye is not in (`samples/fogbound_rust/src/sight.rs`); [ADR
 0062](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md)
 has the measurements behind it.
 
+### Rooms and portals
+
+A building seen from inside it is mostly walls: whatever is in the other rooms is hidden, and the
+GPU's occlusion culling finds that out only after the CPU has put every chair of every room in
+the frame's lists. **Rooms and portals** let the renderer know it beforehand
+([ADR 0064](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0064-rooms-and-portals.md)).
+A `room` is a box -- the space inside an interior's walls -- and a `portal` is an opening
+between two rooms or between a room and the outside: a doorway, a window, a stairwell, open or
+shut.
+
+```ron
+(name: Some("Kitchen"), transform: (translation: (6.2, 1.5, 0.0)),
+ room: Some((half_extents: (3.0, 1.5, 3.0)))),
+(name: Some("Kitchen door"), transform: (translation: (3.1, 1.05, 0.0), rotation: (0.0, 90.0, 0.0)),
+ portal: Some((size: (1.0, 2.1), open: false))),
+```
+
+- A room's box is `half_extents` about `offset`, in the entity's frame (its rotation turns it,
+  its scale scales it). A room stops at the inner faces of its walls.
+- A portal's opening is `size` wide and high in the entity's X and Y, facing along its Z. It
+  joins the room its front looks into within a metre and the room behind it; a side with no
+  room is **the outside**. Neither names the other, so rooms and portals can come from prefabs.
+- Each frame the camera's room is found and the view is walked out through every open portal
+  it can see, the view narrowed to each opening as it goes. What lies wholly inside rooms the
+  walk did not reach is left out of the frame: meshes, skinned and virtual models, sprites,
+  hair, cloth, particles, lights (and with them their shadow maps, their place in the light
+  lists and their beams in the fog), decals, fog volumes and reflection probes.
+- **The outside is always drawn**: the street, the terrain, the buildings' shells, the floors
+  between storeys. So is anything that reaches out of the rooms into it, or into a room the walk
+  reached. A camera outside every room starts from the outside and sees into the rooms whose
+  windows and doors it can see.
+- **Not culled:** the sun's shadows (a culled room's furniture still casts into the cascades,
+  so sunlight through one window and out of another is right), the ray-traced scene and the
+  voxel clipmap, which light and reflect what the camera cannot see.
+- A light is culled by where it reaches, not by the room it hangs in: a lamp whose range goes
+  through a wall into a room the camera can see stays. Keep ranges inside rooms and spot lights
+  pointing into them, and a room out of sight costs nothing.
+
+Gameplay opens and shuts a door by name, from either language:
+
+```rust
+ctx.set_field(door, "Portal", "open", Value::Bool(true));   // the room beyond is back next frame
+```
+
+`room_culling` switches the culling off and on (`ctx.set_graphics("room_culling", 0.0)`), and
+`rooms_reached` reads how many rooms the last frame reached. A scene without rooms draws exactly
+what it drew before. The editor draws the rooms and what the view reached (**Show > Rooms**);
+`rooms.layout`, `rooms.visit` and `rooms.fit` do the same over MCP. What it saves is in
+[`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md).
+
 ## Volumes and profiles
 
 A scene's `environment` sets every scene-wide rendering setting: the exposure, the fog, the

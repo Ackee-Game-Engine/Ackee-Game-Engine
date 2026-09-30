@@ -1692,7 +1692,7 @@ fn rooms_and_portals_are_drawn_joined_seen_and_fitted() {
             .description(find(&editor, "Crates"))
             .is_some_and(|desc| desc.room == Some(fitted))
     );
-    editor.undo();
+    editor.undo().unwrap();
     assert!(
         editor
             .description(find(&editor, "Crates"))

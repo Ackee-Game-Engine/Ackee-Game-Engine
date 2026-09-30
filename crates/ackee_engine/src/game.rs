@@ -2216,6 +2216,13 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     if let Some(zone) = &desc.reverb_zone {
         let _ = world.insert(entity, crate::reverb_zones::ReverbZone::from_desc(zone));
     }
+    // Rooms and portals, which the renderer culls with (ADR 0064).
+    if let Some(room) = &desc.room {
+        let _ = world.insert(entity, ackee_render::Room::from_desc(room));
+    }
+    if let Some(portal) = &desc.portal {
+        let _ = world.insert(entity, ackee_render::Portal::from_desc(portal));
+    }
     if let Some(sky) = &desc.sky_atmosphere
         && let Some(renderer) = world.resource_mut::<ackee_render::Renderer>()
     {

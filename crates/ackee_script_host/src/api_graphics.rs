@@ -126,6 +126,10 @@ fn get(world: &World, name: &str) -> f32 {
         },
         "virtual_geometry_error" => renderer.virtual_geometry_settings().error,
         "render_scale" => renderer.render_scale(),
+        // Whether rooms and portals cull what their walls hide (ADR 0064), as set; and, read
+        // only, how many rooms the last frame reached (0 where it did not cull).
+        "room_culling" => f32::from(renderer.room_culling()),
+        "rooms_reached" => renderer.room_report().reached.len() as f32,
         // Whether a generated frame is presented between every two rendered ones, as set;
         // only a window acts on it. And whether this renderer can: a window, on the Full tier.
         "frame_generation" => f32::from(renderer.frame_generation()),
@@ -272,6 +276,7 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "present_mode"
         | "display_refresh_rate"
         | "tier"
+        | "rooms_reached"
         | "backend_active"
         | "backend_fell_back"
         | "backend_available_vulkan"
@@ -364,6 +369,11 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // window's height; the UI stays at the window's size either way.
         "render_scale" => {
             renderer.set_render_scale(value);
+            return true;
+        }
+        // Written straight to the renderer: no scene or volume sets it.
+        "room_culling" => {
+            renderer.set_room_culling(on);
             return true;
         }
         _ => {}
@@ -718,6 +728,23 @@ mod tests {
             .set_tier(ackee_render::Tier::Downlevel)
             .unwrap();
         assert_eq!(get(&world, "tier"), 1.0);
+    }
+
+    /// Room culling (ADR 0064) is a switch by name, on by default; how many rooms the last
+    /// frame reached is read-only.
+    #[test]
+    fn room_culling_is_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "room_culling"), 1.0, "on by default");
+        assert!(set(&mut world, "room_culling", 0.0));
+        assert_eq!(get(&world, "room_culling"), 0.0);
+        assert!(!world.resource::<Renderer>().unwrap().room_culling());
+        assert!(set(&mut world, "room_culling", 1.0));
+        assert!(world.resource::<Renderer>().unwrap().room_culling());
+        assert_eq!(get(&world, "rooms_reached"), 0.0, "no frame, no rooms");
+        assert!(!set(&mut world, "rooms_reached", 3.0));
     }
 
     /// Phase 22g: frame generation is written to the renderer and read back as written on

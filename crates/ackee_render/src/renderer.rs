@@ -1511,14 +1511,18 @@ struct Draw {
     cast_shadows: bool,
     /// Whether this is a first-person view model ([`MaterialDesc::view_model`]).
     view_model: bool,
+    /// Whether rooms culled it ([`crate::rooms`]): it is drawn into the sun's views only.
+    behind: bool,
 }
 
 impl Draw {
     /// Whether the material asks for something only the classic vertex path does: a sway, a
     /// mesh left out of the shadow views, or a view model's squeezed depth. The GPU-driven
-    /// path emits its vertices and picks its casters without a material to ask.
+    /// path emits its vertices and picks its casters without a material to ask. A mesh rooms
+    /// culled is not offered to the GPU's views either, since the camera is one of them, so
+    /// the sun's cascades draw it from their own lists.
     fn needs_vertex_path(&self) -> bool {
-        self.sway || !self.cast_shadows || self.view_model
+        self.sway || !self.cast_shadows || self.view_model || self.behind
     }
 }
 
@@ -1549,6 +1553,9 @@ type SceneEntry = (
     Option<(usize, u32, crate::skinning::SkinningMode)>,
     f32,
     u32,
+    // Whether rooms culled it: then it goes only into the sun's views, the ray scene and the
+    // clipmap (ADR 0064).
+    bool,
 );
 
 /// What shadow draws must share: masked, skinned, morphing, the material (masked only), mesh,
@@ -1772,10 +1779,14 @@ type WornHair = (Entity, Mat4, HairRenderer, Option<std::sync::Arc<[Mat4]>>);
 #[derive(Default)]
 pub(crate) struct FrameContent {
     /// Each mesh, where it is, and how much of its dither survives: 1 for a model at one
-    /// level of detail, and a pair of fractions for one crossing between two.
-    meshes: Vec<(Option<Entity>, Mat4, MeshRenderer, f32)>,
+    /// level of detail, and a pair of fractions for one crossing between two. Last, whether
+    /// rooms culled it ([`crate::rooms`]): such a mesh is in no view of the camera's or of a
+    /// local light's, and stays only for the sun's views, the ray scene and the clipmap.
+    meshes: Vec<(Option<Entity>, Mat4, MeshRenderer, f32, bool)>,
     /// Virtual geometry instances: the DAG each one names, and where it is.
     virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
+    /// Virtual models rooms culled, kept only for the ray scene, which traces their proxies.
+    virtual_room_culled: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
     skinned: Vec<SkinnedEntry>,
     sprites: Vec<(Mat4, Sprite)>,
     /// The emitters with anything alive, copied: an empty one draws nothing and counts nothing.
@@ -2848,6 +2859,11 @@ pub(crate) struct RenderAssets {
     hidden_switched: bool,
     /// The world's change tick when `hidden` was last made; `None` makes it again.
     hidden_tick: Option<u64>,
+    /// Whether rooms and portals cull what their walls hide ([`Renderer::set_room_culling`]).
+    room_culling: bool,
+    /// What the last frame's room culling came to ([`Renderer::room_report`]). Behind a lock
+    /// because the extraction that writes it only reads the renderer.
+    room_report: std::sync::Mutex<crate::rooms::RoomReport>,
     /// Draw a 3D camera orthographically, this many metres above and below its centre: an
     /// editor's Top, Front and Side views.
     orthographic: Option<f32>,
@@ -4192,6 +4208,8 @@ impl Renderer {
                 editor_hidden: std::collections::HashSet::new(),
                 hidden_switched: false,
                 hidden_tick: None,
+                room_culling: true,
+                room_report: std::sync::Mutex::default(),
                 orthographic: None,
                 soft_dot: Handle::from_raw_parts(u32::MAX, 0),
                 terrains: SharedPool::new(),
@@ -5260,6 +5278,28 @@ impl Renderer {
         // Whatever the world has switched off joins them again at the next frame.
         self.assets.hidden_switched = true;
         self.assets.hidden_tick = None;
+    }
+
+    /// Switches room and portal culling on or off ([`crate::rooms`], ADR 0064). On by
+    /// default; a scene without rooms culls nothing either way. Gameplay reaches it as the
+    /// graphics setting `room_culling`.
+    pub fn set_room_culling(&mut self, on: bool) {
+        self.assets.room_culling = on;
+    }
+
+    /// Whether rooms and portals cull what their walls hide.
+    pub fn room_culling(&self) -> bool {
+        self.assets.room_culling
+    }
+
+    /// What the last frame's room culling came to: the camera's room, the rooms and portals
+    /// the walk reached, and what it left out of the frame.
+    pub fn room_report(&self) -> crate::rooms::RoomReport {
+        self.assets
+            .room_report
+            .lock()
+            .map(|report| report.clone())
+            .unwrap_or_default()
     }
 
     /// Makes this frame's hidden set: the editor's, and whatever the world has switched off.
@@ -8808,7 +8848,7 @@ impl RenderFrame {
             // What the frame actually asks for, gathered before any copy is made or written.
             let wanted: Vec<(Entity, u32, Handle<GpuMesh>, Mat4)> = entries
                 .iter()
-                .filter_map(|(entity, model, mesh, _, _, _, slot)| {
+                .filter_map(|(entity, model, mesh, _, _, _, slot, _)| {
                     let entity = (*entity)?;
                     let renderer = cloth_for(cloth, entity, *slot)?;
                     let positions = renderer.positions.as_ref()?;
@@ -9388,7 +9428,7 @@ impl RenderFrame {
                 .find(|(e, _)| *e == entity)
                 .map(|(_, w)| w.weights.as_slice())
         };
-        for (entity, _, renderer, _) in &content.meshes {
+        for (entity, _, renderer, ..) in &content.meshes {
             updates.push((renderer.material, weights_of(*entity)));
         }
         for (entity, _, renderer, parts, _, levels) in &content.skinned {
@@ -10314,7 +10354,7 @@ impl Renderer {
             });
         // The lights that are off are dropped here, so they take no place in the budget, no
         // cluster lists and no shadow slot (see `LocalLight::is_dark`).
-        let local_lights: Vec<LocalLight> = points
+        let mut local_lights: Vec<LocalLight> = points
             .chain(spots)
             .chain(rects)
             .chain(discs)
@@ -10433,6 +10473,55 @@ impl Renderer {
             }
         };
 
+        // Rooms and portals (ADR 0064): the rooms the camera's own and the open portals it
+        // can see reach, and a test everything below is read through. Without rooms, or
+        // without perspective, the test keeps everything.
+        let room_graph = match self.assets.room_culling && view.perspective {
+            true => crate::rooms::RoomGraph::from_world(world),
+            false => None,
+        };
+        let no_rooms = crate::rooms::RoomGraph::default();
+        let graph = room_graph.as_ref().unwrap_or(&no_rooms);
+        let mut rooms = match &room_graph {
+            Some(graph) => graph.visit(&crate::rooms::RoomView {
+                eye: view.position,
+                view_proj: view.view_proj,
+            }),
+            None => crate::rooms::RoomVisit::inactive(),
+        };
+        let mut culled = crate::rooms::RoomCounts::default();
+        // A culled room's meshes stay for the sun's views, the ray scene and the clipmap,
+        // where any of them could be drawn this frame; otherwise they are dropped.
+        let carry_culled = light.shadows
+            || settings.ray_tracing
+            || settings.voxels.enabled
+            || settings.probes.enabled
+            || settings.debug_view != DebugView::None;
+        let placed = |t: &Transform, g: Option<&GlobalTransform>, i: Option<&Interpolated>| {
+            render_transform(t, g, i, alpha)
+        };
+        // A mesh's bounds where it stands; `None` where the mesh is not uploaded.
+        let mesh_bounds = |model: &Mat4, mesh: Handle<GpuMesh>| {
+            self.assets
+                .meshes
+                .get(mesh)
+                .map(|mesh| crate::rooms::world_bounds(model, &mesh.bounds))
+        };
+        if rooms.active {
+            let before = local_lights.len();
+            local_lights.retain(|l| {
+                let outer = (l.kind == LightKind::Spot).then_some(l.outer_angle);
+                let reach =
+                    crate::rooms::light_bounds(l.position, l.direction, l.cull_radius(), outer);
+                rooms.keeps(graph, &reach)
+            });
+            culled.lights = (before - local_lights.len()) as u32;
+        }
+        // Whether something stays by its bounds (kept where it has none), or by a sphere about
+        // a point.
+        let keeps = |bounds: Option<Aabb>| bounds.is_none_or(|bounds| rooms.keeps(graph, &bounds));
+        let keeps_near =
+            |at: Vec3, reach: f32| rooms.keeps(graph, &crate::rooms::sphere_bounds(at, reach));
         let (ui, ui_images) = self.extract_ui(world);
         let skinned: Vec<SkinnedEntry> = world
             .query_ref::<(
@@ -10446,6 +10535,15 @@ impl Renderer {
                 Option<&crate::components::MeshLods>,
             )>()
             .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            .filter(|(_, t, g, i, r, ..)| {
+                // A raised arm leaves the bind pose's box: a metre's allowance.
+                let kept = !rooms.active || {
+                    let model = placed(t, *g, *i).matrix();
+                    keeps(mesh_bounds(&model, r.mesh).map(|b| crate::rooms::grown(&b, 1.0)))
+                };
+                culled.models += u32::from(!kept);
+                kept
+            })
             .map(|(e, t, g, i, r, parts, mode, lods)| {
                 let parts = parts.map_or_else(Vec::new, |parts| parts.parts.clone());
                 let model = render_transform(t, g, i, alpha).matrix();
@@ -10472,6 +10570,11 @@ impl Renderer {
                 Option<&SkinnedMeshRenderer>,
             )>()
             .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            .filter(|(_, t, g, i, ..)| {
+                let kept = !rooms.active || keeps_near(placed(t, *g, *i).translation, 1.5);
+                culled.models += u32::from(!kept);
+                kept
+            })
             .map(|(e, t, g, i, hair, own)| {
                 // The wearer's own pose where it is a skinned model: shared with its
                 // skinned entry rather than copied again.
@@ -10495,44 +10598,83 @@ impl Renderer {
                 )
             })
             .collect();
+        let meshes: Vec<(Option<Entity>, Mat4, MeshRenderer, f32, bool)> = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &MeshRenderer,
+                Option<&crate::components::MeshLods>,
+                Option<&MeshParts>,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            .flat_map(|(e, t, g, i, r, lods, parts)| {
+                let model = render_transform(t, g, i, alpha).matrix();
+                // Held by the rooms as the model's own mesh and its other primitives, together.
+                let behind = rooms.active && {
+                    let bounds = parts
+                        .iter()
+                        .flat_map(|p| &p.parts)
+                        .filter_map(|part| mesh_bounds(&model, part.mesh))
+                        .fold(mesh_bounds(&model, r.mesh), |all, b| {
+                            Some(all.map_or(b, |a| crate::rooms::union(&a, &b)))
+                        });
+                    !keeps(bounds)
+                };
+                culled.meshes += u32::from(behind);
+                if behind && !carry_culled {
+                    return Vec::new();
+                }
+                let mut levels = self.levels_for(&view, Some(e), model, *r, lods);
+                // Levels are the *model's*: a second primitive is another part of the same
+                // object, not a coarser version of it, so it draws at every distance.
+                levels.extend(parts.iter().flat_map(|p| &p.parts).map(|part| {
+                    let renderer = MeshRenderer {
+                        mesh: part.mesh,
+                        material: part.material,
+                    };
+                    (Some(e), model, renderer, 1.0)
+                }));
+                levels
+                    .into_iter()
+                    .map(|(e, model, r, fade)| (e, model, r, fade, behind))
+                    .collect()
+            })
+            .collect();
+        let mut virtual_room_culled = Vec::new();
+        let virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)> = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &VirtualMeshRenderer,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), *r))
+            .filter(|(e, model, r)| {
+                let kept = !rooms.active || {
+                    let bounds = self
+                        .assets
+                        .virtual_meshes
+                        .get(r.asset)
+                        .map(|mesh| crate::rooms::world_bounds(model, &mesh.bounds()));
+                    keeps(bounds)
+                };
+                if !kept {
+                    culled.models += 1;
+                    if settings.ray_tracing {
+                        virtual_room_culled.push((*e, *model, *r));
+                    }
+                }
+                kept
+            })
+            .collect();
         let content = FrameContent {
-            meshes: world
-                .query_ref::<(
-                    Entity,
-                    &Transform,
-                    Option<&GlobalTransform>,
-                    Option<&Interpolated>,
-                    &MeshRenderer,
-                    Option<&crate::components::MeshLods>,
-                    Option<&MeshParts>,
-                )>()
-                .filter(|(e, ..)| !self.assets.hidden.contains(e))
-                .flat_map(|(e, t, g, i, r, lods, parts)| {
-                    let model = render_transform(t, g, i, alpha).matrix();
-                    let mut levels = self.levels_for(&view, Some(e), model, *r, lods);
-                    // Levels are the *model's*: a second primitive is another part of the same
-                    // object, not a coarser version of it, so it draws at every distance.
-                    levels.extend(parts.iter().flat_map(|p| &p.parts).map(|part| {
-                        let renderer = MeshRenderer {
-                            mesh: part.mesh,
-                            material: part.material,
-                        };
-                        (Some(e), model, renderer, 1.0)
-                    }));
-                    levels
-                })
-                .collect(),
-            virtual_meshes: world
-                .query_ref::<(
-                    Entity,
-                    &Transform,
-                    Option<&GlobalTransform>,
-                    Option<&Interpolated>,
-                    &VirtualMeshRenderer,
-                )>()
-                .filter(|(e, ..)| !self.assets.hidden.contains(e))
-                .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), *r))
-                .collect(),
+            meshes,
+            virtual_meshes,
+            virtual_room_culled,
             skinned,
             morphs: world
                 .query_ref::<(Entity, &crate::components::MorphWeights)>()
@@ -10549,6 +10691,11 @@ impl Renderer {
                     &crate::cloth::ClothRenderer,
                 )>()
                 .filter(|(e, ..)| !self.assets.hidden.contains(e))
+                .filter(|(_, t, g, i, _)| {
+                    let kept = !rooms.active || keeps_near(placed(t, *g, *i).translation, 2.0);
+                    culled.models += u32::from(!kept);
+                    kept
+                })
                 .map(|(e, t, g, i, cloth)| {
                     (e, render_transform(t, g, i, alpha).matrix(), cloth.clone())
                 })
@@ -10562,12 +10709,26 @@ impl Renderer {
                     &Sprite,
                 )>()
                 .filter(|(e, ..)| !self.assets.hidden.contains(e))
+                .filter(|(_, t, g, i, s)| {
+                    let kept = !rooms.active || {
+                        let at = placed(t, *g, *i);
+                        let size = s.size[0].abs().max(s.size[1].abs());
+                        keeps_near(at.translation, size * at.scale.abs().max_element())
+                    };
+                    culled.models += u32::from(!kept);
+                    kept
+                })
                 .map(|(_, t, g, i, s)| (render_transform(t, g, i, alpha).matrix(), *s))
                 .collect(),
             particles: world
                 .query_ref::<(Entity, &ParticleEmitter)>()
                 .filter(|(e, emitter)| {
                     !self.assets.hidden.contains(e) && !emitter.particles.is_empty()
+                })
+                .filter(|(_, emitter)| {
+                    let kept = !rooms.active || keeps(Some(crate::rooms::particle_bounds(emitter)));
+                    culled.emitters += u32::from(!kept);
+                    kept
                 })
                 .map(|(_, emitter)| emitter.clone())
                 .collect(),
@@ -10603,6 +10764,17 @@ impl Renderer {
                     half_extents: probe.half_extents,
                     blend: probe.blend,
                 })
+                .filter(|probe| {
+                    let kept = rooms.keeps(
+                        graph,
+                        &Aabb {
+                            min: probe.position - probe.half_extents,
+                            max: probe.position + probe.half_extents,
+                        },
+                    );
+                    culled.volumes += u32::from(!kept);
+                    kept
+                })
                 .collect(),
             fog_volumes: world
                 .query_ref::<(
@@ -10630,6 +10802,18 @@ impl Renderer {
                         fog: volume.fog,
                     })
                 })
+                .filter(|volume| {
+                    let local = Aabb {
+                        min: -volume.half_extents,
+                        max: volume.half_extents,
+                    };
+                    let kept = rooms.keeps(
+                        graph,
+                        &crate::rooms::world_bounds(&volume.transform, &local),
+                    );
+                    culled.volumes += u32::from(!kept);
+                    kept
+                })
                 .collect(),
             decals: world
                 .query_ref::<(
@@ -10642,8 +10826,23 @@ impl Renderer {
                     transform: render_transform(t, g, i, alpha).matrix(),
                     desc: decal.desc,
                 })
+                .filter(|decal| {
+                    // The unit box either way of the projector is what it paints inside.
+                    let local = Aabb {
+                        min: Vec3::splat(-1.0),
+                        max: Vec3::splat(1.0),
+                    };
+                    let kept =
+                        rooms.keeps(graph, &crate::rooms::world_bounds(&decal.transform, &local));
+                    culled.volumes += u32::from(!kept);
+                    kept
+                })
                 .collect(),
         };
+        rooms.culled = culled;
+        if let Ok(mut report) = self.assets.room_report.lock() {
+            *report = crate::rooms::RoomReport::new(room_graph.as_ref(), &rooms);
+        }
         FramePacket {
             camera: view,
             light_transform,
@@ -11859,10 +12058,10 @@ impl RenderFrame {
 
         // Per-object uniforms, packed at the dynamic-offset stride: static meshes first, then
         // skinned ones (which also get a block of joint matrices).
-        let visible: Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> = content
+        let visible: Vec<(Option<Entity>, Mat4, MeshRenderer, f32, bool)> = content
             .meshes
             .iter()
-            .filter(|(_, _, r, _)| {
+            .filter(|(_, _, r, ..)| {
                 self.drawn.meshes.contains(r.mesh) && self.drawn.materials.contains(r.material)
             })
             .copied()
@@ -12122,7 +12321,7 @@ impl RenderFrame {
         )> = Vec::new();
         let entries: Vec<SceneEntry> = visible
             .iter()
-            .map(|(entity, model, r, fade)| {
+            .map(|(entity, model, r, fade, behind)| {
                 // An unskinned draw needs a slot only when it morphs, but it needs a *stable*
                 // one: the copy it is posed into is found by it from frame to frame. Counting
                 // an entity's draws in the order the world gave them is that.
@@ -12132,7 +12331,9 @@ impl RenderFrame {
                     *slot += 1;
                     at
                 });
-                (*entity, *model, r.mesh, r.material, None, *fade, slot)
+                (
+                    *entity, *model, r.mesh, r.material, None, *fade, slot, *behind,
+                )
             })
             .chain(
                 skinned
@@ -12159,6 +12360,7 @@ impl RenderFrame {
                                             Some((i, slot, *mode)),
                                             *fade,
                                             slot,
+                                            false,
                                         )
                                     })
                             })
@@ -12180,7 +12382,7 @@ impl RenderFrame {
             entries
                 .into_iter()
                 .flat_map(|entry| {
-                    let (entity, model, mesh, material, skin, fade, slot) = entry;
+                    let (entity, model, mesh, material, skin, fade, slot, behind) = entry;
                     let supplied = entity.is_some_and(|e| cloth_copies.contains_key(&(e, slot)));
                     let sections: Vec<Handle<GpuMesh>> = match (skin, supplied) {
                         (Some(_), false) => self.drawn.meshes.get(mesh).map_or(Vec::new(), |m| {
@@ -12193,12 +12395,12 @@ impl RenderFrame {
                     }
                     sections
                         .into_iter()
-                        .map(|section| (entity, model, section, material, skin, fade, slot))
+                        .map(|section| (entity, model, section, material, skin, fade, slot, behind))
                         .collect()
                 })
                 .collect()
         };
-        for (entity, model, mesh, material, skin, fade, slot) in entries {
+        for (entity, model, mesh, material, skin, fade, slot, behind) in entries {
             // A garment drawn from an engine's own particles is an ordinary unskinned mesh by
             // the time it gets here: the deformation is already in the vertices, so the copy
             // replaces the mesh and the palette has nothing left to do.
@@ -12357,6 +12559,7 @@ impl RenderFrame {
                 sway: desc.sway,
                 cast_shadows: desc.cast_shadows,
                 view_model: desc.view_model,
+                behind,
             };
             let transparent_template = desc.template == MaterialTemplate::Transparent;
             // Skinned meshes stand still in the clipmap: the voxelizer reads a mesh's vertices
@@ -12429,7 +12632,9 @@ impl RenderFrame {
                     mesh,
                     self.geometry.as_ref(),
                 );
-            if driven || camera_frustum.intersects(model, &bounds) {
+            if behind {
+                // Behind a wall the camera cannot see past (ADR 0064): the sun's views only.
+            } else if driven || camera_frustum.intersects(model, &bounds) {
                 if let (Some(key), Some(pass)) = (posed_key, self.skinning.as_mut()) {
                     pass.request(key);
                 }
@@ -12489,9 +12694,13 @@ impl RenderFrame {
                 // it also takes the vertex path, because that map is not one of the views the
                 // GPU-driven cull runs for.
                 let static_only = occlusion_index == Some(index);
+                // A mesh rooms culled casts into the sun's views -- the cascades and the rain
+                // occlusion map -- and into no local light's (ADR 0064).
+                let sun_view = index < cascade_count || static_only;
                 let frustum = Frustum::new(view_proj);
                 let mut casters: Vec<Draw> = shadow_candidates
                     .iter()
+                    .filter(|(d, _)| sun_view || !d.behind)
                     .filter(|(d, _)| {
                         !(driven
                             && d.posed.is_none()
@@ -12735,7 +12944,8 @@ impl RenderFrame {
         // one mesh at a detail the arena can hold, which is the same answer physics and the
         // light bake get.
         if ray_traced {
-            for (entity, model, renderer) in &content.virtual_meshes {
+            let room_culled = &content.virtual_room_culled;
+            for (entity, model, renderer) in content.virtual_meshes.iter().chain(room_culled) {
                 let Some(proxy) = self
                     .drawn
                     .virtual_meshes

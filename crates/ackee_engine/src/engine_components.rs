@@ -11,8 +11,8 @@ use ackee_physics::{CharacterController, Collider, RigidBody};
 use ackee_reflect::{PropertyValue, Reflect};
 use ackee_render::animation::Animator;
 use ackee_render::{
-    Camera, Camera2d, DirectionalLight, MaterialParameter, ParticleEmitter, PointLight, SpotLight,
-    Sprite, Visibility,
+    Camera, Camera2d, DirectionalLight, MaterialParameter, ParticleEmitter, PointLight, Portal,
+    SpotLight, Sprite, Visibility,
 };
 use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
@@ -47,7 +47,32 @@ pub fn engine_components() -> EngineComponents {
         "StreamingSource",
     ));
     registry.register(visibility());
+    registry.register(mirrored::<Portal, PortalFields>("Portal"));
     registry
+}
+
+/// A portal between rooms (ADR 0064): gameplay opens and shuts a door or a window with `open`,
+/// and the room beyond is drawn, or culled, from the next frame read.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct PortalFields {
+    open: bool,
+    size: [f32; 2],
+}
+
+impl Mirror<Portal> for PortalFields {
+    fn read(p: &Portal) -> Self {
+        Self {
+            open: p.open,
+            size: p.size,
+        }
+    }
+}
+
+impl WritableMirror<Portal> for PortalFields {
+    fn write(self, p: &mut Portal) {
+        p.open = self.open;
+        p.size = [self.size[0].abs(), self.size[1].abs()];
+    }
 }
 
 /// The visibility switch (ADR 0062). Every entity has it, whether or not the component is

@@ -60,6 +60,7 @@ mod ray_reflections;
 mod ray_scene;
 pub mod reflection_probes;
 mod renderer;
+pub mod rooms;
 mod screen_space;
 pub mod shader;
 pub mod shadows;
@@ -148,6 +149,7 @@ pub use presence::{insert_renderer, remove_renderer};
 pub use presentation::VsyncMode;
 pub use ray_reconstruction::RayReconstructionGuideImages;
 pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLECTION_PROBE_SIZE};
+pub use rooms::{Portal, Room, RoomReport};
 pub use renderer::{
     DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,
     WIND_REFERENCE_SPEED, WindFrame,

@@ -47,7 +47,8 @@ struct MeshletCull {
     pyramid: vec4<f32>,
     // x: the bucket offset appends go through, so the deferred pass fills a block of its own
     // and the two draws never have to know how much the other kept. y: 1 to keep what the
-    // pyramid culled and drop what it did not, which is the Occlusion debug view.
+    // pyramid culled and drop what it did not, which is the Occlusion debug view. w: 1 in the
+    // camera's view, which leaves out the draws flagged `MESHLET_SUN_ONLY`.
     flags: vec4<u32>,
     // Where this view's own blocks start, since every view culls the same draws into one set
     // of buffers. x: its surviving draws in the scratch buffer. y: its control words. z: where
@@ -120,6 +121,9 @@ fn cs_instance_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let instance = instances[index];
     if instance.data.w == 0u {
+        return;
+    }
+    if cull.flags.w == 1u && (instance.extra.y & MESHLET_SUN_ONLY) != 0u {
         return;
     }
     let model = objects[instance.data.x].model;

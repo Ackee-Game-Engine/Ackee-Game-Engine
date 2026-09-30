@@ -92,6 +92,9 @@ struct InstanceGpu {
 /// A material that is alpha tested or drawn from both sides has triangles facing the viewer
 /// whatever its normals say. Must match `MESHLET_NO_CONE_CULL` in `common/meshlet.wgsl`.
 const NO_CONE_CULL: u32 = 1;
+/// A draw only the sun's cascades take: the rooms culled it (ADR 0064), and the camera's view
+/// leaves it out. Must match `MESHLET_SUN_ONLY` in `common/meshlet.wgsl`.
+const SUN_ONLY: u32 = 2;
 
 /// What a culling pass is told about the view. Must match `MeshletCull` in `meshlet_cull.wgsl`.
 #[repr(C)]
@@ -106,7 +109,7 @@ struct CullUniform {
     pyramid: [f32; 4],
     /// x: the bucket offset appends go through, y: 1 to draw what the pyramid culled instead
     /// of what it kept (the Occlusion debug view), z: 1 when task and mesh shaders draw,
-    /// w: unused.
+    /// w: 1 in the camera's view, which leaves out the draws marked [`SUN_ONLY`].
     flags: [u32; 4],
     /// Where this view's own blocks start, since every view culls the same draws into one set
     /// of buffers. x: its surviving draws in the scratch buffer, y: its control words, z: the
@@ -166,6 +169,9 @@ pub(crate) struct MeshletDraw {
     /// Whether the normal cone may cull it: a masked or double-sided material shows triangles
     /// whose normals face away, so its clusters are never cone culled.
     pub cone_cullable: bool,
+    /// Whether only the sun's cascades draw it: a mesh in a room the frame's rooms and
+    /// portals culled (ADR 0064), which the camera's view leaves out.
+    pub sun_only: bool,
 }
 
 /// Which of the two paths a frame's meshlets are drawn by. They draw the same picture; the
@@ -694,7 +700,8 @@ impl MeshletRenderer {
                     ],
                     extra: [
                         draw.bucket,
-                        u32::from(!draw.cone_cullable) * NO_CONE_CULL,
+                        (u32::from(!draw.cone_cullable) * NO_CONE_CULL)
+                            | (u32::from(draw.sun_only) * SUN_ONLY),
                         slot,
                         0,
                     ],
@@ -805,7 +812,12 @@ impl MeshletRenderer {
                 u32::from(against.is_some()),
             ],
             pyramid: against.map_or([0.0; 4], |p| [p.size[0], p.size[1], p.levels as f32, 0.0]),
-            flags: [bucket_offset, u32::from(one.show_occluded), 0, 0],
+            flags: [
+                bucket_offset,
+                u32::from(one.show_occluded),
+                0,
+                u32::from(index == 0),
+            ],
             offsets: [
                 index * instance_count,
                 index * CONTROL_WORDS as u32,

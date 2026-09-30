@@ -45,6 +45,9 @@ struct MeshletInstance {
 // A material that is alpha tested or drawn from both sides has triangles facing the viewer
 // whatever its normals say, so the cone test is skipped for it.
 const MESHLET_NO_CONE_CULL: u32 = 1u;
+// A draw in a room the frame's rooms and portals culled (ADR 0064): the camera's view drops it
+// before anything else, and the sun's cascades cull and draw it as any other.
+const MESHLET_SUN_ONLY: u32 = 2u;
 
 // A visible pair the meshlet cull appended: x is the instance, y is the meshlet within it.
 alias VisibleMeshlet = vec2<u32>;

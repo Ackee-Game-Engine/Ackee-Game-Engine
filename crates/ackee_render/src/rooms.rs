@@ -25,8 +25,6 @@
 //! off ([`crate::Renderer::set_room_culling`]) cull nothing: the walk is not taken and every
 //! test says keep.
 
-use std::collections::HashMap;
-
 use ackee_core::math::{Mat4, Vec3, Vec4};
 use ackee_ecs::{Component, Entity, World};
 use ackee_scene::format::{PortalDesc, RoomDesc};
@@ -268,75 +266,117 @@ impl PortalLink {
 }
 
 /// A uniform grid over the rooms' bounds, so a thing is tested against the few rooms near it
-/// rather than every room in the scene.
+/// rather than every room in the scene. Dense over the rooms' extent (cells in one array, each
+/// cell's rooms a run of another), so a lookup is arithmetic, and anything wholly outside that
+/// extent -- the street, the sky, the next block -- has no rooms near it at once.
 #[derive(Debug, Clone, Default)]
 struct RoomGrid {
+    origin: Vec3,
     cell: f32,
-    cells: HashMap<(i32, i32, i32), Vec<u32>>,
+    dims: [i32; 3],
+    /// Where each cell's rooms start in `rooms`, and one past the last cell's.
+    starts: Vec<u32>,
+    rooms: Vec<u32>,
+    /// The extent the grid covers.
+    extent: Option<Aabb>,
 }
+
+/// Cells along each axis at most, so a city's worth of rooms spread wide is still a small grid.
+const GRID_CELLS: f32 = 48.0;
 
 impl RoomGrid {
     fn new(rooms: &[RoomBox]) -> Self {
-        if rooms.is_empty() {
+        let Some(extent) = rooms.iter().map(|r| r.bounds).reduce(|a, b| union(&a, &b)) else {
             return Self::default();
-        }
-        // About a room a cell: the rooms' mean largest extent, never under two metres.
+        };
+        // About a room a cell -- the rooms' mean largest extent, never under two metres -- and
+        // no more than `GRID_CELLS` along the longest side.
         let mean = rooms
             .iter()
             .map(|r| (r.bounds.max - r.bounds.min).max_element())
             .sum::<f32>()
             / rooms.len() as f32;
+        let size = extent.max - extent.min;
+        let cell = mean.max(2.0).max(size.max_element() / GRID_CELLS);
+        let dims = [0, 1, 2].map(|i| ((size[i] / cell).floor() as i32 + 1).max(1));
         let mut grid = Self {
-            cell: mean.max(2.0),
-            cells: HashMap::new(),
+            origin: extent.min,
+            cell,
+            dims,
+            starts: Vec::new(),
+            rooms: Vec::new(),
+            extent: Some(extent),
         };
-        for (index, room) in rooms.iter().enumerate() {
-            let (low, high) = grid.span(&room.bounds);
-            for x in low.0..=high.0 {
-                for y in low.1..=high.1 {
-                    for z in low.2..=high.2 {
-                        grid.cells.entry((x, y, z)).or_default().push(index as u32);
-                    }
-                }
-            }
+        let count = (dims[0] * dims[1] * dims[2]) as usize;
+        let spans: Vec<([i32; 3], [i32; 3])> = rooms.iter().map(|r| grid.span(&r.bounds)).collect();
+        let mut starts = vec![0u32; count + 1];
+        for (low, high) in &spans {
+            grid.each(*low, *high, |at| starts[at] += 1);
         }
+        let mut total = 0u32;
+        for slot in starts.iter_mut() {
+            let here = *slot;
+            *slot = total;
+            total += here;
+        }
+        let mut filled = starts.clone();
+        let mut members = vec![0u32; total as usize];
+        for (index, (low, high)) in spans.iter().enumerate() {
+            grid.each(*low, *high, |at| {
+                members[filled[at] as usize] = index as u32;
+                filled[at] += 1;
+            });
+        }
+        grid.starts = starts;
+        grid.rooms = members;
         grid
     }
 
-    fn span(&self, aabb: &Aabb) -> ((i32, i32, i32), (i32, i32, i32)) {
+    /// The cells a box covers, clamped to the grid.
+    fn span(&self, aabb: &Aabb) -> ([i32; 3], [i32; 3]) {
         let at = |p: Vec3| {
-            let c = (p / self.cell).floor();
-            (c.x as i32, c.y as i32, c.z as i32)
+            let c = ((p - self.origin) / self.cell).floor();
+            [0, 1, 2].map(|i| (c[i] as i32).clamp(0, self.dims[i] - 1))
         };
         (at(aabb.min), at(aabb.max))
+    }
+
+    fn each(&self, low: [i32; 3], high: [i32; 3], mut f: impl FnMut(usize)) {
+        for x in low[0]..=high[0] {
+            for y in low[1]..=high[1] {
+                for z in low[2]..=high[2] {
+                    f(((x * self.dims[1] + y) * self.dims[2] + z) as usize);
+                }
+            }
+        }
     }
 
     /// The rooms whose bounds may overlap `aabb`, each once, in index order.
     fn near(&self, aabb: &Aabb, room_count: usize, out: &mut Vec<u32>) {
         out.clear();
-        if self.cells.is_empty() {
+        let Some(extent) = &self.extent else {
+            return;
+        };
+        if !overlaps(extent, aabb) {
             return;
         }
         let (low, high) = self.span(aabb);
-        let cells = (i64::from(high.0 - low.0) + 1)
-            * (i64::from(high.1 - low.1) + 1)
-            * (i64::from(high.2 - low.2) + 1);
+        let cells = (0..3)
+            .map(|i| i64::from(high[i] - low[i]) + 1)
+            .product::<i64>();
         // Something larger than the building: every room is near it.
         if cells > room_count as i64 {
             out.extend(0..room_count as u32);
             return;
         }
-        for x in low.0..=high.0 {
-            for y in low.1..=high.1 {
-                for z in low.2..=high.2 {
-                    if let Some(rooms) = self.cells.get(&(x, y, z)) {
-                        out.extend_from_slice(rooms);
-                    }
-                }
-            }
+        self.each(low, high, |at| {
+            let (from, to) = (self.starts[at] as usize, self.starts[at + 1] as usize);
+            out.extend_from_slice(&self.rooms[from..to]);
+        });
+        if cells > 1 {
+            out.sort_unstable();
+            out.dedup();
         }
-        out.sort_unstable();
-        out.dedup();
     }
 }
 
@@ -348,6 +388,13 @@ pub struct RoomGraph {
     /// The portals of each room, and last the outside's.
     adjacency: Vec<Vec<u32>>,
     grid: RoomGrid,
+    /// Every portal the graph was made from, joined or not, and for each joined one its index
+    /// among them: what a cached graph is compared with and takes its open flags from.
+    quads: Vec<PortalQuad>,
+    joined: Vec<u32>,
+    /// Which joining of rooms this is: a new one for every graph made, so what was worked out
+    /// against an older one ([`Memberships`]) is not trusted.
+    generation: u64,
 }
 
 impl RoomGraph {
@@ -359,11 +406,22 @@ impl RoomGraph {
             portals: Vec::new(),
             adjacency: Vec::new(),
             grid,
+            quads: Vec::new(),
+            joined: Vec::new(),
+            generation: {
+                static GENERATIONS: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(1);
+                GENERATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
         };
-        let links: Vec<PortalLink> = portals
-            .into_iter()
-            .filter_map(|quad| graph.link(quad))
-            .collect();
+        let mut links = Vec::new();
+        for (index, quad) in portals.iter().enumerate() {
+            if let Some(link) = graph.link(*quad) {
+                links.push(link);
+                graph.joined.push(index as u32);
+            }
+        }
+        graph.quads = portals;
         graph.adjacency = vec![Vec::new(); graph.rooms.len() + 1];
         for (index, link) in links.iter().enumerate() {
             for region in [link.front, link.back] {
@@ -414,11 +472,91 @@ impl RoomGraph {
         Some(Self::new(rooms, portals))
     }
 
+    /// The same, reusing `cache` where the rooms and the portals' openings have not moved
+    /// since it was made -- only whether each portal is open is read again -- and replacing it
+    /// where they have. A frame then pays for reading the boxes, not for joining the portals.
+    pub fn from_world_cached<'a>(world: &World, cache: &'a mut Option<Self>) -> Option<&'a Self> {
+        let alpha = world
+            .resource::<ackee_core::FixedTime>()
+            .map_or(1.0, ackee_core::FixedTime::alpha);
+        let rooms: Vec<RoomBox> = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &Room,
+            )>()
+            .map(|(e, t, g, i, room)| {
+                let placed =
+                    render_transform(t, g, i, alpha).matrix() * Mat4::from_translation(room.offset);
+                RoomBox::new(Some(e), placed, room.half_extents)
+            })
+            .collect();
+        if rooms.is_empty() {
+            *cache = None;
+            return None;
+        }
+        let portals: Vec<PortalQuad> = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &Portal,
+            )>()
+            .map(|(e, t, g, i, portal)| {
+                let placed = render_transform(t, g, i, alpha).matrix();
+                PortalQuad::new(Some(e), placed, portal.size, portal.open)
+            })
+            .collect();
+        let same = cache.as_ref().is_some_and(|graph| {
+            graph.rooms == rooms
+                && graph.quads.len() == portals.len()
+                && graph
+                    .quads
+                    .iter()
+                    .zip(&portals)
+                    .all(|(a, b)| a.entity == b.entity && a.corners == b.corners)
+        });
+        match (same, cache.as_mut()) {
+            (true, Some(graph)) => {
+                for (link, &quad) in graph.portals.iter_mut().zip(&graph.joined) {
+                    link.quad.open = portals[quad as usize].open;
+                }
+                graph.quads = portals;
+            }
+            _ => *cache = Some(Self::new(rooms, portals)),
+        }
+        cache.as_ref()
+    }
+
     fn slot(&self, region: Region) -> usize {
         match region {
             OUTSIDE => self.rooms.len(),
             room => room,
         }
+    }
+
+    /// Which rooms a box reaches into (grown by the margin), and whether it reaches out of
+    /// every room: [`RoomVisit::keeps`] with the reached rooms left to be asked later.
+    fn membership(&self, bounds: &Aabb) -> (Vec<u32>, bool) {
+        let mut near = Vec::with_capacity(8);
+        self.grid.near(bounds, self.rooms.len(), &mut near);
+        if near.is_empty() {
+            return (Vec::new(), true);
+        }
+        let grown = grown(bounds, INSIDE_MARGIN);
+        let inside: Vec<u32> = near
+            .iter()
+            .copied()
+            .filter(|&i| self.rooms[i as usize].intersects(&grown))
+            .collect();
+        let outside = !corners(bounds).iter().all(|&corner| {
+            near.iter()
+                .any(|&i| self.rooms[i as usize].contains(corner, INSIDE_MARGIN))
+        });
+        (inside, outside)
     }
 
     /// The smallest room containing a point, or the outside.
@@ -427,7 +565,7 @@ impl RoomGraph {
             min: point,
             max: point,
         };
-        let mut near = Vec::new();
+        let mut near = Vec::with_capacity(8);
         self.grid.near(&probe, self.rooms.len(), &mut near);
         near.iter()
             .map(|&i| i as usize)
@@ -758,6 +896,52 @@ impl RoomVisit {
         })
     }
 
+    /// The same test for an entity, through what `members` remembers of where it stands:
+    /// which rooms its bounds reach into and whether they reach out of every room. Worked out
+    /// once and kept while the entity's matrix, its `mesh` (any number that changes with what
+    /// its bounds are made of) and the rooms stay as they were, so a building's furniture costs
+    /// a lookup a frame rather than a test against the rooms.
+    pub fn keeps_entity(
+        &self,
+        graph: &RoomGraph,
+        members: &mut Memberships,
+        entity: Entity,
+        model: &Mat4,
+        mesh: u64,
+        bounds: impl FnOnce() -> Option<Aabb>,
+    ) -> bool {
+        if !self.active {
+            return true;
+        }
+        if members.generation != graph.generation {
+            members.entries.clear();
+            members.generation = graph.generation;
+        }
+        let frame = members.frame;
+        let member = match members.entries.get_mut(&entity) {
+            Some(member) if member.model == *model && member.mesh == mesh => member,
+            _ => {
+                let Some(bounds) = bounds() else {
+                    return true;
+                };
+                let (rooms, outside) = graph.membership(&bounds);
+                members.entries.insert(
+                    entity,
+                    Member {
+                        model: *model,
+                        mesh,
+                        rooms,
+                        outside,
+                        seen: frame,
+                    },
+                );
+                members.entries.get_mut(&entity).expect("inserted above")
+            }
+        };
+        member.seen = frame;
+        member.outside || member.rooms.iter().any(|&room| self.reached[room as usize])
+    }
+
     /// The rooms the walk reached, by entity.
     pub fn reached_rooms(&self, graph: &RoomGraph) -> Vec<Entity> {
         graph
@@ -842,6 +1026,71 @@ pub(crate) fn sphere_bounds(center: Vec3, radius: f32) -> Aabb {
     Aabb {
         min: center - Vec3::splat(radius),
         max: center + Vec3::splat(radius),
+    }
+}
+
+/// Where each still thing stands among the rooms, kept from frame to frame
+/// ([`RoomVisit::keeps_entity`]).
+#[derive(Debug, Default)]
+pub struct Memberships {
+    entries: std::collections::HashMap<Entity, Member, EntityHashing>,
+    generation: u64,
+    frame: u64,
+}
+
+impl Memberships {
+    /// Starts a frame: what is not seen in this one and the next few is forgotten.
+    pub fn begin_frame(&mut self) {
+        self.frame += 1;
+        if self.frame.is_multiple_of(64) {
+            let frame = self.frame;
+            self.entries.retain(|_, member| frame - member.seen < 64);
+        }
+    }
+
+    /// Entities remembered.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether none is.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+#[derive(Debug)]
+struct Member {
+    model: Mat4,
+    mesh: u64,
+    rooms: Vec<u32>,
+    outside: bool,
+    seen: u64,
+}
+
+/// A hash for entities, which are already well-spread numbers: one multiply rather than SipHash.
+type EntityHashing = std::hash::BuildHasherDefault<EntityHasher>;
+
+#[derive(Debug, Default)]
+struct EntityHasher(u64);
+
+impl std::hash::Hasher for EntityHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
     }
 }
 

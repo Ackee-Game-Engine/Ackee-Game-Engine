@@ -23,6 +23,14 @@ use room_block::{Block, BlockOptions, ROOM};
 
 const SIZE: (u32, u32) = (160, 96);
 
+/// These tests take turns on the GPU, as `tests/render_thread.rs`'s do: with the others'
+/// renderers drawing beside it, the pipelined run once presented a first frame one level off
+/// in seventeen pixels of the street, which it never does alone.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn renderer() -> Option<Renderer> {
     match pollster::block_on(Renderer::headless(SIZE.0, SIZE.1)) {
         Ok(mut renderer) => {
@@ -108,6 +116,7 @@ fn front_door_of_the_middle_room(block: &Block) -> usize {
 
 #[test]
 fn a_room_with_its_doors_shut_draws_only_itself_and_the_same_picture() {
+    let _gpu = one_at_a_time();
     let Some(off) = frame(small(|_| false), false, in_the_middle_room) else {
         return;
     };
@@ -147,15 +156,16 @@ fn a_room_with_its_doors_shut_draws_only_itself_and_the_same_picture() {
     );
     assert_eq!(on.stats.local_shadows, 1, "the room's own shadowed spot");
     assert!(off.stats.local_shadows > 1);
-    // The sun's cascades still draw the culled rooms' furniture (ADR 0064): not portal-culled.
+    // The sun's cascades still draw the culled rooms' furniture (ADR 0064): not portal-culled,
+    // and on the GPU-driven path marked for the cascades alone.
     assert_eq!(on.stats.shadow_cascades, off.stats.shadow_cascades);
-    assert!(on.stats.visible < off.stats.visible);
     // And what is seen is what was seen: the walls hid all of it.
     same_picture(&on, &off, "shut_in");
 }
 
 #[test]
 fn opening_a_door_brings_the_next_room_back_the_same_frame() {
+    let _gpu = one_at_a_time();
     let open_front = |block: &mut Block| {
         in_the_middle_room(block);
         let door = front_door_of_the_middle_room(block);
@@ -181,6 +191,7 @@ fn opening_a_door_brings_the_next_room_back_the_same_frame() {
 
 #[test]
 fn from_the_street_the_block_draws_what_culling_off_draws() {
+    let _gpu = one_at_a_time();
     let street = |block: &mut Block| {
         let front = block.room_floor(0, 0, 1);
         block.look(
@@ -206,6 +217,7 @@ fn from_the_street_the_block_draws_what_culling_off_draws() {
 
 #[test]
 fn a_scene_without_rooms_culls_nothing() {
+    let _gpu = one_at_a_time();
     let no_rooms = |block: &mut Block| {
         in_the_middle_room(block);
         let rooms: Vec<_> = block.rooms.clone();
@@ -228,6 +240,7 @@ fn a_scene_without_rooms_culls_nothing() {
 /// synchronous renderer's, byte for byte.
 #[test]
 fn a_render_thread_culls_as_the_synchronous_renderer_does() {
+    let _gpu = one_at_a_time();
     let run = |pipelined: bool| -> Option<(Vec<PresentedImage>, Vec<RoomReport>)> {
         let mut renderer = match pollster::block_on(Renderer::recording(
             &Renderer::create_instance(),

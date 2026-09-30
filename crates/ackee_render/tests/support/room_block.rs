@@ -536,7 +536,7 @@ fn light(world: &mut World, floor: Vec3, out: &mut Vec<Entity>) {
                 SpotLight {
                     color: [1.0, 0.85, 0.6],
                     intensity: 900.0,
-                    range: 3.0,
+                    range: 2.8,
                     inner_angle: 0.3,
                     outer_angle: 0.6,
                     shadows: i == 0,

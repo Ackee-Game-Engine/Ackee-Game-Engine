@@ -1518,11 +1518,9 @@ struct Draw {
 impl Draw {
     /// Whether the material asks for something only the classic vertex path does: a sway, a
     /// mesh left out of the shadow views, or a view model's squeezed depth. The GPU-driven
-    /// path emits its vertices and picks its casters without a material to ask. A mesh rooms
-    /// culled is not offered to the GPU's views either, since the camera is one of them, so
-    /// the sun's cascades draw it from their own lists.
+    /// path emits its vertices and picks its casters without a material to ask.
     fn needs_vertex_path(&self) -> bool {
-        self.sway || !self.cast_shadows || self.view_model || self.behind
+        self.sway || !self.cast_shadows || self.view_model
     }
 }
 
@@ -2864,6 +2862,10 @@ pub(crate) struct RenderAssets {
     /// What the last frame's room culling came to ([`Renderer::room_report`]). Behind a lock
     /// because the extraction that writes it only reads the renderer.
     room_report: std::sync::Mutex<crate::rooms::RoomReport>,
+    /// The rooms and portals as last joined, kept while none of them moves.
+    room_graph: std::sync::Mutex<Option<crate::rooms::RoomGraph>>,
+    /// Where each mesh stands among them, kept while it and they stay put.
+    room_members: std::sync::Mutex<crate::rooms::Memberships>,
     /// Draw a 3D camera orthographically, this many metres above and below its centre: an
     /// editor's Top, Front and Side views.
     orthographic: Option<f32>,
@@ -4210,6 +4212,8 @@ impl Renderer {
                 hidden_tick: None,
                 room_culling: true,
                 room_report: std::sync::Mutex::default(),
+                room_graph: std::sync::Mutex::default(),
+                room_members: std::sync::Mutex::default(),
                 orthographic: None,
                 soft_dot: Handle::from_raw_parts(u32::MAX, 0),
                 terrains: SharedPool::new(),
@@ -10476,13 +10480,18 @@ impl Renderer {
         // Rooms and portals (ADR 0064): the rooms the camera's own and the open portals it
         // can see reach, and a test everything below is read through. Without rooms, or
         // without perspective, the test keeps everything.
+        let mut graph_cache = self
+            .assets
+            .room_graph
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let room_graph = match self.assets.room_culling && view.perspective {
-            true => crate::rooms::RoomGraph::from_world(world),
+            true => crate::rooms::RoomGraph::from_world_cached(world, &mut graph_cache),
             false => None,
         };
         let no_rooms = crate::rooms::RoomGraph::default();
-        let graph = room_graph.as_ref().unwrap_or(&no_rooms);
-        let mut rooms = match &room_graph {
+        let graph = room_graph.unwrap_or(&no_rooms);
+        let mut rooms = match room_graph {
             Some(graph) => graph.visit(&crate::rooms::RoomView {
                 eye: view.position,
                 view_proj: view.view_proj,
@@ -10493,10 +10502,18 @@ impl Renderer {
         // A culled room's meshes stay for the sun's views, the ray scene and the clipmap,
         // where any of them could be drawn this frame; otherwise they are dropped.
         let carry_culled = light.shadows
-            || settings.ray_tracing
+            || (settings.ray_tracing
+                && (settings.post.reflections.is_some() || settings.probes.enabled))
             || settings.voxels.enabled
             || settings.probes.enabled
             || settings.debug_view != DebugView::None;
+        let mut room_members = self
+            .assets
+            .room_members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        room_members.begin_frame();
+        let room_members = std::cell::RefCell::new(&mut *room_members);
         let placed = |t: &Transform, g: Option<&GlobalTransform>, i: Option<&Interpolated>| {
             render_transform(t, g, i, alpha)
         };
@@ -10611,16 +10628,27 @@ impl Renderer {
             .filter(|(e, ..)| !self.assets.hidden.contains(e))
             .flat_map(|(e, t, g, i, r, lods, parts)| {
                 let model = render_transform(t, g, i, alpha).matrix();
-                // Held by the rooms as the model's own mesh and its other primitives, together.
+                // Held by the rooms as the model's own mesh and its other primitives, together,
+                // worked out once for as long as it stands still.
                 let behind = rooms.active && {
-                    let bounds = parts
-                        .iter()
-                        .flat_map(|p| &p.parts)
-                        .filter_map(|part| mesh_bounds(&model, part.mesh))
-                        .fold(mesh_bounds(&model, r.mesh), |all, b| {
-                            Some(all.map_or(b, |a| crate::rooms::union(&a, &b)))
-                        });
-                    !keeps(bounds)
+                    let bounds = || {
+                        parts
+                            .iter()
+                            .flat_map(|p| &p.parts)
+                            .filter_map(|part| mesh_bounds(&model, part.mesh))
+                            .fold(mesh_bounds(&model, r.mesh), |all, b| {
+                                Some(all.map_or(b, |a| crate::rooms::union(&a, &b)))
+                            })
+                    };
+                    let key = r.mesh.to_bits() ^ parts.map_or(0, |p| p.parts.len() as u64) << 48;
+                    !rooms.keeps_entity(
+                        graph,
+                        &mut room_members.borrow_mut(),
+                        e,
+                        &model,
+                        key,
+                        bounds,
+                    )
                 };
                 culled.meshes += u32::from(behind);
                 if behind && !carry_culled {
@@ -10841,7 +10869,7 @@ impl Renderer {
         };
         rooms.culled = culled;
         if let Ok(mut report) = self.assets.room_report.lock() {
-            *report = crate::rooms::RoomReport::new(room_graph.as_ref(), &rooms);
+            *report = crate::rooms::RoomReport::new(room_graph, &rooms);
         }
         FramePacket {
             camera: view,
@@ -12634,6 +12662,11 @@ impl RenderFrame {
                 );
             if behind {
                 // Behind a wall the camera cannot see past (ADR 0064): the sun's views only.
+                // One the GPU culls goes to it marked so, and its view of the camera drops it
+                // first; one on the vertex path is in the sun's caster lists below.
+                if driven {
+                    opaque.push(draw);
+                }
             } else if driven || camera_frustum.intersects(model, &bounds) {
                 if let (Some(key), Some(pass)) = (posed_key, self.skinning.as_mut()) {
                     pass.request(key);
@@ -12848,6 +12881,7 @@ impl RenderFrame {
                     // so its clusters keep every one of them.
                     cone_cullable: draw.key.template != MaterialTemplate::Masked
                         && !draw.key.double_sided,
+                    sun_only: draw.behind,
                 }
             })
             .collect();

@@ -913,33 +913,57 @@ impl RoomVisit {
         if !self.active {
             return true;
         }
-        if members.generation != graph.generation {
+        self.begin_members(graph, members);
+        let (keeps, found) = self.look_up(graph, members, entity, model, mesh, bounds);
+        members.remember(entity, found);
+        keeps
+    }
+
+    /// [`RoomVisit::keeps_entity`] in two halves, so that many entities can be looked up at
+    /// once (extraction's walk over the meshes on the worker pool, Phase 23): this first, on
+    /// the thread that owns `members`, before any [`RoomVisit::look_up`] of the frame.
+    pub fn begin_members(&self, graph: &RoomGraph, members: &mut Memberships) {
+        if self.active && members.generation != graph.generation {
             members.entries.clear();
             members.generation = graph.generation;
         }
-        let frame = members.frame;
-        let member = match members.entries.get_mut(&entity) {
-            Some(member) if member.model == *model && member.mesh == mesh => member,
-            _ => {
-                let Some(bounds) = bounds() else {
-                    return true;
-                };
-                let (rooms, outside) = graph.membership(&bounds);
-                members.entries.insert(
-                    entity,
-                    Member {
-                        model: *model,
-                        mesh,
-                        rooms,
-                        outside,
-                        seen: frame,
-                    },
-                );
-                members.entries.get_mut(&entity).expect("inserted above")
+    }
+
+    /// Whether the entity stays, from what `members` remembers where that still holds and
+    /// from the rooms where it does not, without writing anything: the second half is
+    /// [`Memberships::remember`], which takes what this found.
+    pub fn look_up(
+        &self,
+        graph: &RoomGraph,
+        members: &Memberships,
+        entity: Entity,
+        model: &Mat4,
+        mesh: u64,
+        bounds: impl FnOnce() -> Option<Aabb>,
+    ) -> (bool, Found) {
+        if !self.active {
+            return (true, Found::Nothing);
+        }
+        let (rooms, outside) = match members.entries.get(&entity) {
+            Some(member) if member.model == *model && member.mesh == mesh => {
+                let keeps =
+                    member.outside || member.rooms.iter().any(|&room| self.reached[room as usize]);
+                return (keeps, Found::Remembered);
             }
+            _ => match bounds() {
+                Some(bounds) => graph.membership(&bounds),
+                None => return (true, Found::Nothing),
+            },
         };
-        member.seen = frame;
-        member.outside || member.rooms.iter().any(|&room| self.reached[room as usize])
+        let keeps = outside || rooms.iter().any(|&room| self.reached[room as usize]);
+        let member = Member {
+            model: *model,
+            mesh,
+            rooms,
+            outside,
+            seen: members.frame,
+        };
+        (keeps, Found::New(Box::new(member)))
     }
 
     /// The rooms the walk reached, by entity.
@@ -1039,6 +1063,22 @@ pub struct Memberships {
 }
 
 impl Memberships {
+    /// Writes back what [`RoomVisit::look_up`] found for `entity`: that it was seen this
+    /// frame, and where it stands if that was worked out anew.
+    pub fn remember(&mut self, entity: Entity, found: Found) {
+        match found {
+            Found::Nothing => {}
+            Found::Remembered => {
+                if let Some(member) = self.entries.get_mut(&entity) {
+                    member.seen = self.frame;
+                }
+            }
+            Found::New(member) => {
+                self.entries.insert(entity, *member);
+            }
+        }
+    }
+
     /// Starts a frame: what is not seen in this one and the next few is forgotten.
     pub fn begin_frame(&mut self) {
         self.frame += 1;
@@ -1059,8 +1099,20 @@ impl Memberships {
     }
 }
 
+/// What [`RoomVisit::look_up`] found of an entity, for [`Memberships::remember`].
 #[derive(Debug)]
-struct Member {
+pub enum Found {
+    /// Nothing to remember: culling is off, or the entity has no bounds.
+    Nothing,
+    /// What was remembered still holds.
+    Remembered,
+    /// Where it stands, worked out anew.
+    New(Box<Member>),
+}
+
+/// Where an entity stands among the rooms, as [`Memberships`] remember it.
+#[derive(Debug)]
+pub struct Member {
     model: Mat4,
     mesh: u64,
     rooms: Vec<u32>,

@@ -143,6 +143,72 @@ pub fn scope_here<'scope, R>(body: impl FnOnce(&Scope<'scope, '_>) -> R) -> R {
     imp::scope_here(body)
 }
 
+/// [`par_chunks`] for a thread outside the pool: the caller takes chunks itself, in order, and
+/// workers that are free take the others, so the call is never slower than the caller doing it
+/// alone however busy the pool is with someone else's work. Results come back in chunk order.
+///
+/// ```
+/// use ackee_core::tasks;
+///
+/// let sums = tasks::par_chunks_here(&[1, 2, 3, 4, 5], 2, |start, chunk| {
+///     (start, chunk.iter().sum::<i32>())
+/// });
+/// assert_eq!(sums, [(0, 3), (2, 7), (4, 5)]);
+/// ```
+pub fn par_chunks_here<T, R>(
+    items: &[T],
+    chunk: usize,
+    body: impl Fn(usize, &[T]) -> R + Send + Sync,
+) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+{
+    use std::sync::Mutex;
+    let chunk = chunk.max(1);
+    let count = items.len().div_ceil(chunk);
+    let serial = || {
+        items
+            .chunks(chunk)
+            .enumerate()
+            .map(|(i, slice)| body(i * chunk, slice))
+            .collect()
+    };
+    if count <= 1 || thread_count() <= 1 {
+        return serial();
+    }
+    let results: Vec<Mutex<Option<R>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= count {
+                break;
+            }
+            let start = index * chunk;
+            let slice = &items[start..(start + chunk).min(items.len())];
+            let result = body(start, slice);
+            *results[index].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        }
+    };
+    let work = &work;
+    let helpers = (count - 1).min(thread_count());
+    scope_here(|s| {
+        for _ in 0..helpers {
+            s.spawn(work);
+        }
+        work();
+    });
+    results
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+                .expect("every chunk ran")
+        })
+        .collect()
+}
+
 /// Runs both closures, in parallel when the pool has room.
 pub fn join<A, B, RA, RB>(a: A, b: B) -> (RA, RB)
 where
@@ -573,6 +639,19 @@ mod tests {
         });
         assert_eq!(body_thread, caller);
         assert_eq!(done.load(Ordering::Relaxed), 32);
+    }
+
+    #[test]
+    fn chunks_taken_here_come_back_in_order() {
+        let items: Vec<u32> = (0..10_000).collect();
+        let here = par_chunks_here(&items, 97, |start, chunk| {
+            (start, chunk.iter().map(|&n| u64::from(n)).sum::<u64>())
+        });
+        let there = par_chunks(&items, 97, |start, chunk| {
+            (start, chunk.iter().map(|&n| u64::from(n)).sum::<u64>())
+        });
+        assert_eq!(here, there);
+        assert!(par_chunks_here(&[] as &[u32], 4, |_, c| c.len()).is_empty());
     }
 
     #[test]

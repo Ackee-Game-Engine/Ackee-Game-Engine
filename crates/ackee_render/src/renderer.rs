@@ -1513,7 +1513,17 @@ struct Draw {
     view_model: bool,
     /// Whether rooms culled it ([`crate::rooms`]): it is drawn into the sun's views only.
     behind: bool,
+    /// Whether the GPU-driven path culls and draws it (its mesh's meshlets), decided once where
+    /// the draw is made rather than again by every list that asks.
+    driven: bool,
 }
+
+/// A static mesh's draw as extraction leaves it: entity, model, renderer, fade, and whether
+/// the rooms culled it.
+type MeshEntry = (Option<Entity>, Mat4, MeshRenderer, f32, bool);
+
+/// Static meshes a task of extraction's walk takes on the worker pool.
+const EXTRACT_CHUNK: usize = 256;
 
 impl Draw {
     /// Whether the material asks for something only the classic vertex path does: a sway, a
@@ -10301,45 +10311,6 @@ impl RenderFrame {
 }
 
 impl Renderer {
-    /// The draws one mesh turns into: itself, or the level of detail its size on screen
-    /// picks, or the two either side of a crossover each dithered to a fraction.
-    fn levels_for(
-        &self,
-        view: &FrameCamera,
-        entity: Option<Entity>,
-        model: Mat4,
-        renderer: MeshRenderer,
-        lods: Option<&crate::components::MeshLods>,
-    ) -> Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> {
-        let Some(lods) = lods.filter(|lods| lods.levels.len() > 1) else {
-            return vec![(entity, model, renderer, 1.0)];
-        };
-        let Some(mesh) = self.assets.meshes.get(renderer.mesh) else {
-            return vec![(entity, model, renderer, 1.0)];
-        };
-        let (index, fade) = lods.select(screen_size(view, &model, &mesh.bounds));
-        let at = |level: &crate::components::LodLevel, fade: f32| {
-            (
-                entity,
-                model,
-                MeshRenderer {
-                    mesh: level.mesh,
-                    material: level.material.unwrap_or(renderer.material),
-                },
-                fade,
-            )
-        };
-        let level = &lods.levels[index];
-        if fade >= 1.0 || index + 1 >= lods.levels.len() {
-            return vec![at(level, 1.0)];
-        }
-        // Mid-crossover: both levels. The fine one keeps the dither cells below `fade`; the
-        // coarse one is given the negative of the same number, which is how it is told to keep
-        // the cells the other left. Two draws each keeping "half" would otherwise keep the
-        // same half, and the coarse level would never appear at all.
-        vec![at(level, fade), at(&lods.levels[index + 1], fade - 1.0)]
-    }
-
     /// The levels of detail a skinned model draws its own mesh at.
     ///
     /// The same component and the same thresholds a static model uses, and for the same reason:
@@ -10694,7 +10665,7 @@ impl Renderer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         room_members.begin_frame();
-        let room_members = std::cell::RefCell::new(&mut *room_members);
+        rooms.begin_members(graph, &mut room_members);
         let placed = |t: &Transform, g: Option<&GlobalTransform>, i: Option<&Interpolated>| {
             render_transform(t, g, i, alpha)
         };
@@ -10796,7 +10767,11 @@ impl Renderer {
                 )
             })
             .collect();
-        let meshes: Vec<(Option<Entity>, Mat4, MeshRenderer, f32, bool)> = world
+        // The camera's walk over the static meshes -- where each stands, whether the rooms keep
+        // it and which levels of detail it draws -- on the worker pool, in the world's order
+        // (Phase 23). What the rooms remember of each is read there and written back here, so
+        // what they decide and remember is what one thread would have.
+        let rows: Vec<_> = world
             .query_ref::<(
                 Entity,
                 &Transform,
@@ -10807,50 +10782,67 @@ impl Renderer {
                 Option<&MeshParts>,
             )>()
             .filter(|(e, ..)| !self.assets.hidden.contains(e))
-            .flat_map(|(e, t, g, i, r, lods, parts)| {
-                let model = render_transform(t, g, i, alpha).matrix();
-                // Held by the rooms as the model's own mesh and its other primitives, together,
-                // worked out once for as long as it stands still.
-                let behind = rooms.active && {
-                    let bounds = || {
-                        parts
-                            .iter()
-                            .flat_map(|p| &p.parts)
-                            .filter_map(|part| mesh_bounds(&model, part.mesh))
-                            .fold(mesh_bounds(&model, r.mesh), |all, b| {
-                                Some(all.map_or(b, |a| crate::rooms::union(&a, &b)))
-                            })
-                    };
-                    let key = r.mesh.to_bits() ^ parts.map_or(0, |p| p.parts.len() as u64) << 48;
-                    !rooms.keeps_entity(
-                        graph,
-                        &mut room_members.borrow_mut(),
-                        e,
-                        &model,
-                        key,
-                        bounds,
-                    )
-                };
-                culled.meshes += u32::from(behind);
-                if behind && !carry_culled {
-                    return Vec::new();
-                }
-                let mut levels = self.levels_for(&view, Some(e), model, *r, lods);
-                // Levels are the *model's*: a second primitive is another part of the same
-                // object, not a coarser version of it, so it draws at every distance.
-                levels.extend(parts.iter().flat_map(|p| &p.parts).map(|part| {
-                    let renderer = MeshRenderer {
-                        mesh: part.mesh,
-                        material: part.material,
-                    };
-                    (Some(e), model, renderer, 1.0)
-                }));
-                levels
-                    .into_iter()
-                    .map(|(e, model, r, fade)| (e, model, r, fade, behind))
-                    .collect()
-            })
             .collect();
+        let walked: Vec<(Entity, crate::rooms::Found, bool, Vec<MeshEntry>)> = {
+            let (rooms, members, view) = (&rooms, &*room_members, &view);
+            let mesh_pool = &self.assets.meshes;
+            ackee_core::tasks::par_chunks_here(&rows, EXTRACT_CHUNK, |_, chunk| {
+                chunk
+                    .iter()
+                    .map(|&(e, t, g, i, r, lods, parts)| {
+                        let model = render_transform(t, g, i, alpha).matrix();
+                        // Held by the rooms as the model's own mesh and its other primitives,
+                        // together, worked out once for as long as it stands still.
+                        let bounds = || {
+                            let mesh_bounds = |mesh: Handle<GpuMesh>| {
+                                mesh_pool
+                                    .get(mesh)
+                                    .map(|mesh| crate::rooms::world_bounds(&model, &mesh.bounds))
+                            };
+                            parts
+                                .iter()
+                                .flat_map(|p| &p.parts)
+                                .filter_map(|part| mesh_bounds(part.mesh))
+                                .fold(mesh_bounds(r.mesh), |all, b| {
+                                    Some(all.map_or(b, |a| crate::rooms::union(&a, &b)))
+                                })
+                        };
+                        let key =
+                            r.mesh.to_bits() ^ parts.map_or(0, |p| p.parts.len() as u64) << 48;
+                        let (keeps, found) = rooms.look_up(graph, members, e, &model, key, bounds);
+                        let behind = !keeps;
+                        if behind && !carry_culled {
+                            return (e, found, behind, Vec::new());
+                        }
+                        let mut levels = levels_of(mesh_pool, view, Some(e), model, *r, lods);
+                        // Levels are the *model's*: a second primitive is another part of the
+                        // same object, not a coarser version of it, so it draws at every
+                        // distance.
+                        levels.extend(parts.iter().flat_map(|p| &p.parts).map(|part| {
+                            let renderer = MeshRenderer {
+                                mesh: part.mesh,
+                                material: part.material,
+                            };
+                            (Some(e), model, renderer, 1.0)
+                        }));
+                        let levels = levels
+                            .into_iter()
+                            .map(|(e, model, r, fade)| (e, model, r, fade, behind))
+                            .collect();
+                        (e, found, behind, levels)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        };
+        let mut meshes: Vec<MeshEntry> = Vec::with_capacity(walked.len());
+        for (e, found, behind, levels) in walked {
+            room_members.remember(e, found);
+            culled.meshes += u32::from(behind);
+            meshes.extend(levels);
+        }
         let mut virtual_room_culled = Vec::new();
         let virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)> = world
             .query_ref::<(
@@ -12746,7 +12738,7 @@ impl RenderFrame {
                 }
                 _ => None,
             };
-            let draw = Draw {
+            let mut draw = Draw {
                 entity,
                 mesh,
                 material,
@@ -12770,6 +12762,7 @@ impl RenderFrame {
                 cast_shadows: desc.cast_shadows,
                 view_model: desc.view_model,
                 behind,
+                driven: false,
             };
             let transparent_template = desc.template == MaterialTemplate::Transparent;
             // Skinned meshes stand still in the clipmap: the voxelizer reads a mesh's vertices
@@ -12842,6 +12835,7 @@ impl RenderFrame {
                     mesh,
                     self.geometry.as_ref(),
                 );
+            draw.driven = driven;
             if behind {
                 // Behind a wall the camera cannot see past (ADR 0064): the sun's views only.
                 // One the GPU culls goes to it marked so, and its view of the camera drops it
@@ -12898,10 +12892,11 @@ impl RenderFrame {
         let cascade_count = cascades.len();
         // The rain occlusion map's slot, where there is one: straight after the cascades.
         let occlusion_index = occlusion_view.map(|_| cascade_count);
-        let shadow_casters: Vec<Vec<Draw>> = shadow_views
-            .iter()
-            .enumerate()
-            .map(|(index, view_proj)| {
+        // One view a task, the render thread and the worker pool's free threads taking them
+        // (Phase 23), back in the views' order.
+        let shadow_casters: Vec<Vec<Draw>> =
+            ackee_core::tasks::par_chunks_here(&shadow_views, 1, |index, views| {
+                let view_proj = &views[0];
                 let driven = index < cascade_count;
                 // The occlusion map is the *static* world seen from above: a character
                 // standing in the rain does not keep it off the ground behind him, and a map
@@ -12916,16 +12911,7 @@ impl RenderFrame {
                 let mut casters: Vec<Draw> = shadow_candidates
                     .iter()
                     .filter(|(d, _)| sun_view || !d.behind)
-                    .filter(|(d, _)| {
-                        !(driven
-                            && d.posed.is_none()
-                            && meshlet_path(
-                                d.needs_vertex_path(),
-                                d.key,
-                                d.mesh,
-                                self.geometry.as_ref(),
-                            ))
-                    })
+                    .filter(|(d, _)| !(driven && d.driven))
                     .filter(|(d, _)| {
                         !static_only || (!d.key.skinned && !d.key.morphing && d.posed.is_none())
                     })
@@ -12943,8 +12929,7 @@ impl RenderFrame {
                     )
                 });
                 casters
-            })
-            .collect();
+            });
         // A character the camera cannot see may still cast into a cascade, and the cascade
         // draws its posed copy: the pass has to fill it whatever the camera thought.
         if let Some(pass) = self.skinning.as_mut() {
@@ -13016,15 +13001,8 @@ impl RenderFrame {
         // The partition is stable and the list is already sorted by `(key, material, mesh)`,
         // of which a bucket is a prefix — so a bucket's draws come out as a contiguous run
         // and its block of the visible list is a prefix sum.
-        let (driven, on_foot): (Vec<Draw>, Vec<Draw>) = opaque.into_iter().partition(|draw| {
-            draw.posed.is_none()
-                && meshlet_path(
-                    draw.needs_vertex_path(),
-                    draw.key,
-                    draw.mesh,
-                    self.geometry.as_ref(),
-                )
-        });
+        let (driven, on_foot): (Vec<Draw>, Vec<Draw>) =
+            opaque.into_iter().partition(|draw| draw.driven);
         let meshlet_count = driven.len();
         let mut meshlet_buckets: Vec<(PipelineKey, Handle<Material>)> = Vec::new();
         let meshlet_draws: Vec<MeshletDraw> = driven
@@ -18982,6 +18960,46 @@ fn screen_size(view: &FrameCamera, model: &Mat4, bounds: &Aabb) -> f32 {
         // The orthographic projection's Y scale is two over the view's height.
         false => radius * view.projection.y_axis.y,
     }
+}
+
+/// The draws one mesh turns into: itself, or the level of detail its size on screen picks, or
+/// the two either side of a crossover each dithered to a fraction. Over the mesh pool alone, so
+/// that extraction's walk can call it on the worker pool (Phase 23).
+fn levels_of(
+    meshes: &crate::shared_pool::SharedPool<GpuMesh>,
+    view: &FrameCamera,
+    entity: Option<Entity>,
+    model: Mat4,
+    renderer: MeshRenderer,
+    lods: Option<&crate::components::MeshLods>,
+) -> Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> {
+    let Some(lods) = lods.filter(|lods| lods.levels.len() > 1) else {
+        return vec![(entity, model, renderer, 1.0)];
+    };
+    let Some(mesh) = meshes.get(renderer.mesh) else {
+        return vec![(entity, model, renderer, 1.0)];
+    };
+    let (index, fade) = lods.select(screen_size(view, &model, &mesh.bounds));
+    let at = |level: &crate::components::LodLevel, fade: f32| {
+        (
+            entity,
+            model,
+            MeshRenderer {
+                mesh: level.mesh,
+                material: level.material.unwrap_or(renderer.material),
+            },
+            fade,
+        )
+    };
+    let level = &lods.levels[index];
+    if fade >= 1.0 || index + 1 >= lods.levels.len() {
+        return vec![at(level, 1.0)];
+    }
+    // Mid-crossover: both levels. The fine one keeps the dither cells below `fade`; the
+    // coarse one is given the negative of the same number, which is how it is told to keep
+    // the cells the other left. Two draws each keeping "half" would otherwise keep the
+    // same half, and the coarse level would never appear at all.
+    vec![at(level, fade), at(&lods.levels[index + 1], fade - 1.0)]
 }
 
 /// Binds a draw's vertices: the mesh's own, or the copy the skinning pass posed into the arena.

@@ -608,6 +608,11 @@ fn report_presents(world: &mut World) {
         ),
         None => println!("presented {presented} frames ({generated} generated)"),
     }
+    // Where frames were generated, how evenly the real frames sat between them: each real frame's
+    // time after its generated frame, as a share of the time to the next generated frame.
+    if let Some(pacing) = frame_generation_pacing(timed) {
+        println!("{pacing}");
+    }
     // And where dynamic resolution ran, where it left the scale and what it measured.
     if let Some(timing) = renderer.dynamic_resolution_timing() {
         let (render, output) = (renderer.render_size(), renderer.size());
@@ -627,6 +632,41 @@ fn report_presents(world: &mut World) {
             timing.name(),
         );
     }
+}
+
+/// `frame generation pacing: ...` for a run's presents (oldest first), where generated and real
+/// frames alternate: the median share of the generated-to-generated interval at which the real
+/// frame was shown (half is even), how many real frames were within a tenth of half, and how many
+/// presents alternated as generated, real, generated.
+fn frame_generation_pacing(presents: &[ackee_engine::render::PresentRecord]) -> Option<String> {
+    let mut shares = Vec::new();
+    for triple in presents.windows(3) {
+        if let [g, r, next] = triple
+            && g.generated
+            && !r.generated
+            && next.generated
+            && next.at > g.at
+        {
+            shares.push((r.at - g.at).as_secs_f64() / (next.at - g.at).as_secs_f64());
+        }
+    }
+    if shares.is_empty() {
+        return None;
+    }
+    let alternating = presents
+        .windows(2)
+        .filter(|pair| pair[0].generated != pair[1].generated)
+        .count();
+    let within = shares.iter().filter(|share| (**share - 0.5).abs() <= 0.05).count();
+    shares.sort_by(f64::total_cmp);
+    Some(format!(
+        "frame generation pacing: real frames at {:.1}% of the generated interval (median), \
+         {:.1}% of them within 10% of half, {:.1}% of presents alternating, over {} intervals",
+        shares[shares.len() / 2] * 100.0,
+        within as f64 * 100.0 / shares.len() as f64,
+        alternating as f64 * 100.0 / (presents.len() - 1).max(1) as f64,
+        shares.len()
+    ))
 }
 
 /// F3 turns physics debug drawing on and off.

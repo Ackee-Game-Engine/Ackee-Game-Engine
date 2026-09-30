@@ -159,3 +159,59 @@ fn a_headless_screenshot_is_unchanged_by_the_setting() {
         "the report changed with the setting"
     );
 }
+
+/// `frame generation pacing: real frames at M% of the generated interval (median), W% of them
+/// within 10% of half, A% of presents alternating, over N intervals`, as the player says at the
+/// end of a windowed run that generated: (M, W, A).
+fn pacing(stdout: &str) -> (f64, f64, f64, String) {
+    let line = stdout
+        .lines()
+        .find(|line| line.starts_with("frame generation pacing: "))
+        .unwrap_or_else(|| panic!("no pacing in:\n{stdout}"))
+        .to_owned();
+    let numbers: Vec<f64> = line
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter(|word| !word.is_empty() && *word != ".")
+        .filter_map(|word| word.parse().ok())
+        .collect();
+    // M, W, 10 (the tolerance's own number), A, N.
+    (numbers[0], numbers[1], numbers[3], line)
+}
+
+/// Phase 23: frame generation's pacing on the render thread. With the window drawing on its
+/// render thread (the player's default) and held to 60 rendered frames a second, generated and
+/// real frames alternate, and the real frame is shown half-way between two generated ones: its
+/// share of the generated-to-generated interval is within a tenth of a half for almost every
+/// frame (measured on the RTX 4070: 99 % and more). Without a limit it is reported, not held
+/// to: where the GPU sets the pace, the real frame waits for the window's texture like any other
+/// present (`docs/perf.md`, *The render thread*).
+#[test]
+#[ignore = "opens a window"]
+fn on_the_render_thread_the_real_frame_is_shown_half_way_between_generated_frames() {
+    const FRAMES: u32 = 600;
+    for (name, flags) in [
+        ("limit 60", &["--frame-rate-limit", "60"][..]),
+        ("unlimited", &[][..]),
+    ] {
+        let mut command = demo(FRAMES);
+        command
+            .args(["--frame-generation", "--pipelined-rendering", "--no-vsync"])
+            .args(flags);
+        let Some(stdout) = run(command) else {
+            return;
+        };
+        let (median, within, alternating, line) = pacing(&stdout);
+        eprintln!("{name}: {line}");
+        assert_eq!(alternating, 100.0, "{name}: generated and real frames alternate");
+        if name == "limit 60" {
+            assert!(
+                (median - 50.0).abs() <= 5.0,
+                "{name}: the real frame at {median}% of the interval"
+            );
+            assert!(
+                within >= 90.0,
+                "{name}: only {within}% of real frames within 10% of half the interval"
+            );
+        }
+    }
+}

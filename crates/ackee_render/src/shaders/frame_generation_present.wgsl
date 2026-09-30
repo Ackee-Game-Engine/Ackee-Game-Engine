@@ -25,3 +25,10 @@ fn fs_composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
     let layer = textureLoad(ui, texel, 0);
     return layer + (1.0 - layer.a) * frame;
 }
+
+// A real frame put together earlier and held (Phase 23: the render thread's presenter shows it
+// while the next frame is drawn), copied texel for texel into the window's texture.
+@fragment
+fn fs_copy(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(colour, vec2<i32>(position.xy), 0);
+}

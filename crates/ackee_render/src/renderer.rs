@@ -1814,7 +1814,8 @@ pub(crate) struct FrameContent {
 
 enum Target {
     Surface {
-        surface: wgpu::Surface<'static>,
+        /// Shared with the thread that presents frame generation's real frames (Phase 23).
+        surface: std::sync::Arc<wgpu::Surface<'static>>,
         config: wgpu::SurfaceConfiguration,
     },
     Offscreen {
@@ -2140,6 +2141,15 @@ impl FrameHalf {
             }
             _ => {}
         }
+        if let Some(frame) = self.here.as_deref_mut() {
+            frame.pipelined = pipelined;
+            if !pipelined {
+                // The last real frame goes out, and the presenting thread with it.
+                frame.flush_real_present();
+                frame.real_presenter = None;
+            }
+        }
+        self.published.take();
         self.failed.take().map_or(Ok(()), Err)
     }
 
@@ -2482,6 +2492,276 @@ impl RenderFrame {
     }
 }
 
+// ----- Frame generation's real frame, presented while the next frame is drawn (Phase 23) ----
+
+/// A held real frame for the presenter: what to copy into which window, and when.
+#[cfg(not(target_arch = "wasm32"))]
+struct HeldReal {
+    due: Option<std::time::Duration>,
+    surface: std::sync::Arc<wgpu::Surface<'static>>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::RenderPipeline,
+    group: wgpu::BindGroup,
+    profiler_frame: Option<u64>,
+}
+
+/// Presents frame generation's real frames from a thread of its own (`ackee-present`), each
+/// at its time, while the render thread draws the next frame.
+///
+/// A render thread's generating frame acquires the window's texture after the frame is
+/// submitted, presents the generated frame, and puts the real frame together into a texture of
+/// its own ([`crate::frame_generation`], `held`), which this thread copies into the window
+/// halfway to the next generated frame ([`crate::presentation::RealFramePacer`]). The render
+/// thread's next acquire of the window waits for it first ([`RenderFrame::flush_real_present`]),
+/// so the window's images are still shown generated, real, generated, and the hold is spent on
+/// neither the main thread nor the render thread.
+#[cfg(not(target_arch = "wasm32"))]
+struct RealFramePresenter {
+    requests: Option<std::sync::mpsc::Sender<HeldReal>>,
+    /// Behind a lock only so that the renderer stays `Sync`: one thread ever receives.
+    done: std::sync::Mutex<std::sync::mpsc::Receiver<Option<std::time::Duration>>>,
+    /// Present the held frame at once rather than at its time.
+    now: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    in_flight: bool,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RealFramePresenter {
+    fn spawn() -> Self {
+        let (requests, received) = std::sync::mpsc::channel();
+        let (finished, done) = std::sync::mpsc::channel();
+        let now = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handle = std::thread::Builder::new()
+            .name("ackee-present".into())
+            .spawn({
+                let now = std::sync::Arc::clone(&now);
+                move || present_held(&received, &finished, &now)
+            })
+            .expect("the presenting thread starts");
+        Self {
+            requests: Some(requests),
+            done: std::sync::Mutex::new(done),
+            now,
+            in_flight: false,
+            handle: Some(handle),
+        }
+    }
+
+    /// Hands over a real frame to present at its time.
+    fn hand(&mut self, held: HeldReal) {
+        self.now.store(false, std::sync::atomic::Ordering::Release);
+        self.in_flight = self
+            .requests
+            .as_ref()
+            .is_some_and(|requests| requests.send(held).is_ok());
+    }
+
+    /// Waits for the real frame handed over to be presented -- at once (`now`), or at its time
+    /// -- and says when it was, or `None` if nothing was held or the window had no texture for
+    /// it.
+    fn finish(&mut self, now: bool) -> Option<std::time::Duration> {
+        if !std::mem::take(&mut self.in_flight) {
+            return None;
+        }
+        if now {
+            self.now.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.done
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .recv()
+            .ok()
+            .flatten()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for RealFramePresenter {
+    fn drop(&mut self) {
+        drop(self.requests.take());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// The presenting thread: for each held real frame, acquires the window's next texture (waiting,
+/// where the GPU is behind, while it holds the frame anyway), waits for the frame's time (or to be
+/// told to go at once), copies the frame in and presents it.
+#[cfg(not(target_arch = "wasm32"))]
+fn present_held(
+    requests: &std::sync::mpsc::Receiver<HeldReal>,
+    done: &std::sync::mpsc::Sender<Option<std::time::Duration>>,
+    now: &std::sync::atomic::AtomicBool,
+) {
+    ackee_core::profile::name_thread("ackee-present");
+    let mut margin = crate::presentation::SleepMargin::default();
+    while let Ok(held) = requests.recv() {
+        ackee_core::profile::file_thread_under(held.profiler_frame);
+        let texture = {
+            ackee_core::profile_scope!("acquire");
+            match held.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(texture)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Some(texture),
+                // The render thread reconfigures the window at its next acquire.
+                _ => None,
+            }
+        };
+        if let (Some(due), Some(_)) = (held.due, texture.as_ref()) {
+            crate::presentation::wait_until_or(due, &mut margin, || {
+                now.load(std::sync::atomic::Ordering::Acquire)
+            });
+        }
+        let at = {
+            ackee_core::profile_scope!("frame generation present");
+            texture.map(|texture| {
+                let view = texture.texture.create_view(&Default::default());
+                let mut encoder =
+                    held.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("ackee frame generation held real frame"),
+                        });
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("ackee frame generation held real frame"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&held.pipeline);
+                    pass.set_bind_group(0, &held.group, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+                held.queue.submit([encoder.finish()]);
+                drop(view);
+                ackee_core::profile_scope!("present");
+                held.queue.present(texture);
+                ackee_core::profile::now()
+            })
+        };
+        ackee_core::profile::file_thread_under(None);
+        if done.send(at).is_err() {
+            return;
+        }
+    }
+}
+
+impl RenderFrame {
+    /// Whether this frame's generated frame is shown at the end of its draw and its real frame
+    /// by the presenter ([`RealFramePresenter`]): a render thread's window, generating.
+    fn late_generation(&self) -> bool {
+        !cfg!(target_arch = "wasm32")
+            && self.pipelined
+            && matches!(self.target, Target::Surface { .. })
+            && self.frame_generation.enabled()
+            && self.frame_generation_available()
+    }
+
+    /// Lets the presenter show the real frame it holds, at once if it has not yet, and notes
+    /// it: before anything else acquires or reconfigures the window's surface.
+    fn flush_real_present(&mut self) {
+        self.wait_real_present(true);
+    }
+
+    /// Waits for the presenter to show the real frame it holds -- at once (`now`), or at its
+    /// time -- and notes it.
+    fn wait_real_present(&mut self, now: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(presenter) = self.real_presenter.as_mut()
+            && let Some(at) = presenter.finish(now)
+        {
+            self.frame_generation.log_mut().record_at(at, false);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = now;
+    }
+
+    /// A render thread's generating frame, after the frame is submitted: acquires the window's
+    /// texture, draws the generated frame into it and presents it, and puts the real frame
+    /// together for the presenter to show halfway to the next generated frame. The real frame
+    /// the frame before left is shown first, since a window shows its images in the order they
+    /// are acquired. `motion`: whether the frame drew the depth and motion the generator reads.
+    fn present_generated_late(
+        &mut self,
+        frame: crate::frame_generation::GenerationFrame,
+        motion: bool,
+    ) -> Result<(), RenderError> {
+        // The real frame the frame before left is shown at its time, before this frame's
+        // generated one: a frame that got here early waits for it (it would mostly have waited in
+        // the acquire, for the GPU, anyway), and one that got here late finds it shown.
+        self.wait_real_present(false);
+        let Some(acquired) = self.acquire()? else {
+            // Nothing to show it on: the generator starts over with the next frame.
+            let _ = self.frame_generation.finish_frame();
+            self.frame_generation.skip_frame();
+            return Ok(());
+        };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee frame generation"),
+            });
+        if motion {
+            ackee_core::profile_scope!("frame generation");
+            self.frame_generation.record(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &frame,
+                self.screen_space.depth_texture(),
+                self.screen_space.velocity_texture(),
+                acquired.texture(),
+            );
+        }
+        // As a synchronous window's: a generator that started over or failed draws the real
+        // frame over the window's texture instead, shown at once.
+        let drew = self.frame_generation.finish_frame();
+        let present_generated = drew && !frame.reset;
+        let view = acquired.texture().create_view(&Default::default());
+        match present_generated {
+            true => self.frame_generation.record_real_held(&mut encoder),
+            false => self.frame_generation.record_real(&mut encoder, &view),
+        }
+        drop(view);
+        self.queue.submit([encoder.finish()]);
+        self.present(acquired, present_generated)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if present_generated
+            && let (Target::Surface { surface, .. }, Some((pipeline, group))) =
+                (&self.target, self.frame_generation.held())
+        {
+            let due = self
+                .real_pacer
+                .due(self.frame_generation.log().recent().iter().copied());
+            let held = HeldReal {
+                due,
+                surface: std::sync::Arc::clone(surface),
+                device: self.device.clone(),
+                queue: self.queue.clone(),
+                pipeline,
+                group,
+                profiler_frame: self.profiler_frame,
+            };
+            self.real_presenter
+                .get_or_insert_with(RealFramePresenter::spawn)
+                .hand(held);
+        }
+        Ok(())
+    }
+}
+
 impl RenderFrame {
     /// Runs a [`FrameCommand`]. An error leaves the frame half as it was.
     fn run(&mut self, command: FrameCommand) -> Result<(), String> {
@@ -2759,6 +3039,13 @@ pub(crate) struct RenderFrame {
     /// reads, the real frame waiting to be presented, and what was presented
     /// ([`crate::frame_generation`]).
     frame_generation: crate::frame_generation::FrameGeneration,
+    /// With a render thread, the thread that presents frame generation's real frames and when
+    /// it does (Phase 23; [`RealFramePresenter`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    real_presenter: Option<RealFramePresenter>,
+    real_pacer: crate::presentation::RealFramePacer,
+    /// Whether this frame half draws on a render thread ([`Renderer::set_pipelined`]).
+    pipelined: bool,
     /// Dynamic resolution: the setting, and the controller and frame timer while it runs
     /// ([`crate::dynamic_resolution`]).
     dynamic: crate::dynamic_resolution::DynamicResolutionState,
@@ -3060,7 +3347,10 @@ impl Renderer {
             adapter,
             device,
             queue,
-            Target::Surface { surface, config },
+            Target::Surface {
+                surface: std::sync::Arc::new(surface),
+                config,
+            },
             color_format,
             width.max(1),
             height.max(1),
@@ -3932,6 +4222,10 @@ impl Renderer {
                 upscale_key: None,
                 upscale_fallbacks_logged: [false; 2],
                 frame_generation,
+                #[cfg(not(target_arch = "wasm32"))]
+                real_presenter: None,
+                real_pacer: crate::presentation::RealFramePacer::default(),
+                pipelined: false,
                 dynamic,
                 vsync_mode: Default::default(),
                 present_modes: Vec::new(),
@@ -6552,7 +6846,9 @@ impl RenderFrame {
         self.output_width = width;
         self.output_height = height;
         // A real frame still waiting was drawn for the old size; the next frame draws at the
-        // new one, and the generator starts over at it.
+        // new one, and the generator starts over at it. One the presenting thread holds goes
+        // out first, before the surface changes under it.
+        self.flush_real_present();
         self.frame_generation.set_pending(false);
         match &mut self.target {
             Target::Surface { surface, config } => {
@@ -6772,6 +7068,10 @@ impl RenderFrame {
     fn apply_vsync_mode(&mut self, mode: crate::VsyncMode) {
         self.vsync_mode = mode;
         let present_mode = mode.choose(&self.present_modes);
+        if matches!(&self.target, Target::Surface { config, .. } if config.present_mode != present_mode)
+        {
+            self.flush_real_present();
+        }
         if let Target::Surface { surface, config } = &mut self.target
             && config.present_mode != present_mode
         {
@@ -7062,6 +7362,7 @@ impl RenderFrame {
     /// renderer's own. `None` when the window has none to give this frame (hidden, timed out,
     /// or reconfigured because it changed), and the frame is skipped.
     fn acquire(&mut self) -> Result<Option<Acquired>, RenderError> {
+        self.flush_real_present();
         // Where a frame waits for the display or the GPU to give back an image.
         ackee_core::profile_scope!("acquire");
         match &mut self.target {
@@ -10837,8 +11138,11 @@ impl RenderFrame {
         // Whether the frame before this one generated, which the generator's history needs;
         // taken before anything can skip this frame, so a skipped frame starts it over.
         let generation_continues = self.frame_generation.take_continuing();
+        // A render thread's generating window acquires after the frame is submitted, so the
+        // real frame the presenter holds can be shown while this one is drawn (Phase 23).
+        let late = self.late_generation();
         // Acquire the frame first so a skipped frame does no work.
-        let surface_texture = match self.presents() {
+        let surface_texture = match self.presents() && !late {
             true => match self.acquire()? {
                 Some(acquired) => Some(acquired),
                 None => return Ok(()),
@@ -11196,6 +11500,15 @@ impl RenderFrame {
         let (generating, generation_targets_made) = match self.presents() {
             true => self.frame_generation_frame(),
             false => (false, false),
+        };
+        // A frame that was to generate late and cannot (its generator could not be made)
+        // acquires here instead, as any other frame does at the top.
+        let surface_texture = match (surface_texture, late && !generating) {
+            (None, true) => match self.acquire()? {
+                Some(acquired) => Some(acquired),
+                None => return Ok(()),
+            },
+            (texture, _) => texture,
         };
         // Ink outlines read the pre-pass's depth and normals. Not in a debug view, whose colours
         // are exact, and not under an orthographic camera, whose depth is not the one the
@@ -15292,7 +15605,7 @@ impl RenderFrame {
         // ([`Renderer::present_pending`]), unless the generator started over -- its frame is
         // then a copy of this one -- or failed: the real frame is then drawn over the window's
         // texture and presented at once.
-        let generated = match generation_frame {
+        let generated = match generation_frame.filter(|_| !late) {
             Some(frame) => {
                 let drew = self.frame_generation.finish_frame();
                 let present_generated = drew && !frame.reset;
@@ -15353,6 +15666,11 @@ impl RenderFrame {
                 presented
             }
             None => Ok(()),
+        };
+        // A render thread's generating frame acquires, generates and presents now.
+        let presented = match generation_frame.filter(|_| late) {
+            Some(frame) => presented.and(self.present_generated_late(frame, motion_targets.is_some())),
+            None => presented,
         };
         // Whatever ran the pre-pass wants motion vectors, and a motion vector is the
         // difference between this frame's transforms and the last one's -- so the history is

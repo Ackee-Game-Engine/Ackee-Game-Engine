@@ -103,10 +103,12 @@ pub(crate) struct PresentLog {
 impl PresentLog {
     /// Notes one present, now.
     pub(crate) fn record(&mut self, generated: bool) -> PresentRecord {
-        let record = PresentRecord {
-            at: ackee_core::profile::now(),
-            generated,
-        };
+        self.record_at(ackee_core::profile::now(), generated)
+    }
+
+    /// Notes one present made at `at` (on another thread, which says when).
+    pub(crate) fn record_at(&mut self, at: Duration, generated: bool) -> PresentRecord {
+        let record = PresentRecord { at, generated };
         self.presented += 1;
         self.generated += u64::from(generated);
         if self.recent.len() == PRESENT_HISTORY {
@@ -205,6 +207,10 @@ pub(crate) struct Targets {
     ui_view: wgpu::TextureView,
     /// The composite's inputs for the real frame.
     real: wgpu::BindGroup,
+    /// The real frame put together and held, for a render thread to present while it draws the
+    /// next frame (Phase 23), and the copy's inputs.
+    held_view: wgpu::TextureView,
+    held: wgpu::BindGroup,
 }
 
 impl Targets {
@@ -222,6 +228,8 @@ struct Composite {
     format: wgpu::TextureFormat,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    /// Copies a held real frame into the window's texture (`fs_copy`).
+    copy: wgpu::RenderPipeline,
 }
 
 /// The renderer's frame generation: the setting, the generator, its targets and what was
@@ -320,6 +328,29 @@ impl FrameGeneration {
 
     pub(crate) fn set_pending(&mut self, pending: bool) {
         self.pending = pending;
+    }
+
+    /// A generating frame that could not be shown (the window had no texture to give): the
+    /// next frame starts the generator over.
+    pub(crate) fn skip_frame(&mut self) {
+        self.generated_last_frame = false;
+    }
+
+    /// Puts the real frame together into the held texture rather than the window's (see
+    /// [`FrameGeneration::held`]).
+    pub(crate) fn record_real_held(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(targets) = self.targets.as_ref() {
+            self.record_real(encoder, &targets.held_view);
+        }
+    }
+
+    /// What copies the held real frame into a window's texture: the pipeline and its inputs.
+    pub(crate) fn held(&self) -> Option<(wgpu::RenderPipeline, wgpu::BindGroup)> {
+        let (Some(targets), Some(composite)) = (self.targets.as_ref(), self.composite.as_ref())
+        else {
+            return None;
+        };
+        Some((composite.copy.clone(), targets.held.clone()))
     }
 
     /// Takes whether the last frame drawn generated, for the frame starting now.
@@ -666,22 +697,32 @@ impl Targets {
             "ackee ui layer",
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
+        let held_frame = texture(
+            "ackee held real frame",
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
         let hudless_view = hudless.create_view(&Default::default());
         let ui_view = ui.create_view(&Default::default());
-        let real = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ackee frame generation composite"),
-            layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&hudless_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&ui_view),
-                },
-            ],
-        });
+        let held_view = held_frame.create_view(&Default::default());
+        let group = |colour: &wgpu::TextureView, ui: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ackee frame generation composite"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(colour),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(ui),
+                    },
+                ],
+            })
+        };
+        let real = group(&hudless_view, &ui_view);
+        // The copy reads only the first; the layout wants both.
+        let held = group(&held_view, &held_view);
         Self {
             size,
             format,
@@ -690,6 +731,8 @@ impl Targets {
             ui,
             ui_view,
             real,
+            held_view,
+            held,
         }
     }
 }
@@ -719,35 +762,38 @@ impl Composite {
             label: Some("ackee frame generation composite"),
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(source)),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ackee frame generation composite"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_fullscreen"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_composite"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = |entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee frame generation composite"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_fullscreen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         Self {
             format,
             layout,
-            pipeline,
+            pipeline: pipeline("fs_composite"),
+            copy: pipeline("fs_copy"),
         }
     }
 }

@@ -154,13 +154,24 @@ pub(crate) fn select(
             };
             let children =
                 &header.group_children[group.first_child as usize..][..group.child_count as usize];
-            let missing: Vec<u32> = children
+            // A group another of its clusters already expanded had every child resident; the
+            // answer is the same for this one, and asking again is most of a walk's cost.
+            if claimed[cluster.group as usize] {
+                continue;
+            }
+            let all_resident = children
                 .iter()
-                .filter_map(|&child| {
-                    let page = header.clusters[child as usize].page;
-                    (!resident(page)).then_some(page)
-                })
-                .collect();
+                .all(|&child| resident(header.clusters[child as usize].page));
+            let missing: Vec<u32> = match all_resident {
+                true => Vec::new(),
+                false => children
+                    .iter()
+                    .filter_map(|&child| {
+                        let page = header.clusters[child as usize].page;
+                        (!resident(page)).then_some(page)
+                    })
+                    .collect(),
+            };
             if missing.is_empty() {
                 // Every cluster of a group makes this same decision and expands to these same
                 // children, so the first one to get here does it for all of them.

@@ -613,6 +613,26 @@ fn report_presents(world: &mut World) {
     if let Some(pacing) = frame_generation_pacing(timed) {
         println!("{pacing}");
     }
+    // Whether virtual models traced their full-detail clusters (RTX Mega Geometry), where the
+    // GPU could, and what the clusters held at the end.
+    if renderer.caps().mega_geometry {
+        let mega = renderer.stats().mega_geometry;
+        println!(
+            "RTX Mega Geometry: {} ({} models through their clusters, {} through their proxies; \
+             {} CLAS in {:.1} MiB, {} cluster BLAS in {:.1} MiB)",
+            match (renderer.mega_geometry(), mega.active) {
+                (false, _) => "switched off",
+                (true, true) => "tracing",
+                (true, false) => "on, nothing traced in the last frame",
+            },
+            mega.clustered_instances,
+            mega.proxy_instances,
+            mega.clas,
+            mega.clas_bytes as f64 / (1024.0 * 1024.0),
+            mega.blas,
+            mega.blas_bytes as f64 / (1024.0 * 1024.0),
+        );
+    }
     // And where dynamic resolution ran, where it left the scale and what it measured.
     if let Some(timing) = renderer.dynamic_resolution_timing() {
         let (render, output) = (renderer.render_size(), renderer.size());

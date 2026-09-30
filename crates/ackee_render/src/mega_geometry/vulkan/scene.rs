@@ -79,6 +79,11 @@ pub(crate) const RAY_ERROR_PER_METRE: f32 = 1.0e-3;
 /// ray cut is worked out again. A camera drifting by rebuilds nothing.
 const REFRESH_SHARE: f32 = 0.1;
 
+/// Frames between two re-cuts of a model the camera has moved away from (its pages unchanged).
+/// Working a cut out costs about 50 µs for a statue of 2,000 clusters, so a walk past sixteen
+/// statues re-cutting all of them every frame cost 0.8 ms of the render thread.
+const RECUT_EVERY: u64 = 4;
+
 /// Pages whose CLAS a frame builds at most (about 0.05 ms each on the RTX 4070); the rest wait
 /// for the next frame, and a model under them traces its proxy until then.
 const PAGES_PER_FRAME: usize = 64;
@@ -345,9 +350,20 @@ struct AssetClusters {
     /// Bumped whenever one of its pages gains or loses its CLAS, which is what sends its
     /// models' cuts to be worked out again.
     epoch: u64,
+    /// Which of its pages have their CLAS built, which is what a ray cut may use: the
+    /// `PageState::Built` pages, kept as a flag a page so a cut asks a vector, not the pool.
+    built: Vec<bool>,
 }
 
 impl AssetClusters {
+    /// A page gained (`true`) or lost its CLAS.
+    fn set_built(&mut self, page: u32, built: bool) {
+        if let Some(flag) = self.built.get_mut(page as usize) {
+            *flag = built;
+        }
+        self.epoch += 1;
+    }
+
     fn new(header: &ackee_geometry::GeometryHeader) -> Self {
         let mut page_clusters = vec![Vec::new(); header.pages.len()];
         let mut within_page = Vec::with_capacity(header.clusters.len());
@@ -369,6 +385,7 @@ impl AssetClusters {
             within_page,
             shapes,
             epoch: 0,
+            built: vec![false; header.pages.len()],
         }
     }
 }
@@ -721,7 +738,7 @@ impl ClusterRays {
                     self.clas_pool.free(region);
                     self.waiting.push_front(*page);
                     if let Some(asset) = self.assets.get_mut(&page.0) {
-                        asset.epoch += 1;
+                        asset.set_built(page.1, false);
                     }
                 }
                 other => entry.state = other,
@@ -761,7 +778,7 @@ impl ClusterRays {
         if let PageState::Built { region, .. } = entry.state {
             self.clas_pool.free(region);
             if let Some(asset) = self.assets.get_mut(&page.0) {
-                asset.epoch += 1;
+                asset.set_built(page.1, false);
             }
         }
     }
@@ -965,6 +982,7 @@ impl ClusterRays {
         offered: &[VirtualRay<'_>],
         camera: Vec3,
     ) -> Option<Vec<Option<ClusterPlacement>>> {
+        ackee_core::profile_scope!("mega geometry pages");
         self.rewind_if_pending();
         self.collect();
         self.take_times();
@@ -1026,7 +1044,10 @@ impl ClusterRays {
 
         self.plan_sizing(pages_address);
         self.plan_clas(pages_address);
-        let placements = self.plan_instances(offered, camera);
+        let placements = {
+            ackee_core::profile_scope!("mega geometry ray cuts");
+            self.plan_instances(offered, camera)
+        };
 
         self.table.flush(device, queue);
         let (built, waiting) =
@@ -1167,7 +1188,7 @@ impl ClusterRays {
             addresses.extend_from_slice(&clas);
             entry.state = PageState::Built { region, clas };
             if let Some(asset) = self.assets.get_mut(&page.0) {
-                asset.epoch += 1;
+                asset.set_built(page.1, true);
             }
             built.push(page);
         }
@@ -1211,7 +1232,7 @@ impl ClusterRays {
         let mut builds: Vec<(u64, u32, u64)> = Vec::new();
         let mut destinations: Vec<u64> = Vec::new();
         let mut max_clusters = 0u32;
-        for ray in offered {
+        for (index, ray) in offered.iter().enumerate() {
             let asset_index = ray.mesh.asset();
             let header = ray.mesh.header();
             let Some(asset) = self.assets.get(&asset_index) else {
@@ -1249,16 +1270,16 @@ impl ClusterRays {
             }
             instance.seen = frame;
 
-            let stale = instance.epoch != epoch
-                || instance.cut.is_empty()
-                || instance.camera.distance(local_camera) > REFRESH_SHARE * reach.max(0.05);
+            // A model whose pages changed is cut again now: a page that left must leave its
+            // BLAS this frame. One the camera merely moved away from waits for its turn, a
+            // frame in `RECUT_EVERY`, so a walking camera re-cuts a share of the models a frame
+            // rather than all of them.
+            let moved = instance.camera.distance(local_camera) > REFRESH_SHARE * reach.max(0.05);
+            let turn = (frame + index as u64).is_multiple_of(RECUT_EVERY);
+            let stale = instance.epoch != epoch || instance.cut.is_empty() || (moved && turn);
             if stale {
-                let pages = &self.pages;
-                let resident = |page: u32| {
-                    pages
-                        .get(&(asset_index, page))
-                        .is_some_and(|entry| matches!(entry.state, PageState::Built { .. }))
-                };
+                let built = &asset.built;
+                let resident = |page: u32| built.get(page as usize).copied().unwrap_or(false);
                 let view = ClusterView {
                     camera: local_camera,
                     // An error of `e` at distance `d` is allowed where `e <= k d`: the
@@ -1456,6 +1477,7 @@ impl ClusterRays {
         if !self.plan.pending {
             return;
         }
+        ackee_core::profile_scope!("mega geometry TLAS");
         let count = instances.len() as u32;
         let at = push(&mut self.plan.arguments, instances);
         self.plan.tlas = Some((at, count));
@@ -1547,6 +1569,7 @@ impl ClusterRays {
         device: &wgpu::Device,
         tlas: &wgpu::Tlas,
     ) -> Result<wgpu::CommandBuffer, String> {
+        ackee_core::profile_scope!("mega geometry record");
         let plan = &self.plan;
         let (Some((tlas_at, tlas_count)), Some(tlas_handle), Some(scratch)) =
             (plan.tlas, plan.tlas_handle, self.scratch.as_ref())

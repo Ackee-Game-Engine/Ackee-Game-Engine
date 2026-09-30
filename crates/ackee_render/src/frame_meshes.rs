@@ -58,12 +58,15 @@ impl FrameMeshes {
 /// belongs to.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Meshes<'a> {
-    pub assets: &'a Pool<GpuMesh>,
+    pub assets: &'a crate::shared_pool::PoolSnapshot<GpuMesh>,
     pub frame: &'a FrameMeshes,
 }
 
 impl<'a> Meshes<'a> {
-    pub fn new(assets: &'a Pool<GpuMesh>, frame: &'a FrameMeshes) -> Self {
+    pub fn new(
+        assets: &'a crate::shared_pool::PoolSnapshot<GpuMesh>,
+        frame: &'a FrameMeshes,
+    ) -> Self {
         Self { assets, frame }
     }
 

@@ -61,6 +61,7 @@ mod renderer;
 mod screen_space;
 pub mod shader;
 pub mod shadows;
+mod shared_pool;
 mod skinning;
 mod subsurface;
 pub mod surface_state;

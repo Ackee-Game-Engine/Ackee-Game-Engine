@@ -140,7 +140,7 @@ pub struct TerrainRenderer {
 impl Component for TerrainRenderer {}
 
 /// A terrain's GPU data.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GpuTerrain {
     pub(crate) desc: TerrainDesc,
     heights: wgpu::Texture,
@@ -850,7 +850,7 @@ impl TerrainGpu {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        terrains: &ackee_core::Pool<GpuTerrain>,
+        terrains: &crate::shared_pool::PoolSnapshot<GpuTerrain>,
         placed: &[(Vec3, ackee_core::Handle<GpuTerrain>)],
         (camera, camera_view_proj): (Vec3, &Mat4),
         cascades: &[Mat4],
@@ -981,7 +981,7 @@ impl TerrainGpu {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         frame: &wgpu::BindGroup,
-        terrains: &ackee_core::Pool<GpuTerrain>,
+        terrains: &crate::shared_pool::PoolSnapshot<GpuTerrain>,
         draws: &[TerrainDraw],
     ) {
         let Some(pipelines) = &self.pipelines else {
@@ -999,7 +999,7 @@ impl TerrainGpu {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         light: (&wgpu::BindGroup, u32),
-        terrains: &ackee_core::Pool<GpuTerrain>,
+        terrains: &crate::shared_pool::PoolSnapshot<GpuTerrain>,
         draws: &[TerrainDraw],
         cascade: usize,
     ) {
@@ -1020,7 +1020,7 @@ impl TerrainGpu {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         view: &wgpu::BindGroup,
-        terrains: &ackee_core::Pool<GpuTerrain>,
+        terrains: &crate::shared_pool::PoolSnapshot<GpuTerrain>,
         draws: &[TerrainDraw],
     ) {
         let Some(pipelines) = &self.pipelines else {

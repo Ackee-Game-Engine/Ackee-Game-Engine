@@ -18,13 +18,14 @@
 
 use std::collections::HashMap;
 
+use ackee_core::Handle;
 use ackee_core::math::{Mat4, Quat, Vec3, Vec4};
-use ackee_core::{Handle, Pool};
 use ackee_ecs::Component;
 use bytemuck::{Pod, Zeroable};
 
 use crate::gpu_scene::Frustum;
 use crate::renderer::{GpuMesh, Material, MaterialTemplate};
+use crate::shared_pool::PoolSnapshot;
 
 /// Levels of detail a foliage layer has at most.
 pub const MAX_FOLIAGE_LODS: usize = 4;
@@ -101,7 +102,7 @@ struct CullUniform {
     bounds: [f32; 4],
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Patch {
     layer: usize,
     instances: Vec<InstanceGpu>,
@@ -133,7 +134,7 @@ struct LayerGpu {
 
 /// A foliage set: what it is and the instances its patches hold. The buffers a frame culls
 /// them into are the frame's ([`FoliageLayers`]), so a set is only ever read by the draw.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GpuFoliage {
     desc: FoliageDesc,
     patches: HashMap<u64, Patch>,
@@ -156,7 +157,7 @@ pub(crate) struct FoliageLayers {
 
 impl FoliageLayers {
     /// Forgets the buffers of sets that no longer exist.
-    pub fn retain_live(&mut self, sets: &Pool<GpuFoliage>) {
+    pub fn retain_live(&mut self, sets: &PoolSnapshot<GpuFoliage>) {
         self.sets.retain(|handle, _| sets.contains(*handle));
     }
 
@@ -559,7 +560,7 @@ impl FoliageGpu {
     }
 
     /// A foliage set without instances. `meshes` gives each level's bounds.
-    pub fn create(&self, desc: &FoliageDesc, meshes: &Pool<GpuMesh>) -> GpuFoliage {
+    pub fn create(&self, desc: &FoliageDesc, meshes: &PoolSnapshot<GpuMesh>) -> GpuFoliage {
         let bounds = desc
             .layers
             .iter()
@@ -739,10 +740,10 @@ impl FoliageGpu {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        foliage: &Pool<GpuFoliage>,
+        foliage: &PoolSnapshot<GpuFoliage>,
         buffers: &mut FoliageLayers,
         placed: &[Handle<GpuFoliage>],
-        meshes: &Pool<GpuMesh>,
+        meshes: &PoolSnapshot<GpuMesh>,
         (camera, view_proj): (Vec3, &Mat4),
         cascades: &[Mat4],
     ) -> FoliageFrame {
@@ -1018,8 +1019,8 @@ impl FoliageGpu {
         buffers: &[LayerGpu],
         layer: usize,
         lod: usize,
-        meshes: &Pool<GpuMesh>,
-        materials: &Pool<Material>,
+        meshes: &PoolSnapshot<GpuMesh>,
+        materials: &PoolSnapshot<Material>,
         pipeline: &dyn Fn(bool, bool) -> Option<&'p wgpu::RenderPipeline>,
         instances: Instances,
     ) {
@@ -1088,10 +1089,10 @@ impl FoliageGpu {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         frame_group: &wgpu::BindGroup,
-        (foliage, buffers): (&Pool<GpuFoliage>, &FoliageLayers),
+        (foliage, buffers): (&PoolSnapshot<GpuFoliage>, &FoliageLayers),
         frame: &FoliageFrame,
-        meshes: &Pool<GpuMesh>,
-        materials: &Pool<Material>,
+        meshes: &PoolSnapshot<GpuMesh>,
+        materials: &PoolSnapshot<Material>,
     ) {
         let Some(pipelines) = &self.pipelines else {
             return;
@@ -1124,10 +1125,10 @@ impl FoliageGpu {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         view_group: &wgpu::BindGroup,
-        (foliage, buffers): (&Pool<GpuFoliage>, &FoliageLayers),
+        (foliage, buffers): (&PoolSnapshot<GpuFoliage>, &FoliageLayers),
         frame: &FoliageFrame,
-        meshes: &Pool<GpuMesh>,
-        materials: &Pool<Material>,
+        meshes: &PoolSnapshot<GpuMesh>,
+        materials: &PoolSnapshot<Material>,
     ) {
         let Some(pipelines) = &self.pipelines else {
             return;
@@ -1159,11 +1160,11 @@ impl FoliageGpu {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         light: (&wgpu::BindGroup, u32),
-        (foliage, buffers): (&Pool<GpuFoliage>, &FoliageLayers),
+        (foliage, buffers): (&PoolSnapshot<GpuFoliage>, &FoliageLayers),
         frame: &FoliageFrame,
         cascade: usize,
-        meshes: &Pool<GpuMesh>,
-        materials: &Pool<Material>,
+        meshes: &PoolSnapshot<GpuMesh>,
+        materials: &PoolSnapshot<Material>,
     ) {
         let (Some(pipelines), Some(draws)) = (&self.pipelines, frame.shadows.get(cascade)) else {
             return;

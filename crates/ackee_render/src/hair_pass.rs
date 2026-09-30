@@ -27,7 +27,7 @@
 
 use std::collections::HashMap;
 
-use ackee_core::Pool;
+use crate::shared_pool::PoolSnapshot;
 use ackee_core::math::camera::rh::proj::directx::orthographic;
 use ackee_core::math::camera::rh::view::look_to_mat4;
 use ackee_core::math::{Mat4, Vec3};
@@ -967,7 +967,7 @@ impl HairGpu {
         queue: &wgpu::Queue,
         inputs: &HairFrameInputs,
         entries: &[HairEntry<'_>],
-        grooms: &Pool<GpuGroom>,
+        grooms: &PoolSnapshot<GpuGroom>,
     ) {
         self.frame = inputs.frame;
         self.draws.clear();
@@ -1614,7 +1614,7 @@ impl HairGpu {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         pipeline: &wgpu::RenderPipeline,
-        grooms: &Pool<GpuGroom>,
+        grooms: &PoolSnapshot<GpuGroom>,
     ) {
         let mut set = false;
         for draw in &self.draws {
@@ -1647,7 +1647,7 @@ impl HairGpu {
 
     /// Hair in the depth and motion pre-pass: the opaque core of the strands, and the cards'
     /// dithered cutout.
-    pub fn record_motion(&self, pass: &mut wgpu::RenderPass<'_>, grooms: &Pool<GpuGroom>) {
+    pub fn record_motion(&self, pass: &mut wgpu::RenderPass<'_>, grooms: &PoolSnapshot<GpuGroom>) {
         if let Some(pipeline) = self.strand_motion.as_ref() {
             pass.set_pipeline(pipeline);
             // The guides, each standing for its clump: see `vs_strand_core`.
@@ -1657,7 +1657,7 @@ impl HairGpu {
     }
 
     /// The cards, into the lit frame.
-    pub fn record_cards(&self, pass: &mut wgpu::RenderPass<'_>, grooms: &Pool<GpuGroom>) {
+    pub fn record_cards(&self, pass: &mut wgpu::RenderPass<'_>, grooms: &PoolSnapshot<GpuGroom>) {
         self.draw_cards(pass, &self.card_colour, grooms);
     }
 

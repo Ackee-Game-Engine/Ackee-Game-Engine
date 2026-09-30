@@ -26,13 +26,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+use ackee_core::Handle;
 use ackee_core::math::{Mat4, Vec3};
-use ackee_core::{Handle, Pool};
 use ackee_ecs::Entity;
 use bytemuck::{Pod, Zeroable};
 
 use crate::geometry::{ARENA_VERTEX_STRIDE, ArenaRange, GeometryArena};
 use crate::renderer::{GpuMesh, GpuTexture, Material, MaterialTexture};
+use crate::shared_pool::PoolSnapshot;
 
 /// Textures the bindless table is laid out for before a scene asks for more. A material has
 /// five maps, so this is 819 materials with maps all their own, which is what every scene the
@@ -255,7 +256,7 @@ impl MaterialTable {
     /// a removed texture left, since an array entry that nothing binds may not be sampled.
     pub fn texture_views<'a>(
         &self,
-        textures: &'a Pool<GpuTexture>,
+        textures: &'a PoolSnapshot<GpuTexture>,
         fallback: &'a wgpu::TextureView,
     ) -> Vec<&'a wgpu::TextureView> {
         let mut views = vec![fallback; self.texture_slots as usize];
@@ -279,8 +280,8 @@ impl MaterialTable {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        materials: &Pool<Material>,
-        textures: &Pool<GpuTexture>,
+        materials: &PoolSnapshot<Material>,
+        textures: &PoolSnapshot<GpuTexture>,
     ) -> bool {
         let material_slots = slot_count(materials);
         // One past them is the ground's.
@@ -344,7 +345,7 @@ impl MaterialTable {
 
 /// Slots the pool spans, which is one past the highest live index (not the live count: a
 /// handle's index is its place in the table).
-fn slot_count<T>(pool: &Pool<T>) -> u32 {
+fn slot_count<T>(pool: &PoolSnapshot<T>) -> u32 {
     pool.iter()
         .map(|(handle, _): (Handle<T>, &T)| handle.index() + 1)
         .max()
@@ -590,9 +591,9 @@ pub(crate) struct RayBuild {
 
 /// What a frame hands the ray scene.
 pub(crate) struct RayFrame<'a> {
-    pub meshes: &'a Pool<GpuMesh>,
-    pub materials: &'a Pool<Material>,
-    pub textures: &'a Pool<GpuTexture>,
+    pub meshes: &'a PoolSnapshot<GpuMesh>,
+    pub materials: &'a PoolSnapshot<Material>,
+    pub textures: &'a PoolSnapshot<GpuTexture>,
     /// Whether a material or texture has changed since the table was last written.
     pub table_stale: bool,
     /// Static meshes and foliage, in the renderer's own sorted order.

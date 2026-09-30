@@ -21,8 +21,9 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::renderer::Material;
+use crate::shared_pool::PoolSnapshot;
+use ackee_core::Handle;
 use ackee_core::math::Mat4;
-use ackee_core::{Handle, Pool};
 
 /// The visibility buffer's format: the packed cluster and triangle, and the instance.
 pub(crate) const VISIBILITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
@@ -673,7 +674,7 @@ impl VirtualRasterer {
         frame: &RasterFrame,
         frame_group: &wgpu::BindGroup,
         buckets: &[Handle<Material>],
-        materials: &Pool<Material>,
+        materials: &PoolSnapshot<Material>,
     ) {
         let Some(group) = self.resolve_group.as_ref() else {
             return;
@@ -706,7 +707,7 @@ impl VirtualRasterer {
         pass: &mut wgpu::RenderPass<'_>,
         frame: &RasterFrame,
         buckets: &[Handle<Material>],
-        materials: &Pool<Material>,
+        materials: &PoolSnapshot<Material>,
     ) {
         let Some(group) = self.motion_group.as_ref() else {
             return;

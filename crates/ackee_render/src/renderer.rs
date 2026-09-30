@@ -4,8 +4,10 @@
 use std::borrow::Cow;
 
 use ackee_asset::{ColorSpace, CookedTexture, ImageData, MeshData, TextureData, TextureEncoding};
+use ackee_core::Handle;
 use ackee_core::math::{Mat4, Vec2, Vec3};
-use ackee_core::{Handle, Pool};
+
+use crate::shared_pool::{PoolSnapshot, SharedPool};
 use ackee_ecs::{Entity, World};
 use ackee_scene::hierarchy::render_transform;
 use ackee_scene::{GlobalTransform, Interpolated, Transform};
@@ -62,7 +64,7 @@ const SHADOW_ERROR: f32 = 4.0;
 const SHADOW_FOCUS_DISTANCE: f32 = 10.0;
 
 /// Mesh uploaded to the GPU.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GpuMesh {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -99,7 +101,7 @@ pub struct GpuMesh {
 }
 
 /// One Downlevel draw of a mesh the tier cannot draw whole (see [`GpuMesh::downlevel`]).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct DownlevelSection {
     /// The section as a mesh of its own in the pool: its vertices, with joint indices local to
     /// the section and influences folded to eight.
@@ -159,7 +161,7 @@ impl GpuMesh {
 }
 
 /// Texture uploaded to the GPU.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GpuTexture {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -220,7 +222,7 @@ impl From<Handle<GpuTexture>> for MaterialTexture {
 }
 
 /// A material instance ready to bind.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Material {
     bind_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
@@ -290,7 +292,7 @@ impl CharacterUniforms {
     }
 
     /// Forgets the words of materials that are gone or were rebuilt.
-    fn retain_live(&mut self, materials: &Pool<Material>) {
+    fn retain_live(&mut self, materials: &PoolSnapshot<Material>) {
         self.written.retain(|handle, words| {
             materials
                 .get(*handle)
@@ -1578,6 +1580,28 @@ pub(crate) struct FramePacket {
     pub(crate) light: DirectionalLight,
     pub(crate) content: FrameContent,
     pub(crate) settings: FrameSettings,
+    /// The asset pools as they stood when the world was read.
+    pub(crate) pools: FramePools,
+}
+
+/// The asset pools a frame draws from: snapshots of the renderer's own
+/// ([`crate::shared_pool`]), taken when its world was read (Phase 23, step 1).
+///
+/// The draw reads whole pools -- the ray scene's material table walks every material and
+/// texture, and skinning, cloth, virtual geometry, the clipmap, terrain, foliage and hair look
+/// their assets up as they go -- so the packet carries all of them. Taking them copies nothing;
+/// a pool is copied (its slots, never its values) only when the assets half changes it while a
+/// frame still holds a snapshot of it, which on one thread never happens, since the draw lets
+/// go of its snapshots before the next frame's schedule runs.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FramePools {
+    meshes: PoolSnapshot<GpuMesh>,
+    virtual_meshes: PoolSnapshot<VirtualMesh>,
+    textures: PoolSnapshot<GpuTexture>,
+    materials: PoolSnapshot<Material>,
+    terrains: PoolSnapshot<crate::terrain::GpuTerrain>,
+    foliage_sets: PoolSnapshot<crate::foliage::GpuFoliage>,
+    grooms: PoolSnapshot<GpuGroom>,
 }
 
 /// What the schedule set for a frame, rather than what the world holds: copied out of the
@@ -1963,12 +1987,12 @@ pub struct Renderer {
     /// Trilinear, anisotropic, repeating: material textures.
     sampler: wgpu::Sampler,
 
-    meshes: Pool<GpuMesh>,
+    meshes: SharedPool<GpuMesh>,
     /// Loaded virtual geometry assets: a cluster DAG each, whose descriptors are resident
     /// and whose pages stream.
-    virtual_meshes: Pool<VirtualMesh>,
-    textures: Pool<GpuTexture>,
-    materials: Pool<Material>,
+    virtual_meshes: SharedPool<VirtualMesh>,
+    textures: SharedPool<GpuTexture>,
+    materials: SharedPool<Material>,
     white_texture: Handle<GpuTexture>,
     /// A 1x1 linear (0.5, 0.5, 1): the normal map of materials without one.
     flat_normal_texture: Handle<GpuTexture>,
@@ -2114,9 +2138,9 @@ pub struct Renderer {
     /// The grade the frame last drew with, by identity, so an unchanged one costs no
     /// comparison of its lookup table.
     drawn_grading: std::sync::Arc<crate::grading::ColorGrading>,
-    terrains: Pool<crate::terrain::GpuTerrain>,
+    terrains: SharedPool<crate::terrain::GpuTerrain>,
     foliage: crate::foliage::FoliageGpu,
-    foliage_sets: Pool<crate::foliage::GpuFoliage>,
+    foliage_sets: SharedPool<crate::foliage::GpuFoliage>,
     /// The sets' per-frame buffers, which are the frame's.
     foliage_layers: crate::foliage::FoliageLayers,
     /// The scene as voxels around the camera, for dynamic global illumination. `None` where
@@ -2200,10 +2224,13 @@ pub struct Renderer {
     /// The copies those garments are drawn from, which are the frame's rather than the mesh
     /// pool's ([`crate::frame_meshes`]).
     cloth_meshes: crate::frame_meshes::FrameMeshes,
+    /// The asset pools the frame being drawn reads: its packet's snapshots, held only while
+    /// it draws ([`Renderer::draw`]).
+    drawn: FramePools,
     /// What [`Renderer::step_cloth`] has been told to advance by, if anything.
     cloth_step: Option<f32>,
     /// Every groom uploaded, with its rest guides, child offsets and generated cards.
-    grooms: Pool<GpuGroom>,
+    grooms: SharedPool<GpuGroom>,
     hair_settings: HairSettings,
     /// The step the hair simulation advances by, where a caller has said
     /// (see [`Renderer::step_hair`]). `None` takes the frame's own step.
@@ -3156,10 +3183,10 @@ impl Renderer {
             frame_buffer,
             frame_bind_group,
             sampler,
-            meshes: Pool::new(),
-            virtual_meshes: Pool::new(),
-            textures: Pool::new(),
-            materials: Pool::new(),
+            meshes: SharedPool::new(),
+            virtual_meshes: SharedPool::new(),
+            textures: SharedPool::new(),
+            materials: SharedPool::new(),
             white_texture: Handle::from_raw_parts(u32::MAX, 0),
             flat_normal_texture: Handle::from_raw_parts(u32::MAX, 0),
             skin_layout,
@@ -3196,9 +3223,9 @@ impl Renderer {
             surface_image: None,
             grading: Default::default(),
             drawn_grading: Default::default(),
-            terrains: Pool::new(),
+            terrains: SharedPool::new(),
             foliage,
-            foliage_sets: Pool::new(),
+            foliage_sets: SharedPool::new(),
             foliage_layers: Default::default(),
             voxels,
             mesh_storage,
@@ -3234,13 +3261,14 @@ impl Renderer {
             frame_number: 0,
             material_table_dirty: true,
             hair,
-            grooms: Pool::new(),
+            grooms: SharedPool::new(),
             hair_settings: HairSettings::default(),
             hair_step: None,
             cloth,
             cloth_cpu: Default::default(),
             cloth_scratch: Default::default(),
             cloth_meshes: Default::default(),
+            drawn: FramePools::default(),
             cloth_step: None,
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
@@ -6814,7 +6842,7 @@ impl Renderer {
         content
             .iter()
             .filter_map(|(entity, model, hair, palette)| {
-                let groom = self.grooms.get(hair.groom)?;
+                let groom = self.drawn.grooms.get(hair.groom)?;
                 // The model matrix is the wearer's, except where the groom rides another
                 // entity's joint: then it is that entity's, because the joint and the palette
                 // it came from are in that entity's model space and nothing else would agree.
@@ -6889,7 +6917,7 @@ impl Renderer {
                     let entity = (*entity)?;
                     let renderer = cloth_for(cloth, entity, *slot)?;
                     let positions = renderer.positions.as_ref()?;
-                    let painted = self.meshes.get(*mesh)?.cloth()?;
+                    let painted = self.drawn.meshes.get(*mesh)?.cloth()?;
                     if renderer.blend <= 0.0 || positions.is_empty() {
                         return None;
                     }
@@ -6921,7 +6949,7 @@ impl Renderer {
             for (entity, slot, mesh, model) in wanted {
                 let (Some(copy), Some(painted), Some(renderer)) = (
                     registry.copy_of(entity, slot, mesh),
-                    self.meshes.get(mesh).and_then(|mesh| mesh.cloth()),
+                    self.drawn.meshes.get(mesh).and_then(|mesh| mesh.cloth()),
                     cloth_for(cloth, entity, slot),
                 ) else {
                     continue;
@@ -6966,7 +6994,7 @@ impl Renderer {
     /// meshlets and no blendshapes: every one of those describes the mesh it was cloned from
     /// rather than this one, which is a buffer something rewrites every frame.
     fn clone_mesh_for_cloth(&self, source: Handle<GpuMesh>) -> Option<GpuMesh> {
-        let mesh = self.meshes.get(source)?;
+        let mesh = self.drawn.meshes.get(source)?;
         let bytes = mesh.cloth()?.vertices.len() as u64 * 4;
         let vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee cloth vertices"),
@@ -7425,9 +7453,9 @@ impl Renderer {
         }
         let pupil = self.pupil_radius;
         // The material pool is only read: the words are the frame's (`CharacterUniforms`).
-        self.character_uniforms.retain_live(&self.materials);
+        self.character_uniforms.retain_live(&self.drawn.materials);
         for (handle, weights) in updates {
-            let Some(material) = self.materials.get(handle) else {
+            let Some(material) = self.drawn.materials.get(handle) else {
                 continue;
             };
             match material.desc.surface_kind {
@@ -7838,10 +7866,10 @@ impl Renderer {
         }
         let uploaded = self.upload_mesh(mesh);
         let new_mesh = self.meshes.remove(uploaded).expect("just uploaded");
-        let replaced = std::mem::replace(
-            self.meshes.get_mut(handle).expect("checked above"),
-            new_mesh,
-        );
+        let replaced = self
+            .meshes
+            .replace(handle, new_mesh)
+            .expect("checked above");
         // The old mesh's Downlevel sections are meshes of the old data; the new one brought its
         // own.
         for section in &replaced.downlevel {
@@ -7877,7 +7905,9 @@ impl Renderer {
         };
         let uploaded = self.upload_texture_with(image, options);
         let new_texture = self.textures.remove(uploaded).expect("just uploaded");
-        *self.textures.get_mut(handle).expect("checked above") = new_texture;
+        self.textures
+            .replace(handle, new_texture)
+            .expect("checked above");
         let affected: Vec<_> = self
             .materials
             .iter()
@@ -8363,6 +8393,7 @@ impl Renderer {
                     light,
                     content,
                     settings,
+                    pools: self.frame_pools(),
                 };
             }
         };
@@ -8582,7 +8613,35 @@ impl Renderer {
             light,
             content,
             settings,
+            pools: self.frame_pools(),
         }
+    }
+
+    /// Snapshots of the asset pools, for a packet: a reference each, copying nothing.
+    fn frame_pools(&self) -> FramePools {
+        FramePools {
+            meshes: self.meshes.snapshot(),
+            virtual_meshes: self.virtual_meshes.snapshot(),
+            textures: self.textures.snapshot(),
+            materials: self.materials.snapshot(),
+            terrains: self.terrains.snapshot(),
+            foliage_sets: self.foliage_sets.snapshot(),
+            grooms: self.grooms.snapshot(),
+        }
+    }
+
+    /// How many times an asset pool has been copied because a frame still held a snapshot of
+    /// it when the pool changed. Zero on one thread, where the draw lets go of its snapshots
+    /// before the schedule runs again; with a render thread, one per changed pool per frame.
+    #[doc(hidden)]
+    pub fn pool_snapshot_copies(&self) -> u64 {
+        self.meshes.copies()
+            + self.virtual_meshes.copies()
+            + self.textures.copies()
+            + self.materials.copies()
+            + self.terrains.copies()
+            + self.foliage_sets.copies()
+            + self.grooms.copies()
     }
 
     /// The UI's commands and the views of the images they name, or nothing where the world has
@@ -8614,7 +8673,7 @@ impl Renderer {
 
     fn overlay_texture_view(&self, texture: OverlayTexture) -> &wgpu::TextureView {
         let handle = match texture {
-            OverlayTexture::Texture(handle) if self.textures.contains(handle) => handle,
+            OverlayTexture::Texture(handle) if self.drawn.textures.contains(handle) => handle,
             OverlayTexture::SoftDot => self.soft_dot,
             _ => self.white_texture,
         };
@@ -8960,16 +9019,27 @@ impl Renderer {
         }
     }
 
+    /// Draws a packet, reading the asset pools as the packet has them, and lets go of them
+    /// afterwards: a snapshot kept past the draw would make the next upload copy its pool.
     fn draw(&mut self, packet: FramePacket) -> Result<(), RenderError> {
+        let drawn = self.draw_packet(packet);
+        self.drawn = FramePools::default();
+        drawn
+    }
+
+    fn draw_packet(&mut self, packet: FramePacket) -> Result<(), RenderError> {
         let FramePacket {
             camera,
             light_transform,
             light,
             mut content,
             settings,
+            pools,
         } = packet;
         let (camera, light_transform, light) = (&camera, &light_transform, &light);
         self.apply_frame_settings(settings);
+        // The pools the draw reads are the packet's (`self.drawn`), not the renderer's own.
+        self.drawn = pools;
         // What was uploaded since the last frame, into the arena the frame owns.
         if let Some(arena) = self.geometry.as_mut() {
             arena.apply(
@@ -9720,14 +9790,14 @@ impl Renderer {
             .meshes
             .iter()
             .filter(|(_, _, r, _)| {
-                self.meshes.contains(r.mesh) && self.materials.contains(r.material)
+                self.drawn.meshes.contains(r.mesh) && self.drawn.materials.contains(r.material)
             })
             .copied()
             .collect();
         // Whether a mesh and a material are both still there to draw with. A part of a model
         // whose handle has gone stale is dropped exactly as the model's own first mesh is.
         let skin_drawable = |mesh: Handle<GpuMesh>, material: Handle<Material>| {
-            self.materials.contains(material)
+            self.drawn.materials.contains(material)
                 && self
                     .meshes
                     .get(mesh)
@@ -9742,8 +9812,12 @@ impl Renderer {
         // One block of joint matrices a character, as long as the longest of its skeleton and
         // the joints its meshes name (a mesh naming a joint the pose does not reach reads the
         // identity there, as it always has).
-        let joint_span =
-            |mesh: Handle<GpuMesh>| self.meshes.get(mesh).map_or(0, |m| m.joint_spheres.len());
+        let joint_span = |mesh: Handle<GpuMesh>| {
+            self.drawn
+                .meshes
+                .get(mesh)
+                .map_or(0, |m| m.joint_spheres.len())
+        };
         let mut palette_lengths: Vec<usize> = skinned
             .iter()
             .map(|(_, _, renderer, parts, _, levels)| {
@@ -9771,7 +9845,7 @@ impl Renderer {
                     .map(|&(_, mesh, ..)| mesh)
                     .chain(parts.iter().map(|part| part.mesh));
                 for mesh in meshes {
-                    let Some(gpu_mesh) = self.meshes.get(mesh) else {
+                    let Some(gpu_mesh) = self.drawn.meshes.get(mesh) else {
                         continue;
                     };
                     for section in &gpu_mesh.downlevel {
@@ -10035,7 +10109,7 @@ impl Renderer {
                     let (entity, model, mesh, material, skin, fade, slot) = entry;
                     let supplied = entity.is_some_and(|e| cloth_copies.contains_key(&(e, slot)));
                     let sections: Vec<Handle<GpuMesh>> = match (skin, supplied) {
-                        (Some(_), false) => self.meshes.get(mesh).map_or(Vec::new(), |m| {
+                        (Some(_), false) => self.drawn.meshes.get(mesh).map_or(Vec::new(), |m| {
                             m.downlevel.iter().map(|section| section.mesh).collect()
                         }),
                         _ => Vec::new(),
@@ -10060,8 +10134,13 @@ impl Renderer {
                 None => (mesh, skin),
             };
             let model = &model;
-            let desc = &self.materials.get(material).expect("filtered above").desc;
-            let gpu_mesh = crate::frame_meshes::Meshes::new(&self.meshes, &self.cloth_meshes)
+            let desc = &self
+                .drawn
+                .materials
+                .get(material)
+                .expect("filtered above")
+                .desc;
+            let gpu_mesh = crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes)
                 .get(mesh)
                 .expect("filtered above");
             let bind_bounds = gpu_mesh.bounds;
@@ -10385,7 +10464,7 @@ impl Renderer {
                     &self.device,
                     &self.queue,
                     arena,
-                    &self.meshes,
+                    &self.drawn.meshes,
                     &self.skin_buffer,
                     &self.morph_weights,
                 );
@@ -10428,7 +10507,7 @@ impl Renderer {
                 &self.queue,
                 &inputs,
                 &entries,
-                &self.meshes,
+                &self.drawn.meshes,
                 arena.vertex_buffer(),
                 skinning.current_positions(),
             );
@@ -10466,7 +10545,7 @@ impl Renderer {
                     .as_ref()
                     .expect("a meshlet draw has an arena")
                     .placement(draw.mesh);
-                let mesh = crate::frame_meshes::Meshes::new(&self.meshes, &self.cloth_meshes)
+                let mesh = crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes)
                     .get(draw.mesh)
                     .expect("filtered above");
                 let arena = placement
@@ -10533,7 +10612,8 @@ impl Renderer {
             .virtual_meshes
             .iter()
             .filter(|(_, _, r)| {
-                self.virtual_meshes.contains(r.asset) && self.materials.contains(r.material)
+                self.drawn.virtual_meshes.contains(r.asset)
+                    && self.drawn.materials.contains(r.material)
             })
             .map(|(entity, model, _)| (*entity, *model))
             .collect();
@@ -10545,9 +10625,10 @@ impl Renderer {
         let virtual_draws: Vec<VirtualDraw> = content
             .virtual_meshes
             .iter()
-            .filter(|(_, _, r)| self.materials.contains(r.material))
+            .filter(|(_, _, r)| self.drawn.materials.contains(r.material))
             .filter_map(|(_, _, renderer)| {
-                self.virtual_meshes
+                self.drawn
+                    .virtual_meshes
                     .get(renderer.asset)
                     .map(|mesh| (mesh, renderer.material))
             })
@@ -10589,8 +10670,11 @@ impl Renderer {
                     continue;
                 };
                 let (Some(mesh), Some(material)) = (
-                    self.meshes.get(proxy),
-                    self.materials.get(renderer.material).map(|m| *m.desc()),
+                    self.drawn.meshes.get(proxy),
+                    self.drawn
+                        .materials
+                        .get(renderer.material)
+                        .map(|m| *m.desc()),
                 ) else {
                     continue;
                 };
@@ -10848,7 +10932,7 @@ impl Renderer {
                 self.indirect_buffer = create_indirect_buffer(&self.device, self.indirect_capacity);
             }
             let mut args = Vec::with_capacity(forward_batches.len() * 20);
-            let meshes = crate::frame_meshes::Meshes::new(&self.meshes, &self.cloth_meshes);
+            let meshes = crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes);
             for b in &forward_batches {
                 let mesh = meshes.get(b.key.2).expect("filtered above");
                 args.extend_from_slice(
@@ -10875,7 +10959,7 @@ impl Renderer {
         let (terrain_draws, terrain_nodes, terrain_shadow_nodes) = self.terrain.prepare(
             &self.device,
             &self.queue,
-            &self.terrains,
+            &self.drawn.terrains,
             &content.terrains,
             (camera.position, &view_proj),
             &cascade_view_projs,
@@ -10977,14 +11061,14 @@ impl Renderer {
             },
         );
         self.virtual_software_frame = self.prepare_virtual_software(&view_proj);
-        self.foliage_layers.retain_live(&self.foliage_sets);
+        self.foliage_layers.retain_live(&self.drawn.foliage_sets);
         let foliage_frame = self.foliage.prepare(
             &self.device,
             &self.queue,
-            &self.foliage_sets,
+            &self.drawn.foliage_sets,
             &mut self.foliage_layers,
             &content.foliage,
-            &self.meshes,
+            &self.drawn.meshes,
             (camera.position, &view_proj),
             &cascade_view_projs,
         );
@@ -11017,7 +11101,7 @@ impl Renderer {
             &self.queue,
             &hair_inputs,
             &hair_entries,
-            &self.grooms,
+            &self.drawn.grooms,
         );
         self.stats = RenderStats {
             hair: self.hair.stats(),
@@ -11256,7 +11340,7 @@ impl Renderer {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, &(_, handle))| {
-                    Some((index, self.terrains.get(handle)?.tile_slots()))
+                    Some((index, self.drawn.terrains.get(handle)?.tile_slots()))
                 })
                 .collect(),
             false => Vec::new(),
@@ -11265,7 +11349,7 @@ impl Renderer {
             .iter()
             .filter_map(|(index, tiles)| {
                 let (origin, handle) = content.terrains[*index];
-                let terrain = self.terrains.get(handle)?;
+                let terrain = self.drawn.terrains.get(handle)?;
                 let layout = terrain.desc().layout();
                 let [min_x, min_z] = layout.tile_min(0, 0);
                 Some(VoxelGround {
@@ -11306,7 +11390,7 @@ impl Renderer {
                 },
                 &voxel_objects,
                 &voxel_grounds,
-                crate::frame_meshes::Meshes::new(&self.meshes, &self.cloth_meshes),
+                crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes),
             );
         }
         // Foliage: the trees of every layer that casts shadows, as ordinary instances of their
@@ -11315,7 +11399,7 @@ impl Renderer {
         // uploaded — so a reflected tree does not sway.
         if ray_traced {
             for handle in &content.foliage {
-                let Some(foliage) = self.foliage_sets.get(*handle) else {
+                let Some(foliage) = self.drawn.foliage_sets.get(*handle) else {
                     continue;
                 };
                 for (mesh, material, model) in foliage.ray_instances(camera.position, ray_distance)
@@ -11341,7 +11425,7 @@ impl Renderer {
         let mut ray_terrain: Vec<crate::ray_scene::RayTerrainTile> = Vec::new();
         if ray_traced {
             for &(origin, handle) in &content.terrains {
-                let Some(terrain) = self.terrains.get(handle) else {
+                let Some(terrain) = self.drawn.terrains.get(handle) else {
                     continue;
                 };
                 let layout = terrain.desc().layout();
@@ -11384,9 +11468,9 @@ impl Renderer {
                     &self.queue,
                     arena,
                     &crate::ray_scene::RayFrame {
-                        meshes: &self.meshes,
-                        materials: &self.materials,
-                        textures: &self.textures,
+                        meshes: &self.drawn.meshes,
+                        materials: &self.drawn.materials,
+                        textures: &self.drawn.textures,
                         table_stale: self.material_table_dirty,
                         instances: &ray_instances,
                         skinned: &ray_skinned,
@@ -11424,7 +11508,7 @@ impl Renderer {
         // The texture views the bindless array binds, and this frame's trace parameters.
         let ray_textures: Vec<&wgpu::TextureView> = match self.ray_scene.as_ref() {
             Some(scene) if ray_traced => scene.materials().texture_views(
-                &self.textures,
+                &self.drawn.textures,
                 &self
                     .textures
                     .get(self.white_texture)
@@ -11522,9 +11606,8 @@ impl Renderer {
             ref ray_reconstruction_guides,
             ref camera_effects,
             subsurface: ref mut subsurface_gpu,
-            meshes: ref asset_meshes,
+            ref drawn,
             ref cloth_meshes,
-            ref materials,
             ref shadow_maps,
             ref shadow_bind_group,
             shadow_view_stride,
@@ -11552,9 +11635,7 @@ impl Renderer {
             ref screen_space,
             ref debug_lines,
             ref terrain,
-            ref terrains,
             ref foliage,
-            ref foliage_sets,
             ref foliage_layers,
             ref voxels,
             ref probes,
@@ -11569,7 +11650,6 @@ impl Renderer {
             ref ray_reflections,
             ref hair,
             ref cloth,
-            grooms: ref hair_grooms,
             ref frame_generation,
             ref dynamic,
             ref outline_gpu,
@@ -11578,6 +11658,15 @@ impl Renderer {
         // Every pass below that reaches into the arena also needs the ray scene, which only
         // exists on a device that has one.
         let arena = geometry.as_ref();
+        // The pools as the packet has them.
+        let FramePools {
+            meshes: ref asset_meshes,
+            ref materials,
+            ref terrains,
+            ref foliage_sets,
+            grooms: ref hair_grooms,
+            ..
+        } = *drawn;
         // What a draw names: an asset, or a copy the frame made (a garment's).
         let meshes = crate::frame_meshes::Meshes::new(asset_meshes, cloth_meshes);
 
@@ -13561,7 +13650,7 @@ impl Renderer {
         if self.morph_groups.contains_key(&key) {
             return;
         }
-        let Some(table) = self.meshes.get(mesh).and_then(GpuMesh::vertex_morphs) else {
+        let Some(table) = self.drawn.meshes.get(mesh).and_then(GpuMesh::vertex_morphs) else {
             return;
         };
         let mut entries = Vec::with_capacity(3);

@@ -627,7 +627,10 @@ the entity's -Z. `angle_fade` is what keeps a mark on a floor off the skirting b
 `edge_fade` is what keeps the box from having a visible edge. A puddle changes the roughness and
 leaves the colour where it was, which is `surface_blend: 1.0` with a low `color_blend`.
 
-Sixteen decals a frame, on Full-tier GPUs. WebGL2-class ones draw none.
+Up to 4,096 decals a frame, on Full-tier GPUs, sorted into the same clusters as the lights so a
+pixel only tests the decals near it; where more than 64 overlap one cluster, the first 64 in the
+scene's order paint. A scene can use sixteen different decal images, and a decal whose image did
+not fit paints its colour alone, with a warning. WebGL2-class GPUs draw none.
 
 ### Global material parameters
 

@@ -422,6 +422,22 @@ fn converges_with_less_noise(backends: Backends, name: &str) {
         (0.1..10.0).contains(&hit(sx, sy)),
         "the mirror's ray hits the floor"
     );
+    // The specular motion NGX is handed: every pixel's, and with nothing in the scene moving
+    // and the camera held still for seventy frames, none of it moves.
+    assert_eq!(
+        guides.specular_motion.len(),
+        (width * height) as usize,
+        "{name}: a specular motion a pixel"
+    );
+    let still = guides
+        .specular_motion
+        .iter()
+        .map(|m| m[0].abs().max(m[1].abs()))
+        .fold(0.0f32, f32::max);
+    assert!(
+        still < 1e-4,
+        "{name}: a still camera's reflections moved by {still} NDC"
+    );
     assert!(
         rr_noise < sr_noise,
         "{name}: Ray Reconstruction leaves more temporal noise on the rough floor \
@@ -493,6 +509,38 @@ fn follows_a_moving_camera(backends: Backends, name: &str) {
     };
     let (sr_moved, _, sr_similarity) = run(false);
     let (rr_moved, rr_reference, rr_similarity) = run(true);
+    // The last frame of the move handed NGX the reflections' own motion. The camera moved
+    // that frame, so everything but the sky did; the sky's is zero, as NVIDIA's guide asks;
+    // and it is the pre-pass's NDC motion, a fraction of the screen a frame, not pixels.
+    let guides = renderer
+        .read_ray_reconstruction_guides()
+        .unwrap()
+        .expect("a frame drew with Ray Reconstruction");
+    let (width, height) = renderer.render_size();
+    let motion = |x: u32, y: u32| guides.specular_motion[(y * width + x) as usize];
+    assert_eq!(motion(width / 2, 0), [0.0, 0.0], "{name}: the sky's");
+    let mut surface = 0;
+    let mut moving = 0;
+    for y in height / 2..height {
+        for x in 0..width {
+            let [mx, my] = motion(x, y);
+            assert!(
+                mx.is_finite() && my.is_finite() && mx.abs() < 0.1 && my.abs() < 0.1,
+                "{name}: specular motion {:?} at ({x}, {y})",
+                [mx, my]
+            );
+            surface += 1;
+            if mx.abs().max(my.abs()) > 1e-4 {
+                moving += 1;
+            }
+        }
+    }
+    // The mirror and the floor across the bottom half.
+    eprintln!("{name}: {moving} of {surface} pixels' reflections moved on the last frame");
+    assert!(
+        moving * 10 > surface * 9,
+        "{name}: only {moving} of {surface} reflections moved under a moving camera"
+    );
     save(&sr_moved, &format!("rr_moving_sr_{name}.png"));
     save(&rr_moved, &format!("rr_moving_rr_{name}.png"));
     save(&rr_reference, &format!("rr_moving_reference_{name}.png"));

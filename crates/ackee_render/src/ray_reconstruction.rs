@@ -21,7 +21,10 @@
 //! 3. `ray_reconstruction.wgsl` turns those into the guides: the diffuse albedo where the depth
 //!    still matches, and otherwise (virtual geometry, terrain, foliage, hair) a neutral surface
 //!    -- the sky's grey diffuse albedo and a dielectric's reflectance -- or the sky's values;
-//!    the specular albedo from `rr_specular_albedo`; and the rays' hit distance.
+//!    the specular albedo from `rr_specular_albedo`; the rays' hit distance; and the specular
+//!    motion, which is the trace's own reflection motion (the target TAA reads, written by the
+//!    trace whether or not the denoiser runs) where a ray was traced and the surface's motion
+//!    where none was.
 //!
 //! The albedos are the material's as the pre-pass samples it: decals and the weather, which
 //! the forward shader applies on top, are not in them, and a face is taken as a dielectric.
@@ -45,6 +48,9 @@ const DRAWN_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// The hit distance guide: `R32Float`, since `R16Float` is not a storage format WebGPU
 /// guarantees. NGX takes either.
 const HIT_DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// The specular motion guide: `Rg32Float`, since `Rg16Float` is not a storage format WebGPU
+/// guarantees either. NGX takes either for motion vectors.
+const SPECULAR_MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 
 /// The three colour targets the pre-pass's `RR_GUIDES` permutation writes after its usual
 /// four, in the order `motion.wgsl` writes them.
@@ -93,6 +99,8 @@ struct Targets {
     specular_view: wgpu::TextureView,
     hit_distance: wgpu::Texture,
     hit_distance_view: wgpu::TextureView,
+    specular_motion: wgpu::Texture,
+    specular_motion_view: wgpu::TextureView,
 }
 
 /// The guides' pass and targets. See the module documentation.
@@ -114,6 +122,9 @@ pub struct RayReconstructionGuideImages {
     /// The reflection ray's hit distance in metres a pixel, row by row;
     /// [`ackee_upscale::dlss::SKY_HIT_DISTANCE`] for the sky, a miss, or no ray.
     pub hit_distance: Vec<f32>,
+    /// The motion of what each pixel's reflection shows, in NDC (current minus previous, the
+    /// pre-pass's convention), row by row; zero for the sky.
+    pub specular_motion: Vec<[f32; 2]>,
 }
 
 /// The textures [`ackee_upscale::dlss::RayReconstructionGuides`] is made from.
@@ -121,6 +132,7 @@ pub(crate) struct GuideTextures<'a> {
     pub diffuse_albedo: &'a wgpu::Texture,
     pub specular_albedo: &'a wgpu::Texture,
     pub hit_distance: &'a wgpu::Texture,
+    pub specular_motion: &'a wgpu::Texture,
 }
 
 impl RayReconstructionGuides {
@@ -170,6 +182,9 @@ impl RayReconstructionGuides {
                 storage(7, ALBEDO_FORMAT),
                 storage(8, ALBEDO_FORMAT),
                 storage(9, HIT_DISTANCE_FORMAT),
+                texture(10),
+                texture(11),
+                storage(12, SPECULAR_MOTION_FORMAT),
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -245,6 +260,10 @@ impl RayReconstructionGuides {
         let diffuse = guide("ackee ray reconstruction diffuse albedo", ALBEDO_FORMAT);
         let specular = guide("ackee ray reconstruction specular albedo", ALBEDO_FORMAT);
         let hit_distance = guide("ackee ray reconstruction hit distance", HIT_DISTANCE_FORMAT);
+        let specular_motion = guide(
+            "ackee ray reconstruction specular motion",
+            SPECULAR_MOTION_FORMAT,
+        );
         self.targets = Some(Targets {
             width,
             height,
@@ -257,6 +276,8 @@ impl RayReconstructionGuides {
             specular,
             hit_distance_view: hit_distance.create_view(&Default::default()),
             hit_distance,
+            specular_motion_view: specular_motion.create_view(&Default::default()),
+            specular_motion,
         });
     }
 
@@ -274,13 +295,102 @@ impl RayReconstructionGuides {
             .map(|t| [&t.diffuse_view, &t.specular_view, &t.hit_distance_view])
     }
 
+    /// The finished specular motion guide, which the pass writes beside [`Self::guide_views`].
+    pub fn specular_motion_view(&self) -> Option<&wgpu::TextureView> {
+        self.targets.as_ref().map(|t| &t.specular_motion_view)
+    }
+
     /// The finished guides as textures, for NGX.
     pub fn textures(&self) -> Option<GuideTextures<'_>> {
         self.targets.as_ref().map(|t| GuideTextures {
             diffuse_albedo: &t.diffuse,
             specular_albedo: &t.specular,
             hit_distance: &t.hit_distance,
+            specular_motion: &t.specular_motion,
         })
+    }
+
+    /// Reads the specular motion guide back, waiting for the GPU: for the tests and the tools,
+    /// like [`crate::Renderer::read_ray_reconstruction_guides`], and never for a frame. Eight
+    /// bytes a texel, which the renderer's RGBA8 readback does not copy.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_specular_motion(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Option<Vec<[f32; 2]>>, crate::RenderError> {
+        let Some(targets) = self.targets.as_ref() else {
+            return Ok(None);
+        };
+        let unpadded = targets.width * 8;
+        let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee specular motion readback"),
+            size: u64::from(padded * targets.height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ackee specular motion readback"),
+        });
+        encoder.copy_texture_to_buffer(
+            targets.specular_motion.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(targets.height),
+                },
+            },
+            targets.specular_motion.size(),
+        );
+        queue.submit([encoder.finish()]);
+        let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = ready.clone();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            done.store(result.is_ok(), std::sync::atomic::Ordering::Release);
+        });
+        // In slices with a deadline, as `read_texture` waits, rather than indefinitely.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !ready.load(std::sync::atomic::Ordering::Acquire) {
+            if std::time::Instant::now() >= deadline {
+                return Err(crate::RenderError::Readback(
+                    "the specular motion guide did not come back within 20 s".into(),
+                ));
+            }
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_millis(100)),
+            });
+        }
+        let motion = {
+            let mapped = buffer
+                .get_mapped_range(..)
+                .map_err(|e| crate::RenderError::Readback(e.to_string()))?;
+            mapped
+                .chunks_exact(padded as usize)
+                .flat_map(|row| {
+                    bytemuck::cast_slice::<u8, f32>(&row[..unpadded as usize])
+                        .as_chunks::<2>()
+                        .0
+                        .to_vec()
+                })
+                .collect()
+        };
+        buffer.unmap();
+        Ok(Some(motion))
+    }
+
+    /// There is no blocking readback in a browser.
+    #[cfg(target_arch = "wasm32")]
+    pub fn read_specular_motion(
+        &self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+    ) -> Result<Option<Vec<[f32; 2]>>, crate::RenderError> {
+        Ok(None)
     }
 
     /// Writes this frame's parameters.
@@ -301,15 +411,21 @@ impl RayReconstructionGuides {
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
     }
 
-    /// Finishes the guides from the pre-pass's depth copy and normals and the raw traced
-    /// reflections (at the render size).
+    /// Finishes the guides from the pre-pass's depth copy, normals and motion, and the raw
+    /// traced reflections and their motion (at the render size).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the pass reads the pre-pass's and the trace's targets"
+    )]
     pub fn record(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         depth: &wgpu::TextureView,
         normals: &wgpu::TextureView,
+        velocity: &wgpu::TextureView,
         traced: &wgpu::TextureView,
+        reflection_motion: &wgpu::TextureView,
     ) {
         let Some(targets) = self.targets.as_ref() else {
             return;
@@ -324,6 +440,9 @@ impl RayReconstructionGuides {
             &targets.diffuse_view,
             &targets.specular_view,
             &targets.hit_distance_view,
+            reflection_motion,
+            velocity,
+            &targets.specular_motion_view,
         ];
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,

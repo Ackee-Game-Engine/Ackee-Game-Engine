@@ -1,5 +1,5 @@
 // DLSS Ray Reconstruction's guides (ray_reconstruction.rs): one compute pass after the
-// pre-pass and the trace that turns what they wrote into the three textures NGX reads beside
+// pre-pass and the trace that turns what they wrote into the four textures NGX reads beside
 // the colour, at the render size and on its texel grid.
 //
 // - The diffuse albedo, as the pre-pass's `RR_GUIDES` draws wrote it.
@@ -7,6 +7,11 @@
 //   draws wrote, the pre-pass roughness and the angle the camera sees the pixel at.
 // - The reflection ray's hit distance, from the traced radiance's alpha: world metres where a
 //   ray hit something, `SKY_HIT_DISTANCE` where it missed or no ray was traced.
+// - The specular motion: how the image in the pixel's reflection moved, where a ray was traced
+//   (the trace's own motion target, which TAA reads too), and the surface's motion where none
+//   was -- what shows there is the probes' or the sky's reflection, which Ray Reconstruction
+//   would otherwise take to be standing still on the screen. Both are the pre-pass's
+//   convention: NDC, current minus previous, without the jitter; NGX scales them alike.
 //
 // The sky takes the values NVIDIA's guide gives it. A pixel a later pass drew over -- a
 // meshlet, virtual geometry, terrain, foliage, hair -- no longer holds the depth the albedo
@@ -45,6 +50,13 @@ const NEUTRAL_F0: vec3<f32> = vec3<f32>(0.04);
 @group(0) @binding(7) var diffuse_albedo: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(8) var specular_albedo: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(9) var hit_distance: texture_storage_2d<r32float, write>;
+// rg: the image's motion in the pixel's reflection; b: 1 where a ray was traced.
+@group(0) @binding(10) var reflection_motion: texture_2d<f32>;
+// rg: the surface's motion, from the pre-pass.
+@group(0) @binding(11) var scene_velocity: texture_2d<f32>;
+// `Rg32Float` rather than NGX's usual `Rg16Float`, which is not a storage format WebGPU
+// guarantees; NGX reads either.
+@group(0) @binding(12) var specular_motion: texture_storage_2d<rg32float, write>;
 
 @compute @workgroup_size(8, 8)
 fn cs_guides(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -59,6 +71,7 @@ fn cs_guides(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(diffuse_albedo, texel, vec4<f32>(NEUTRAL_DIFFUSE_ALBEDO, 1.0));
         textureStore(specular_albedo, texel, vec4<f32>(0.0, 0.0, 0.0, 1.0));
         textureStore(hit_distance, texel, vec4<f32>(SKY_HIT_DISTANCE, 0.0, 0.0, 0.0));
+        textureStore(specular_motion, texel, vec4<f32>(0.0));
         return;
     }
 
@@ -88,4 +101,13 @@ fn cs_guides(@builtin(global_invocation_id) id: vec3<u32>) {
         distance = travelled;
     }
     textureStore(hit_distance, texel, vec4<f32>(distance, 0.0, 0.0, 0.0));
+
+    // A miss has motion too -- the sky's image, as far behind the glass as the ray went -- so
+    // it is every traced pixel whose image was in front of the camera both frames.
+    let image = textureLoad(reflection_motion, texel, 0);
+    var motion = textureLoad(scene_velocity, texel, 0).xy;
+    if image.b > 0.0 {
+        motion = image.xy;
+    }
+    textureStore(specular_motion, texel, vec4<f32>(motion, 0.0, 0.0));
 }

@@ -267,7 +267,13 @@ the forward shader already reads, so shading does not change.
 Ray Reconstruction wants guides a forward renderer does not otherwise keep. The pre-pass writes
 diffuse albedo, reflectance at normal incidence and a second depth on the vertex and meshlet
 paths (the `RR_GUIDES` define), and a compute pass turns them into NGX's guides: the specular
-albedo through NVIDIA's own approximation (as WGSL), and the hit distance with 65504 for a miss.
+albedo through NVIDIA's own approximation (as WGSL), the hit distance with 65504 for a miss,
+and the specular motion: the trace's own reflection motion (how the image in the reflection
+moved, the target TAA reads) where a ray was traced, the surface's motion where none was, and
+zero for the sky, all in the pre-pass's convention, which NGX scales as it scales the motion. The
+trace writes that motion whether or not the denoiser runs, measured against the camera it traced
+from last frame; a frame Ray Reconstruction denoised forgets the denoiser's history but keeps that
+camera, or every such frame would hand NGX a motion of zero (as it did until 2026-09-30).
 The pre-pass's octahedral normal and roughness are decoded by a small pass in the crate, and that
 shader is only built where DLSS can run, which keeps it out of the wasm build.
 

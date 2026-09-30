@@ -5702,12 +5702,24 @@ impl Renderer {
         else {
             return Ok(None);
         };
-        // All three are four bytes a texel, which is what the readback copies.
+        // These three are four bytes a texel, which is what the readback copies; the motion,
+        // two floats a texel, has a readback of its own.
         let hit = read_texture(
             &self.frame.sync().device,
             &self.frame.sync().queue,
             textures.hit_distance,
         )?;
+        let specular_motion = self
+            .frame
+            .sync()
+            .ray_reconstruction_guides
+            .as_ref()
+            .map(|guides| {
+                guides.read_specular_motion(&self.frame.sync().device, &self.frame.sync().queue)
+            })
+            .transpose()?
+            .flatten()
+            .unwrap_or_default();
         Ok(Some(crate::RayReconstructionGuideImages {
             diffuse_albedo: read_texture(
                 &self.frame.sync().device,
@@ -5726,6 +5738,7 @@ impl Renderer {
                 .iter()
                 .map(|bytes| f32::from_le_bytes(*bytes))
                 .collect(),
+            specular_motion,
         }))
     }
 
@@ -14422,22 +14435,28 @@ impl RenderFrame {
             guide_targets,
             traced_target,
             motion_targets,
-            ray_reflections.as_ref().and_then(|t| t.traced_view()),
+            ray_reflections
+                .as_ref()
+                .and_then(|t| Some((t.traced_view()?, t.motion_view()?))),
         ) {
             (
                 Some(guides),
                 Some(drawn),
                 Some(traced),
-                Some((scene_depth, _, normals, _)),
-                Some(traced_view),
+                Some((scene_depth, velocity, normals, _)),
+                Some((traced_view, reflection_motion)),
             ) => {
                 let [diffuse, specular, hit] = guides.guide_views().expect("made with the drawn");
+                let motion = guides.specular_motion_view().expect("made with the others");
                 let finished = [
                     graph.import("ray reconstruction diffuse albedo", diffuse),
                     graph.import("ray reconstruction specular albedo", specular),
                     graph.import("ray reconstruction hit distance", hit),
+                    graph.import("ray reconstruction specular motion", motion),
                 ];
-                let mut reads = vec![scene_depth, normals, traced];
+                // The trace writes the reflection motion beside the rays, so reading `traced`
+                // orders this after both.
+                let mut reads = vec![scene_depth, velocity, normals, traced];
                 reads.extend(drawn);
                 graph.add_pass("ray reconstruction guides", &reads, &finished, move |ctx| {
                     guides.record(
@@ -14445,7 +14464,9 @@ impl RenderFrame {
                         ctx.encoder,
                         screen_space.depth_view(),
                         screen_space.normal_view(),
+                        screen_space.velocity_view(),
                         traced_view,
+                        reflection_motion,
                     );
                 });
                 Some((finished, normals))
@@ -14539,7 +14560,11 @@ impl RenderFrame {
                             screen_space.normal_view().texture(),
                         ),
                         specular_hit_distance: Some(textures.hit_distance),
-                        specular_motion: None,
+                        // How the image in each reflection moved: the trace's motion where a
+                        // ray was traced, the surface's elsewhere. Without it NGX works the
+                        // motion out from the hit distance, which is right for a mirror and
+                        // guesswork for a rough lobe or a moving reflector.
+                        specular_motion: Some(textures.specular_motion),
                         matrices: ray_reconstruction_matrices,
                     };
                     match rr.record(device, queue, ctx.encoder, &inputs, &guides) {
@@ -14819,10 +14844,15 @@ impl RenderFrame {
         if let Some(traced) = self.ray_reflections.as_mut() {
             if traced_reflections && !ray_reconstruction {
                 traced.set_history_valid();
+            } else if ray_reconstruction {
+                // One Ray Reconstruction denoised left the history where it was, so the next
+                // frame the engine's denoiser runs on starts over rather than reprojecting it.
+                // The camera stays: the next frame's reflection motion, which Ray
+                // Reconstruction reads, is measured from it.
+                traced.forget_denoised_history();
             } else {
                 // A frame that traced nothing leaves a history of another camera and another
-                // scene, and one Ray Reconstruction denoised left the history where it was; the
-                // next one the engine's denoiser runs on starts over rather than reprojecting it.
+                // scene.
                 traced.reset_history();
             }
         }

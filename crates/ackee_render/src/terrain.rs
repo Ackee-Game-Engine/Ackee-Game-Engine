@@ -335,8 +335,14 @@ pub(crate) struct TerrainDraw {
     pub cascades: Vec<std::ops::Range<u64>>,
 }
 
-/// The renderer's terrain state: layouts, pipelines, the node mesh and the frame's instances.
-pub(crate) struct TerrainGpu {
+/// What a terrain's own resources are made with: the layout of its bind group and what every
+/// terrain's group binds besides its own textures.
+///
+/// A copy is the assets half's (Phase 23, step 3): making a terrain and setting its textures
+/// are uploads, and the frame half's [`TerrainGpu`] keeps the pipelines. Every handle here is
+/// shared, so the copies are the same layout and the same buffers.
+#[derive(Clone)]
+pub(crate) struct TerrainFactory {
     pub layout: wgpu::BindGroupLayout,
     /// The global material parameters, bound into every terrain's group.
     parameters: wgpu::Buffer,
@@ -344,10 +350,16 @@ pub(crate) struct TerrainGpu {
     /// vertex stage. The renderer's, and the same view for its whole life, which is what lets
     /// a terrain's bind group be built once and a tier be switched under it.
     surface_state: wgpu::TextureView,
-    /// Where that texture's window sits, copied into every terrain's uniform.
-    surface_window: [f32; 4],
     sampler: wgpu::Sampler,
     layer_sampler: wgpu::Sampler,
+}
+
+/// The renderer's terrain state: layouts, pipelines, the node mesh and the frame's instances.
+pub(crate) struct TerrainGpu {
+    /// The layout and the shared bindings every terrain's group is made with.
+    pub factory: TerrainFactory,
+    /// Where the surface state's window sits, copied into every terrain's uniform.
+    surface_window: [f32; 4],
     pipelines: Option<TerrainPipelines>,
     grid_vertices: wgpu::Buffer,
     grid_indices: wgpu::Buffer,
@@ -523,12 +535,14 @@ impl TerrainGpu {
         });
         let instance_capacity = 256;
         Self {
-            layout,
-            parameters: parameters.clone(),
-            surface_state: surface_state.clone(),
+            factory: TerrainFactory {
+                layout,
+                parameters: parameters.clone(),
+                surface_state: surface_state.clone(),
+                sampler,
+                layer_sampler,
+            },
             surface_window: [0.0; 4],
-            sampler,
-            layer_sampler,
             pipelines: None,
             grid_vertices,
             grid_indices,
@@ -566,7 +580,7 @@ impl TerrainGpu {
         let pipeline_layout = |label, first: &wgpu::BindGroupLayout| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &[Some(first), Some(&self.layout)],
+                bind_group_layouts: &[Some(first), Some(&self.factory.layout)],
                 immediate_size: 0,
             })
         };
@@ -673,7 +687,9 @@ impl TerrainGpu {
             motion,
         }
     }
+}
 
+impl TerrainFactory {
     /// A terrain with empty slots and untextured layers.
     pub fn create(
         &self,
@@ -843,7 +859,9 @@ impl TerrainGpu {
             ],
         })
     }
+}
 
+impl TerrainGpu {
     /// Selects every terrain's nodes for the camera and the cascades, writes the instances and
     /// uniforms, and returns the draw ranges.
     pub fn prepare(

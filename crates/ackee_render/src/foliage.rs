@@ -572,7 +572,7 @@ impl FoliageGpu {
     }
 
     /// A foliage set without instances. `meshes` gives each level's bounds.
-    pub fn create(&self, desc: &FoliageDesc, meshes: &PoolSnapshot<GpuMesh>) -> GpuFoliage {
+    pub fn create(desc: &FoliageDesc, meshes: &PoolSnapshot<GpuMesh>) -> GpuFoliage {
         let bounds = desc
             .layers
             .iter()

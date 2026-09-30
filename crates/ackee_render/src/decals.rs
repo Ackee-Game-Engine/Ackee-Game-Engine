@@ -206,20 +206,28 @@ impl DecalFrame {
     }
 }
 
-/// The images decals paint. The decals themselves ride in the clustered lights' buffer.
+/// The images decals paint, as a frame binds them. The decals themselves ride in the clustered
+/// lights' buffer.
 pub(crate) struct DecalGpu {
     albedo: wgpu::TextureView,
     normal: wgpu::TextureView,
-    albedo_texture: wgpu::Texture,
-    normal_texture: wgpu::Texture,
-    /// How many image layers are in use.
-    images: usize,
     /// Whether a frame has had more than [`MAX_DECALS`], which is said once.
     warned: bool,
 }
 
+/// The arrays decal images are uploaded into, a layer each: the assets half's (Phase 23, step
+/// 3), since an upload hands the layer back at once. The frame's [`DecalGpu`] binds views of
+/// the same textures.
+pub(crate) struct DecalImages {
+    albedo_texture: wgpu::Texture,
+    normal_texture: wgpu::Texture,
+    /// How many image layers are in use.
+    images: usize,
+}
+
 impl DecalGpu {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    /// The frame's half and the uploads' half, over the same two arrays.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> (Self, DecalImages) {
         let array = |label, format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -250,14 +258,18 @@ impl DecalGpu {
                 ..Default::default()
             })
         };
-        Self {
-            albedo: view(&albedo_texture),
-            normal: view(&normal_texture),
-            albedo_texture,
-            normal_texture,
-            images: 0,
-            warned: false,
-        }
+        (
+            Self {
+                albedo: view(&albedo_texture),
+                normal: view(&normal_texture),
+                warned: false,
+            },
+            DecalImages {
+                albedo_texture,
+                normal_texture,
+                images: 0,
+            },
+        )
     }
 
     /// The decals a frame keeps: all of them up to [`MAX_DECALS`], and past it the ones
@@ -288,7 +300,9 @@ impl DecalGpu {
     pub fn normal(&self) -> &wgpu::TextureView {
         &self.normal
     }
+}
 
+impl DecalImages {
     /// Uploads a decal image and gives back the layer it went into, or `None` once
     /// [`MAX_DECAL_IMAGES`] are in use. Both images are resampled to [`DECAL_IMAGE_SIZE`]
     /// square: an array texture has one size, and a decal is a mark on a wall rather than a

@@ -273,8 +273,46 @@ did not happen.
 - **Multi-frame generation** (RTX 50 series): one generated frame per rendered one.
 - **HDR frame generation beyond HDR10.** NVIDIA supports PQ in `Rgb10a2Unorm`; scRGB and
   scene-linear colour are passed as HDR and may interpolate worse.
-- **Pacing off the main thread**, which waits for Phase 23's render thread.
+- **Pacing off the main thread**, which waited for Phase 23's render thread: done by it (see
+  *Phase 23* below), evenly wherever the frame's pace is the CPU's or a limit's. Where the GPU
+  sets the pace without V-Sync, the real frame still waits for the window to give back a texture
+  like any other present, and nothing on the CPU side can space it better.
 - **Frame generation on Downlevel.** It is compute, so it is the Full tier's.
+
+## Phase 23: the real frame off the main thread
+With `[window] pipelined_rendering` (on by default) the windowed player draws on a render thread,
+and the real frame goes with it; the main thread's `FramePacer` presents it only for a
+synchronous window, as above.
+
+- **A generating frame acquires late.** A render thread's window acquires its texture after the
+  frame is submitted, just before the frame-generation pass (which leaves the frame graph for an
+  encoder of its own), presents the generated frame, and puts the real frame together into a
+  texture it holds rather than into the window's.
+- **A thread of its own presents the real frame** (`ackee-present`): it acquires the window's next
+  texture, waits for the real frame's time, copies the held frame in and presents it, while the
+  render thread draws the next frame. The render thread waits for it before its next acquire, so
+  the window still shows generated, real, generated; a resize, a V-Sync change or turning the
+  render thread off has the held frame shown first. The hold is spent on neither the main thread
+  nor the render thread.
+- **The measure is generated to generated.** The objection above to smoothing a whole interval —
+  that the hold sits inside it and feeds back into itself — was an objection to a hold spent on the
+  thread that also simulates. Off it, the interval between two generated frames is the frame's
+  own, and the real frame is shown half of it after its generated frame
+  (`ackee_render::presentation::RealFramePacer`: smoothed by an eighth, gaps over 250 ms ignored,
+  at most 25 ms). Under a frame rate limit that interval is the limit's.
+- **What it measures** ([`docs/perf.md`](../perf.md), *The render thread*): under a 60 or 100 fps
+  limit the real frame is within a tenth of half the interval for 96–99.7 % of frames on the
+  RTX 4070, where a synchronous window at 100 fps with the villa missed the limit and showed the
+  real frame at a third of the interval. Unlimited and bound by the CPU (the demo at 280 rendered
+  frames a second, a 3.6 ms interval) the median is 55 % with 43–48 % of frames within a tenth;
+  unlimited and bound by the GPU (the villa) it is 62 %: the presenting thread's acquire waits for
+  the GPU to give back a texture, and the present follows it.
+- **With V-Sync** the display spaces the two, as before.
+- **Latency** is two frames with the thread: one from generation, one from the pipeline.
+
+The windowed player's tests present the same counts (359 presents for 180 rendered) and write the
+same reports on the thread as without it, and the recording surface's generated and real frames are
+byte-identical to a synchronous run's (`crates/ackee_render/tests/render_thread.rs`).
 
 ## Alternatives considered
 

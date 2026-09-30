@@ -2114,3 +2114,95 @@ done
 # The GPU column is the median over the timed frames of the sum of each frame's GPU scopes in the
 # trace (thread "gpu"); the cold start is `--frames 1` under `time`.
 ```
+
+## The render thread (Phase 23, step 5)
+
+What drawing on a render thread (`[window] pipelined_rendering`, on by default in the windowed
+player) does to a window's frame. Measured 2026-09-30 on Windows 11 with a Ryzen 5 7600 (the
+engine's pool at 11 threads), an RTX 4070 on Vulkan and release builds, windowed with V-Sync off
+(Mailbox) and no frame rate limit, each run 1,500 frames with frames 400 to 1,400 timed from the
+profile (the frame interval is the time between the starts of two main-thread frames). The GPU was
+idle before the runs started; no other agent's players or builds ran during them. Thread off and
+on alternated, three runs each unless the table says one:
+
+```bash
+cargo build --release -p ackee_player -p fogbound_rust -p villa_rust
+# The villa:
+target/release/ackee_player --module target/release/villa_rust.dll --scene samples/villa_assets/level.ron \
+    --input samples/villa_assets/input.ron --window-size 1600x900 --frames 1500 --no-vsync --mute \
+    --no-hot-reload --profile villa.json [--no-pipelined-rendering]
+# Fogbound: the map's scene with the globals the map select leaves, dev mode and the playtest bot
+# (`dev_mode`, `fb_boot` 1, `fb_map`, `fb_loaded_map`, `fb_difficulty` 1, `fb_dev_bot` 1, seed 0;
+# Shaft Nine also `fb_dev_wave` 8, `fb_dev_countdown` 1, `fb_dev_flashlight` 1) in a copy of it:
+target/release/ackee_player --module target/release/fogbound_rust.dll --scene <map with those globals> \
+    --input samples/fogbound_assets/input.ron --project samples/fogbound_rust/ackee.toml \
+    --save-dir <scratch> --window-size 1600x900 --frames 1500 --no-vsync --mute --no-hot-reload \
+    --profile map.json [--no-pipelined-rendering]
+```
+
+| Scene, window | Frame, median (mean, 99th pct.) off | on | fps off → on | Main thread's own work, on | Render thread, on |
+|---|---:|---:|---:|---:|---:|
+| **Shaft Nine**, wave 8 with the bot, **640×360** | **6.05, 6.11, 6.08 ms** (6.81–6.93, 11.5–12.2) | **4.94, 4.90, 4.94 ms** (5.19–5.26, 7.5–7.8) | 145–147 → 189–192 | 2.6 ms | 4.7 ms |
+| Shaft Nine, the same, 1600×900 (one run each) | 15.59 ms (15.62, 22.4) | 14.72 ms (14.79, 21.8) | 65 → 67 | 3.9 ms | 14.1 ms, 9.4 of it `acquire` |
+| Main Street, wave 1 with the bot, 1600×900 | 9.94, 9.89, 9.93 ms | 9.96, 9.89, 9.95 ms | 99 → 99 | 1.0 ms | 9.8 ms, 6.2–6.6 of it `acquire` |
+| The villa, 1600×900 | 5.85, 5.84, 5.85 ms | 5.86, 5.84, 5.85 ms | 171 → 171 | 0.15 ms | 5.8 ms, 4.0 of it `acquire` |
+
+- **Where the main thread was the bottleneck, the frame fell by 1.2 ms (20 %), and the render
+  thread is the bottleneck now.** Shaft Nine at 640×360 spends 6.0 ms of main thread a frame
+  without the thread: the game and physics (about 1.9 ms), and the renderer's 4.1 ms (the lists
+  1.1, extraction 0.4, `render submit` 1.9, the present). With it, the main thread's own work is
+  2.6 ms — the game, physics and extraction — and it waits 2.3 ms a frame for the render thread,
+  whose 4.7 ms (`render submit` 2.1 ms, the lists 1.1, `acquire` 0.6) is now the frame. So the frame
+  drops by the smaller of the two halves, not by the whole submission cost: a frame is
+  max(simulation, draw) rather than their sum. The 99th percentile falls further, 11.5–12.2 to
+  7.5–7.8 ms, since a slow simulation frame no longer adds a slow draw to itself.
+- **In a 1600×900 window every scene measured is GPU-bound on the RTX 4070**, and the thread
+  changes nothing a player sees. The GPU's frame is 5.7 ms on the villa and 9.8 ms on Main Street
+  with the bot's wave in it (the frame's GPU scopes), and the render thread spends the difference
+  in `acquire`, waiting for the swapchain to give an image back. What the thread frees is the
+  main thread: 1.0 ms of it a frame on Main Street where there were 9.9, which is Fogbound's
+  "main thread within 6.5 ms" budget met with room; Shaft Nine's heavier Headframe gained 0.9 ms.
+- **Latency.** A frame is on screen **one frame later** with the thread: the main thread reads
+  input and simulates frame N + 1 while the render thread draws and presents N. **With frame
+  generation it is two frames**: one from generation, which shows each real frame after the
+  generated frame before it, and one from the pipeline. The simulation never runs more than one
+  frame ahead of the draw, since the renderer's drawing half travels with the packet and the main
+  thread waits for it before handing over the next.
+- **Frame pacing still works on the thread** (ADR 0058): the windowed player's frame rate limit
+  test holds 60.0 fps rendered (120.2 presented with frame generation), `window_pacing` keeps
+  every limited frame within 0.24 ms of the grid at the 99th percentile across Off, On, Adaptive
+  and Tearing, and Fogbound's own menu limit held its title and creator at 16.667 ms. What reads the
+  present mode back (`present_mode` by name) sees a V-Sync change a frame after it is made.
+
+The villa and Main Street's rows are the same with and without the thread to within 0.05 ms, which
+is the run-to-run noise here; Shaft Nine's three runs each way agree to within 0.06 ms of median.
+The machine was not running anything else, but it is a desktop with the usual background
+processes, and the one-run rows are a single sample.
+
+### Frame generation's pacing
+
+With frame generation on, the render thread acquires the window's texture after the frame is
+submitted and a thread of its own shows the real frame half-way between generated frames (ADR 0048,
+*Phase 23*). The player prints, at the end of a windowed run, where the real frames were shown as a
+share of the interval from their generated frame to the next (half is even). The same builds and
+machine, 1600×900, V-Sync off, 1,200 frames (2,000 for the demo), the first tenth left out; FSR 3's
+generator (DLSS's needs the NGX shim, not built here):
+
+| Scene, limit | Synchronous: real frame's share (median), within a tenth of half, fps rendered | On the render thread |
+|---|---:|---:|
+| The demo, 60 fps | 52.0 %, 99.8 %, 60.0 | 51.5 %, 99.7 %, 60.0 |
+| The villa, 60 fps | 51.2 %, 99.3 %, 60.0 | 51.8 %, 99.0 %, 60.0 |
+| The demo, 100 fps | 52.5 %, 96.5 %, 100.0 | 52.4 %, 97.5 %, 100.0 |
+| The villa, 100 fps | **34.6 %, 0.0 %, 96.5** | **51.7 %, 95.5 %, 100.0** |
+| The demo, none | 35.5 %, 0.1 %, 212 | 55.1–55.2 %, 43–48 %, 273–278 |
+| The villa, none | 34.5 %, 0.1 %, 95 | 61.9–62.7 %, 0.3–0.9 %, 115–116 |
+
+- **Under a limit the real frame is where it belongs** either way, and on the render thread also
+  where the synchronous window could not keep the limit (the villa at 100 fps: the hold was the main
+  thread's, and the limit and the hold together did not fit).
+- **Without a limit the thread renders more frames** (the demo 212 to 273–278 a second, the villa 95 to
+  115–116) and spaces them better where the CPU sets the pace: the demo's 3.6 ms interval leaves a
+  tenth of half at 0.18 ms, which the machine's thread wake-ups do not always meet. Where the GPU
+  sets the pace (the villa) the real frame is shown at 62 % of the interval: the presenting thread
+  waits for the window to give back a texture, which it does when the GPU has finished with one.
+  Only the GPU's own pacing could place it better; with V-Sync the display does.

@@ -139,6 +139,40 @@ Whether the world is drawn at all is a different question, and it needs no rende
 the renderer and that stays while the renderer is busy elsewhere. Give a world its renderer with
 `ackee_engine::render::insert_renderer`, not `insert_resource`.
 
+## The render thread
+
+In a window the frame is drawn on a thread of its own, `ackee-render`, while the main thread
+simulates the next one (`[window] pipelined_rendering`, on by default; `--no-pipelined-rendering`
+on the player turns it off). Each frame the main thread reads the world into a packet while the
+frame before is still being drawn, takes the renderer's drawing half back from that draw, and
+hands both to the render thread, which records, submits and presents while the next frame's
+systems run. The drawing half travels with
+the packet, so there is only ever one frame in flight: **what you see is one frame older than
+the simulation** (two with frame generation), and the simulation never gets more than one frame
+ahead.
+
+Nothing changes for a system. Uploads, materials, settings and the rest of the renderer's API
+work as before, because the half that stays with the world keeps them and the next packet
+carries them. What only the drawing half knows — the render size and scale, dynamic
+resolution's scale, whether frame generation is available, the presents so far — reads back as
+the frame before the one being drawn left it: a frame staler than without the thread. A resize or
+a shader reload goes to the render thread with the next packet.
+
+Headless runs, `ackee render` captures, screenshots, parity, the editor and the tests draw on the
+thread that simulates, so every picture they make is the one they always made. A windowed replay
+runs pipelined too and still repeats itself: virtual geometry's pages are finished on the render
+thread after each draw, where the synchronous engine finished them on the main thread.
+
+With frame generation on, a third thread, `ackee-present`, shows each real frame half-way
+between two generated ones while the render thread draws the next frame.
+
+In a trace the render thread is a track of its own, and its scopes (`render thread`, the passes,
+`acquire`, `render submit`, `present`) are filed under the frame they drew, which the main
+thread has usually finished by then; so are the presenting thread's (`frame generation
+present`). The main thread's `wait for the render thread` is how long
+it waited for the draw before; where that is most of the frame, the render thread is the
+bottleneck, and where it is nothing, the simulation is.
+
 ## Walking a query in parallel
 
 ```rust

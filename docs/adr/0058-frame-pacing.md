@@ -124,6 +124,14 @@ which is where input is read, and the single-slot channel then holds drawing to 
 resize; the main thread keeps the mode it asked for, which is what `vsync` reads back.
 Frame generation's hold moves with the pacer and takes the limit's interval from the packet.
 
+*As built (2026-09-30):* the limiter stays on the main thread, as above, and the V-Sync mode goes
+to the render thread as a setting in the next packet rather than a message of its own (every
+setting does); `present_mode` by name reads it back a frame after it takes effect. Frame
+generation's hold needed no interval from the packet: the render thread measures the interval
+between generated frames, which under a limit is the limit's (ADR 0048, *Phase 23*). The limit
+test, `window_pacing` and Fogbound's menu limit hold their rates on the thread as they did
+without it ([`docs/perf.md`](../perf.md), *The render thread*).
+
 ## Alternatives considered
 - **`ControlFlow::WaitUntil` instead of sleeping in the redraw.** Winit would handle input while
   waiting, but its wake-ups on Windows are only as precise as the message loop's timer and a

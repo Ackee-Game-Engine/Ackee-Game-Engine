@@ -2496,9 +2496,7 @@ impl RenderFrame {
         if !display_paced
             && let Some(due) = pacer.due(self.frame_generation.log().recent().iter().copied())
         {
-            pacer.wait(due, || {
-                waiting.load(std::sync::atomic::Ordering::Acquire)
-            });
+            pacer.wait(due, || waiting.load(std::sync::atomic::Ordering::Acquire));
         }
         self.present_pending().map(|_| ())
     }
@@ -7629,7 +7627,9 @@ impl Renderer {
         if let Some(slot) = self.assets.parameter_slots.slot(name) {
             self.assets.settings.parameters[slot as usize] = value;
             if let Some(frame) = self.frame.eager() {
-                frame.parameters.set_values(&self.assets.settings.parameters);
+                frame
+                    .parameters
+                    .set_values(&self.assets.settings.parameters);
             }
         }
     }
@@ -10681,9 +10681,10 @@ impl Renderer {
         let mut culled = crate::rooms::RoomCounts::default();
         // A culled room's meshes stay for the sun's views, the ray scene and the clipmap,
         // where any of them could be drawn this frame; otherwise they are dropped.
+        // (Probes carry them whether or not rays are traced, so the traced case needs only
+        // reflections.)
         let carry_culled = light.shadows
-            || (settings.ray_tracing
-                && (settings.post.reflections.is_some() || settings.probes.enabled))
+            || (settings.ray_tracing && settings.post.reflections.is_some())
             || settings.voxels.enabled
             || settings.probes.enabled
             || settings.debug_view != DebugView::None;
@@ -16270,7 +16271,9 @@ impl RenderFrame {
         };
         // A render thread's generating frame acquires, generates and presents now.
         let presented = match generation_frame.filter(|_| late) {
-            Some(frame) => presented.and(self.present_generated_late(frame, motion_targets.is_some())),
+            Some(frame) => {
+                presented.and(self.present_generated_late(frame, motion_targets.is_some()))
+            }
             None => presented,
         };
         // Whatever ran the pre-pass wants motion vectors, and a motion vector is the

@@ -677,7 +677,10 @@ fn frame_generation_pacing(presents: &[ackee_engine::render::PresentRecord]) -> 
         .windows(2)
         .filter(|pair| pair[0].generated != pair[1].generated)
         .count();
-    let within = shares.iter().filter(|share| (**share - 0.5).abs() <= 0.05).count();
+    let within = shares
+        .iter()
+        .filter(|share| (**share - 0.5).abs() <= 0.05)
+        .count();
     shares.sort_by(f64::total_cmp);
     Some(format!(
         "frame generation pacing: real frames at {:.1}% of the generated interval (median), \

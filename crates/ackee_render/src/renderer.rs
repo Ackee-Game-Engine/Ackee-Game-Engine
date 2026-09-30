@@ -1701,6 +1701,9 @@ pub(crate) struct FrameSettings {
     deterministic_streaming: bool,
     display_brightness: crate::grading::DisplayBrightness,
     scene_lists_clustered: bool,
+    /// Whether virtual models trace through their clusters where the device can
+    /// ([`Renderer::set_mega_geometry`]).
+    mega_geometry: bool,
 }
 
 /// The render scales a renderer is asked to draw at: `scale` without an upscaler, `upscale`
@@ -2983,6 +2986,12 @@ pub(crate) struct RenderFrame {
     /// Whether decals and fog volumes are binned into the clusters
     /// ([`Renderer::set_scene_lists_clustered`]).
     scene_lists_clustered: bool,
+    /// RTX Mega Geometry's CLAS, cluster BLAS and raw TLAS build (ADR 0063). `None` unless the
+    /// device has the cluster extension ([`RenderCaps::mega_geometry`]).
+    cluster_rays: Option<crate::mega_geometry::ClusterRays>,
+    /// Whether this frame may trace virtual models through their clusters
+    /// ([`Renderer::set_mega_geometry`]).
+    mega_geometry_on: bool,
     shadow_light_layout: wgpu::BindGroupLayout,
     /// The materials' layout, which the pipelines bind (the assets half's own).
     material_layout: wgpu::BindGroupLayout,
@@ -3549,6 +3558,21 @@ impl Renderer {
         // is only asked where DLSS already runs.
         let why_no_ray_reconstruction = RenderCaps::why_no_ray_reconstruction(&adapter, &caps);
         caps.ray_reconstruction = why_no_ray_reconstruction.is_none();
+        // RTX Mega Geometry where the device was made with the cluster extension (only ever
+        // where it was asked for) and the ray scene and virtual geometry are both there: its
+        // pool is made now, before the shaders, which are built for it or not.
+        let cluster_rays = (caps.ray_query
+            && caps.bindless_materials
+            && caps.gpu_driven
+            && crate::mega_geometry::enabled(&device).clusters)
+            .then(|| crate::mega_geometry::ClusterRays::new(&device))
+            .and_then(|made| {
+                made.map_err(|error| {
+                    tracing::warn!(%error, "RTX Mega Geometry is off; virtual models trace their proxies");
+                })
+                .ok()
+            });
+        caps.mega_geometry = cluster_rays.is_some();
         // The hardware's own tiers, asked once of the device underneath (Phase 28d);
         // descriptive only.
         caps.native = crate::native_caps::query(&adapter, &device);
@@ -3814,9 +3838,18 @@ impl Renderer {
         // Virtual geometry needs compute, storage buffers and indirect draws, which is what
         // `gpu_driven` is. Built up front and left empty: a scene without a virtual model
         // pays a few kilobytes of descriptors and nothing else.
-        let virtual_geometry = caps
+        let mut virtual_geometry = caps
             .gpu_driven
             .then(|| VirtualGeometryRenderer::new(&device, StreamingSettings::default()));
+        // RTX Mega Geometry: the page buffer made an acceleration-structure input, so the CLAS
+        // read pages where they lie. Only where the device was made with the extension; every
+        // other renderer's page buffer is as it was.
+        if let (Some(_), Some(virtual_geometry)) =
+            (cluster_rays.as_ref(), virtual_geometry.as_mut())
+        {
+            virtual_geometry.enable_cluster_input(&device, &queue);
+            tracing::info!("RTX Mega Geometry: virtual models trace their full-detail clusters");
+        }
         let virtual_culler = shaders.virtual_cull.as_ref().map(|source| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("ackee virtual cull shader"),
@@ -3968,6 +4001,7 @@ impl Renderer {
                 &shaders.ray_scene(),
                 &terrain.factory.layout,
                 cache,
+                caps.mega_geometry,
             )
         });
         // After the terrain renderer: the clipmap's ground pass reads height samples through
@@ -4179,6 +4213,7 @@ impl Renderer {
             deterministic_streaming: false,
             display_brightness: post.brightness,
             scene_lists_clustered: true,
+            mega_geometry: true,
         };
         let photometric_view = photometric_profiles.view.clone();
         let mut renderer = Self {
@@ -4269,6 +4304,8 @@ impl Renderer {
                 clusters,
                 last_cluster_inputs: None,
                 scene_lists_clustered: true,
+                cluster_rays,
+                mega_geometry_on: true,
                 shadow_light_layout,
                 shadow_maps,
                 shadow_settings,
@@ -4497,6 +4534,7 @@ fn tier_caps(detected: RenderCaps, tier: Tier) -> Result<RenderCaps, String> {
             mesh_shaders: false,
             dlss: false,
             ray_reconstruction: false,
+            mega_geometry: false,
             ..detected
         },
     })
@@ -8148,6 +8186,121 @@ impl Renderer {
 }
 
 impl RenderFrame {
+    /// See [`Renderer::trace_rays`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn trace_rays(
+        &mut self,
+        rays: &[crate::mega_geometry::Ray],
+        textures: &PoolSnapshot<GpuTexture>,
+        white: Handle<GpuTexture>,
+    ) -> Option<Vec<crate::mega_geometry::TracedHit>> {
+        let scene = self.ray_scene.as_ref()?;
+        let arena = self.geometry.as_ref()?;
+        let frame_layout = self.frame_layout_full.as_ref()?;
+        let source = self
+            .shader_sources
+            .build("trace_rays.wgsl", &shader_defines(&self.caps))
+            .ok()?;
+        let device = &self.device;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee trace rays"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
+        });
+        let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let own_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee trace rays"),
+            entries: &[storage(0, true), storage(1, false)],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee trace rays"),
+            bind_group_layouts: &[Some(frame_layout), Some(scene.layout()), Some(&own_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("ackee trace rays"),
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some("cs_trace"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let ray_bytes = bytemuck::cast_slice::<_, u8>(rays);
+        let ray_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee trace rays"),
+            size: ray_bytes.len() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&ray_buffer, 0, ray_bytes);
+        let hit_bytes =
+            (rays.len() * size_of::<crate::mega_geometry::TracedHit>()) as wgpu::BufferAddress;
+        let hits = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee traced hits"),
+            size: hit_bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee traced hits readback"),
+            size: hit_bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let white_view = &textures.get(white)?.view;
+        let views = scene.materials().texture_views(textures, white_view);
+        let clusters = self
+            .cluster_rays
+            .as_ref()
+            .zip(self.virtual_geometry.as_ref())
+            .map(|(rays, virtual_geometry)| (virtual_geometry.buffers().pages, rays.entries()));
+        let scene_group =
+            scene.bind_group(device, arena, &views, self.parameters.buffer(), clusters);
+        let own_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee trace rays"),
+            layout: &own_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ray_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: hits.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ackee trace rays"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ackee trace rays"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &own_group, &[]);
+            pass.dispatch_workgroups((rays.len() as u32).div_ceil(64), 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&hits, 0, &readback, 0, hit_bytes);
+        self.queue.submit([encoder.finish()]);
+        readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let mapped = readback.slice(..).get_mapped_range().ok()?;
+        let traced = bytemuck::cast_slice(&mapped).to_vec();
+        Some(traced)
+    }
+
     /// See [`Renderer::finish_virtual_streaming`].
     fn finish_virtual_streaming(&mut self) {
         if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
@@ -8158,6 +8311,9 @@ impl RenderFrame {
     fn apply_deterministic_streaming(&mut self, deterministic: bool) {
         if let Some(culler) = self.virtual_culler.as_mut() {
             culler.set_wait_for_requests(deterministic);
+        }
+        if let Some(rays) = self.cluster_rays.as_mut() {
+            rays.set_deterministic(deterministic);
         }
     }
 }
@@ -8197,6 +8353,28 @@ impl RenderFrame {
 }
 
 impl Renderer {
+    /// Traces virtual models through their full-detail clusters (RTX Mega Geometry, ADR 0063)
+    /// where the device can (`true`, the default), or through the proxies every other device
+    /// traces (`false`). Ray-traced reflections, the dynamic probes' rays and the shadow rays
+    /// at their hits all follow it; nothing is rebuilt to switch. The graphics setting
+    /// `mega_geometry`; a device without the capability ([`RenderCaps::mega_geometry`]) takes
+    /// the proxies whatever this says.
+    pub fn set_mega_geometry(&mut self, on: bool) {
+        self.assets.settings.mega_geometry = on;
+    }
+
+    /// Whether RTX Mega Geometry is asked for ([`Renderer::set_mega_geometry`]).
+    pub fn mega_geometry(&self) -> bool {
+        self.assets.settings.mega_geometry
+    }
+
+    /// Whether the last frame drawn traced virtual models through their clusters: the device
+    /// can, it is switched on, the frame traced and it had virtual models in it. The graphics
+    /// setting `mega_geometry_active` (read only). With a render thread it is a frame late.
+    pub fn mega_geometry_active(&self) -> bool {
+        self.frame.published().stats.mega_geometry.active
+    }
+
     pub fn virtual_geometry_settings(&self) -> VirtualSettings {
         self.assets.settings.virtual_geometry
     }
@@ -10053,6 +10231,7 @@ impl RenderFrame {
             deterministic_streaming,
             display_brightness,
             scene_lists_clustered,
+            mega_geometry,
         } = settings;
         if dlss != self.dlss_enabled {
             // What `Renderer::set_dlss` does as it sets the switch.
@@ -10117,6 +10296,7 @@ impl RenderFrame {
         self.apply_deterministic_streaming(deterministic_streaming);
         self.apply_display_brightness(display_brightness);
         self.scene_lists_clustered = scene_lists_clustered;
+        self.mega_geometry_on = mega_geometry;
     }
 }
 
@@ -11189,6 +11369,7 @@ impl Renderer {
             frustum: Some(Frustum::new(&(*view_proj * *model))),
             cone_culling: true,
             perspective: true,
+            max_error: f32::INFINITY,
         };
         let index = mesh.asset();
         let selection = crate::virtual_geometry_cpu::select(mesh.header(), &view, &|page| {
@@ -12974,12 +13155,114 @@ impl RenderFrame {
             .collect();
         self.virtual_buckets = virtual_buckets;
 
+        // RTX Mega Geometry: where the device can and it is on, each virtual model within reach
+        // is offered to the cluster pool first, which answers with the cluster BLAS its ray
+        // cut has; a model it has none for yet traces its proxy below. A frame without virtual
+        // models, or on any other device, is the ray scene it always was.
+        let room_culled = &content.virtual_room_culled;
+        let mut cluster_frame = ray_traced
+            && self.mega_geometry_on
+            && !(content.virtual_meshes.is_empty() && room_culled.is_empty());
+        let clustered: Vec<Option<crate::mega_geometry::ClusterPlacement>> =
+            match (self.cluster_rays.as_mut(), self.virtual_geometry.as_mut()) {
+                (Some(rays), Some(virtual_geometry)) if cluster_frame => {
+                    let mut unkeyed = 0u32;
+                    let mut reach: Vec<Option<usize>> = Vec::new();
+                    let mut offered = Vec::new();
+                    for (entity, model, renderer) in
+                        content.virtual_meshes.iter().chain(room_culled)
+                    {
+                        let key = match entity {
+                            Some(entity) => (entity.to_bits(), 0),
+                            None => {
+                                unkeyed += 1;
+                                (u64::MAX, unkeyed)
+                            }
+                        };
+                        let mesh = self
+                            .drawn
+                            .virtual_meshes
+                            .get(renderer.asset)
+                            .filter(|mesh| {
+                                within_ray_distance(
+                                    model,
+                                    &mesh.bounds(),
+                                    camera.position,
+                                    ray_distance,
+                                )
+                            });
+                        match mesh {
+                            Some(mesh) => {
+                                reach.push(Some(offered.len()));
+                                offered.push(crate::mega_geometry::VirtualRay {
+                                    key,
+                                    mesh,
+                                    model: *model,
+                                    material: renderer.material,
+                                });
+                            }
+                            None => reach.push(None),
+                        }
+                    }
+                    match rays.prepare(
+                        &self.device,
+                        &self.queue,
+                        virtual_geometry,
+                        &self.drawn.virtual_meshes,
+                        &offered,
+                        camera.position,
+                    ) {
+                        Some(placements) => reach
+                            .iter()
+                            .map(|at| at.and_then(|at| placements[at]))
+                            .collect(),
+                        None => {
+                            cluster_frame = false;
+                            Vec::new()
+                        }
+                    }
+                }
+                (Some(rays), Some(virtual_geometry)) => {
+                    rays.idle(virtual_geometry);
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            };
+        let mut ray_clusters: Vec<crate::ray_scene::RayClusterInstance> = Vec::new();
         // A ray has no DAG to walk, so a virtual model traces as the proxy cooked beside it:
         // one mesh at a detail the arena can hold, which is the same answer physics and the
         // light bake get.
         if ray_traced {
-            let room_culled = &content.virtual_room_culled;
-            for (entity, model, renderer) in content.virtual_meshes.iter().chain(room_culled) {
+            for (index, (entity, model, renderer)) in
+                content.virtual_meshes.iter().chain(room_culled).enumerate()
+            {
+                if let Some(Some(placement)) = clustered.get(index) {
+                    let (Some(mesh), Some(material)) = (
+                        self.drawn.virtual_meshes.get(renderer.asset),
+                        self.drawn
+                            .materials
+                            .get(renderer.material)
+                            .map(|m| *m.desc()),
+                    ) else {
+                        continue;
+                    };
+                    let bounds = mesh.bounds();
+                    ray_clusters.push(crate::ray_scene::RayClusterInstance {
+                        blas_address: placement.blas_address,
+                        materials_base: placement.materials_base,
+                        materials_count: placement.materials_count,
+                        material: renderer.material,
+                        model: *model,
+                        previous_model: entity
+                            .and_then(|e| self.screen_space.history.models.get(&e))
+                            .copied()
+                            .unwrap_or(*model),
+                        masked: material.template == MaterialTemplate::Masked,
+                        double_sided: material.double_sided,
+                        centre: model.transform_point3((bounds.min + bounds.max) * 0.5),
+                    });
+                    continue;
+                }
                 let Some(proxy) = self
                     .drawn
                     .virtual_meshes
@@ -13487,6 +13770,7 @@ impl RenderFrame {
             blas_builds: 0,
             ray_skinned: 0,
             ray_terrain_tiles: 0,
+            mega_geometry: Default::default(),
         };
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
         // Precipitation, before the particles: on the Downlevel tier its drops go down the
@@ -13780,6 +14064,11 @@ impl RenderFrame {
         }
         // The ray scene: the material table where it has moved, a structure per mesh, per posed
         // character and per tile, and this frame's TLAS instances. Only in a frame that traces.
+        let cluster_address = self
+            .cluster_rays
+            .as_ref()
+            .filter(|_| cluster_frame)
+            .map(|rays| move |blas: &wgpu::Blas| rays.blas_address(blas));
         let ray_build = match (
             self.ray_scene.as_mut().filter(|_| ray_traced),
             self.geometry.as_mut(),
@@ -13799,6 +14088,10 @@ impl RenderFrame {
                         terrain: &ray_terrain,
                         camera: camera.position,
                         frame: self.frame_number,
+                        clusters: &ray_clusters,
+                        raw_address: cluster_address
+                            .as_ref()
+                            .map(|address| address as &dyn Fn(&wgpu::Blas) -> u64),
                     },
                 );
                 self.material_table_dirty = false;
@@ -13806,6 +14099,25 @@ impl RenderFrame {
             }
             _ => None,
         };
+        // RTX Mega Geometry builds the TLAS: its instances, and the upload of everything its
+        // encoder reads.
+        if cluster_frame
+            && ray_build.is_some()
+            && let (Some(rays), Some(scene)) = (self.cluster_rays.as_mut(), self.ray_scene.as_mut())
+        {
+            let (instances, structures) = scene.take_raw_instances();
+            rays.prepare_tlas(
+                &self.device,
+                &self.queue,
+                scene.tlas(),
+                &instances,
+                structures,
+            );
+        }
+        self.stats.mega_geometry = self
+            .cluster_rays
+            .as_ref()
+            .map_or_else(Default::default, crate::mega_geometry::ClusterRays::stats);
         // A bindless array that grew is a new scene layout, and the pipelines that trace were
         // built against the old one: they follow it before anything below binds it.
         if ray_build.is_some_and(|build| build.layout_changed) {
@@ -13971,6 +14283,7 @@ impl RenderFrame {
             ref meshlet_views,
             ref ray_scene,
             ref ray_reflections,
+            ref cluster_rays,
             ref hair,
             ref cloth,
             ref frame_generation,
@@ -13992,6 +14305,15 @@ impl RenderFrame {
         } = *drawn;
         // What a draw names: an asset, or a copy the frame made (a garment's).
         let meshes = crate::frame_meshes::Meshes::new(asset_meshes, cloth_meshes);
+        // RTX Mega Geometry's page buffer and cluster table, for the scene groups below, and
+        // where the frame's recording is cut in two around its raw encoder.
+        let ray_cluster_buffers = cluster_rays
+            .as_ref()
+            .zip(self.virtual_geometry.as_ref())
+            .map(|(rays, virtual_geometry)| (virtual_geometry.buffers().pages, rays.entries()));
+        let cluster_recording = cluster_rays.as_ref().filter(|_| cluster_frame);
+        let spliced_commands: std::cell::RefCell<Vec<wgpu::CommandBuffer>> = Default::default();
+        let spliced = &spliced_commands;
 
         let mut graph = RenderGraph::new();
         // The frame's one skinning pass, before anything that draws or traces: every pass
@@ -14338,7 +14660,33 @@ impl RenderFrame {
                 "build acceleration structures",
                 &reads,
                 &[structures],
-                move |ctx| scene.record(arena.expect("the ray scene has an arena"), ctx.encoder),
+                move |ctx| {
+                    scene.record(arena.expect("the ray scene has an arena"), ctx.encoder);
+                    // RTX Mega Geometry: the CLAS, the cluster BLAS and the TLAS, in an encoder
+                    // of their own (a wgpu 30 encoder is wgpu's or raw, never both) that goes to
+                    // the GPU between what was recorded so far and the rest of the frame.
+                    if let Some(rays) = cluster_recording {
+                        match rays.record(device, scene.tlas()) {
+                            Ok(raw) => {
+                                let before = std::mem::replace(
+                                    ctx.encoder,
+                                    device.create_command_encoder(
+                                        &wgpu::CommandEncoderDescriptor {
+                                            label: Some("ackee frame"),
+                                        },
+                                    ),
+                                );
+                                let mut spliced = spliced.borrow_mut();
+                                spliced.push(before.finish());
+                                spliced.push(raw);
+                            }
+                            Err(error) => tracing::error!(
+                                %error,
+                                "RTX Mega Geometry could not record the ray scene's builds"
+                            ),
+                        }
+                    }
+                },
             );
             structures
         });
@@ -14384,6 +14732,7 @@ impl RenderFrame {
                                 arena.expect("the ray scene has an arena"),
                                 ray_textures,
                                 parameters_buffer,
+                                ray_cluster_buffers,
                             )
                         });
                     volumes.record(ctx.encoder, frame_bind_group, scene.as_ref());
@@ -14872,6 +15221,7 @@ impl RenderFrame {
                             arena.expect("the ray scene has an arena"),
                             ray_textures,
                             parameters_buffer,
+                            ray_cluster_buffers,
                         );
                         traced_pass.record(
                             device,
@@ -15873,7 +16223,14 @@ impl RenderFrame {
         {
             // Where wgpu records the frame's passes for the GPU.
             ackee_core::profile_scope!("render submit");
-            self.queue.submit([encoder.finish()]);
+            // What was recorded before RTX Mega Geometry's raw encoder, and that encoder, go
+            // first (nothing, on every frame without it).
+            let before = spliced_commands.take();
+            self.queue
+                .submit(before.into_iter().chain([encoder.finish()]));
+        }
+        if let Some(rays) = self.cluster_rays.as_mut() {
+            rays.submitted(&self.queue);
         }
         if let Some(timer) = self.dynamic.timer.as_mut() {
             timer.submitted();
@@ -16173,6 +16530,26 @@ impl Renderer {
         drop(view);
         staging.unmap();
         Some(indices)
+    }
+
+    /// Traces `rays` against the ray scene the last frame built, through the functions every
+    /// traced pass uses (`ray_trace` and `ray_hit_surface` in `common/ray_scene.wgsl`), and
+    /// reads back what each met: the distance, the object, the triangle and its geometry index,
+    /// and the hit point and face normal worked out from the triangle's own vertices. `None`
+    /// where the renderer does not trace or no frame has built the scene yet. For tests and
+    /// tools; it waits for the GPU, and a pipelined renderer is taken back first.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn trace_rays(
+        &mut self,
+        rays: &[crate::mega_geometry::Ray],
+    ) -> Option<Vec<crate::mega_geometry::TracedHit>> {
+        if rays.is_empty() {
+            return Some(Vec::new());
+        }
+        let textures = self.assets.textures.clone();
+        let white = self.assets.white_texture;
+        self.frame.sync_mut().trace_rays(rays, &textures, white)
     }
 
     /// Where one entity's hair guides ended up, in world space, after the last frame.
@@ -17067,6 +17444,11 @@ fn shader_defines(caps: &RenderCaps) -> Vec<&'static str> {
     }
     if caps.ray_query {
         define_list.push("RAY_QUERY");
+    }
+    // The ray scene's cluster bindings and hit lookup (RTX Mega Geometry), only where the
+    // device has them: every other device's shaders are the text they were.
+    if caps.mega_geometry {
+        define_list.push("MEGA_GEOMETRY");
     }
     if caps.mesh_shaders {
         define_list.push("MESH_SHADERS");

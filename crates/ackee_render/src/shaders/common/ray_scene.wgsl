@@ -104,6 +104,100 @@ fn ray_triangle(object: RayObject, primitive: u32) -> vec3<u32> {
     );
 }
 
+#ifdef MEGA_GEOMETRY
+// RTX Mega Geometry (mega_geometry.rs): a virtual model traced through its cluster BLAS. Its
+// CLAS were built straight from the resident page buffer, each with its cluster's row in the
+// cluster table as its geometry index, so a hit goes
+//
+//   geometry index -> RayCluster -> the page slot's vertices and one-byte indices
+//
+// where an ordinary mesh goes object -> arena range -> vertices. The object's
+// `index_offset` and `vertex_offset` are where its materials start in the same table and how
+// many there are; a cluster's own material indexes them.
+struct RayCluster {
+    // The cluster's first vertex float in the page buffer (a material row: the material's slot).
+    vertex: u32,
+    // The cluster's first triangle word: one-byte local indices, four a word.
+    triangles: u32,
+    // The asset's own material index.
+    material: u32,
+    pad: u32,
+};
+
+const RAY_OBJECT_CLUSTERS: u32 = 4u;
+
+@group(1) @binding(8) var<storage, read> ray_pages: array<u32>;
+@group(1) @binding(9) var<storage, read> ray_clusters: array<RayCluster>;
+
+// A vertex in the page buffer, laid out as the arena lays one.
+fn ray_page_vertex(at: u32) -> RayVertex {
+    var v: RayVertex;
+    v.position = vec3<f32>(
+        bitcast<f32>(ray_pages[at]),
+        bitcast<f32>(ray_pages[at + 1u]),
+        bitcast<f32>(ray_pages[at + 2u]),
+    );
+    v.normal = vec3<f32>(
+        bitcast<f32>(ray_pages[at + 3u]),
+        bitcast<f32>(ray_pages[at + 4u]),
+        bitcast<f32>(ray_pages[at + 5u]),
+    );
+    v.uv = vec2<f32>(bitcast<f32>(ray_pages[at + 6u]), bitcast<f32>(ray_pages[at + 7u]));
+    v.tangent = vec4<f32>(
+        bitcast<f32>(ray_pages[at + 8u]),
+        bitcast<f32>(ray_pages[at + 9u]),
+        bitcast<f32>(ray_pages[at + 10u]),
+        bitcast<f32>(ray_pages[at + 11u]),
+    );
+    v.uv1 = vec2<f32>(bitcast<f32>(ray_pages[at + 12u]), bitcast<f32>(ray_pages[at + 13u]));
+    return v;
+}
+
+// Where one corner of a cluster's triangles starts in the page buffer: byte `corner` of the
+// cluster's index bytes is a vertex of the cluster.
+fn ray_cluster_corner(cluster: RayCluster, corner: u32) -> u32 {
+    let word = ray_pages[cluster.triangles + (corner >> 2u)];
+    let local = (word >> ((corner & 3u) * 8u)) & 0xffu;
+    return cluster.vertex + local * RAY_VERTEX_FLOATS;
+}
+
+struct RayCorners {
+    v0: RayVertex,
+    v1: RayVertex,
+    v2: RayVertex,
+};
+
+// The three vertices of the triangle a hit landed on, from the arena or from a page.
+fn ray_hit_corners(object: RayObject, geometry: u32, primitive: u32) -> RayCorners {
+    var out: RayCorners;
+    if (object.flags & RAY_OBJECT_CLUSTERS) != 0u {
+        let cluster = ray_clusters[geometry];
+        let first = primitive * 3u;
+        out.v0 = ray_page_vertex(ray_cluster_corner(cluster, first));
+        out.v1 = ray_page_vertex(ray_cluster_corner(cluster, first + 1u));
+        out.v2 = ray_page_vertex(ray_cluster_corner(cluster, first + 2u));
+    } else {
+        let tri = ray_triangle(object, primitive);
+        out.v0 = ray_vertex(tri.x);
+        out.v1 = ray_vertex(tri.y);
+        out.v2 = ray_vertex(tri.z);
+    }
+    return out;
+}
+
+// The material table slot a hit shades with: a cluster's own, through its model's list, and the
+// object's where there is none.
+fn ray_hit_material(object: RayObject, geometry: u32) -> u32 {
+    if (object.flags & RAY_OBJECT_CLUSTERS) != 0u {
+        let index = ray_clusters[geometry].material;
+        if index < object.vertex_offset {
+            return ray_clusters[object.index_offset + index].vertex;
+        }
+    }
+    return object.material;
+}
+#endif
+
 // A map's UV set, the way `map_uv` picks one in the forward shader.
 fn ray_map_uv(material: RayMaterial, map: u32, uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
     return select(uv, uv1, (material.extra.y & map) != 0u);
@@ -126,6 +220,10 @@ struct RayHit {
     // The instance's ray object.
     object: u32,
     primitive: u32,
+#ifdef MEGA_GEOMETRY
+    // The geometry index: a cluster's row in the cluster table on a cluster BLAS.
+    geometry: u32,
+#endif
     barycentrics: vec2<f32>,
     object_to_world: mat4x3<f32>,
     world_to_object: mat4x3<f32>,
@@ -135,6 +233,21 @@ struct RayHit {
 // Whether a candidate hit on a masked material passes its alpha test. Opaque geometry always
 // does: the BLAS flags say nothing is opaque (a mesh is shared between materials), so this is
 // where the test lives.
+#ifdef MEGA_GEOMETRY
+fn ray_alpha_passes(object_index: u32, geometry: u32, primitive: u32, barycentrics: vec2<f32>) -> bool {
+    let object = ray_objects[object_index];
+    if (object.flags & RAY_OBJECT_MASKED) == 0u {
+        return true;
+    }
+    let material = ray_materials[ray_hit_material(object, geometry)];
+    let corners = ray_hit_corners(object, geometry, primitive);
+    let w = vec3<f32>(1.0 - barycentrics.x - barycentrics.y, barycentrics.x, barycentrics.y);
+    let uv = corners.v0.uv * w.x + corners.v1.uv * w.y + corners.v2.uv * w.z;
+    let uv1 = corners.v0.uv1 * w.x + corners.v1.uv1 * w.y + corners.v2.uv1 * w.z;
+    let map = ray_map(material.textures.x, ray_map_uv(material, 1u, uv, uv1), 8.0, vec4<f32>(1.0));
+    return map.a * material.base_color.a >= material.emissive.w;
+}
+#else
 fn ray_alpha_passes(object_index: u32, primitive: u32, barycentrics: vec2<f32>) -> bool {
     let object = ray_objects[object_index];
     if (object.flags & RAY_OBJECT_MASKED) == 0u {
@@ -150,6 +263,7 @@ fn ray_alpha_passes(object_index: u32, primitive: u32, barycentrics: vec2<f32>) 
     let map = ray_map(material.textures.x, ray_map_uv(material, 1u, uv, uv1), 8.0, vec4<f32>(1.0));
     return map.a * material.base_color.a >= material.emissive.w;
 }
+#endif
 
 // Traces the scene. Masked materials are alpha tested at each candidate, which is why the
 // query is driven by hand rather than left to `rayQueryProceed` alone.
@@ -161,9 +275,15 @@ fn ray_trace(origin: vec3<f32>, direction: vec3<f32>, tmin: f32, tmax: f32) -> R
             break;
         }
         let candidate = rayQueryGetCandidateIntersection(&rq);
+#ifdef MEGA_GEOMETRY
+        if candidate.kind == RAY_QUERY_INTERSECTION_TRIANGLE
+            && ray_alpha_passes(candidate.instance_custom_data, candidate.geometry_index, candidate.primitive_index, candidate.barycentrics)
+        {
+#else
         if candidate.kind == RAY_QUERY_INTERSECTION_TRIANGLE
             && ray_alpha_passes(candidate.instance_custom_data, candidate.primitive_index, candidate.barycentrics)
         {
+#endif
             rayQueryConfirmIntersection(&rq);
         }
     }
@@ -173,6 +293,9 @@ fn ray_trace(origin: vec3<f32>, direction: vec3<f32>, tmin: f32, tmax: f32) -> R
     out.t = committed.t;
     out.object = committed.instance_custom_data;
     out.primitive = committed.primitive_index;
+#ifdef MEGA_GEOMETRY
+    out.geometry = committed.geometry_index;
+#endif
     out.barycentrics = committed.barycentrics;
     out.object_to_world = committed.object_to_world;
     out.world_to_object = committed.world_to_object;
@@ -221,11 +344,19 @@ fn ray_cone_mip(slot: u32, uv_area: f32, world_area: f32, t: f32, spread: f32) -
 
 fn ray_hit_surface(hit: RayHit, direction: vec3<f32>, spread: f32) -> RaySurface {
     let object = ray_objects[hit.object];
+#ifdef MEGA_GEOMETRY
+    let material = ray_materials[ray_hit_material(object, hit.geometry)];
+    let corners = ray_hit_corners(object, hit.geometry, hit.primitive);
+    let v0 = corners.v0;
+    let v1 = corners.v1;
+    let v2 = corners.v2;
+#else
     let material = ray_materials[object.material];
     let tri = ray_triangle(object, hit.primitive);
     let v0 = ray_vertex(tri.x);
     let v1 = ray_vertex(tri.y);
     let v2 = ray_vertex(tri.z);
+#endif
     let w = vec3<f32>(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics.x, hit.barycentrics.y);
 
     let local = v0.position * w.x + v1.position * w.y + v2.position * w.z;

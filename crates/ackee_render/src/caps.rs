@@ -32,6 +32,13 @@
 //! raw rays in place of Phase 16's denoiser. It needs [`RenderCaps::dlss`],
 //! [`RenderCaps::ray_query`] and a shim of interface 2; `ACKEE_RAY_RECONSTRUCTION=off` keeps
 //! Super Resolution and the engine's own denoiser on a machine that has it.
+//!
+//! RTX Mega Geometry is one more on top of ray queries (Phase 23, ADR 0063):
+//! [`RenderCaps::mega_geometry`] says the ray scene can build its acceleration structures from
+//! virtual geometry's clusters, which needs the renderer's device made with
+//! `VK_NV_cluster_acceleration_structure` on Vulkan ([`crate::mega_geometry::allow_mega_geometry`],
+//! which the windowed player calls, or `ACKEE_MEGA_GEOMETRY=on`). Everywhere else the ray scene
+//! is exactly what it was.
 
 /// A rendering capability tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -104,6 +111,13 @@ pub struct RenderCaps {
     /// [`RenderCaps::why_no_ray_reconstruction`] for the reason when it is off.
     /// `ACKEE_RAY_RECONSTRUCTION=off` clears it.
     pub ray_reconstruction: bool,
+    /// The ray scene builds virtual models' acceleration structures from their clusters (RTX
+    /// Mega Geometry): [`RenderCaps::ray_query`], bindless materials and the GPU-driven path,
+    /// and a Vulkan device made with `VK_NV_cluster_acceleration_structure`, which happens only
+    /// where it was asked for ([`crate::mega_geometry::allow_mega_geometry`] or
+    /// `ACKEE_MEGA_GEOMETRY=on`). The adapter cannot answer it; the renderer sets it from its
+    /// device. [`crate::Renderer::set_mega_geometry`] turns its use off and on.
+    pub mega_geometry: bool,
     /// What the driver reports underneath wgpu: D3D12's feature level, shader model and
     /// raytracing, variable-rate shading, mesh shader and sampler feedback tiers, or Vulkan's
     /// equivalents (Phase 28d). Asked once when a renderer's device is made; **descriptive
@@ -419,6 +433,8 @@ impl RenderCaps {
             // Answered by the renderer once DLSS and ray queries are narrowed to its device
             // ([`RenderCaps::why_no_ray_reconstruction`]).
             ray_reconstruction: false,
+            // A property of the device the renderer makes, which it sets.
+            mega_geometry: false,
             ..detected
         }
     }
@@ -493,6 +509,7 @@ impl RenderCaps {
             // asks the adapter about.
             dlss: false,
             ray_reconstruction: false,
+            mega_geometry: false,
             // Asked of the device, not the adapter, by the renderer that makes one.
             native: crate::native_caps::NativeCaps::default(),
         }

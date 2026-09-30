@@ -243,6 +243,7 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "probe_rays_traced.wgsl",
         include_str!("shaders/probe_rays_traced.wgsl"),
     ),
+    ("trace_rays.wgsl", include_str!("shaders/trace_rays.wgsl")),
     (
         "common/precipitation.wgsl",
         include_str!("shaders/common/precipitation.wgsl"),

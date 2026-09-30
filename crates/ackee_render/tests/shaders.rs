@@ -16,6 +16,8 @@ const DEFINE_SETS: &[&[&str]] = &[
     &["TIER_FULL", "MESH_SHADERS"],
     &["TIER_FULL", "DEPTH_PACKED"],
     &["TIER_FULL", "RAY_QUERY"],
+    // RTX Mega Geometry's cluster hit lookup in the ray scene, on top of ray queries.
+    &["TIER_FULL", "RAY_QUERY", "MEGA_GEOMETRY"],
     // The pre-pass's permutation for DLSS Ray Reconstruction's guides.
     &["TIER_FULL", "RR_GUIDES"],
     &["TIER_DOWNLEVEL"],
@@ -30,6 +32,7 @@ const NEEDS_RAY_QUERY: &[&str] = &[
     "ray_skin.wgsl",
     "ray_terrain.wgsl",
     "probe_rays_traced.wgsl",
+    "trace_rays.wgsl",
 ];
 
 /// Shaders the renderer only builds on a device that drives itself, which is the Full tier.

@@ -48,6 +48,11 @@ pub(crate) struct ClusterView {
     pub cone_culling: bool,
     /// Whether the projection is perspective; an orthographic view has no falloff.
     pub perspective: bool,
+    /// The most model-space error a drawn cluster may have, whatever it projects to:
+    /// `f32::INFINITY` for the raster, the proxy's error for a ray's cut (RTX Mega Geometry),
+    /// which must never be coarser than the proxy it replaces. Compared with the error every
+    /// cluster of a group shares, so it cracks nothing.
+    pub max_error: f32,
 }
 
 impl ClusterView {
@@ -128,7 +133,8 @@ pub(crate) fn select(
                 Vec3::from(cluster.lod_center),
                 cluster.lod_radius,
                 cluster.error,
-            ) <= view.error;
+            ) <= view.error
+                && cluster.error <= view.max_error;
             if fine_enough {
                 // The cone only ever drops a cluster that is being *drawn*: a coarse cluster
                 // that is expanded has children facing other ways.
@@ -223,6 +229,7 @@ mod tests {
             frustum: None,
             cone_culling: false,
             perspective: true,
+            max_error: f32::INFINITY,
         }
     }
 
@@ -249,6 +256,7 @@ mod tests {
                     frustum: None,
                     cone_culling: false,
                     perspective: true,
+                    max_error: f32::INFINITY,
                 },
                 &|_| true,
             );
@@ -406,6 +414,7 @@ mod tests {
                 frustum: Some(Frustum::new(&(projection * away))),
                 cone_culling: false,
                 perspective: true,
+                max_error: f32::INFINITY,
             },
             &|_| true,
         );

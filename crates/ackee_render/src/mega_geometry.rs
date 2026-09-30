@@ -1,5 +1,4 @@
-//! RTX Mega Geometry: acceleration structures built from virtual geometry's clusters, as a
-//! research prototype beside the ray scene (Phase 23,
+//! RTX Mega Geometry: acceleration structures built from virtual geometry's clusters (Phase 23,
 //! [ADR 0063](../../../docs/adr/0063-rtx-mega-geometry.md)).
 //!
 //! The ray scene ([ADR 0033](../../../docs/adr/0033-ray-scene.md)) builds one BLAS per mesh from
@@ -11,7 +10,7 @@
 //! packed one-byte indices already sitting in a page. `VK_NV_partitioned_acceleration_structure`
 //! adds a TLAS whose instances live in partitions that rebuild on their own.
 //!
-//! What is here, and nothing more yet:
+//! What is here:
 //!
 //! - **Detection** ([`probe`]): whether the adapter offers both extensions and their features,
 //!   and their limits, read from raw Vulkan under wgpu-hal.
@@ -27,11 +26,17 @@
 //!   same mesh and of its proxy. [`reference_trace`] is the CPU answer on the full-resolution
 //!   clusters that the hits are checked against.
 //!
-//! None of it is wired into the ray scene. That waits for Phase 23's renderer split, since the
-//! cluster BLAS belong in the frame half's BLAS caches (ADR 0063 says how).
+//! - **The ray scene's clusters** ([`ClusterRays`], in the frame half): a CLAS for every
+//!   cluster of every resident page, sized first and built into a pool as its page lands; a
+//!   cluster BLAS per virtual model from a ray cut of the pages that are there; and the ray
+//!   scene's TLAS built with raw Vulkan in an encoder of its own, naming ordinary BLAS and
+//!   cluster BLAS alike. `common/ray_scene.wgsl` finds a cluster hit's vertices in the page
+//!   they came from. Built where the device has the extension ([`crate::RenderCaps::mega_geometry`])
+//!   and switched by [`crate::Renderer::set_mega_geometry`].
 //!
 //! Vulkan only, and compiled for Windows only for now (where `ash` is already in the build for
-//! DLSS); everywhere else every function here answers "not available".
+//! DLSS); everywhere else every function here answers "not available" and [`ClusterRays`]
+//! cannot be made.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -174,6 +179,175 @@ pub(crate) fn request_device(
     {
         let _ = adapter;
         None
+    }
+}
+
+/// Storage buffers a compute stage binds on a device made for RTX Mega Geometry: the traced
+/// passes' ten (the frame's, the scene's seven with the page buffer and the cluster table, and
+/// the pass's own), with room for two more.
+#[cfg_attr(not(windows), allow(dead_code))]
+const TRACED_STORAGE_BUFFERS: u32 = 12;
+
+/// What the ray scene's clusters came to in a frame ([`crate::RenderStats::mega_geometry`]).
+///
+/// Counts are this frame's; memory is what is held now; the GPU times are the raw encoder's
+/// three parts on the most recent frame the GPU has finished, in microseconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MegaGeometryStats {
+    /// Virtual models traced through their clusters this frame. Zero when RTX Mega Geometry is
+    /// off, unavailable, or nothing traced.
+    pub active: bool,
+    /// Virtual models in the ray scene traced through a cluster BLAS.
+    pub clustered_instances: u32,
+    /// Virtual models that traced their proxy instead: the pages under their ray cut had not
+    /// arrived, or had not had their CLAS built yet.
+    pub proxy_instances: u32,
+    /// Clusters under the clustered models' ray cuts, summed.
+    pub traced_clusters: u32,
+    /// Triangles under them.
+    pub traced_triangles: u64,
+    /// Resident pages whose CLAS are built, and those still waiting (for their sizes or for a
+    /// frame's build budget).
+    pub pages_built: u32,
+    pub pages_waiting: u32,
+    /// CLAS held, and what they take: the sum of their sizes, and the pool's chunks.
+    pub clas: u32,
+    pub clas_bytes: u64,
+    pub clas_pool_bytes: u64,
+    /// Cluster BLAS held and the space kept for them, and their pool's chunks.
+    pub blas: u32,
+    pub blas_bytes: u64,
+    pub blas_pool_bytes: u64,
+    /// The scratch every build shares, and the build arguments uploaded this frame.
+    pub scratch_bytes: u64,
+    pub argument_bytes: u64,
+    /// This frame's work: pages sized, pages whose CLAS were built (and how many CLAS), cluster
+    /// BLAS built, TLAS instances.
+    pub pages_sized_now: u32,
+    pub pages_built_now: u32,
+    pub clas_built_now: u32,
+    pub blas_built_now: u32,
+    pub tlas_instances: u32,
+    /// GPU microseconds of the sizing and CLAS builds, the cluster BLAS builds and the TLAS
+    /// build, measured on a recent frame (0 until one has been read back).
+    pub clas_us: u32,
+    pub blas_us: u32,
+    pub tlas_us: u32,
+}
+
+/// A virtual model the ray scene is offered this frame, for [`ClusterRays::prepare`].
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct VirtualRay<'a> {
+    /// Stable while the model lives: its entity, or its place among models without one.
+    pub key: (u64, u32),
+    pub mesh: &'a crate::virtual_geometry::VirtualMesh,
+    pub model: ackee_core::math::Mat4,
+    /// The entity's material, which clusters whose own material did not load fall back on.
+    pub material: ackee_core::Handle<crate::renderer::Material>,
+}
+
+/// Where a virtual model's cluster BLAS is, and the material table its clusters read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct ClusterPlacement {
+    pub blas_address: u64,
+    /// The model's materials, as entries of the cluster table (`ray_clusters`).
+    pub materials_base: u32,
+    pub materials_count: u32,
+}
+
+#[cfg(windows)]
+pub(crate) use vulkan::ClusterRays;
+
+/// Never made off Windows: the cluster path is Vulkan through `ash`, which is only in the
+/// build there.
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub(crate) enum ClusterRays {}
+
+#[cfg(not(windows))]
+#[allow(dead_code, clippy::unused_self)]
+impl ClusterRays {
+    pub fn new(_: &wgpu::Device) -> Result<Self, String> {
+        Err("RTX Mega Geometry is only reached on Windows for now".into())
+    }
+
+    pub fn entries(&self) -> &wgpu::Buffer {
+        match *self {}
+    }
+
+    pub fn stats(&self) -> MegaGeometryStats {
+        match *self {}
+    }
+
+    pub fn set_deterministic(&mut self, _: bool) {
+        match *self {}
+    }
+
+    pub fn idle(&mut self, _: &mut crate::virtual_geometry::VirtualGeometryRenderer) {
+        match *self {}
+    }
+
+    pub fn prepare(
+        &mut self,
+        _: &wgpu::Device,
+        _: &wgpu::Queue,
+        _: &mut crate::virtual_geometry::VirtualGeometryRenderer,
+        _: &crate::shared_pool::PoolSnapshot<crate::virtual_geometry::VirtualMesh>,
+        _: &[VirtualRay<'_>],
+        _: ackee_core::math::Vec3,
+    ) -> Option<Vec<Option<ClusterPlacement>>> {
+        match *self {}
+    }
+
+    pub fn blas_address(&self, _: &wgpu::Blas) -> u64 {
+        match *self {}
+    }
+
+    pub fn prepare_tlas(
+        &mut self,
+        _: &wgpu::Device,
+        _: &wgpu::Queue,
+        _: &wgpu::Tlas,
+        _: &[crate::ray_scene::RawTlasInstance],
+        _: Vec<wgpu::Blas>,
+    ) {
+        match *self {}
+    }
+
+    pub fn record(&self, _: &wgpu::Device, _: &wgpu::Tlas) -> Result<wgpu::CommandBuffer, String> {
+        match *self {}
+    }
+
+    pub fn submitted(&mut self, _: &wgpu::Queue) {
+        match *self {}
+    }
+}
+
+/// What a ray met in the ray scene, as [`crate::Renderer::trace_rays`] reads it back. Must match
+/// `TracedHit` in `trace_rays.wgsl`.
+///
+/// `geometry` is the hit's geometry index where the renderer traces virtual models through
+/// their clusters (a cluster's row in the cluster table on a cluster BLAS, 0 on an ordinary
+/// one), and `u32::MAX` on every other device. `position` and `normal` are worked out from the
+/// triangle's own vertices, wherever they were read from, so a hit point that agrees with
+/// `origin + t · direction` is a triangle found where the structure said it was.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, PartialEq)]
+pub struct TracedHit {
+    pub t: f32,
+    pub object: u32,
+    pub primitive: u32,
+    pub geometry: u32,
+    pub position: [f32; 3],
+    pub pad0: f32,
+    pub normal: [f32; 3],
+    pub pad1: f32,
+}
+
+impl TracedHit {
+    pub fn is_hit(&self) -> bool {
+        self.t >= 0.0
     }
 }
 
@@ -566,6 +740,11 @@ mod vulkan {
     use ackee_geometry::{Mesh, VirtualGeometry};
 
     type Vulkan = wgpu::hal::api::Vulkan;
+
+    // The ray scene's clusters: a child of this module, so it reaches the structures above
+    // without their being public.
+    mod scene;
+    pub(crate) use scene::ClusterRays;
 
     pub(super) const CLUSTER_EXTENSION: &CStr = c"VK_NV_cluster_acceleration_structure";
     pub(super) const PARTITIONED_EXTENSION: &CStr = c"VK_NV_partitioned_acceleration_structure";
@@ -970,6 +1149,23 @@ mod vulkan {
             );
             return None;
         }
+        // The ray scene's two cluster bindings put the traced passes at ten storage buffers a
+        // compute stage, past the eight the renderer asks for everywhere else; every adapter
+        // with the extension has far more.
+        let wanted = super::TRACED_STORAGE_BUFFERS;
+        if adapter.limits().max_storage_buffers_per_shader_stage < wanted {
+            tracing::info!(
+                "RTX Mega Geometry was asked for; the adapter binds too few storage buffers, \
+                 creating the usual device"
+            );
+            return None;
+        }
+        let mut raised = desc.clone();
+        raised.required_limits.max_storage_buffers_per_shader_stage = raised
+            .required_limits
+            .max_storage_buffers_per_shader_stage
+            .max(wanted);
+        let desc = &raised;
         let partitioned = support.partitioned();
         // Where DLSS was asked for too, NGX's device extensions come along, or the device made
         // here would leave DLSS without them.
@@ -1260,6 +1456,102 @@ mod vulkan {
         }
     }
 
+    /// A buffer of `size` bytes (plus `slack` for aligning an address inside it) with a device
+    /// address and its own dedicated allocation; host-visible, coherent and mapped whole where
+    /// `host` asks, device-local otherwise. Nothing is left behind when it fails.
+    fn create_buffer(
+        ctx: &Context,
+        size: u64,
+        slack: u64,
+        usage: vk::BufferUsageFlags,
+        host: bool,
+    ) -> Result<RawBuffer, String> {
+        let device = &ctx.device;
+        let size = (size + slack).max(16);
+        let info = vk::BufferCreateInfo::default()
+            .size(size)
+            .usage(usage | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: a plain buffer creation on a live device.
+        let buffer = unsafe { device.create_buffer(&info, None) }
+            .map_err(|error| format!("vkCreateBuffer({size}): {error}"))?;
+        // SAFETY: the buffer was just created from this device.
+        let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
+        let wanted = if host {
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
+        } else {
+            vk::MemoryPropertyFlags::DEVICE_LOCAL
+        };
+        let Some(memory_type) = ctx.memory_type(requirements.memory_type_bits, wanted) else {
+            // SAFETY: nothing else holds the buffer.
+            unsafe { device.destroy_buffer(buffer, None) };
+            return Err(format!("no memory type with {wanted:?}"));
+        };
+        let mut flags =
+            vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+        let allocate = vk::MemoryAllocateInfo::default()
+            .allocation_size(requirements.size)
+            .memory_type_index(memory_type)
+            .push_next(&mut flags);
+        // SAFETY: a dedicated allocation of a type the buffer accepts.
+        let memory = match unsafe { device.allocate_memory(&allocate, None) } {
+            Ok(memory) => memory,
+            Err(error) => {
+                // SAFETY: nothing else holds the buffer.
+                unsafe { device.destroy_buffer(buffer, None) };
+                return Err(format!("vkAllocateMemory({}): {error}", requirements.size));
+            }
+        };
+        let fail = |message: String| {
+            // SAFETY: nothing else holds the buffer or its memory yet.
+            unsafe {
+                device.destroy_buffer(buffer, None);
+                device.free_memory(memory, None);
+            }
+            Err(message)
+        };
+        // SAFETY: the memory is fresh, large enough and of an accepted type.
+        if let Err(error) = unsafe { device.bind_buffer_memory(buffer, memory, 0) } {
+            return fail(format!("vkBindBufferMemory: {error}"));
+        }
+        let mapped = if host {
+            // SAFETY: host-visible memory mapped whole, once.
+            match unsafe {
+                device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
+            } {
+                Ok(pointer) => pointer.cast::<u8>(),
+                Err(error) => return fail(format!("vkMapMemory: {error}")),
+            }
+        } else {
+            std::ptr::null_mut()
+        };
+        // SAFETY: the buffer is bound to memory allocated with DEVICE_ADDRESS.
+        let address = unsafe {
+            ctx.address
+                .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))
+        };
+        Ok(RawBuffer {
+            buffer,
+            memory,
+            size,
+            address,
+            mapped,
+        })
+    }
+
+    /// Destroys a buffer [`create_buffer`] made, once nothing on the GPU uses it any more.
+    fn destroy_buffer(ctx: &Context, buffer: &RawBuffer) {
+        // SAFETY: the caller has waited for every submission that used the buffer, and it was
+        // made by `create_buffer` on this device and is destroyed once.
+        unsafe {
+            if !buffer.mapped.is_null() {
+                ctx.device.unmap_memory(buffer.memory);
+            }
+            ctx.device.destroy_buffer(buffer.buffer, None);
+            ctx.device.free_memory(buffer.memory, None);
+        }
+    }
+
     /// Every raw object a prototype run makes, destroyed together once the GPU is idle —
     /// including when a step fails part-way.
     struct Scope<'a> {
@@ -1305,13 +1597,9 @@ mod vulkan {
                         .accel
                         .destroy_acceleration_structure(structure, None);
                 }
-                for buffer in &self.buffers {
-                    if !buffer.mapped.is_null() {
-                        device.unmap_memory(buffer.memory);
-                    }
-                    device.destroy_buffer(buffer.buffer, None);
-                    device.free_memory(buffer.memory, None);
-                }
+            }
+            for buffer in &self.buffers {
+                destroy_buffer(self.ctx, buffer);
             }
         }
     }
@@ -1341,75 +1629,8 @@ mod vulkan {
             usage: vk::BufferUsageFlags,
             host: bool,
         ) -> Result<RawBuffer, String> {
-            let device = &self.ctx.device;
-            let size = (size + slack).max(16);
-            let info = vk::BufferCreateInfo::default()
-                .size(size)
-                .usage(usage | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
-                .sharing_mode(vk::SharingMode::EXCLUSIVE);
-            // SAFETY: a plain buffer creation on a live device.
-            let buffer = unsafe { device.create_buffer(&info, None) }
-                .map_err(|error| format!("vkCreateBuffer({size}): {error}"))?;
-            // SAFETY: the buffer was just created from this device.
-            let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
-            let wanted = if host {
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
-            } else {
-                vk::MemoryPropertyFlags::DEVICE_LOCAL
-            };
-            let Some(memory_type) = self.ctx.memory_type(requirements.memory_type_bits, wanted)
-            else {
-                // SAFETY: nothing else holds the buffer.
-                unsafe { device.destroy_buffer(buffer, None) };
-                return Err(format!("no memory type with {wanted:?}"));
-            };
-            let mut flags = vk::MemoryAllocateFlagsInfo::default()
-                .flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-            let allocate = vk::MemoryAllocateInfo::default()
-                .allocation_size(requirements.size)
-                .memory_type_index(memory_type)
-                .push_next(&mut flags);
-            // SAFETY: a dedicated allocation of a type the buffer accepts.
-            let memory = match unsafe { device.allocate_memory(&allocate, None) } {
-                Ok(memory) => memory,
-                Err(error) => {
-                    // SAFETY: nothing else holds the buffer.
-                    unsafe { device.destroy_buffer(buffer, None) };
-                    return Err(format!("vkAllocateMemory({}): {error}", requirements.size));
-                }
-            };
-            // SAFETY: the memory is fresh, large enough and of an accepted type.
-            let bound = unsafe { device.bind_buffer_memory(buffer, memory, 0) };
-            let mapped = if host && bound.is_ok() {
-                // SAFETY: host-visible memory mapped whole, once.
-                unsafe { device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()) }
-                    .map(|pointer| pointer.cast::<u8>())
-                    .unwrap_or(std::ptr::null_mut())
-            } else {
-                std::ptr::null_mut()
-            };
-            let address = if bound.is_ok() {
-                // SAFETY: the buffer is bound to memory allocated with DEVICE_ADDRESS.
-                unsafe {
-                    self.ctx.address.get_buffer_device_address(
-                        &vk::BufferDeviceAddressInfo::default().buffer(buffer),
-                    )
-                }
-            } else {
-                0
-            };
-            let raw = RawBuffer {
-                buffer,
-                memory,
-                size,
-                address,
-                mapped,
-            };
+            let raw = create_buffer(self.ctx, size, slack, usage, host)?;
             self.buffers.push(raw);
-            bound.map_err(|error| format!("vkBindBufferMemory: {error}"))?;
-            if host && mapped.is_null() {
-                return Err("vkMapMemory failed".into());
-            }
             Ok(raw)
         }
 

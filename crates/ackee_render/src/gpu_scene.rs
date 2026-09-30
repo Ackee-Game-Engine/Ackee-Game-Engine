@@ -287,6 +287,10 @@ pub struct RenderStats {
     pub hair: crate::hair::HairStats,
     /// What the cloth pass came to: garments, particles, sweeps, and which path ran.
     pub cloth: crate::cloth::ClothStats,
+    /// What RTX Mega Geometry's cluster acceleration structures came to: models traced
+    /// through their clusters and through their proxies, CLAS and cluster BLAS built and held,
+    /// and the GPU time of their builds.
+    pub mega_geometry: crate::mega_geometry::MegaGeometryStats,
 }
 
 /// Where per-object data lives on the GPU.

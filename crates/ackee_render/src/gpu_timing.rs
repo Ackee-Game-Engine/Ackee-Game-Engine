@@ -41,7 +41,6 @@ pub(crate) struct GpuTimer {
     pending: Vec<Readback>,
     /// This frame's timed passes, in order.
     names: Vec<&'static str>,
-    open: bool,
 }
 
 impl GpuTimer {
@@ -70,7 +69,6 @@ impl GpuTimer {
             free: Vec::new(),
             pending: Vec::new(),
             names: Vec::new(),
-            open: false,
         })
     }
 
@@ -184,21 +182,25 @@ pub(crate) struct PendingFrame {
     names: Vec<&'static str>,
 }
 
+/// Each pass's pair of queries is at its slot, laid out before the frame records, so passes
+/// recorded on different threads (the graph's recording groups) never share one. Passes past
+/// [`MAX_PASSES`] are not timed.
 impl PassTimer for GpuTimer {
-    fn begin(&mut self, encoder: &mut wgpu::CommandEncoder, name: &'static str) {
-        if self.names.len() as u32 >= MAX_PASSES {
-            self.open = false;
-            return;
-        }
-        encoder.write_timestamp(&self.query_set, self.names.len() as u32 * 2);
-        self.names.push(name);
-        self.open = true;
+    fn plan(&mut self, passes: &[&'static str]) {
+        self.names.clear();
+        self.names
+            .extend(passes.iter().take(MAX_PASSES as usize).copied());
     }
 
-    fn end(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        if self.open {
-            encoder.write_timestamp(&self.query_set, self.names.len() as u32 * 2 - 1);
-            self.open = false;
+    fn begin(&self, encoder: &mut wgpu::CommandEncoder, slot: usize) {
+        if slot < self.names.len() {
+            encoder.write_timestamp(&self.query_set, slot as u32 * 2);
+        }
+    }
+
+    fn end(&self, encoder: &mut wgpu::CommandEncoder, slot: usize) {
+        if slot < self.names.len() {
+            encoder.write_timestamp(&self.query_set, slot as u32 * 2 + 1);
         }
     }
 }

@@ -15,8 +15,23 @@
 //! Data that isn't a texture (the light clusters compute passes fill, say) can take part as a
 //! declared resource ([`RenderGraph::declare`]): passes read and write it for ordering, and a
 //! pass writing it is kept only when a kept pass reads it.
+//!
+//! # Recording groups
+//!
+//! Passes belong to **recording groups** ([`RecordingGroup`], [`RenderGraph::begin_group`]):
+//! the shadow views, the pre-pass, the forward pass and so on. Each run of kept passes of one
+//! group records into a command encoder of its own and finishes it, which is where wgpu does
+//! its validation and writes the commands for the GPU; groups made for the pool do both on the
+//! worker pool at once, and the others on the thread running the graph, after them. The command
+//! buffers go to the GPU in declaration order, so the GPU runs the same commands in the same
+//! order whichever thread recorded them and however many there are: `ACKEE_THREADS=1` records
+//! the groups one after another, and the picture is byte-identical. A group whose passes may
+//! submit the encoder they are handed (DLSS) is [`RecordingGroup::submitting`]: everything
+//! before it is submitted first, and it and every pass after it record into one encoder on the
+//! graph's thread, as the whole frame once did.
 
 use std::fmt;
+use std::sync::Mutex;
 
 /// A texture in a graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -92,18 +107,105 @@ impl Texture<'_> {
     }
 }
 
-type PassFn<'a> = Box<dyn FnOnce(&mut PassContext<'_>) + 'a>;
+/// `Send` on native targets, where a pass may be recorded on a worker, and nothing on wasm32,
+/// where wgpu's WebGPU objects live on one thread and the graph records on it.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSend: Send {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + ?Sized> MaybeSend for T {}
+/// `Send` on native targets and nothing on wasm32 (see the native definition).
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSend {}
+#[cfg(target_arch = "wasm32")]
+impl<T: ?Sized> MaybeSend for T {}
+
+/// `Sync` on native targets and nothing on wasm32 (see [`MaybeSend`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSync: Sync {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Sync + ?Sized> MaybeSync for T {}
+/// `Sync` on native targets and nothing on wasm32 (see [`MaybeSend`]).
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSync {}
+#[cfg(target_arch = "wasm32")]
+impl<T: ?Sized> MaybeSync for T {}
+
+/// A pass's closure, boxed: a `FnOnce` that can go to the thread recording its group.
+trait RunPass: MaybeSend {
+    fn run(self: Box<Self>, context: &mut PassContext<'_>);
+}
+
+impl<F: FnOnce(&mut PassContext<'_>) + MaybeSend> RunPass for F {
+    fn run(self: Box<Self>, context: &mut PassContext<'_>) {
+        (*self)(context);
+    }
+}
+
+type PassFn<'a> = Box<dyn RunPass + 'a>;
 
 /// Brackets each pass the graph runs (GPU timestamps, say).
-pub trait PassTimer {
-    fn begin(&mut self, encoder: &mut wgpu::CommandEncoder, name: &'static str);
-    fn end(&mut self, encoder: &mut wgpu::CommandEncoder);
+///
+/// The passes are laid out before any is recorded ([`PassTimer::plan`]), so each pass knows its
+/// own slot, and passes recorded at the same time on different threads never share one.
+pub trait PassTimer: MaybeSync {
+    /// The passes that will run, in the order they run; pass `slot` is `passes[slot]`.
+    fn plan(&mut self, passes: &[&'static str]);
+    fn begin(&self, encoder: &mut wgpu::CommandEncoder, slot: usize);
+    fn end(&self, encoder: &mut wgpu::CommandEncoder, slot: usize);
 }
+
+/// A group of passes recorded into a command encoder of their own (see the module's
+/// *Recording groups*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordingGroup {
+    /// The encoder's label, and the group's scope in the profiler.
+    pub name: &'static str,
+    /// Recorded on the worker pool; otherwise on the thread running the graph, in order, once
+    /// the pool's groups are recorded.
+    pub on_pool: bool,
+    /// Its passes may submit the encoder they are handed and carry on in a fresh one (DLSS).
+    pub submits: bool,
+}
+
+impl RecordingGroup {
+    /// A group the worker pool records.
+    pub const fn pool(name: &'static str) -> Self {
+        Self {
+            name,
+            on_pool: true,
+            submits: false,
+        }
+    }
+
+    /// A group the thread running the graph records, in order, after the pool's.
+    pub const fn in_order(name: &'static str) -> Self {
+        Self {
+            name,
+            on_pool: false,
+            submits: false,
+        }
+    }
+
+    /// Whether its passes may submit their encoder, which makes everything before it go to the
+    /// GPU first and everything from it on record into one encoder on the graph's thread.
+    pub const fn submitting(self, submits: bool) -> Self {
+        Self {
+            submits: submits || self.submits,
+            on_pool: self.on_pool && !submits,
+            ..self
+        }
+    }
+}
+
+/// The group passes join until [`RenderGraph::begin_group`] names another: one encoder on the
+/// graph's thread, which is how every frame was recorded before the groups.
+const FIRST_GROUP: RecordingGroup = RecordingGroup::in_order("ackee frame");
 
 struct Pass<'a> {
     name: &'static str,
     reads: Vec<TextureId>,
     writes: Vec<TextureId>,
+    group: usize,
     run: PassFn<'a>,
 }
 
@@ -111,6 +213,10 @@ struct Pass<'a> {
 pub struct PassContext<'f> {
     pub encoder: &'f mut wgpu::CommandEncoder,
     views: &'f [&'f wgpu::TextureView],
+    device: &'f wgpu::Device,
+    label: &'static str,
+    /// Command buffers this pass's group has finished so far ([`PassContext::splice`]).
+    finished: &'f mut Vec<wgpu::CommandBuffer>,
 }
 
 impl std::fmt::Debug for PassContext<'_> {
@@ -124,6 +230,21 @@ impl<'f> PassContext<'f> {
     /// recording into the encoder.
     pub fn view(&self, texture: TextureId) -> &'f wgpu::TextureView {
         self.views[texture.0]
+    }
+
+    /// Puts `commands` in the frame's submission straight after what this group has recorded
+    /// so far, and carries on recording into a fresh encoder: for commands wgpu's own encoder
+    /// cannot hold (RTX Mega Geometry's raw Vulkan builds, which a wgpu 30 encoder takes only
+    /// if it takes nothing else).
+    pub fn splice(&mut self, commands: wgpu::CommandBuffer) {
+        let fresh = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(self.label),
+            });
+        let before = std::mem::replace(self.encoder, fresh);
+        self.finished.push(before.finish());
+        self.finished.push(commands);
     }
 }
 
@@ -143,10 +264,21 @@ pub struct CompiledGraph {
 }
 
 /// One frame's passes and textures.
-#[derive(Default)]
 pub struct RenderGraph<'a> {
     textures: Vec<Texture<'a>>,
     passes: Vec<Pass<'a>>,
+    /// The groups named so far; passes join the last.
+    groups: Vec<RecordingGroup>,
+}
+
+impl Default for RenderGraph<'_> {
+    fn default() -> Self {
+        Self {
+            textures: Vec::new(),
+            passes: Vec::new(),
+            groups: vec![FIRST_GROUP],
+        }
+    }
 }
 
 impl fmt::Debug for RenderGraph<'_> {
@@ -159,9 +291,49 @@ impl fmt::Debug for RenderGraph<'_> {
     }
 }
 
+/// What [`RenderGraph::record`] leaves: the compiled graph, and the command buffers still to
+/// submit, in order.
+#[derive(Debug)]
+pub struct Recorded {
+    pub compiled: CompiledGraph,
+    pub commands: Vec<wgpu::CommandBuffer>,
+    /// Whether a submitting group made the graph submit what came before it.
+    pub submitted_early: bool,
+}
+
+/// A run of kept passes of one group: one encoder.
+struct Segment<'a> {
+    group: RecordingGroup,
+    /// Each pass with its slot, its place in the run order.
+    passes: Vec<(usize, Pass<'a>)>,
+}
+
 impl<'a> RenderGraph<'a> {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Puts the passes added from here on in `group`, until another is begun. Groups record in
+    /// the order they were begun, and a group begun again later is a separate encoder.
+    pub fn begin_group(&mut self, group: RecordingGroup) {
+        self.groups.push(group);
+    }
+
+    /// The groups the kept passes of a compiled graph fall into, as (group name, pass names)
+    /// in run order: what [`RenderGraph::record`] makes an encoder of each.
+    pub fn segments(&self, compiled: &CompiledGraph) -> Vec<(&'static str, Vec<&'static str>)> {
+        let mut segments: Vec<(usize, &'static str, Vec<&'static str>)> = Vec::new();
+        for &index in &compiled.order {
+            let pass = &self.passes[index];
+            match segments.last_mut() {
+                Some((group, _, names)) if *group == pass.group => names.push(pass.name),
+                _ => segments.push((pass.group, self.groups[pass.group].name, vec![pass.name])),
+            }
+        }
+        segments
+            .into_iter()
+            .map(|(_, name, passes)| (name, passes))
+            .collect()
     }
 
     /// Adds a texture that lives outside the graph.
@@ -197,12 +369,13 @@ impl<'a> RenderGraph<'a> {
         name: &'static str,
         reads: &[TextureId],
         writes: &[TextureId],
-        run: impl FnOnce(&mut PassContext<'_>) + 'a,
+        run: impl FnOnce(&mut PassContext<'_>) + MaybeSend + 'a,
     ) {
         self.passes.push(Pass {
             name,
             reads: reads.to_vec(),
             writes: writes.to_vec(),
+            group: self.groups.len() - 1,
             run: Box::new(run),
         });
     }
@@ -302,24 +475,21 @@ impl<'a> RenderGraph<'a> {
         })
     }
 
-    /// Compiles and runs the graph, recording into `encoder`.
-    pub fn execute(
+    /// Compiles the graph and records it, group by group (see the module's *Recording groups*):
+    /// the pool's groups at once on the worker pool, then the others in order on this thread.
+    ///
+    /// `before` is what the frame recorded ahead of the graph, and goes to the GPU ahead of it.
+    /// What comes back is every command buffer still to submit, in order: `before` and the
+    /// groups', unless a submitting group made the graph submit those itself
+    /// ([`Recorded::submitted_early`]). `timer` brackets every pass that runs.
+    pub fn record(
         self,
         device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
         pool: &mut TexturePool,
-    ) -> Result<CompiledGraph, GraphError> {
-        self.execute_timed(device, encoder, pool, None)
-    }
-
-    /// [`RenderGraph::execute`], with `timer` bracketing every pass that runs.
-    pub fn execute_timed(
-        self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        pool: &mut TexturePool,
-        mut timer: Option<&mut dyn PassTimer>,
-    ) -> Result<CompiledGraph, GraphError> {
+        timer: Option<&mut dyn PassTimer>,
+        before: Vec<wgpu::CommandBuffer>,
+    ) -> Result<Recorded, GraphError> {
         let compiled = self.compile()?;
         pool.prepare(device, &compiled.slot_descs);
         pool.ensure_placeholder(device);
@@ -335,23 +505,216 @@ impl<'a> RenderGraph<'a> {
                 (Texture::Transient(_) | Texture::Declared { .. }, _) => placeholder,
             })
             .collect();
-        let mut passes: Vec<Option<Pass<'a>>> = self.passes.into_iter().map(Some).collect();
-        let mut context = PassContext {
-            encoder,
-            views: &views,
-        };
-        for &index in &compiled.order {
+        let RenderGraph { passes, groups, .. } = self;
+        let mut passes: Vec<Option<Pass<'a>>> = passes.into_iter().map(Some).collect();
+        // The timer's slots, laid out before anything records: a pass's slot is its place in
+        // the run order, whichever thread records it.
+        let timer: Option<&dyn PassTimer> = timer.map(|timer| {
+            let names: Vec<&'static str> = compiled
+                .order
+                .iter()
+                .map(|&index| passes[index].as_ref().expect("each pass runs once").name)
+                .collect();
+            timer.plan(&names);
+            &*timer
+        });
+        let mut segments: Vec<(usize, Segment<'a>)> = Vec::new();
+        for (slot, &index) in compiled.order.iter().enumerate() {
             let pass = passes[index].take().expect("each pass runs once");
-            let _scope = ackee_core::profile::scope(pass.name);
-            if let Some(timer) = timer.as_deref_mut() {
-                timer.begin(context.encoder, pass.name);
-            }
-            (pass.run)(&mut context);
-            if let Some(timer) = timer.as_deref_mut() {
-                timer.end(context.encoder);
+            match segments.last_mut() {
+                Some((group, segment)) if *group == pass.group => segment.passes.push((slot, pass)),
+                _ => segments.push((
+                    pass.group,
+                    Segment {
+                        group: groups[pass.group],
+                        passes: vec![(slot, pass)],
+                    },
+                )),
             }
         }
-        Ok(compiled)
+        let segments: Vec<Segment<'a>> = segments.into_iter().map(|(_, s)| s).collect();
+        let recorder = Recorder {
+            device,
+            views: &views,
+            timer,
+            filed: ackee_core::profile::filed_under(),
+        };
+        // From the first group that submits on, everything records into one encoder on this
+        // thread, as the frame did before it had groups: a pass that submits its encoder then
+        // submits exactly what it always did, after everything before it.
+        let serial_from = segments
+            .iter()
+            .position(|segment| segment.group.submits)
+            .unwrap_or(segments.len());
+        let mut segments: Vec<Option<Segment<'a>>> = segments.into_iter().map(Some).collect();
+        let outputs: Vec<Mutex<Vec<wgpu::CommandBuffer>>> =
+            (0..segments.len()).map(|_| Mutex::default()).collect();
+        let mut pooled: Vec<(usize, Segment<'a>)> = Vec::new();
+        for (index, segment) in segments.iter_mut().enumerate().take(serial_from) {
+            if segment.as_ref().is_some_and(|s| s.group.on_pool) {
+                pooled.push((index, segment.take().expect("taken once")));
+            }
+        }
+        recorder.record_pooled(pooled, &outputs);
+        for (index, segment) in segments.iter_mut().enumerate().take(serial_from) {
+            if let Some(segment) = segment.take() {
+                *outputs[index].lock().expect("not poisoned") = recorder.record(segment);
+            }
+        }
+        let mut commands = before;
+        for output in outputs.iter().take(serial_from) {
+            commands.append(&mut output.lock().expect("not poisoned"));
+        }
+        let submitted_early = serial_from < segments.len();
+        if submitted_early {
+            {
+                ackee_core::profile_scope!("render submit before the upscaler");
+                queue.submit(std::mem::take(&mut commands));
+            }
+            let rest: Vec<Segment<'a>> = segments
+                .iter_mut()
+                .skip(serial_from)
+                .map(|segment| segment.take().expect("taken once"))
+                .collect();
+            commands = recorder.record_serial(rest);
+        }
+        Ok(Recorded {
+            compiled,
+            commands,
+            submitted_early,
+        })
+    }
+}
+
+/// What every group's recording shares: read-only, so the pool's threads share one.
+struct Recorder<'r> {
+    device: &'r wgpu::Device,
+    views: &'r [&'r wgpu::TextureView],
+    timer: Option<&'r dyn PassTimer>,
+    /// The profiler frame the graph's thread files under, which its workers file under too.
+    filed: Option<u64>,
+}
+
+impl Recorder<'_> {
+    /// One segment into an encoder of its own, finished: the command buffers it made.
+    fn record(&self, segment: Segment<'_>) -> Vec<wgpu::CommandBuffer> {
+        let _group = ackee_core::profile::scope(segment.group.name);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(segment.group.name),
+            });
+        let mut finished = Vec::new();
+        self.run(segment, &mut encoder, &mut finished);
+        {
+            ackee_core::profile_scope!("finish encoder");
+            finished.push(encoder.finish());
+        }
+        finished
+    }
+
+    /// Segments one after another into one encoder, on this thread.
+    fn record_serial(&self, segments: Vec<Segment<'_>>) -> Vec<wgpu::CommandBuffer> {
+        let label = segments.first().map_or("ackee frame", |s| s.group.name);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        let mut finished = Vec::new();
+        for segment in segments {
+            let _group = ackee_core::profile::scope(segment.group.name);
+            self.run(segment, &mut encoder, &mut finished);
+        }
+        {
+            ackee_core::profile_scope!("finish encoder");
+            finished.push(encoder.finish());
+        }
+        finished
+    }
+
+    fn run(
+        &self,
+        segment: Segment<'_>,
+        encoder: &mut wgpu::CommandEncoder,
+        finished: &mut Vec<wgpu::CommandBuffer>,
+    ) {
+        let mut context = PassContext {
+            encoder,
+            views: self.views,
+            device: self.device,
+            label: segment.group.name,
+            finished,
+        };
+        for (slot, pass) in segment.passes {
+            let _scope = ackee_core::profile::scope(pass.name);
+            if let Some(timer) = self.timer {
+                timer.begin(context.encoder, slot);
+            }
+            pass.run.run(&mut context);
+            if let Some(timer) = self.timer {
+                timer.end(context.encoder, slot);
+            }
+        }
+    }
+
+    /// The pool's segments into `outputs` at their indices: this thread and as many workers as
+    /// there are segments left take the next one in declaration order until none is left. With
+    /// one thread this thread records them all, in order.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn record_pooled(
+        &self,
+        segments: Vec<(usize, Segment<'_>)>,
+        outputs: &[Mutex<Vec<wgpu::CommandBuffer>>],
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        if segments.is_empty() {
+            return;
+        }
+        let count = segments.len();
+        let queue: Vec<Mutex<Option<(usize, Segment<'_>)>>> =
+            segments.into_iter().map(|s| Mutex::new(Some(s))).collect();
+        let next = AtomicUsize::new(0);
+        let work = || {
+            while let Some(slot) = queue.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let (index, segment) = slot
+                    .lock()
+                    .expect("not poisoned")
+                    .take()
+                    .expect("each segment is taken once");
+                *outputs[index].lock().expect("not poisoned") = self.record(segment);
+            }
+        };
+        let filed = self.filed;
+        let work = &work;
+        // One thread is no pool at all; otherwise every worker may help, this thread being
+        // one more.
+        let helpers = match ackee_core::tasks::thread_count() {
+            1 => 0,
+            workers => (count - 1).min(workers),
+        };
+        ackee_core::tasks::scope_here(|scope| {
+            for _ in 0..helpers {
+                scope.spawn(move || {
+                    // Filed under the frame being drawn, whichever worker this is.
+                    let before = ackee_core::profile::filed_under();
+                    ackee_core::profile::file_thread_under(filed);
+                    work();
+                    ackee_core::profile::file_thread_under(before);
+                });
+            }
+            work();
+        });
+    }
+
+    /// wasm32 has no pool: the segments record here, in order.
+    #[cfg(target_arch = "wasm32")]
+    fn record_pooled(
+        &self,
+        segments: Vec<(usize, Segment<'_>)>,
+        outputs: &[Mutex<Vec<wgpu::CommandBuffer>>],
+    ) {
+        for (index, segment) in segments {
+            *outputs[index].lock().expect("not poisoned") = self.record(segment);
+        }
     }
 }
 
@@ -536,6 +899,47 @@ mod tests {
         assert_eq!(compiled.slots[a.0], compiled.slots[b.0]);
         assert_ne!(compiled.slots[a.0], compiled.slots[c.0]);
         assert_eq!(compiled.slot_descs.len(), 2);
+    }
+
+    #[test]
+    fn kept_passes_record_in_runs_of_their_group_in_declaration_order() {
+        let mut graph = RenderGraph::new();
+        let out = graph.import_unbound("output");
+        let shadow = graph.create(desc("shadow", 8));
+        let unused = graph.create(desc("unused", 8));
+        graph.add_pass("skinning", &[], &[out], |_| {});
+        graph.begin_group(RecordingGroup::pool("shadows"));
+        graph.add_pass("cascades", &[], &[shadow], |_| {});
+        graph.add_pass("local lights", &[], &[shadow], |_| {});
+        graph.begin_group(RecordingGroup::pool("forward"));
+        graph.add_pass("debug view", &[], &[unused], |_| {});
+        graph.add_pass("forward", &[shadow], &[out], |_| {});
+        graph.begin_group(RecordingGroup::in_order("ui"));
+        graph.add_pass("ui", &[], &[out], |_| {});
+        // A group begun again is an encoder of its own, after the one between.
+        graph.begin_group(RecordingGroup::pool("shadows"));
+        graph.add_pass("late", &[], &[out], |_| {});
+        let compiled = graph.compile().unwrap();
+        assert_eq!(compiled.culled, ["debug view"]);
+        assert_eq!(
+            graph.segments(&compiled),
+            [
+                ("ackee frame", vec!["skinning"]),
+                ("shadows", vec!["cascades", "local lights"]),
+                ("forward", vec!["forward"]),
+                ("ui", vec!["ui"]),
+                ("shadows", vec!["late"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_submitting_group_is_recorded_in_order() {
+        let upscale = RecordingGroup::pool("upscale").submitting(true);
+        assert!(upscale.submits && !upscale.on_pool);
+        let fsr = RecordingGroup::in_order("upscale").submitting(false);
+        assert!(!fsr.submits && !fsr.on_pool);
+        assert!(RecordingGroup::pool("post").submitting(false).on_pool);
     }
 
     #[test]

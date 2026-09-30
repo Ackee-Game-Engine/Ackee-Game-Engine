@@ -28,7 +28,7 @@ use crate::geometry::GeometryArena;
 use crate::gpu_scene::{
     Aabb, Batch, DrawItem, Frustum, OBJECT_CHUNK, ObjectBuffers, ObjectUniform, RenderStats, batch,
 };
-use crate::graph::{RenderGraph, TextureDesc, TexturePool};
+use crate::graph::{RecordingGroup, RenderGraph, TextureDesc, TexturePool};
 use crate::hair::{GpuGroom, GroomData, HairRenderer, HairRoot, HairSettings};
 use crate::hair_pass::{HairEntry, HairFrameInputs};
 use crate::meshlets::{MeshletDraw, MeshletFrame, MeshletMesh, MeshletRenderer, MeshletView};
@@ -14207,6 +14207,9 @@ impl RenderFrame {
             },
         };
         drop(cpu_scope);
+        // What goes to the GPU ahead of the graph: dynamic resolution's first timestamp and the
+        // cluster traversal. The graph's groups record into encoders of their own, and what
+        // follows it -- the readbacks, the timer's resolve -- into one more (Phase 23).
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -14313,10 +14316,20 @@ impl RenderFrame {
             .zip(self.virtual_geometry.as_ref())
             .map(|(rays, virtual_geometry)| (virtual_geometry.buffers().pages, rays.entries()));
         let cluster_recording = cluster_rays.as_ref().filter(|_| cluster_frame);
-        let spliced_commands: std::cell::RefCell<Vec<wgpu::CommandBuffer>> = Default::default();
-        let spliced = &spliced_commands;
+        // Whether the upscaler and the frame generator submit the encoder they are handed:
+        // DLSS's do, and the graph then submits everything before them first.
+        let upscaler_submits = upscale_frame.is_some()
+            && (ray_reconstruction
+                || matches!(
+                    *upscaler.lock().expect("not poisoned"),
+                    Some((_, ActiveUpscaler::Dlss(_)))
+                ));
+        let generator_submits = generation_frame.is_some() && frame_generation.submits();
 
+        // The frame's recording groups (Phase 23): each records into an encoder of its own, the
+        // pool's at once on the worker pool, and the GPU is handed them in this order.
         let mut graph = RenderGraph::new();
+        graph.begin_group(RecordingGroup::pool("record setup"));
         // The frame's one skinning pass, before anything that draws or traces: every pass
         // below reads the copies it writes.
         let posed_geometry = skinning
@@ -14610,6 +14623,7 @@ impl RenderFrame {
             }
         };
         let cascade_passes = cascades.len();
+        graph.begin_group(RecordingGroup::pool("record shadows"));
         if cascade_passes > 0 {
             // The cull wrote the arguments each cascade's meshlet draws are issued with.
             let reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
@@ -14654,6 +14668,7 @@ impl RenderFrame {
         // The acceleration structures everything that traces reads. They outlive the frame (a
         // static mesh's is built once), so the resource is declared rather than a texture; the
         // pass is kept because the probes or the reflections read it.
+        graph.begin_group(RecordingGroup::pool("record ray scene"));
         let ray_structures = ray_scene.as_ref().filter(|_| ray_traced).map(|scene| {
             let structures = graph.declare("ray scene");
             let reads: Vec<_> = posed_geometry.into_iter().collect();
@@ -14668,19 +14683,7 @@ impl RenderFrame {
                     // the GPU between what was recorded so far and the rest of the frame.
                     if let Some(rays) = cluster_recording {
                         match rays.record(device, scene.tlas()) {
-                            Ok(raw) => {
-                                let before = std::mem::replace(
-                                    ctx.encoder,
-                                    device.create_command_encoder(
-                                        &wgpu::CommandEncoderDescriptor {
-                                            label: Some("ackee frame"),
-                                        },
-                                    ),
-                                );
-                                let mut spliced = spliced.borrow_mut();
-                                spliced.push(before.finish());
-                                spliced.push(raw);
-                            }
+                            Ok(raw) => ctx.splice(raw),
                             Err(error) => tracing::error!(
                                 %error,
                                 "RTX Mega Geometry could not record the ray scene's builds"
@@ -14694,6 +14697,7 @@ impl RenderFrame {
         // The clipmap outlives the frame: it is imported rather than declared, so that the
         // voxelize passes run even when nothing this frame reads it (the game may still ask
         // for a cascade, and the passes past this milestone will).
+        graph.begin_group(RecordingGroup::pool("record gi and fog"));
         let voxel_clipmap = voxels.as_ref().filter(|_| voxelize).map(|clipmap| {
             let imported = graph.import("voxel clipmap", clipmap.view());
             // Lighting the voxels reads the shadow maps and the frame's cluster lists, so the
@@ -14936,6 +14940,7 @@ impl RenderFrame {
             });
         // The traced reflections' target, which Ray Reconstruction's guides read too.
         let mut traced_target = None;
+        graph.begin_group(RecordingGroup::pool("record pre-pass"));
         if let Some((scene_depth, velocity, normals, scatter)) = motion_targets {
             let motion_batches = &forward_batches;
             let previous_posed = &previous_posed;
@@ -15512,6 +15517,7 @@ impl RenderFrame {
             Some(_) => &[hdr, depth],
             None => &forward_writes,
         };
+        graph.begin_group(RecordingGroup::pool("record forward"));
         graph.add_pass("forward pass", &forward_reads, opaque_writes, |ctx| {
             let (color, depth) = (ctx.view(hdr), ctx.view(depth));
             // Virtual geometry cleared both and drew into them; without it this is the first
@@ -15697,6 +15703,7 @@ impl RenderFrame {
         // lens: those change opaque pixels too, and a mask made after them would call every
         // blurred pixel reactive.
         let render_size = (self.width, self.height);
+        graph.begin_group(RecordingGroup::pool("record post"));
         if let (Some((opaque, reactive, transparency, _)), Some((scene_depth, ..))) =
             (upscale_ids, motion_targets)
         {
@@ -15971,6 +15978,10 @@ impl RenderFrame {
                 reads.extend(finished);
                 reads.push(normals);
             }
+            // On this thread, in order: DLSS may submit the encoder it is handed.
+            graph.begin_group(
+                RecordingGroup::in_order("record upscale").submitting(upscaler_submits),
+            );
             graph.add_pass("upscale", &reads, &[upscaled], move |ctx| {
                 // Pooled (dynamic resolution), the upscaler reads copies at the capacity, with
                 // this frame's render size in their corner.
@@ -16071,6 +16082,7 @@ impl RenderFrame {
                 }
             });
         }
+        graph.begin_group(RecordingGroup::pool("record output"));
         graph.add_pass("post-processing", &[post_source], &[output], |ctx| {
             let target = ctx.view(output);
             post.run(device, queue, ctx.encoder, target, delta);
@@ -16087,6 +16099,7 @@ impl RenderFrame {
             // coverage there. The generator then writes the frame halfway between the last
             // HUD-less frame and this one, with this UI over it, into the window's texture.
             (Some(frame), Some(targets)) => {
+                graph.begin_group(RecordingGroup::in_order("record ui"));
                 let layer = graph.import("ui layer", targets.ui_view());
                 let canvas = content.ui.as_ref();
                 let ui_images = &ui_images;
@@ -16118,6 +16131,11 @@ impl RenderFrame {
                     surface_texture.as_ref(),
                 ) {
                     let generated = graph.import("generated frame", view);
+                    // DLSS's generator submits the encoder it is handed, as its upscaler does.
+                    graph.begin_group(
+                        RecordingGroup::in_order("record frame generation")
+                            .submitting(generator_submits),
+                    );
                     graph.add_pass(
                         "frame generation",
                         &[output, layer, scene_depth, velocity],
@@ -16143,6 +16161,7 @@ impl RenderFrame {
             }
             _ => {
                 if let Some(canvas) = content.ui.as_ref() {
+                    graph.begin_group(RecordingGroup::in_order("record ui"));
                     graph.add_pass("ui", &[], &[output], |ctx| {
                         let target = ctx.view(output);
                         ui.draw(device, queue, ctx.encoder, target, canvas, &ui_images, size);
@@ -16174,9 +16193,15 @@ impl RenderFrame {
                 rasterer.record_counts(&mut encoder, culler.control(), &counters);
             }
         }
-        graph
-            .execute_timed(device, &mut encoder, graph_pool, timer)
+        let head = encoder.finish();
+        let recorded = graph
+            .record(device, queue, graph_pool, timer, vec![head])
             .expect("the frame graph is well formed");
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee frame end"),
+            });
         // The counters, copied out where the next frame can read them without waiting.
         if let Some(culler) = self
             .virtual_culler
@@ -16222,13 +16247,11 @@ impl RenderFrame {
             timer.finish(&self.device, &mut encoder, scale);
         }
         {
-            // Where wgpu records the frame's passes for the GPU.
+            // The groups' command buffers in declaration order, RTX Mega Geometry's raw one
+            // among them where it was spliced, then the frame's end.
             ackee_core::profile_scope!("render submit");
-            // What was recorded before RTX Mega Geometry's raw encoder, and that encoder, go
-            // first (nothing, on every frame without it).
-            let before = spliced_commands.take();
             self.queue
-                .submit(before.into_iter().chain([encoder.finish()]));
+                .submit(recorded.commands.into_iter().chain([encoder.finish()]));
         }
         if let Some(rays) = self.cluster_rays.as_mut() {
             rays.submitted(&self.queue);

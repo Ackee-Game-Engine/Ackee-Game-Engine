@@ -270,6 +270,13 @@ pub fn file_thread_under(index: Option<u64>) {
     FILED_UNDER.with(|filed| filed.set(index));
 }
 
+/// The frame the calling thread's scopes are filed under ([`file_thread_under`]), or `None`
+/// for the frame in progress. A thread handing work to others passes this on, so that what a
+/// worker records for it lands in the same frame (the render thread's recording groups).
+pub fn filed_under() -> Option<u64> {
+    FILED_UNDER.with(Cell::get)
+}
+
 /// Thread names given with [`name_thread`], by id, lowest first.
 pub fn thread_names() -> Vec<(u64, String)> {
     state()
@@ -590,6 +597,11 @@ mod tests {
         let worker = std::thread::spawn(move || {
             name_thread("render");
             file_thread_under(Some(1));
+            assert_eq!(
+                filed_under(),
+                Some(1),
+                "what a thread hands on to its workers"
+            );
             started.recv().unwrap();
             {
                 let _draw = scope("draw");
@@ -611,7 +623,11 @@ mod tests {
 
         let one = frames.iter().find(|f| f.index == 1).unwrap();
         let two = frames.iter().find(|f| f.index == 2).unwrap();
-        assert_eq!(one.scopes.len(), 1, "the draw is frame 1's, stored before it ended");
+        assert_eq!(
+            one.scopes.len(),
+            1,
+            "the draw is frame 1's, stored before it ended"
+        );
         assert_eq!(one.scopes[0].name, "draw");
         assert_eq!(one.scopes[0].thread, render);
         assert_eq!(two.scopes.len(), 1);

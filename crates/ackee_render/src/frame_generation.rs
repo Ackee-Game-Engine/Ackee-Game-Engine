@@ -301,6 +301,16 @@ impl FrameGeneration {
         GENERATOR_FORMATS.contains(&format)
     }
 
+    /// Whether the generator submits the encoder it records into and carries on in a fresh
+    /// one (DLSS's), which the frame graph has to know before it records (Phase 23).
+    pub(crate) fn submits(&self) -> bool {
+        self.generator
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(Generator::is_dlss)
+    }
+
     /// The name of the generator drawing, if one is made.
     pub(crate) fn generator_name(&self) -> Option<&'static str> {
         self.generator

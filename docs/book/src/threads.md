@@ -45,7 +45,7 @@ FixedUpdate
     interpolation [Transform, Parent, Interpolated]
     net input [InputMap, LocalView, ServerSession, ClientSession, TickInputReplay, Input]
   layer 1
-    scripts fixed [exclusive]
+    scripts fixed [exclusive; Renderer]
   layer 2
     animation fixed [Animator, FixedTime]
   layer 3
@@ -57,9 +57,12 @@ FixedUpdate
     physics [exclusive]
 ```
 
+(The real dump prints each type's full path; they are shortened here.)
+
 `interpolation` and `net input` share a layer because one touches components only and the other
 resources only, so neither can observe the other. `scripts fixed` is exclusive — gameplay can do
-anything — so it is a barrier, and everything after it is in a later layer.
+anything — so it is a barrier, and everything after it is in a later layer. It also says that it
+reaches the renderer; see below.
 
 Being declared is not the same as gaining concurrency. `animation fixed` and `terrain colliders`
 both declare, and still cannot pair: `ragdoll drive` sits between them and writes both the
@@ -101,6 +104,40 @@ order, so a command means the same thing at any thread count.
 
 `SystemWorld::with_resource_mut` hands out a declared resource *and* the rest of the view at
 once, for a system that has to hold one while it walks components.
+
+## Systems that reach the renderer
+
+The renderer is **guarded**: an app's schedule, and the game schedule, will not let a system
+touch it without saying so, because its drawing half is what a render thread takes while the
+next frame's systems run. A system that takes the whole world names the renderer when it is
+added:
+
+```rust
+use ackee_engine::render::Renderer;
+use ackee_engine::schedule::{Stage, system};
+
+app.add_system_to(
+    Stage::Update,
+    system(|world: &mut ackee_ecs::World| {
+        if let Some(renderer) = world.resource_mut::<Renderer>() {
+            renderer.set_environment_intensity(0.5);
+        }
+    })
+    .label("dim the sky")
+    .resource_mut::<Renderer>(),
+);
+```
+
+In a debug build, one that does not panics the first time it reaches for the renderer, naming
+itself — whether or not the world has a renderer at all, so the mistake shows up in a headless
+test rather than as a frame that quietly skipped its work. A declared system is held to its
+declaration the same way. `app.add_system` with a bare closure is fine for anything that leaves
+the renderer alone.
+
+Whether the world is drawn at all is a different question, and it needs no renderer:
+`ackee_engine::render::is_headless(world)` reads a marker that `insert_renderer` puts in beside
+the renderer and that stays while the renderer is busy elsewhere. Give a world its renderer with
+`ackee_engine::render::insert_renderer`, not `insert_resource`.
 
 ## Walking a query in parallel
 

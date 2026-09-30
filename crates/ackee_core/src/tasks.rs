@@ -155,6 +155,7 @@ pub fn scope_here<'scope, R>(body: impl FnOnce(&Scope<'scope, '_>) -> R) -> R {
 /// });
 /// assert_eq!(sums, [(0, 3), (2, 7), (4, 5)]);
 /// ```
+#[cfg(not(target_arch = "wasm32"))]
 pub fn par_chunks_here<T, R>(
     items: &[T],
     chunk: usize,
@@ -206,6 +207,18 @@ where
                 .unwrap_or_else(|e| e.into_inner())
                 .expect("every chunk ran")
         })
+        .collect()
+}
+
+/// wasm32 has no pool, and what is walked there need not be `Send` (wgpu's WebGPU objects are
+/// not): the chunks run here, in order.
+#[cfg(target_arch = "wasm32")]
+pub fn par_chunks_here<T, R>(items: &[T], chunk: usize, body: impl Fn(usize, &[T]) -> R) -> Vec<R> {
+    let chunk = chunk.max(1);
+    items
+        .chunks(chunk)
+        .enumerate()
+        .map(|(i, slice)| body(i * chunk, slice))
         .collect()
 }
 

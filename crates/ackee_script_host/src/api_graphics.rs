@@ -130,6 +130,12 @@ fn get(world: &World, name: &str) -> f32 {
         // only, how many rooms the last frame reached (0 where it did not cull).
         "room_culling" => f32::from(renderer.room_culling()),
         "rooms_reached" => renderer.room_report().reached.len() as f32,
+        // Whether virtual models trace their full-detail clusters where the GPU can (RTX Mega
+        // Geometry, ADR 0063), as set; and, read only, whether this machine can at all, and
+        // whether the last frame did.
+        "mega_geometry" => f32::from(renderer.mega_geometry()),
+        "mega_geometry_available" => f32::from(renderer.caps().mega_geometry),
+        "mega_geometry_active" => f32::from(renderer.mega_geometry_active()),
         // Whether a generated frame is presented between every two rendered ones, as set;
         // only a window acts on it. And whether this renderer can: a window, on the Full tier.
         "frame_generation" => f32::from(renderer.frame_generation()),
@@ -277,6 +283,8 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "display_refresh_rate"
         | "tier"
         | "rooms_reached"
+        | "mega_geometry_available"
+        | "mega_geometry_active"
         | "backend_active"
         | "backend_fell_back"
         | "backend_available_vulkan"
@@ -374,6 +382,12 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // Written straight to the renderer: no scene or volume sets it.
         "room_culling" => {
             renderer.set_room_culling(on);
+            return true;
+        }
+        // Likewise: nothing is rebuilt to switch, and a machine without it traces the proxies
+        // whatever this says.
+        "mega_geometry" => {
+            renderer.set_mega_geometry(on);
             return true;
         }
         _ => {}
@@ -745,6 +759,34 @@ mod tests {
         assert!(world.resource::<Renderer>().unwrap().room_culling());
         assert_eq!(get(&world, "rooms_reached"), 0.0, "no frame, no rooms");
         assert!(!set(&mut world, "rooms_reached", 3.0));
+    }
+
+    /// RTX Mega Geometry (ADR 0063) is a switch by name, on by default; whether the machine can
+    /// and whether the last frame did are read-only. A test renderer never asks for the device
+    /// extensions, so it is never available or active here.
+    #[test]
+    fn mega_geometry_is_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "mega_geometry"), 1.0, "on by default");
+        assert!(set(&mut world, "mega_geometry", 0.0));
+        assert_eq!(get(&world, "mega_geometry"), 0.0);
+        assert!(!world.resource::<Renderer>().unwrap().mega_geometry());
+        assert!(set(&mut world, "mega_geometry", 1.0));
+        assert!(world.resource::<Renderer>().unwrap().mega_geometry());
+        assert_eq!(
+            get(&world, "mega_geometry_available"),
+            0.0,
+            "never asked for"
+        );
+        assert_eq!(
+            get(&world, "mega_geometry_active"),
+            0.0,
+            "no frame, nothing traced"
+        );
+        assert!(!set(&mut world, "mega_geometry_active", 1.0));
+        assert!(!set(&mut world, "mega_geometry_available", 1.0));
     }
 
     /// Phase 22g: frame generation is written to the renderer and read back as written on

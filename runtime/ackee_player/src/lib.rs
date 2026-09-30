@@ -990,6 +990,11 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // is made for it. Screenshots and captures above are made as every headless
             // renderer is, the same with or without the DLSS libraries beside the player.
             ackee_engine::render::allow_dlss(true);
+            // Likewise RTX Mega Geometry: where the driver has the cluster extensions, virtual
+            // models trace their full-detail clusters rather than their proxies (the graphics
+            // setting `mega_geometry` turns it off). A headless run never asks, so screenshots
+            // and parity are made on the device every machine makes.
+            ackee_engine::render::mega_geometry::allow_mega_geometry(true);
             // The GPU backend the window renders with (Phase 28c): the player's own choice from
             // the game's options where it made one, then `--backend` or `game.toml`, then auto.
             // `WGPU_BACKEND` still overrides all three inside the renderer.

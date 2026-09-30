@@ -592,7 +592,7 @@ pub(crate) struct VirtualBuffers<'a> {
 }
 
 /// Where an asset landed in the resident arrays.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InsertedAsset {
     pub asset: u32,
     pub cluster_offset: u32,
@@ -604,6 +604,43 @@ pub(crate) struct InsertedAsset {
     /// Its roots, in the child array.
     pub root_offset: u32,
     pub root_count: u32,
+}
+
+/// How far the resident arrays reach, which is where the next asset's descriptors go.
+///
+/// Placing an asset is arithmetic on its header: every array is appended to and nothing is
+/// reclaimed ([`VirtualGeometryRenderer::insert`]). So the assets half keeps one of these and
+/// hands an upload its placement at once, and the frame half's streamer, told of the upload
+/// by message, puts the asset exactly there (Phase 23, step 3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct VirtualPlacer {
+    assets: u32,
+    pages: u32,
+    clusters: u32,
+    groups: u32,
+    children: u32,
+}
+
+impl VirtualPlacer {
+    /// Where an asset with this header goes: the arrays' ends, which then move past it.
+    pub fn place(&mut self, header: &GeometryHeader) -> InsertedAsset {
+        let placed = InsertedAsset {
+            asset: self.assets,
+            cluster_offset: self.clusters,
+            group_offset: self.groups,
+            group_count: header.groups.len() as u32,
+            page_offset: self.pages,
+            // The roots ride behind the groups' children in the one array.
+            root_offset: self.children + header.group_children.len() as u32,
+            root_count: header.roots.len() as u32,
+        };
+        self.assets += 1;
+        self.pages += header.pages.len() as u32;
+        self.clusters += header.clusters.len() as u32;
+        self.groups += header.groups.len() as u32;
+        self.children += (header.group_children.len() + header.roots.len()) as u32;
+        placed
+    }
 }
 
 /// Reads one page through the VFS and checks it is the length the header said.

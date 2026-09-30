@@ -28,6 +28,15 @@ pub(crate) enum AssetChange {
     /// A material named a diffusion profile the scene had not used, and it took the next
     /// index: the subsurface pass's table gains it at the same index.
     DiffusionProfile(crate::subsurface::DiffusionProfile),
+    /// A virtual mesh was uploaded ([`crate::Renderer::upload_virtual_mesh`]): the streamer
+    /// takes its descriptors into the resident arrays, where the assets half already said they
+    /// would go, and loads its root pages.
+    VirtualMesh {
+        /// The pack name its pages are read by.
+        name: String,
+        header: Box<ackee_geometry::GeometryHeader>,
+        placed: crate::virtual_geometry::InsertedAsset,
+    },
 }
 
 /// Everything the assets half queued for the frame since the last packet was read.

@@ -2022,6 +2022,10 @@ pub(crate) struct RenderAssets {
     decal_images: Option<crate::decals::DecalImages>,
     /// The size of the window or offscreen target, as the main thread knows it.
     output_size: (u32, u32),
+    /// Whether the frame half has a virtual geometry streamer, and where the next virtual
+    /// mesh's descriptors go in its arrays.
+    virtual_streamer: bool,
+    virtual_placer: crate::virtual_geometry::VirtualPlacer,
 }
 
 /// The half of the renderer that draws (see [`Renderer`]).
@@ -3327,6 +3331,8 @@ impl Renderer {
                 terrain_factory: terrain.factory.clone(),
                 decal_images,
                 output_size: (width, height),
+                virtual_streamer: virtual_geometry.is_some(),
+                virtual_placer: Default::default(),
             },
             frame: RenderFrame {
                 post,
@@ -3923,6 +3929,20 @@ impl RenderFrame {
                 }
                 AssetChange::DiffusionProfile(profile) => {
                     self.subsurface.profile_index(profile);
+                }
+                AssetChange::VirtualMesh {
+                    name,
+                    header,
+                    placed,
+                } => {
+                    if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
+                        let inserted =
+                            virtual_geometry.insert(&self.device, &self.queue, &name, &header);
+                        debug_assert_eq!(
+                            inserted, placed,
+                            "the streamer put a virtual mesh somewhere the upload was not told"
+                        );
+                    }
                 }
             }
         }
@@ -6952,18 +6972,23 @@ impl Renderer {
         materials: Vec<Handle<Material>>,
         proxy: Option<Handle<GpuMesh>>,
     ) -> Option<Handle<VirtualMesh>> {
-        if !self.gpu_driven() {
+        if !self.gpu_driven() || !self.assets.virtual_streamer {
             return None;
         }
-        let asset = self.frame.virtual_geometry.as_mut()?.insert(
-            &self.assets.device,
-            &self.assets.queue,
-            name,
-            header,
-        );
+        // Where its descriptors go is known now; the streamer puts them there, and loads its
+        // roots, with the next frame (`AssetChange::VirtualMesh`).
+        let placed = self.assets.virtual_placer.place(header);
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::VirtualMesh {
+                name: name.to_owned(),
+                header: Box::new(header.clone()),
+                placed,
+            });
         Some(self.assets.virtual_meshes.insert(VirtualMesh::new(
             header.clone(),
-            asset,
+            placed,
             materials,
             proxy,
         )))

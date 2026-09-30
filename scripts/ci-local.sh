@@ -25,6 +25,10 @@
 #   downlevel-gl  the lights, terrain and villa samples in C++ and Rust on the Downlevel tier through
 #                 wgpu's GL backend and Mesa llvmpipe (scripts/downlevel-gl.sh; through WSL on
 #                 Windows)
+#   d3d12         Windows only (Phase 28a): the renderer and upscaler tests on Direct3D 12, every
+#                 parity sample on it twice (byte-identical run to run), and its frames against
+#                 Vulkan's within a tolerance (SSIM and mean error; reports byte for byte), with
+#                 DXC named by path (beside the binaries, ACKEE_DXC_DIR or the Windows SDK)
 #
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
@@ -46,7 +50,7 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
 
-all_steps=(editions fmt clippy clippy-msrv test test-msrv parity determinism miri book cpp-sdk cpp-sdk-linux wasm-check downlevel-gl)
+all_steps=(editions fmt clippy clippy-msrv test test-msrv parity determinism miri book cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12)
 steps=("$@")
 if [[ ${#steps[@]} -eq 0 ]]; then
     steps=("${all_steps[@]}")
@@ -208,6 +212,48 @@ step_downlevel_gl() {
     MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- bash -lc \
         "export CARGO_TARGET_DIR=\"$target\" CARGO_PROFILE_DEV_DEBUG=line-tables-only && cd '$wsl_root' && bash scripts/downlevel-gl.sh /tmp/ackee-downlevel-gl && find /tmp/ackee-downlevel-gl -maxdepth 1 \( -name '*.png' -o -name '*.json' \) -exec cp -t '$wsl_out/' {} +" |
         tr -d '\r'
+}
+
+# Phase 28a: Direct3D 12 tested like Vulkan. The renderer names DXC itself (beside the binary,
+# ACKEE_DXC_DIR, then the Windows SDK); the upscaler's tests make their own wgpu instances, whose
+# default compiler looks on PATH, so the same directory goes there too. Parity compares C++ with
+# Rust on D3D12 as it does on Vulkan; D3D12 against Vulkan is two compilers and two drivers, so
+# those frames are held to a tolerance (`compare_frames`: SSIM over 8x8 luminance windows and the
+# mean error in 8-bit levels) and only the reports, which the GPU must not change, byte for byte.
+# A second D3D12 run must match the first byte for byte: the backend's own output is deterministic.
+step_d3d12() {
+    if ! is_windows; then
+        echo "Direct3D 12 is Windows only; nothing to do here"
+        return 0
+    fi
+    local ackee
+    ackee=${CARGO_TARGET_DIR:-target}/debug/$(exe ackee)
+    local dxc=${ACKEE_DXC_DIR:-"/c/Program Files (x86)/Windows Kits/10/Redist/D3D/x64"}
+    if [[ ! -f "$dxc/dxcompiler.dll" || ! -f "$dxc/dxil.dll" ]]; then
+        echo "no DXC in '$dxc': install the Windows SDK or set ACKEE_DXC_DIR (scripts/fetch-dxc.ps1)"
+        return 1
+    fi
+    export ACKEE_DXC_DIR="$dxc"
+    export PATH="$(cygpath -u "$dxc"):$PATH"
+    cargo build -p ackee_cli -p ackee_player || return 1
+
+    local status=0
+    mkdir -p "$out/d3d12-tests"
+    WGPU_BACKEND=dx12 ACKEE_TEST_OUTPUT="$out/d3d12-tests" \
+        cargo test -p ackee_render -p ackee_upscale --no-fail-fast || status=1
+
+    local d3d12="$out/d3d12" again="$out/d3d12-again" vulkan="$out/d3d12-vulkan"
+    rm -rf "$d3d12" "$again" "$vulkan"
+    mkdir -p "$d3d12" "$again" "$vulkan"
+    WGPU_BACKEND=dx12 "$ackee" parity --out "$d3d12" || status=1
+    WGPU_BACKEND=dx12 "$ackee" parity --out "$again" || status=1
+    WGPU_BACKEND=vulkan "$ackee" parity --out "$vulkan" || status=1
+    echo "--- D3D12 against itself"
+    cargo run -q -p ackee_render --example compare_frames -- "$d3d12" "$again" --identical ||
+        status=1
+    echo "--- D3D12 against Vulkan"
+    cargo run -q -p ackee_render --example compare_frames -- "$vulkan" "$d3d12" || status=1
+    return $status
 }
 
 step_miri() {

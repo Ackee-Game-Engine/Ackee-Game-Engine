@@ -47,7 +47,7 @@ fn render_scene(dir: &Path, maps: &str) -> Option<[u8; 4]> {
     let renderer = headless_renderer()?;
     let file = SceneFile::parse(&scene(maps), &dir.join("floor.ron")).unwrap();
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     spawn_scene(&mut world, &file, dir).unwrap();
     assert_eq!(world.query_ref::<&MeshRenderer>().count(), 1);
     let mut renderer = world.remove_resource::<Renderer>().unwrap();
@@ -140,7 +140,7 @@ fn entities_share_materials_and_material_files_hot_reload() {
     );
     let file = SceneFile::parse(&scene, &dir.join("level.ron")).unwrap();
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     spawn_scene(&mut world, &file, &dir).unwrap();
 
     let entity = |world: &World, name: &str| {
@@ -231,7 +231,7 @@ fn view_model_and_cast_shadows_reach_the_renderer() {
 ])"#;
     let file = SceneFile::parse(scene, &dir.join("level.ron")).unwrap();
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     spawn_scene(&mut world, &file, &dir).unwrap();
     let desc = |name: &str| {
         let entity = world

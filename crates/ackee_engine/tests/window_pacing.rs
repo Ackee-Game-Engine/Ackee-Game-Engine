@@ -96,43 +96,48 @@ fn main() {
     .set_frame_limit(Some(total as u64));
     let (record, display) = (Arc::clone(&seen), Arc::clone(&refresh));
     let mut frame = 0usize;
-    app.add_system(move |world| {
-        let now = Instant::now();
-        let Some(renderer) = world.resource_mut::<Renderer>() else {
-            return;
-        };
-        // The phase this frame is in, and whether it is its first.
-        let mut first = 0;
-        let phase = PHASES
-            .iter()
-            .position(|phase| {
-                let inside = frame < first + phase.frames;
-                if !inside {
-                    first += phase.frames;
+    // The system reaches the renderer, which an app guards: it says so.
+    app.add_system_to(
+        ackee_engine::schedule::Stage::Update,
+        ackee_engine::schedule::system(move |world: &mut ackee_engine::ecs::World| {
+            let now = Instant::now();
+            let Some(renderer) = world.resource_mut::<Renderer>() else {
+                return;
+            };
+            // The phase this frame is in, and whether it is its first.
+            let mut first = 0;
+            let phase = PHASES
+                .iter()
+                .position(|phase| {
+                    let inside = frame < first + phase.frames;
+                    if !inside {
+                        first += phase.frames;
+                    }
+                    inside
+                })
+                .unwrap_or(PHASES.len() - 1);
+            let mut seen = record.lock().unwrap();
+            if frame == first {
+                if phase > 0 {
+                    seen[phase - 1].presented_after = renderer.presented_frames();
                 }
-                inside
-            })
-            .unwrap_or(PHASES.len() - 1);
-        let mut seen = record.lock().unwrap();
-        if frame == first {
-            if phase > 0 {
-                seen[phase - 1].presented_after = renderer.presented_frames();
+                renderer.set_vsync_mode(PHASES[phase].mode);
+                renderer.set_frame_rate_limit(PHASES[phase].limit);
+                seen[phase].presented_before = renderer.presented_frames();
+                seen[phase].present_mode = renderer.present_mode().map(|mode| format!("{mode:?}"));
+                *display.lock().unwrap() = (
+                    renderer.display_refresh_rate(),
+                    format!("{:?}", renderer.supported_present_modes()),
+                );
             }
-            renderer.set_vsync_mode(PHASES[phase].mode);
-            renderer.set_frame_rate_limit(PHASES[phase].limit);
-            seen[phase].presented_before = renderer.presented_frames();
-            seen[phase].present_mode = renderer.present_mode().map(|mode| format!("{mode:?}"));
-            *display.lock().unwrap() = (
-                renderer.display_refresh_rate(),
-                format!("{:?}", renderer.supported_present_modes()),
-            );
-        }
-        seen[phase].starts.push(now);
-        if frame + 1 == total {
-            seen[phase].presented_after = renderer.presented_frames() + 1;
-        }
-        frame += 1;
-    });
+            seen[phase].starts.push(now);
+            if frame + 1 == total {
+                seen[phase].presented_after = renderer.presented_frames() + 1;
+            }
+            frame += 1;
+        })
+        .resource_mut::<Renderer>(),
+    );
 
     if let Err(error) = app.run() {
         let text = error.to_string();

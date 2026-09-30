@@ -283,7 +283,7 @@ impl MaterialPreview {
         if let Some(time) = self.world.resource_mut::<Time>() {
             time.update_with_delta(std::time::Duration::from_secs_f64(1.0 / 60.0));
         }
-        if self.world.resource::<Renderer>().is_none() {
+        if ackee_engine::render::is_headless(&self.world) {
             return Ok(());
         }
         // A model rewritten on disk (a reimport) is drawn anew, as it is in the scene view.
@@ -531,7 +531,10 @@ impl Editor {
         world.insert_resource(ackee_engine::core::FixedTime::default());
         world.insert_resource(Input::default());
         if let Some(renderer) = self.world().resource::<Renderer>() {
-            world.insert_resource(renderer.offscreen_sharing(size, size));
+            ackee_engine::render::insert_renderer(
+                &mut world,
+                renderer.offscreen_sharing(size, size),
+            );
         }
         let asset_root = self.asset_root().to_path_buf();
         GamePlugin {

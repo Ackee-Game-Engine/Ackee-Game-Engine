@@ -65,7 +65,13 @@ impl App {
         Self {
             world,
             startup: Vec::new(),
-            schedule: Schedule::new(),
+            schedule: {
+                // Whatever an app's systems are, the renderer is guarded: a system that
+                // reaches it says so (see `Schedule::guard_resource`).
+                let mut schedule = Schedule::new();
+                schedule.guard_resource::<Renderer>();
+                schedule
+            },
             shutdown: Vec::new(),
             window: WindowConfig::default(),
             frame_limit: None,
@@ -185,7 +191,7 @@ impl App {
         apply_presentation(&mut renderer, &self.window);
         self.fixed_delta
             .get_or_insert(Duration::from_secs_f64(1.0 / 60.0));
-        self.world.insert_resource(renderer);
+        ackee_render::insert_renderer(&mut self.world, renderer);
         self.run_startup();
         for _ in 0..frames {
             let started = std::time::Instant::now();
@@ -254,7 +260,7 @@ impl App {
             .unwrap_or(Duration::from_secs_f64(1.0 / 60.0));
         // The simulation steps once per sub-frame, so its step is the frame's divided.
         self.fixed_delta = Some(frame_delta / samples);
-        self.world.insert_resource(renderer);
+        ackee_render::insert_renderer(&mut self.world, renderer);
         self.run_startup();
 
         let texels = (width as usize) * (height as usize) * 4;

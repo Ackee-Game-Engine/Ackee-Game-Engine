@@ -61,7 +61,7 @@ fn a_scenes_fog_reaches_the_renderer() {
         return;
     };
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
 
     load(
         &mut world,
@@ -84,7 +84,7 @@ fn a_scenes_shadow_settings_reach_the_renderer() {
         return;
     };
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
 
     load(
         &mut world,
@@ -117,7 +117,7 @@ fn a_scenes_toon_shading_and_outlines_reach_the_renderer() {
         return;
     };
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
 
     load(
         &mut world,
@@ -178,7 +178,7 @@ fn the_weathers_fog_density_is_added_to_the_scenes_on_the_renderer() {
         return;
     };
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
 
     load(&mut world, "weather: Some((fog_density: 0.03))");
     let fog = world.resource::<Renderer>().expect("a renderer").fog();

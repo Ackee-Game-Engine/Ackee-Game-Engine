@@ -142,7 +142,7 @@ impl Shell {
         let painter = UiPainter::new(&renderer, format);
         let max_texture_side = renderer.device().limits().max_texture_dimension_2d as usize;
         let mut world = World::new();
-        world.insert_resource(renderer);
+        ackee_engine::render::insert_renderer(&mut world, renderer);
         let options = self.options.take().expect("started once");
         let editor = Editor::new(world, options)?;
 

@@ -119,6 +119,47 @@ pub struct World {
     /// Changes stamped after this tick count as new for `Added` / `Changed` filters.
     last_change_tick: u64,
     commands: CommandQueue,
+    /// The exclusive system running now and what it declared of the guarded resources
+    /// ([`ResourceGuard`]); checked in debug builds only.
+    guard: Option<ResourceGuard>,
+}
+
+/// Resources an exclusive system may only touch if it said so (Phase 23).
+///
+/// A system that takes the whole world can reach any resource, so nothing stops one from
+/// touching a resource that another thread may be using -- the renderer, once it draws on a
+/// thread of its own. A schedule names such resources, and around each exclusive system it
+/// hands the world a guard: the system's label, the guarded resources, and which of them the
+/// system declared. In a debug build, fetching, borrowing or removing a guarded resource the
+/// system did not declare panics with the system's name, whether or not the resource is there,
+/// so an undeclared access is found by the first test that runs it rather than by a frame that
+/// quietly finds the resource missing. Asking whether it exists
+/// ([`World::contains_resource`]) touches nothing and is always allowed. Release builds do not
+/// check.
+#[derive(Debug, Clone, Default)]
+pub struct ResourceGuard {
+    /// The system's label, for the panic.
+    pub system: String,
+    /// The guarded resources, with their names.
+    pub guarded: Vec<(TypeId, &'static str)>,
+    /// The guarded resources the system declared.
+    pub declared: Vec<TypeId>,
+}
+
+impl ResourceGuard {
+    /// Panics if `id` is guarded and was not declared.
+    #[cfg(debug_assertions)]
+    fn check(&self, id: TypeId) {
+        if let Some((_, name)) = self.guarded.iter().find(|(guarded, _)| *guarded == id)
+            && !self.declared.contains(&id)
+        {
+            panic!(
+                "system `{}` touches resource `{name}` without declaring it: add \
+                 `.resource_mut::<{name}>()` (or `.resource`) to the system",
+                self.system,
+            );
+        }
+    }
 }
 
 impl Default for World {
@@ -152,6 +193,7 @@ impl World {
             change_tick: 1,
             last_change_tick: 0,
             commands: CommandQueue::default(),
+            guard: None,
         };
         let empty = world.archetype_for(&[]);
         debug_assert_eq!(empty, ArchetypeId::EMPTY);
@@ -536,6 +578,7 @@ impl World {
     }
 
     pub fn remove_resource<R: Send + Sync + 'static>(&mut self) -> Option<R> {
+        self.check_guard(TypeId::of::<R>());
         self.resources.remove(&TypeId::of::<R>()).map(|old| {
             *old.into_inner()
                 .downcast::<R>()
@@ -544,15 +587,38 @@ impl World {
     }
 
     pub fn resource<R: Send + Sync + 'static>(&self) -> Option<&R> {
+        self.check_guard(TypeId::of::<R>());
         self.resources
             .get(&TypeId::of::<R>())
             .and_then(|r| r.get().downcast_ref())
     }
 
     pub fn resource_mut<R: Send + Sync + 'static>(&mut self) -> Option<&mut R> {
+        self.check_guard(TypeId::of::<R>());
         self.resources
             .get_mut(&TypeId::of::<R>())
             .and_then(|r| r.get_mut().downcast_mut())
+    }
+
+    /// Whether the world has a resource of type `R`. Touches nothing, so a
+    /// [`ResourceGuard`] never refuses it.
+    pub fn contains_resource<R: Send + Sync + 'static>(&self) -> bool {
+        self.resources.contains_key(&TypeId::of::<R>())
+    }
+
+    /// Puts a [`ResourceGuard`] in place, or takes it away with `None`, and gives back the one
+    /// that was there. A schedule does this around each exclusive system. Only debug builds
+    /// check it.
+    pub fn set_resource_guard(&mut self, guard: Option<ResourceGuard>) -> Option<ResourceGuard> {
+        std::mem::replace(&mut self.guard, guard)
+    }
+
+    #[inline]
+    fn check_guard(&self, _id: TypeId) {
+        #[cfg(debug_assertions)]
+        if let Some(guard) = &self.guard {
+            guard.check(_id);
+        }
     }
 
     /// The cell a resource lives in, for [`SystemWorld`](crate::SystemWorld).

@@ -185,7 +185,7 @@ fn lay_in_graphics(world: &mut World, settings: &[(String, f32)]) -> Option<f32>
 /// Gameplay has the last word on a parameter it drives: a script raising `wetness` while it
 /// rains beats a volume that had an opinion about it.
 fn apply_material_parameter_components(world: &mut World) {
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         return;
     }
     let driven: Vec<(String, [f32; 4])> = world

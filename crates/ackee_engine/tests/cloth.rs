@@ -742,7 +742,7 @@ fn with_a_device_the_garment_is_drawn_and_the_simulations_are_stepped_once_a_tic
     .unwrap();
     let mut world = World::new();
     world.insert_resource(FixedTime::default());
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     spawn_scene(&mut world, &file, &dir).unwrap();
 
     let hero = named(&world, "Hero");

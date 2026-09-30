@@ -41,13 +41,24 @@
 //! - the world's queued commands are applied at the end of every stage, as before.
 //!
 //! `ACKEE_THREADS=1` runs the same layers on the calling thread, in serial order.
+//!
+//! # Guarded resources
+//!
+//! A schedule can **guard** a resource ([`Schedule::guard_resource`]): the game schedule guards
+//! the renderer, whose frame half a render thread draws with while the next frame's schedule
+//! runs (Phase 23). An exclusive system still takes the whole world, but it may touch a guarded
+//! resource only if it says so ([`SystemSpec::resource`], [`SystemSpec::resource_mut`]); in a
+//! debug build, touching one it did not name panics with the system's name, rather than the
+//! system finding the resource missing one day and quietly doing nothing. A declared system is
+//! held to its declaration the same way already.
 
+use std::any::TypeId;
 use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Write as _;
 
 use ackee_core::{FixedTime, Time, tasks};
-use ackee_ecs::{Access, CommandQueue, SystemAccess, SystemWorld, Ticks, World};
+use ackee_ecs::{Access, CommandQueue, ResourceGuard, SystemAccess, SystemWorld, Ticks, World};
 
 /// A stage of the frame. See the [module docs](self).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -174,6 +185,24 @@ impl SystemSpec {
         self.after.push(label.into());
         self
     }
+
+    /// Says the system reads the resource `R`.
+    ///
+    /// A system built with [`system`] still takes the whole world and runs alone; what this
+    /// changes is that it may touch `R` where the schedule guards it
+    /// ([`Schedule::guard_resource`]), and that the schedule's description says it does.
+    #[must_use]
+    pub fn resource<R: Send + Sync + 'static>(mut self) -> Self {
+        self.access = self.access.resource::<R>();
+        self
+    }
+
+    /// Says the system writes the resource `R` (see [`resource`](Self::resource)).
+    #[must_use]
+    pub fn resource_mut<R: Send + Sync + 'static>(mut self) -> Self {
+        self.access = self.access.resource_mut::<R>();
+        self
+    }
 }
 
 /// Anything that can be added as a system: a closure or a [`SystemSpec`].
@@ -211,6 +240,9 @@ struct Entry {
     pending: CommandQueue,
     /// Name for profiles, diagnostics and the graph dump.
     display: String,
+    /// What an exclusive system may touch of the guarded resources, made when it first runs
+    /// and handed to the world around each run (debug builds).
+    guard: Option<ResourceGuard>,
 }
 
 #[derive(Default)]
@@ -236,6 +268,7 @@ impl StageSystems {
         self.dirty = false;
         for entry in &mut self.entries {
             entry.access = entry.declared.resolve(world);
+            entry.guard = None;
         }
         self.reject_duplicate_labels(stage);
 
@@ -370,7 +403,7 @@ impl StageSystems {
         }
     }
 
-    fn run(&mut self, stage: Stage, world: &mut World) {
+    fn run(&mut self, stage: Stage, world: &mut World, guarded: &[(TypeId, &'static str)]) {
         self.sort(stage, world);
         if self.entries.is_empty() {
             world.apply_commands();
@@ -386,7 +419,7 @@ impl StageSystems {
         let after_stage = base + self.order.len() as u64;
 
         for layer in 0..self.layers.len() {
-            self.run_layer(stage, layer, world);
+            self.run_layer(stage, layer, world, guarded);
         }
 
         self.merge_pending(world);
@@ -394,7 +427,13 @@ impl StageSystems {
         world.apply_commands();
     }
 
-    fn run_layer(&mut self, stage: Stage, layer: usize, world: &mut World) {
+    fn run_layer(
+        &mut self,
+        stage: Stage,
+        layer: usize,
+        world: &mut World,
+        guarded: &[(TypeId, &'static str)],
+    ) {
         let indices = std::mem::take(&mut self.layers[layer]);
         match indices.as_slice() {
             [] => {}
@@ -406,9 +445,30 @@ impl StageSystems {
                     .then(|| ackee_core::profile::scope(entry.display.clone()));
                 world.set_last_change_tick(entry.last_run);
                 world.set_change_tick(entry.this_run);
+                // In a debug build the world holds the system to what it said of the guarded
+                // resources while it runs.
+                #[cfg(debug_assertions)]
+                let outer = {
+                    let guard = entry.guard.take().unwrap_or_else(|| ResourceGuard {
+                        system: entry.display.clone(),
+                        guarded: guarded.to_vec(),
+                        declared: guarded
+                            .iter()
+                            .map(|(id, _)| *id)
+                            .filter(|id| entry.declared.declares_resource(*id))
+                            .collect(),
+                    });
+                    world.set_resource_guard(Some(guard))
+                };
+                #[cfg(not(debug_assertions))]
+                let _ = guarded;
                 match &mut self.bodies[i] {
                     SystemBody::Exclusive(run) => run(world),
                     SystemBody::Parallel(_) => unreachable!("matched as exclusive"),
+                }
+                #[cfg(debug_assertions)]
+                {
+                    entry.guard = world.set_resource_guard(outer);
                 }
                 entry.last_run = entry.this_run;
             }
@@ -488,6 +548,8 @@ impl StageSystems {
 #[derive(Default)]
 pub struct Schedule {
     stages: [StageSystems; 4],
+    /// The resources an exclusive system has to name before it touches them.
+    guarded: Vec<(TypeId, &'static str)>,
 }
 
 impl fmt::Debug for Schedule {
@@ -508,6 +570,21 @@ impl Schedule {
         Self::default()
     }
 
+    /// Guards the resource `R`: an exclusive system that touches it without saying so
+    /// ([`SystemSpec::resource`], [`SystemSpec::resource_mut`]) panics in a debug build, naming
+    /// itself (see the [module docs](self#guarded-resources)). A declared system is held to
+    /// its declaration whether or not `R` is guarded.
+    pub fn guard_resource<R: Send + Sync + 'static>(&mut self) -> &mut Self {
+        let id = TypeId::of::<R>();
+        if !self.guarded.iter().any(|(guarded, _)| *guarded == id) {
+            self.guarded.push((id, std::any::type_name::<R>()));
+            for systems in &mut self.stages {
+                systems.dirty = true;
+            }
+        }
+        self
+    }
+
     /// Adds a system to a stage.
     pub fn add_system(&mut self, stage: Stage, system: impl IntoSystemSpec) -> &mut Self {
         let systems = &mut self.stages[stage.index()];
@@ -526,6 +603,7 @@ impl Schedule {
             this_run: 0,
             pending: CommandQueue::default(),
             display,
+            guard: None,
         });
         systems.bodies.push(spec.body);
         systems.dirty = true;
@@ -586,7 +664,13 @@ impl Schedule {
                 for &i in indices {
                     let entry = &systems.entries[i];
                     let declared = if entry.access.is_exclusive() {
-                        "exclusive".to_owned()
+                        // What an exclusive system said it touches is the guarded resources
+                        // it may reach.
+                        let names = entry.declared.names();
+                        match names.is_empty() {
+                            true => "exclusive".to_owned(),
+                            false => format!("exclusive; {}", names.join(", ")),
+                        }
                     } else {
                         let mut names = entry.declared.names();
                         if entry.access.uses_commands() {
@@ -603,7 +687,7 @@ impl Schedule {
 
     /// Runs one stage once.
     pub fn run_stage(&mut self, stage: Stage, world: &mut World) {
-        self.stages[stage.index()].run(stage, world);
+        self.stages[stage.index()].run(stage, world, &self.guarded);
     }
 
     /// Runs a frame: pre-update, as many fixed updates as the frame's time allows,
@@ -653,6 +737,64 @@ mod tests {
 
     fn read(log: &Log) -> Vec<String> {
         log.lock().unwrap().clone()
+    }
+
+    struct Guarded;
+
+    /// Phase 23: an exclusive system that touches a guarded resource it did not name panics
+    /// with its own name -- even where the resource is missing, which is when the system would
+    /// otherwise have skipped its work in silence.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "system `sneaky` touches resource")]
+    fn an_undeclared_touch_of_a_guarded_resource_panics_naming_the_system() {
+        let mut schedule = Schedule::new();
+        schedule.guard_resource::<Guarded>().add_system(
+            Stage::Update,
+            system(|world: &mut World| {
+                let _ = world.resource::<Guarded>();
+            })
+            .label("sneaky"),
+        );
+        schedule.run_stage(Stage::Update, &mut World::new());
+    }
+
+    #[test]
+    fn a_declared_touch_of_a_guarded_resource_runs_and_asking_is_free() {
+        let seen: Log = Arc::default();
+        let mut schedule = Schedule::new();
+        schedule.guard_resource::<Guarded>();
+        let (declared, asks) = (seen.clone(), seen.clone());
+        schedule
+            .add_system(
+                Stage::Update,
+                system(move |world: &mut World| {
+                    if world.resource_mut::<Guarded>().is_some() {
+                        declared.lock().unwrap().push("declared".into());
+                    }
+                })
+                .label("declared")
+                .resource_mut::<Guarded>(),
+            )
+            .add_system(
+                Stage::Update,
+                system(move |world: &mut World| {
+                    // Whether it is there touches nothing.
+                    if world.contains_resource::<Guarded>() {
+                        asks.lock().unwrap().push("asked".into());
+                    }
+                })
+                .label("asks"),
+            );
+        let mut world = World::new();
+        world.insert_resource(Guarded);
+        schedule.run_stage(Stage::Update, &mut world);
+        // Outside a system nothing is guarded.
+        assert!(world.resource::<Guarded>().is_some());
+        assert_eq!(read(&seen), ["declared", "asked"]);
+        let text = schedule.describe(&mut world);
+        assert!(text.contains("declared [exclusive; "), "{text}");
+        assert!(text.contains("asks [exclusive]"), "{text}");
     }
 
     #[test]

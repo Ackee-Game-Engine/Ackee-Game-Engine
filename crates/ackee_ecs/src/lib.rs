@@ -50,4 +50,4 @@ pub use query::{
     Without,
 };
 pub use system::{SystemAccess, SystemWorld, WorldView};
-pub use world::World;
+pub use world::{ResourceGuard, World};

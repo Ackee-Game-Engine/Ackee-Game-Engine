@@ -126,7 +126,8 @@ impl Plugin for GamePlugin {
                     reload_changed_scene(world);
                 })
                 .label(labels::SCENE_RELOAD)
-                .after(labels::RENDER_ASSET_RELOAD),
+                .after(labels::RENDER_ASSET_RELOAD)
+                .resource_mut::<Renderer>(),
             );
         }
     }
@@ -237,6 +238,10 @@ pub mod labels {
     pub const NAVIGATION: &str = "navigation";
     /// Post-update: recomputes `GlobalTransform` of entities in hierarchies.
     pub const TRANSFORMS: &str = "transforms";
+    /// Post-update: queues the physics debug lines with the renderer, while they are on.
+    pub const PHYSICS_DEBUG: &str = "physics debug";
+    /// Post-update, after [`NAVIGATION`]: queues the navigation mesh's debug lines.
+    pub const NAVIGATION_DEBUG: &str = "navigation debug";
     /// Post-update, after transforms: blends the render volumes the camera is inside.
     pub const RENDER_VOLUMES: &str = "render volumes";
     /// Pre-update: reads the network (a server admits clients, a client applies snapshots).
@@ -268,18 +273,28 @@ pub mod labels {
 /// exactly one physics step followed by the scripts, as in earlier versions.
 pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     use labels::*;
+    // The renderer's frame half is what a render thread takes (Phase 23), so an exclusive
+    // system that reaches the renderer says so: in a debug build one that does not panics with
+    // its name. Asking whether the world is drawn at all is `ackee_render::is_headless`, which
+    // needs no renderer.
+    schedule.guard_resource::<Renderer>();
     schedule.add_system(
         Stage::PostUpdate,
         system(|world: &mut World| {
             draw_physics_debug(world);
-        }),
+        })
+        .label(PHYSICS_DEBUG)
+        .resource_mut::<Renderer>(),
     );
     schedule
         .add_system(
             Stage::PreUpdate,
+            // Spawns and despawns replicated entities, which upload and release their meshes
+            // and materials.
             system(crate::netplay::net_receive)
                 .label(NET_RECEIVE)
-                .before(INPUT_REPLAY),
+                .before(INPUT_REPLAY)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::PreUpdate,
@@ -290,7 +305,10 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::PreUpdate,
-            system(apply_input_replay).label(INPUT_REPLAY),
+            // A recorded cursor is put back into the pixels of what is drawn.
+            system(apply_input_replay)
+                .label(INPUT_REPLAY)
+                .resource::<Renderer>(),
         )
         .add_system(
             Stage::PreUpdate,
@@ -305,13 +323,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::PreUpdate,
             system(crate::terrain_streaming::stream_terrain)
                 .label(TERRAIN_STREAMING)
-                .after(PHYSICS_FRAME),
+                .after(PHYSICS_FRAME)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::PreUpdate,
             system(crate::terrain_foliage::update_terrain_foliage)
                 .label(TERRAIN_FOLIAGE)
-                .after(TERRAIN_STREAMING),
+                .after(TERRAIN_STREAMING)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -354,7 +374,9 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                     });
                 }
             })
-            .label(SCRIPTS_FIXED),
+            .label(SCRIPTS_FIXED)
+            // Gameplay may do anything, the renderer included.
+            .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -414,7 +436,8 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(crate::weather::update_weather_events)
                 .label(WEATHER_EVENTS)
                 .after(WEATHER)
-                .before(ANIMATION_FIXED),
+                .before(ANIMATION_FIXED)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -424,7 +447,8 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(crate::lightning::update_lightning)
                 .label(LIGHTNING)
                 .after(WEATHER_EVENTS)
-                .before(ANIMATION_FIXED),
+                .before(ANIMATION_FIXED)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -511,14 +535,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::FixedUpdate,
             system(crate::hair::update_hair)
                 .label(HAIR)
-                .after(RAGDOLL_READBACK),
+                .after(RAGDOLL_READBACK)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
             system(crate::cloth::update_cloth)
                 .label(CLOTH)
                 .after(HAIR)
-                .after(RAGDOLL_READBACK),
+                .after(RAGDOLL_READBACK)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -556,11 +582,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                     });
                 }
             })
-            .label(SCRIPTS),
+            .label(SCRIPTS)
+            .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::Update,
-            system(process_requests).label(ENGINE_REQUESTS),
+            // Prefab spawns, scene loads and despawns upload and release what they draw.
+            system(process_requests)
+                .label(ENGINE_REQUESTS)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::Update,
@@ -613,7 +643,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .label(SOCKETS)
             .after(ANIMATION),
         )
-        .add_system(Stage::Update, system(prepare_ui_images).label(UI_IMAGES))
+        .add_system(
+            Stage::Update,
+            system(prepare_ui_images)
+                .label(UI_IMAGES)
+                .resource_mut::<Renderer>(),
+        )
         .add_system(
             Stage::PostUpdate,
             parallel_system(
@@ -640,7 +675,9 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     if hot_reload {
         schedule.add_system(
             Stage::Update,
-            system(reload_changed_render_assets).label(RENDER_ASSET_RELOAD),
+            system(reload_changed_render_assets)
+                .label(RENDER_ASSET_RELOAD)
+                .resource_mut::<Renderer>(),
         );
     }
     schedule.add_system(
@@ -654,13 +691,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         system(crate::probe_keyframes::update_probe_keyframes)
             .label(PROBE_KEYFRAMES)
             .after(SUN_AND_MOON)
-            .before(TRANSFORMS),
+            .before(TRANSFORMS)
+            .resource_mut::<Renderer>(),
     );
     schedule.add_system(
         Stage::PostUpdate,
         system(crate::surface::feed_surface_parameters)
             .label(SURFACE_PARAMETERS)
-            .before(TRANSFORMS),
+            .before(TRANSFORMS)
+            .resource_mut::<Renderer>(),
     );
     schedule.add_system(
         Stage::PostUpdate,
@@ -675,7 +714,9 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         system(|world: &mut World| {
             crate::navigation::draw_navigation_debug(world);
         })
-        .after(NAVIGATION),
+        .label(NAVIGATION_DEBUG)
+        .after(NAVIGATION)
+        .resource_mut::<Renderer>(),
     );
     schedule.add_system(
         Stage::PostUpdate,
@@ -685,7 +726,8 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         Stage::PostUpdate,
         system(crate::render_volumes::update_render_volumes)
             .label(RENDER_VOLUMES)
-            .after(TRANSFORMS),
+            .after(TRANSFORMS)
+            .resource_mut::<Renderer>(),
     );
 }
 
@@ -708,7 +750,7 @@ pub fn draw_physics_debug(world: &mut World) -> usize {
     else {
         return 0;
     };
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         return 0;
     }
     let Some(physics) = world.resource_mut::<Physics>() else {
@@ -953,7 +995,7 @@ pub fn prepare_ui_images(world: &mut World) {
             _ => None,
         })
         .collect();
-    if paths.is_empty() || world.resource::<Renderer>().is_none() {
+    if paths.is_empty() || ackee_render::is_headless(world) {
         return;
     }
     let root = world
@@ -1760,7 +1802,7 @@ pub struct LoadedSky(pub Option<String>);
 /// Loads the scene's sky into the renderer for the skybox and image-based lighting, or
 /// removes it.
 fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root: &Path) {
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         return;
     }
     let loaded = world.resource::<LoadedSky>().and_then(|l| l.0.as_deref());
@@ -1810,7 +1852,7 @@ pub struct LoadedLightProbes {
 /// loaded). `force` loads it even when the same file is already loaded. A missing file leaves
 /// the scene without probes and logs a hint to bake.
 pub fn load_light_probes(world: &mut World, path: &Path, force: bool) {
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         return;
     }
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
@@ -2482,7 +2524,7 @@ pub fn set_character_variant(world: &mut World, entity: Entity, name: &str) -> b
         world.insert_resource(cache);
         return false;
     };
-    if world.resource::<Renderer>().is_some() {
+    if !ackee_render::is_headless(world) {
         wear_variant_materials(world, &mut cache, entity, &character, &model, variant);
     }
     world.insert_resource(cache);
@@ -2984,7 +3026,7 @@ pub fn reload_changed_render_assets(world: &mut World) {
 
     let (Some(mut cache), true) = (
         world.remove_resource::<RenderAssetCache>(),
-        world.resource::<Renderer>().is_some(),
+        !ackee_render::is_headless(world),
     ) else {
         return;
     };
@@ -3259,7 +3301,7 @@ fn attach_terrain_renderer(
     manifest: &ackee_terrain::TerrainManifest,
     asset_root: &Path,
 ) {
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         return;
     }
     // Layer textures are named relative to the asset directory; one that doesn't load is
@@ -3386,7 +3428,7 @@ fn attach_mesh(
     character: Option<&Character>,
 ) {
     let mesh = mesh_desc;
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         // Headless simulation: nothing to draw, but a skinned model's animator and ragdoll
         // still run, so replays and parity tests play out as they do on screen.
         attach_headless_animator(world, entity, mesh, desc, asset_root, character);

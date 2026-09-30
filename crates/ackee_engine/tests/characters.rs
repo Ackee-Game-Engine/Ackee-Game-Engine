@@ -60,7 +60,7 @@ fn world_with(dir: &Path, scene: &str, renderer: Option<Renderer>) -> World {
     let file = SceneFile::parse(scene, &dir.join("level.ron")).unwrap();
     let mut world = World::new();
     if let Some(renderer) = renderer {
-        world.insert_resource(renderer);
+        ackee_engine::render::insert_renderer(&mut world, renderer);
     }
     spawn_scene(&mut world, &file, dir).unwrap();
     world

@@ -90,7 +90,7 @@ pub fn screenshot(
     let view = target.create_view(&Default::default());
 
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     let editor = Editor::new(world, options)?;
     let mut app = EditorApp::new(editor, log);
     // A picture for the docs shows the editor as it ships, not as its last user left it.

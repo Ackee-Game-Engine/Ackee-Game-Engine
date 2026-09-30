@@ -1261,7 +1261,7 @@ impl Editor {
         world.insert_resource(ackee_engine::core::FixedTime::default());
         world.insert_resource(Input::default());
         if let Some(renderer) = self.world.resource::<ackee_engine::render::Renderer>() {
-            world.insert_resource(renderer.offscreen_sharing(640, 360));
+            ackee_engine::render::insert_renderer(&mut world, renderer.offscreen_sharing(640, 360));
         }
         let mut host = ScriptHost::new();
         for module in &self.modules {

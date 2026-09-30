@@ -61,10 +61,13 @@ pub fn wind(world: &World) -> Vec3 {
 /// device, and in a player built for deterministic physics, where a hash that two machines agree
 /// on is the whole point of the build.
 pub fn on_cpu(world: &World, wanted: SimulationModeDesc) -> bool {
-    let compute = world.resource::<Renderer>().is_some_and(|renderer| {
-        let caps = renderer.caps();
+    let compute = !ackee_render::is_headless(world) && {
+        let caps = world
+            .resource::<Renderer>()
+            .expect("a drawn world has its renderer")
+            .caps();
         caps.compute_shaders && caps.storage_buffers
-    });
+    };
     match wanted {
         SimulationModeDesc::Cpu => true,
         SimulationModeDesc::Gpu => !compute,

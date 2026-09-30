@@ -52,6 +52,7 @@ pub mod particles;
 mod pipeline_cache;
 mod post;
 pub mod precipitation;
+mod presence;
 pub mod presentation;
 mod probes;
 mod ray_reconstruction;
@@ -141,6 +142,9 @@ pub use precipitation::{
     PrecipitationHit, PrecipitationKind, RAIN_DROPS, RAIN_EXTENT, RAIN_FALL_SPEED, SNOW_EXTENT,
     SNOW_FALL_SPEED, SNOW_FLAKES, SPLASH_SLOTS,
 };
+pub use presence::{Drawn, is_headless};
+#[cfg(not(target_arch = "wasm32"))]
+pub use presence::{insert_renderer, remove_renderer};
 pub use presentation::VsyncMode;
 pub use ray_reconstruction::RayReconstructionGuideImages;
 pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLECTION_PROBE_SIZE};

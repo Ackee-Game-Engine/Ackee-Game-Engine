@@ -439,7 +439,7 @@ fn every_slot_she_wears_is_a_material_the_renderer_still_holds() {
     let source = std::fs::read_to_string(assets.join("level.ron")).unwrap();
     let file = SceneFile::parse(&source, &assets.join("level.ron")).unwrap();
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     spawn_scene(&mut world, &file, &assets).unwrap();
     let ada = support::named(&world, "Ada");
 

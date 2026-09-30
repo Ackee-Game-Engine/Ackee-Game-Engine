@@ -199,7 +199,7 @@ fn terrain_scenes_draw_their_terrain_with_layer_colours() {
         .unwrap();
 
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     let entities = load_scene_file(&mut world, &level).unwrap();
     let handle = world
         .get::<TerrainRenderer>(entities[2])
@@ -232,7 +232,7 @@ fn terrain_scenes_draw_their_terrain_with_layer_colours() {
         pixel[1] > pixel[0] + 40 && pixel[1] > pixel[2] + 40,
         "the grass layer's green: {pixel:?}"
     );
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
 
     // Clearing the scene frees the terrain's GPU state.
     clear_scene(&mut world);
@@ -711,7 +711,7 @@ fn foliage_grows_around_the_camera_and_draws() {
     )
     .unwrap();
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     load_scene_file(&mut world, &level).unwrap();
     let woods = named(&world, "Woods");
     let foliage = world.get::<FoliageRenderer>(woods).unwrap().foliage;

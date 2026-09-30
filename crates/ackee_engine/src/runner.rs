@@ -131,7 +131,7 @@ impl Runner {
         renderer.set_frame_rate_limit(self.app.window.frame_rate_limit);
         renderer.set_display_refresh_rate(refresh_rate(&window));
         self.app.pacer = Some(FramePacer::default());
-        self.app.world.insert_resource(renderer);
+        ackee_render::insert_renderer(&mut self.app.world, renderer);
         self.app.run_startup();
         window.request_redraw();
         self.window = Some(window);

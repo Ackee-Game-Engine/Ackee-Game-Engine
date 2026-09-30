@@ -33,7 +33,7 @@ fn scene_ragdoll_is_generated_for_the_robot_and_falls() {
         Err(e) => panic!("failed to create headless renderer: {e}"),
     };
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     world.insert_resource(Physics::default());
     let scene = SceneFile::parse(SCENE, Path::new("level.ron")).unwrap();
     let assets = support::root().join("samples/demo_assets");

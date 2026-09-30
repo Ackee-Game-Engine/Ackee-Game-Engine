@@ -124,7 +124,7 @@ pub fn stream_terrain_with_views(world: &mut World, views: &[Vec3]) {
         let update = stream.0.update(&requests);
         let renderer = world.get::<TerrainRenderer>(entity).copied();
         if let Some(renderer) = renderer
-            && world.resource::<Renderer>().is_some()
+            && !ackee_render::is_headless(world)
         {
             let local_views: Vec<Vec3> = view_positions.iter().map(|v| *v - origin).collect();
             world.resource_scope::<Renderer, _>(|world, gpu| {

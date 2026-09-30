@@ -71,7 +71,7 @@ fn scenes_show_and_light_with_their_sky() {
         .unwrap();
 
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     let none = render(&mut world, &dir, "");
     assert_eq!(none, [0, 0, 0, 255], "no sky: the clear color");
 
@@ -121,7 +121,7 @@ fn scene_environments_turn_on_screen_space_effects() {
     let dir = std::env::temp_dir().join(format!("ackee-screen-space-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     render(
         &mut world,
         &dir,

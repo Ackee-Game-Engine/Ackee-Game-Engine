@@ -697,7 +697,7 @@ fn install(
         )
     });
     let capsules = collision_capsules(world, entity);
-    if world.resource::<Renderer>().is_some() {
+    if !ackee_render::is_headless(world) {
         let _ = world.insert(
             entity,
             ClothRenderer {

@@ -1272,7 +1272,7 @@ impl EditorApp {
         let nav_overlay = self.ui.nav_overlay;
         let nav_agent = self.ui.nav_agent;
         let world = self.editor.world_mut();
-        if world.resource::<Renderer>().is_none() {
+        if ackee_engine::render::is_headless(world) {
             return;
         }
         // The game schedule streams terrain around game cameras while playing; the scene
@@ -1351,7 +1351,7 @@ impl EditorApp {
             let Some(world) = self.editor.play_client_world_mut(index) else {
                 continue;
             };
-            if world.resource::<Renderer>().is_none() {
+            if ackee_engine::render::is_headless(world) {
                 continue;
             }
             let result = world.resource_scope::<Renderer, _>(|world, renderer| {

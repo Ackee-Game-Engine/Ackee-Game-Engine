@@ -170,7 +170,7 @@ fn traced(
     std::fs::write(&level, scene).unwrap();
 
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     load_scene_file(&mut world, &level).unwrap();
     if !full {
         return None;

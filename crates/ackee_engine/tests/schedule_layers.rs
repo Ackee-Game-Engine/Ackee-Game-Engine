@@ -152,3 +152,82 @@ fn every_stage_describes_itself() {
         assert!(text.contains(&format!("{stage:?}")));
     }
 }
+
+/// Phase 23, step 4: every exclusive game system that reaches the renderer says so, which is
+/// what the schedule holds it to (and what a render thread's audit starts from); the ones that
+/// do not reach it say nothing and are held to that.
+#[test]
+fn the_systems_that_reach_the_renderer_say_so() {
+    let (mut schedule, mut world) = game_schedule();
+    let text = schedule.describe(&mut world);
+    let renderer = std::any::type_name::<ackee_engine::render::Renderer>();
+    for label in [
+        labels::NET_RECEIVE,
+        labels::INPUT_REPLAY,
+        labels::TERRAIN_STREAMING,
+        labels::TERRAIN_FOLIAGE,
+        labels::SCRIPTS_FIXED,
+        labels::WEATHER_EVENTS,
+        labels::LIGHTNING,
+        labels::HAIR,
+        labels::CLOTH,
+        labels::SCRIPTS,
+        labels::ENGINE_REQUESTS,
+        labels::UI_IMAGES,
+        labels::PHYSICS_DEBUG,
+        labels::PROBE_KEYFRAMES,
+        labels::SURFACE_PARAMETERS,
+        labels::NAVIGATION_DEBUG,
+        labels::RENDER_VOLUMES,
+    ] {
+        assert!(
+            text.contains(&format!("{label} [exclusive; {renderer}]")),
+            "{label} reaches the renderer and should say so:
+{text}"
+        );
+    }
+    for label in [labels::PHYSICS, labels::NET_IDS, labels::NET_SEND, labels::TRANSFORMS] {
+        assert!(
+            text.contains(&format!("{label} [exclusive]")),
+            "{label} does not reach the renderer:
+{text}"
+        );
+    }
+}
+
+/// The done-when of Phase 23: a system that touches the renderer without declaring it panics
+/// in a debug build, naming itself -- here on a world with no renderer at all, where it would
+/// otherwise have found the resource missing and quietly skipped its work.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "system `forgets to say` touches resource")]
+fn a_system_that_touches_the_renderer_undeclared_panics_naming_itself() {
+    use ackee_engine::schedule::system;
+    let (mut schedule, mut world) = game_schedule();
+    schedule.add_system(
+        Stage::Update,
+        system(|world: &mut ackee_ecs::World| {
+            let _ = world.resource::<ackee_engine::render::Renderer>();
+        })
+        .label("forgets to say"),
+    );
+    schedule.run_stage(Stage::Update, &mut world);
+}
+
+/// Whether the world is drawn is the marker's to say, and asking touches no renderer: an
+/// undeclared system may ask.
+#[test]
+fn asking_whether_the_world_is_drawn_needs_no_declaration() {
+    use ackee_engine::schedule::system;
+    let (mut schedule, mut world) = game_schedule();
+    schedule.add_system(
+        Stage::Update,
+        system(|world: &mut ackee_ecs::World| {
+            assert!(ackee_engine::render::is_headless(world));
+        })
+        .label("asks"),
+    );
+    schedule.run_stage(Stage::Update, &mut world);
+    world.insert_resource(ackee_engine::render::Drawn);
+    assert!(!ackee_engine::render::is_headless(&world));
+}

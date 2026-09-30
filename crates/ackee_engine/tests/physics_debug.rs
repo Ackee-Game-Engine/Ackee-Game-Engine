@@ -29,7 +29,7 @@ fn physics_debug_lines_are_drawn_while_enabled() {
         Err(e) => panic!("failed to create headless renderer: {e}"),
     };
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     let scene = SceneFile::parse(SCENE, Path::new("level.ron")).unwrap();
     spawn_scene(&mut world, &scene, Path::new(".")).unwrap();
     let mut physics = Physics::default();

@@ -432,7 +432,7 @@ pub(crate) unsafe extern "C" fn resolution_set(host: *mut c_void, width: u32, he
     with_host(host, false, |_, world| {
         // The runner owns the window; it picks the request up at the end of the frame. Without
         // a renderer there is no window to ask, so the request would go nowhere.
-        if world.resource::<Renderer>().is_none() {
+        if ackee_render::is_headless(world) {
             return false;
         }
         world.insert_resource(PendingResolution(Some((width, height))));
@@ -610,7 +610,7 @@ mod tests {
             Err(e) => panic!("failed to create headless renderer: {e}"),
         };
         let mut world = World::new();
-        world.insert_resource(renderer);
+        ackee_render::insert_renderer(&mut world, renderer);
         world.insert_resource(ackee_engine::game::SceneEnvironment(Default::default()));
         world.spawn_bundle((
             ackee_scene::Transform::default(),

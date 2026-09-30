@@ -88,7 +88,8 @@ fn main() -> ExitCode {
             failed |= !same;
             continue;
         }
-        let (image_a, image_b) = match (ackee_asset::load_image(&pa), ackee_asset::load_image(&pb)) {
+        let (image_a, image_b) = match (ackee_asset::load_image(&pa), ackee_asset::load_image(&pb))
+        {
             (Ok(x), Ok(y)) => (x, y),
             (Err(error), _) | (_, Err(error)) => {
                 println!("FAIL  {name}: {error}");
@@ -109,7 +110,11 @@ fn main() -> ExitCode {
         println!(
             "{}  {name}: SSIM {similarity:.4}, mean error {error:.3} levels{}",
             if ok { "ok  " } else { "FAIL" },
-            if bytes_a == bytes_b { " (identical)" } else { "" }
+            if bytes_a == bytes_b {
+                " (identical)"
+            } else {
+                ""
+            }
         );
         failed |= !ok;
     }

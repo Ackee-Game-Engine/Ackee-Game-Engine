@@ -306,10 +306,11 @@ impl DecalImages {
     /// Uploads a decal image and gives back the layer it went into, or `None` once
     /// [`MAX_DECAL_IMAGES`] are in use. Both images are resampled to [`DECAL_IMAGE_SIZE`]
     /// square: an array texture has one size, and a decal is a mark on a wall rather than a
-    /// texture budget.
+    /// texture budget. The frame is binding the arrays, so the layer's texels wait for it
+    /// ([`GpuWrites`](crate::asset_changes::GpuWrites)).
     pub fn image(
         &mut self,
-        queue: &wgpu::Queue,
+        writes: &mut crate::asset_changes::GpuWrites,
         albedo: &ackee_asset::ImageData,
         normal: Option<&ackee_asset::ImageData>,
     ) -> Option<u32> {
@@ -321,33 +322,50 @@ impl DecalImages {
             return None;
         }
         let layer = self.images;
-        upload_layer(queue, &self.albedo_texture, layer, albedo);
-        match normal {
-            Some(normal) => upload_layer(queue, &self.normal_texture, layer, normal),
-            None => write_layer(queue, &self.normal_texture, layer, [128, 128, 255, 255]),
-        }
+        writes.write_texture(
+            layer_copy(&self.albedo_texture, layer),
+            &resampled(albedo),
+            LAYER_LAYOUT,
+            LAYER_SIZE,
+        );
+        let normal = match normal {
+            Some(normal) => resampled(normal),
+            None => filled([128, 128, 255, 255]),
+        };
+        writes.write_texture(
+            layer_copy(&self.normal_texture, layer),
+            &normal,
+            LAYER_LAYOUT,
+            LAYER_SIZE,
+        );
         self.images += 1;
         Some(layer as u32)
     }
 }
 
+/// Fills a layer with one texel, when the arrays are made and before any frame binds them.
 fn write_layer(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: usize, texel: [u8; 4]) {
+    queue.write_texture(
+        layer_copy(texture, layer),
+        &filled(texel),
+        LAYER_LAYOUT,
+        LAYER_SIZE,
+    );
+}
+
+/// A whole layer of one texel.
+fn filled(texel: [u8; 4]) -> Vec<u8> {
     let size = DECAL_IMAGE_SIZE as usize;
-    let pixels: Vec<u8> = texel
+    texel
         .iter()
         .copied()
         .cycle()
         .take(size * size * 4)
-        .collect();
-    write_bytes(queue, texture, layer, &pixels);
+        .collect()
 }
 
-fn upload_layer(
-    queue: &wgpu::Queue,
-    texture: &wgpu::Texture,
-    layer: usize,
-    image: &ackee_asset::ImageData,
-) {
+/// An image resampled to a layer's size.
+fn resampled(image: &ackee_asset::ImageData) -> Vec<u8> {
     let size = DECAL_IMAGE_SIZE;
     // Nearest resampling. A decal image is authored at the atlas size or near it, and a box
     // filter here would be one more thing to get wrong for a case that should not arise.
@@ -364,34 +382,34 @@ fn upload_layer(
             pixels[at..at + 4].copy_from_slice(&texel);
         }
     }
-    write_bytes(queue, texture, layer, &pixels);
+    pixels
 }
 
-fn write_bytes(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: usize, pixels: &[u8]) {
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d {
-                x: 0,
-                y: 0,
-                z: layer as u32,
-            },
-            aspect: wgpu::TextureAspect::All,
+/// Where a layer of one of the arrays is.
+fn layer_copy(texture: &wgpu::Texture, layer: usize) -> wgpu::TexelCopyTextureInfo<'_> {
+    wgpu::TexelCopyTextureInfo {
+        texture,
+        mip_level: 0,
+        origin: wgpu::Origin3d {
+            x: 0,
+            y: 0,
+            z: layer as u32,
         },
-        pixels,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(DECAL_IMAGE_SIZE * 4),
-            rows_per_image: Some(DECAL_IMAGE_SIZE),
-        },
-        wgpu::Extent3d {
-            width: DECAL_IMAGE_SIZE,
-            height: DECAL_IMAGE_SIZE,
-            depth_or_array_layers: 1,
-        },
-    );
+        aspect: wgpu::TextureAspect::All,
+    }
 }
+
+/// How a layer's texels are laid out, and how many there are.
+const LAYER_LAYOUT: wgpu::TexelCopyBufferLayout = wgpu::TexelCopyBufferLayout {
+    offset: 0,
+    bytes_per_row: Some(DECAL_IMAGE_SIZE * 4),
+    rows_per_image: Some(DECAL_IMAGE_SIZE),
+};
+const LAYER_SIZE: wgpu::Extent3d = wgpu::Extent3d {
+    width: DECAL_IMAGE_SIZE,
+    height: DECAL_IMAGE_SIZE,
+    depth_or_array_layers: 1,
+};
 
 #[cfg(test)]
 mod tests {

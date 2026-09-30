@@ -1098,10 +1098,12 @@ impl PhotometricAtlas {
         }
     }
 
-    /// The layer a profile has, uploading it if the scene has not used it yet.
+    /// The layer a profile has, uploading it if the scene has not used it yet. The frame binds
+    /// the array, so the layer's texels wait for it
+    /// ([`GpuWrites`](crate::asset_changes::GpuWrites)).
     fn layer(
         &mut self,
-        queue: &wgpu::Queue,
+        writes: &mut crate::asset_changes::GpuWrites,
         profile: &ackee_asset::ies::IesProfile,
     ) -> Option<u32> {
         if let Some(index) = self.profiles.iter().position(|p| p == profile) {
@@ -1120,16 +1122,31 @@ impl PhotometricAtlas {
             .map(|value| crate::environment::half(*value))
             .collect();
         let layer = self.profiles.len();
-        write_profile_layer(queue, &self.texture, layer, &texels);
+        let (destination, layout, size) = profile_layer(&self.texture, layer);
+        writes.write_texture(destination, bytemuck::cast_slice(&texels), layout, size);
         self.profiles.push(profile.clone());
         Some(layer as u32)
     }
 }
 
+/// Fills a layer of the atlas, when it is made and before any frame binds it.
 fn write_profile_layer(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: usize, texels: &[u16]) {
+    let (destination, layout, size) = profile_layer(texture, layer);
+    queue.write_texture(destination, bytemuck::cast_slice(texels), layout, size);
+}
+
+/// Where a layer of the atlas is, how its texels are laid out, and how many there are.
+fn profile_layer(
+    texture: &wgpu::Texture,
+    layer: usize,
+) -> (
+    wgpu::TexelCopyTextureInfo<'_>,
+    wgpu::TexelCopyBufferLayout,
+    wgpu::Extent3d,
+) {
     let width = ackee_asset::ies::IES_WIDTH as u32;
     let height = ackee_asset::ies::IES_HEIGHT as u32;
-    queue.write_texture(
+    (
         wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,
@@ -1140,7 +1157,6 @@ fn write_profile_layer(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: usiz
             },
             aspect: wgpu::TextureAspect::All,
         },
-        bytemuck::cast_slice(texels),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(width * 2),
@@ -1151,7 +1167,7 @@ fn write_profile_layer(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: usiz
             height,
             depth_or_array_layers: 1,
         },
-    );
+    )
 }
 
 /// A light's colour times the colour of its temperature.
@@ -5020,7 +5036,9 @@ impl Renderer {
         tile: &ackee_terrain::TileData,
     ) -> bool {
         match self.assets.terrains.get_mut(terrain) {
-            Some(gpu) => crate::terrain::upload_tile(&self.assets.queue, gpu, x, z, tile),
+            Some(gpu) => {
+                crate::terrain::upload_tile(&mut self.assets.pending.writes, gpu, x, z, tile)
+            }
             None => false,
         }
     }
@@ -5036,9 +5054,14 @@ impl Renderer {
         rect: ackee_terrain::TileRect,
     ) -> bool {
         match self.assets.terrains.get_mut(terrain) {
-            Some(gpu) => {
-                crate::terrain::update_tile_region(&self.assets.queue, gpu, x, z, tile, rect)
-            }
+            Some(gpu) => crate::terrain::update_tile_region(
+                &mut self.assets.pending.writes,
+                gpu,
+                x,
+                z,
+                tile,
+                rect,
+            ),
             None => false,
         }
     }
@@ -6448,7 +6471,7 @@ impl Renderer {
     pub fn photometric_profile(&mut self, profile: &ackee_asset::ies::IesProfile) -> Option<u32> {
         self.assets
             .photometric_profiles
-            .layer(&self.assets.queue, profile)
+            .layer(&mut self.assets.pending.writes, profile)
     }
 
     /// The index a diffusion profile has, adding it if the scene has not used it yet.
@@ -6768,7 +6791,7 @@ impl Renderer {
         self.assets
             .decal_images
             .as_mut()?
-            .image(&self.assets.queue, albedo, normal)
+            .image(&mut self.assets.pending.writes, albedo, normal)
     }
 
     /// Places the next frame's sub-pixel sample, for an offline capture that accumulates
@@ -9568,6 +9591,13 @@ impl Renderer {
             + self.assets.grooms.copies()
     }
 
+    /// How many of the uploads' writes into existing resources are waiting for the next frame
+    /// ([`GpuWrites`](crate::asset_changes::GpuWrites)).
+    #[doc(hidden)]
+    pub fn deferred_gpu_writes(&self) -> usize {
+        self.assets.pending.writes.len()
+    }
+
     /// The UI's commands and the views of the images they name, or nothing where the world has
     /// no canvas.
     fn extract_ui(
@@ -9982,6 +10012,9 @@ impl RenderFrame {
         if let Some(arena) = self.geometry.as_mut() {
             arena.apply(&self.device, &self.queue, changes.arena);
         }
+        // The uploads' writes into what already existed, before anything is recorded: they
+        // land with this frame's first submit, after the last frame's last (Phase 23, step 4).
+        changes.writes.apply(&self.queue);
         // And what else changed, into what the frame built from it.
         self.apply_asset_changes(changes.changes);
         // Earlier frames' GPU timings, if the GPU has reported them.

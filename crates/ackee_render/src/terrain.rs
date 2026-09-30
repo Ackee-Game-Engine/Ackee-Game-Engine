@@ -1335,8 +1335,11 @@ fn plain_levels(
 }
 
 /// Uploads a tile into a free slot (or its existing one). False when every slot is taken.
+///
+/// The slot may have held another tile a frame is still drawing, so the texels wait for the
+/// frame ([`GpuWrites`](crate::asset_changes::GpuWrites)).
 pub(crate) fn upload_tile(
-    queue: &wgpu::Queue,
+    writes: &mut crate::asset_changes::GpuWrites,
     terrain: &mut GpuTerrain,
     x: u32,
     z: u32,
@@ -1349,31 +1352,32 @@ pub(crate) fn upload_tile(
             None => return false,
         },
     };
-    let write = |texture: &wgpu::Texture, layer: u32, size: u32, bytes: &[u8], per_texel: u32| {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: layer,
+    let mut write =
+        |texture: &wgpu::Texture, layer: u32, size: u32, bytes: &[u8], per_texel: u32| {
+            writes.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: layer,
+                    },
+                    aspect: wgpu::TextureAspect::All,
                 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytes,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size * per_texel),
-                rows_per_image: Some(size),
-            },
-            wgpu::Extent3d {
-                width: size,
-                height: size,
-                depth_or_array_layers: 1,
-            },
-        );
-    };
+                bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size * per_texel),
+                    rows_per_image: Some(size),
+                },
+                wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 1,
+                },
+            );
+        };
     let heights: Vec<u8> = tile
         .heights()
         .iter()
@@ -1400,8 +1404,9 @@ pub(crate) fn upload_tile(
 
 /// Writes the part of an uploaded tile inside `rect` again (an editor's brush dab): heights and
 /// splat weights of its vertices and holes of its cells. False when the tile isn't uploaded.
+/// The texels wait for the frame, as [`upload_tile`]'s do.
 pub(crate) fn update_tile_region(
-    queue: &wgpu::Queue,
+    writes: &mut crate::asset_changes::GpuWrites,
     terrain: &mut GpuTerrain,
     x: u32,
     z: u32,
@@ -1412,15 +1417,15 @@ pub(crate) fn update_tile_region(
         return false;
     };
     let slot = *slot;
-    let write = |texture: &wgpu::Texture,
-                 layer: u32,
-                 rect: ackee_terrain::TileRect,
-                 bytes: &[u8],
-                 per_texel: u32| {
+    let mut write = |texture: &wgpu::Texture,
+                     layer: u32,
+                     rect: ackee_terrain::TileRect,
+                     bytes: &[u8],
+                     per_texel: u32| {
         if rect.is_empty() {
             return;
         }
-        queue.write_texture(
+        writes.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,

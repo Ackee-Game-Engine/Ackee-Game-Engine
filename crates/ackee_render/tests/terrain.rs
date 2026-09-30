@@ -492,6 +492,93 @@ fn region_updates_draw_like_whole_uploads() {
     );
 }
 
+/// Phase 23, step 4: a tile written again into the slot a drawn frame used waits for the next
+/// frame rather than landing in the one being drawn (with a render thread, the write would
+/// otherwise reach the GPU in the middle of it), and the next frame has it: it is not a frame
+/// late either. The same goes for a decal's image, written into an array the frame binds.
+#[test]
+fn a_tile_written_between_frames_waits_for_the_next_one_and_is_in_it() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let flat = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("ground")], |_, _| 8000);
+    let raised = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("ground")], |x, _| {
+        8000 + (x as u16 % 64) * 200
+    });
+    let camera =
+        Transform::from_xyz(0.0, 90.0, -80.0).looking_at(Vec3::new(20.0, 10.0, 0.0), Vec3::Y);
+    let desc = TerrainDesc {
+        tiles: (1, 1),
+        world_size: 128.0,
+        height_scale: 60.0,
+        layers: vec![TerrainLayerLook {
+            albedo: [0.6, 0.6, 0.6],
+            roughness: 0.9,
+            ..Default::default()
+        }],
+        height_blend: 0.2,
+        macro_variation: 0.0,
+        detail: 2.0,
+        slots: 4,
+    };
+    let terrain = renderer.create_terrain(&desc);
+    assert!(renderer.upload_terrain_tile(terrain, 0, 0, flat.tile(0, 0)));
+    assert!(
+        renderer.deferred_gpu_writes() > 0,
+        "a tile's texels wait for the frame"
+    );
+    let mut world = world_with(camera);
+    world.spawn_bundle((Transform::default(), TerrainRenderer { terrain }));
+    renderer.render_world(&world).unwrap();
+    assert_eq!(
+        renderer.deferred_gpu_writes(),
+        0,
+        "the frame made the writes"
+    );
+    let before = renderer.read_pixels().unwrap();
+
+    // The same tile again: its slot, written in place.
+    assert!(renderer.upload_terrain_tile(terrain, 0, 0, raised.tile(0, 0)));
+    assert!(renderer.deferred_gpu_writes() > 0);
+    renderer.render_world(&world).unwrap();
+    assert_eq!(renderer.deferred_gpu_writes(), 0);
+    let after = renderer.read_pixels().unwrap();
+
+    // What a fresh upload of the raised tile draws, for comparison.
+    let fresh = renderer.create_terrain(&desc);
+    assert!(renderer.upload_terrain_tile(fresh, 0, 0, raised.tile(0, 0)));
+    let mut fresh_world = world_with(camera);
+    fresh_world.spawn_bundle((Transform::default(), TerrainRenderer { terrain: fresh }));
+    renderer.render_world(&fresh_world).unwrap();
+    let expected = renderer.read_pixels().unwrap();
+    save(&after, "terrain_rewritten_tile.png");
+    assert!(
+        after.rgba8 != before.rgba8,
+        "the frame after the write draws the new tile"
+    );
+    assert!(
+        after.rgba8 == expected.rgba8,
+        "and draws it as a fresh upload of it would"
+    );
+
+    // A decal image goes into a layer of an array the frame binds, so it waits too.
+    if renderer.info().tier == Tier::Full {
+        let image = ImageData {
+            width: 2,
+            height: 2,
+            rgba8: vec![255; 16],
+        };
+        assert!(renderer.decal_image(&image, None).is_some());
+        assert_eq!(
+            renderer.deferred_gpu_writes(),
+            2,
+            "the albedo and the normal layer wait for the frame"
+        );
+        renderer.render_world(&world).unwrap();
+        assert_eq!(renderer.deferred_gpu_writes(), 0);
+    }
+}
+
 fn tiers(renderer: &Renderer) -> &'static [Tier] {
     if renderer.info().tier == Tier::Full {
         &[Tier::Full, Tier::Downlevel]

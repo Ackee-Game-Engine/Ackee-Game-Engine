@@ -8,6 +8,11 @@
 //! applies them before it reads anything they touch: the same point at which the queued arena
 //! uploads are placed (ADR 0065), so a change made while frame N was being read is seen by
 //! frame N, as it always was on one thread.
+//!
+//! The same packet carries the uploads' writes into GPU resources that already exist
+//! ([`GpuWrites`], Phase 23, step 4), which is how the rule a render thread needs is kept: no
+//! write the assets half makes lands between a frame's first recorded command and its last
+//! submit.
 
 use ackee_core::Handle;
 
@@ -46,6 +51,88 @@ pub(crate) struct AssetChanges {
     pub arena: Vec<crate::geometry::ArenaCommand>,
     /// The changes above, in the order they were made.
     pub changes: Vec<AssetChange>,
+    /// The uploads' writes into resources a frame may be drawing from.
+    pub writes: GpuWrites,
+}
+
+/// Writes into GPU resources that exist already, waiting for the frame (Phase 23, step 4).
+///
+/// A `queue.write_texture` does not happen when it is called: it lands at the queue's next
+/// submit, whichever thread makes it. With the frame half drawing frame N on another thread
+/// while the schedule runs frame N + 1, an upload that wrote into a resource frame N reads --
+/// a terrain tile slot given to another tile, a layer of the decal or photometric arrays --
+/// would land in the middle of frame N, a frame early and only when the timing said so. So an
+/// upload that writes into something that already exists queues the write here instead. The
+/// queue travels in the next packet, beside the pool snapshots that already say the slot holds
+/// the new tile, and the frame makes the writes at the start of that packet's draw, before its
+/// first command: the next frame sees the write, never the one being drawn and never the one
+/// after.
+///
+/// An upload into a resource made for it -- a new mesh, texture, environment, probe volume or
+/// terrain array -- writes at once: no frame can be reading a resource that did not exist when
+/// its packet was read. A mesh replaced in place and a probe blend are uploads of that kind (a
+/// new mesh swapped in by the frame, ADR 0065, and a new volume, `crate::probes`), and the
+/// geometry arena is the frame's own, so nothing the assets half writes in place is left
+/// outside this queue. Code that holds a `GpuWrites` rather than the queue cannot write in
+/// place early, which is what keeps it that way.
+#[derive(Default)]
+pub(crate) struct GpuWrites {
+    textures: Vec<TextureWrite>,
+}
+
+/// One queued `write_texture`, with the texture held so it outlives the call.
+struct TextureWrite {
+    texture: wgpu::Texture,
+    mip_level: u32,
+    origin: wgpu::Origin3d,
+    aspect: wgpu::TextureAspect,
+    data: Vec<u8>,
+    layout: wgpu::TexelCopyBufferLayout,
+    size: wgpu::Extent3d,
+}
+
+impl GpuWrites {
+    /// Queues what `queue.write_texture(destination, data, layout, size)` would write.
+    pub fn write_texture(
+        &mut self,
+        destination: wgpu::TexelCopyTextureInfo<'_>,
+        data: &[u8],
+        layout: wgpu::TexelCopyBufferLayout,
+        size: wgpu::Extent3d,
+    ) {
+        self.textures.push(TextureWrite {
+            texture: destination.texture.clone(),
+            mip_level: destination.mip_level,
+            origin: destination.origin,
+            aspect: destination.aspect,
+            data: data.to_vec(),
+            layout,
+            size,
+        });
+    }
+
+    /// How many writes are waiting.
+    pub fn len(&self) -> usize {
+        self.textures.len()
+    }
+
+    /// Makes the writes, in the order they were queued. The frame calls this at the start of
+    /// the draw of the packet that carried them, before it records anything.
+    pub fn apply(self, queue: &wgpu::Queue) {
+        for write in self.textures {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &write.texture,
+                    mip_level: write.mip_level,
+                    origin: write.origin,
+                    aspect: write.aspect,
+                },
+                &write.data,
+                write.layout,
+                write.size,
+            );
+        }
+    }
 }
 
 /// A packet carries its changes to whichever thread draws it (not on the web, where wgpu's

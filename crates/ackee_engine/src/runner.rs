@@ -41,6 +41,29 @@ pub(crate) fn apply_dynamic_resolution(
     renderer.set_dynamic_resolution(window.dynamic_resolution.is_some());
 }
 
+/// Whether a recording plays the game's input ([`crate::game::InputReplay`], or netplay's
+/// [`crate::netplay::TickInputReplay`]).
+fn replaying(world: &ackee_ecs::World) -> bool {
+    world.resource::<crate::game::InputReplay>().is_some()
+        || world
+            .resource::<crate::netplay::TickInputReplay>()
+            .is_some()
+}
+
+/// Whether one of the window's events goes into the game's input. A live game takes all of
+/// them. A replay takes only the window's size and scale, which the recorded cursor is put into
+/// pixels with: its keys, buttons and cursor are the recording's, which presses and releases
+/// them as events, so a key the window let go of -- every key, when the window loses focus to
+/// another -- would stay up until the recording next presses it, and the game would play
+/// differently from the recording.
+fn feeds_input(event: &WindowEvent, replaying: bool) -> bool {
+    !replaying
+        || matches!(
+            event,
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+        )
+}
+
 /// The refresh rate of the display `window` is on, in hertz; 0 where the platform does not say.
 fn refresh_rate(window: &Window) -> f32 {
     window
@@ -191,8 +214,9 @@ impl ApplicationHandler for Runner {
         event: winit::event::DeviceEvent,
     ) {
         // Raw motion keeps arriving while a captured cursor is pinned to the window's edge,
-        // which is what a first-person camera turns with (ABI 1.12).
+        // which is what a first-person camera turns with (ABI 1.12). A replay has its own.
         if let winit::event::DeviceEvent::MouseMotion { delta } = event
+            && !replaying(&self.app.world)
             && let Some(input) = self.app.world.resource_mut::<Input>()
         {
             input.add_mouse_motion(ackee_core::math::Vec2::new(delta.0 as f32, delta.1 as f32));
@@ -200,7 +224,10 @@ impl ApplicationHandler for Runner {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let Some(input) = self.app.world.resource_mut::<Input>() {
+        let replaying = replaying(&self.app.world);
+        if feeds_input(&event, replaying)
+            && let Some(input) = self.app.world.resource_mut::<Input>()
+        {
             input.handle_window_event(&event);
         }
         match event {
@@ -220,18 +247,8 @@ impl ApplicationHandler for Runner {
                 // Pads are read at the start of the frame, as the window's own events arrive
                 // before it. A replay plays its own recorded pads; the ones on the desk are
                 // not read into it.
-                let live = self
-                    .app
-                    .world
-                    .resource::<crate::game::InputReplay>()
-                    .is_none()
-                    && self
-                        .app
-                        .world
-                        .resource::<crate::netplay::TickInputReplay>()
-                        .is_none();
                 if let Some(input) = self.app.world.resource_mut::<Input>() {
-                    self.pads.poll(input, live);
+                    self.pads.poll(input, !replaying);
                 }
                 if let Err(e) = self.app.frame() {
                     return self.fail(event_loop, e);
@@ -314,5 +331,40 @@ impl ApplicationHandler for Runner {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A replay's keys are the recording's: the window losing focus to another window (a test
+    /// running beside it) must not let go of the keys the recording holds down, and nothing the
+    /// window hears of its keyboard, mouse or cursor goes into it. Its size and scale do, for
+    /// the recorded cursor.
+    #[test]
+    fn a_replay_takes_only_the_windows_size_from_it() {
+        let resized = WindowEvent::Resized(winit::dpi::PhysicalSize::new(640, 360));
+        for event in [WindowEvent::Focused(false), WindowEvent::Focused(true)] {
+            assert!(!feeds_input(&event, true), "{event:?} went into a replay");
+            assert!(
+                feeds_input(&event, false),
+                "{event:?} left out of a live game"
+            );
+        }
+        assert!(feeds_input(&resized, true) && feeds_input(&resized, false));
+
+        let mut world = ackee_ecs::World::new();
+        assert!(!replaying(&world));
+        world.insert_resource(crate::game::InputReplay(Default::default()));
+        assert!(replaying(&world));
+
+        // What the filter keeps from happening: a focus loss lets go of a key held down.
+        let mut input = Input::default();
+        input.set_key(winit::keyboard::KeyCode::KeyW, true);
+        if feeds_input(&WindowEvent::Focused(false), replaying(&world)) {
+            input.handle_window_event(&WindowEvent::Focused(false));
+        }
+        assert!(input.key_down(winit::keyboard::KeyCode::KeyW));
     }
 }

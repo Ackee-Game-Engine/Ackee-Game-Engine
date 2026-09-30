@@ -74,4 +74,6 @@ from one buffer with indices in the other.
   `GeometryArena::remove` rather than `remove_reserved`, and a grid's range carries the index run
   every tile shares, so a tile streaming out frees that run (twice, for two tiles) while the other
   tiles still build from it. It is left as it was here, since fixing it can change a picture and
-  this record's change must not; it wants its own commit and test.
+  this record's change must not; it wants its own commit and test. *Fixed in `282c9d7`*, with a
+  test that streams tiles out, places a mesh and reads the shared run back; no parity sample
+  had hit it.

@@ -2024,3 +2024,32 @@ ackee_player --module villa_rust.dll --pack samples/villa_rust/dist/villa_rust.a
     --scene level.ron --input input.ron --headless-size 1920x1080 --frames 400 \
     --frame-times 200 --profile villa.json   # render extract's median from the trace
 ```
+
+### Pool snapshots
+
+The packet carries the asset pools as snapshots (`crates/ackee_render/src/shared_pool.rs`): a pool
+keeps its values as `Arc`s in a pool that is itself behind an `Arc`, so taking a snapshot is a
+reference count, and a change made while a snapshot is still held copies the pool's slots (one
+`Arc` each, never a value) once. On one thread nothing is ever held: the draw lets go of its
+snapshots before the schedule runs again, so a frame in which a level streams in copies no pool
+(`tests/headless.rs`, `uploads_between_frames_copy_no_pool_on_one_thread`, counts the copies). What a
+render thread will pay is the copy, for each pool the schedule changes while the thread still draws
+the frame before. Measured 2026-09-29 on the Ryzen 5 7600, release, with the snapshot held across
+the change as a render thread would hold it:
+
+| Values in the pool | Snapshot | First change while a snapshot is held | A change with none held |
+|---:|---:|---:|---:|
+| 1,000 | 3 ns | 2.8 µs | 33 ns |
+| 10,000 | 3 ns | 30 µs | 31 ns |
+| 100,000 | 3 ns | 462 µs | 43 ns |
+
+About 3 ns a value, once per changed pool per frame: a streaming frame that uploads into the mesh,
+texture and material pools of a level of 10,000 meshes pays under 0.1 ms, and a steady frame pays
+nothing. One setter changes a pool every frame on purpose: `set_foliage_wind` writes a set's sway
+time, which with a render thread would copy the foliage pool (a few sets) and the set itself (its
+description and patches) every frame; the sway time wants to move into the frame's settings when
+the thread arrives.
+
+```bash
+cargo test --release -p ackee_render --lib shared_pool -- --ignored --nocapture
+```

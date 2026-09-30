@@ -1587,6 +1587,132 @@ fn reverb_zones_draw_their_shape_and_their_blend() {
     assert!(!editor.gizmo_lines(placed).is_empty());
 }
 
+/// Rooms and portals (ADR 0064): the gizmos, the presets, how the scene's portals join its
+/// rooms, what a view from a doorway reaches, and a group fitted with the room it holds.
+#[test]
+fn rooms_and_portals_are_drawn_joined_seen_and_fitted() {
+    use ackee_editor_core::Preset;
+    use ackee_editor_core::gizmos::GizmoShape;
+    use ackee_engine::core::math::Vec3;
+
+    let dir = root().join("target/ackee-test-scratch/editor/rooms");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Two rooms along x with a wall between them at x = 3.1, a door in it, a window out of
+    // the second, a stray portal in the middle of the first, and a group of crates.
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [
+    (name: Some("Hall"), transform: (translation: (0.0, 1.5, 0.0)),
+     room: Some((half_extents: (3.0, 1.5, 3.0)))),
+    (name: Some("Kitchen"), transform: (translation: (6.2, 1.5, 0.0)),
+     room: Some((half_extents: (3.0, 1.5, 3.0)))),
+    (name: Some("Door"), transform: (translation: (3.1, 1.05, 0.0),
+     rotation: (0.0, 90.0, 0.0)), portal: Some((size: (1.0, 2.1), open: false))),
+    (name: Some("Window"), transform: (translation: (9.3, 1.5, 0.0),
+     rotation: (0.0, 90.0, 0.0)), portal: Some((size: (1.5, 1.2)))),
+    (name: Some("Stray"), transform: (translation: (0.0, 1.0, 0.0)), portal: Some(())),
+    (name: Some("Crates"), transform: (translation: (20.0, 0.0, 0.0)), children: [
+        (name: Some("A"), mesh: Some(Cube), transform: (translation: (-1.0, 0.5, 0.0))),
+        (name: Some("B"), mesh: Some(Cube), transform: (translation: (2.0, 1.5, 1.0))),
+    ]),
+])"#,
+    )
+    .unwrap();
+    let mut editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            scene: Some(dir.join("level.ron")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (hall, kitchen, door, window, stray) = (
+        find(&editor, "Hall"),
+        find(&editor, "Kitchen"),
+        find(&editor, "Door"),
+        find(&editor, "Window"),
+        find(&editor, "Stray"),
+    );
+
+    // The gizmos: a room's twelve edges; a shut door crossed out, an open window not.
+    let room = editor.gizmo_lines(hall);
+    assert_eq!(room.len(), 12);
+    assert!(room.iter().all(|l| l.shape == GizmoShape::Room));
+    let shut = editor.gizmo_lines(door);
+    assert_eq!(shut.len(), 7, "four edges, a cross and the tick");
+    assert!(shut.iter().all(|l| l.shape == GizmoShape::PortalShut));
+    let open = editor.gizmo_lines(window);
+    assert_eq!(open.len(), 5);
+    assert!(open.iter().all(|l| l.shape == GizmoShape::Portal));
+
+    // Joined as the renderer joins them: the door between the rooms (its +Z, turned to +x,
+    // looks into the kitchen), the window from the kitchen to the outside, the stray nothing.
+    let layout = editor.room_layout();
+    assert_eq!(layout.rooms.len(), 2);
+    let joined = |entity| layout.portals.iter().find(|p| p.entity == entity).unwrap();
+    assert_eq!(
+        (joined(door).back, joined(door).front),
+        (Some(hall), Some(kitchen))
+    );
+    assert!(!joined(door).open);
+    assert_eq!(
+        (joined(window).back, joined(window).front),
+        (Some(kitchen), None)
+    );
+    assert_eq!(layout.unjoined, vec![stray]);
+
+    // In the hall looking at the shut door: the hall only. From outside, through the window:
+    // the kitchen, and not the hall behind the shut door.
+    let sight = editor.rooms_seen_from(
+        Vec3::new(-2.0, 1.6, 0.0),
+        Vec3::new(3.0, 1.2, 0.0),
+        1.0,
+        1.5,
+    );
+    assert_eq!(sight.camera_room, Some(hall));
+    assert_eq!(sight.reached, vec![hall]);
+    let sight = editor.rooms_seen_from(
+        Vec3::new(14.0, 1.6, 0.0),
+        Vec3::new(0.0, 1.5, 0.0),
+        1.0,
+        1.5,
+    );
+    assert_eq!(sight.camera_room, None);
+    assert!(sight.outside);
+    assert_eq!(sight.reached, vec![kitchen]);
+    assert_eq!(sight.crossed, vec![window]);
+
+    // A group fitted with the room it holds: the crates' bounds, in the group's frame.
+    let crates = find(&editor, "Crates");
+    let fitted = editor.fit_room_to_children(crates, 0.0).unwrap();
+    assert_eq!(fitted.offset, [0.5, 1.0, 0.5]);
+    assert_eq!(fitted.half_extents, [2.0, 1.0, 1.0]);
+    assert!(
+        editor
+            .description(find(&editor, "Crates"))
+            .is_some_and(|desc| desc.room == Some(fitted))
+    );
+    editor.undo();
+    assert!(
+        editor
+            .description(find(&editor, "Crates"))
+            .is_some_and(|desc| desc.room.is_none())
+    );
+    assert!(
+        editor
+            .fit_room_to_children(find(&editor, "A"), 0.0)
+            .is_err()
+    );
+
+    // The presets place a room and an open portal.
+    for (preset, room) in [(Preset::Room, true), (Preset::Portal, false)] {
+        let placed = editor.create(preset.entity(), "Create").unwrap();
+        let desc = editor.description(placed).unwrap();
+        assert_eq!((desc.room.is_some(), desc.portal.is_some()), (room, !room));
+        assert!(!editor.gizmo_lines(placed).is_empty());
+    }
+}
+
 /// The weather the editor's panel and the assistant's tools drive: the presets it can offer,
 /// the scene's state, and the running state that play mode edits instead of the file.
 #[test]

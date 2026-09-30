@@ -390,9 +390,17 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 )
                 .on_hover_text("Which agent type's navigation to draw, by its place in the list");
             }
+            ui.checkbox(&mut state.rooms_overlay, "Rooms")
+                .on_hover_text(
+                    "Rooms and portals: rooms the last frame reached in green, culled ones in                      grey; portals blue when open, red when shut, cyan where the view went                      through",
+                );
             ui.checkbox(&mut show.axes, "World Axes");
         });
         ui.separator();
+        ui.checkbox(&mut state.room_culling, "Room Culling")
+            .on_hover_text(
+                "Leave out what is in rooms the view cannot see into, as the game does. Off                  draws every room",
+            );
         ui.checkbox(&mut show.stats, "Stats")
             .on_hover_text("Frame rate, draws, lights and entities in the corner of the view");
     });
@@ -1567,6 +1575,9 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
         GizmoShape::ReverbZoneInner => {
             Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 200, 180, 110))
         }
+        GizmoShape::Room => Stroke::new(1.4, Color32::from_rgb(110, 220, 120)),
+        GizmoShape::Portal => Stroke::new(1.8, Color32::from_rgb(80, 150, 255)),
+        GizmoShape::PortalShut => Stroke::new(1.8, Color32::from_rgb(240, 80, 60)),
     }
 }
 

@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use ackee_engine::asset::{MeshData, load_gltf};
 use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Reflect, TypeDesc};
-use ackee_engine::scene::format::ReverbZoneDesc;
 use ackee_engine::scene::format::{
     AnimatorDesc, AxisMode, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
     CombineRule, DEFAULT_LAYER, EntityDesc, JointAxisDesc, JointDesc, JointKind, JointMotorDesc,
@@ -20,6 +19,7 @@ use ackee_engine::scene::format::{
 use ackee_engine::scene::format::{
     AtmosphereDesc, DecalDesc, DiscLightDesc, FogVolumeDesc, RectLightDesc, ReflectionProbeDesc,
 };
+use ackee_engine::scene::format::{PortalDesc, ReverbZoneDesc, RoomDesc};
 use ackee_engine::scene::volume::{RenderProfile, RenderVolumeDesc, VolumeShapeDesc};
 use egui::{Color32, RichText, Ui};
 
@@ -368,6 +368,26 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     |ui, zone| {
                         with_baseline(ui, template.as_ref().and_then(|t| t.reverb_zone.as_ref()));
                         reflected_ui(ui, "reverb zone", zone, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Room",
+                    &mut desc.room,
+                    !inherited(|t| t.room.is_some()),
+                    |ui, room| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.room.as_ref()));
+                        reflected_ui(ui, "room", room, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Portal",
+                    &mut desc.portal,
+                    !inherited(|t| t.portal.is_some()),
+                    |ui, portal| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.portal.as_ref()));
+                        reflected_ui(ui, "portal", portal, editor.asset_root())
                     },
                 );
                 optional(
@@ -2809,7 +2829,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 31] = [
+        let engine: [(&str, bool, AddComponent); 33] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -2888,6 +2908,12 @@ fn add_component_menu(
             }),
             ("Reverb Zone", desc.reverb_zone.is_some(), |d| {
                 d.reverb_zone = Some(ReverbZoneDesc::default())
+            }),
+            ("Room", desc.room.is_some(), |d| {
+                d.room = Some(RoomDesc::default())
+            }),
+            ("Portal", desc.portal.is_some(), |d| {
+                d.portal = Some(PortalDesc::default())
             }),
             ("Nav Link", desc.nav_link.is_some(), |d| {
                 d.nav_link = Some(ackee_engine::scene::navigation::NavLinkDesc::default())

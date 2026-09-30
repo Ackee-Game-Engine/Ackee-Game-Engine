@@ -31,6 +31,7 @@ pub mod picking;
 pub mod pie;
 pub mod prefab;
 pub mod ragdoll;
+pub mod rooms;
 mod sandbox;
 pub mod terrain;
 

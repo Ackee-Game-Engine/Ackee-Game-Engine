@@ -157,6 +157,8 @@ pub enum Preset {
     ReflectionProbe,
     WindZone,
     ReverbZone,
+    Room,
+    Portal,
     TriggerBox,
     TriggerSphere,
     BlockingVolume,
@@ -199,7 +201,7 @@ impl PresetCategory {
 }
 
 impl Preset {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 28] = [
         Self::Empty,
         Self::Cube,
         Self::Sphere,
@@ -223,6 +225,8 @@ impl Preset {
         Self::ReflectionProbe,
         Self::WindZone,
         Self::ReverbZone,
+        Self::Room,
+        Self::Portal,
         Self::TriggerBox,
         Self::TriggerSphere,
         Self::BlockingVolume,
@@ -248,6 +252,8 @@ impl Preset {
             | Self::ReflectionProbe
             | Self::WindZone
             | Self::ReverbZone
+            | Self::Room
+            | Self::Portal
             | Self::TriggerBox
             | Self::TriggerSphere
             | Self::BlockingVolume => PresetCategory::Volumes,
@@ -284,6 +290,10 @@ impl Preset {
             Self::ReflectionProbe => "A captured cube map for reflections inside a box",
             Self::WindZone => "Wind for foliage, cloth, hair and particles",
             Self::ReverbZone => "How the world sounds inside a box or a sphere: a tunnel, a hall",
+            Self::Room => {
+                "A room of an interior: what is inside it is drawn only while the camera can                  see into it"
+            }
+            Self::Portal => "A doorway, window or stairwell between rooms, open or shut",
             Self::TriggerBox => "A box that reports what enters and leaves it, and blocks nothing",
             Self::TriggerSphere => "A sphere that reports what enters and leaves it",
             Self::BlockingVolume => "An invisible box that stops bodies and characters",
@@ -315,6 +325,8 @@ impl Preset {
             Self::ReflectionProbe => "Reflection Probe",
             Self::WindZone => "Wind Zone",
             Self::ReverbZone => "Reverb Zone",
+            Self::Room => "Room",
+            Self::Portal => "Portal",
             Self::TriggerBox => "Trigger Box",
             Self::TriggerSphere => "Trigger Sphere",
             Self::BlockingVolume => "Blocking Volume",
@@ -479,6 +491,22 @@ impl Preset {
                 },
                 reverb_zone: Some(ackee_engine::scene::format::ReverbZoneDesc::default()),
                 ..named("Reverb Zone")
+            },
+            Self::Room => EntityDesc {
+                transform: TransformDesc {
+                    translation: [0.0, 1.5, 0.0],
+                    ..Default::default()
+                },
+                room: Some(ackee_engine::scene::format::RoomDesc::default()),
+                ..named("Room")
+            },
+            Self::Portal => EntityDesc {
+                transform: TransformDesc {
+                    translation: [0.0, 1.05, 0.0],
+                    ..Default::default()
+                },
+                portal: Some(ackee_engine::scene::format::PortalDesc::default()),
+                ..named("Portal")
             },
             Self::TriggerBox | Self::TriggerSphere | Self::BlockingVolume => {
                 let (name, shape, sensor) = match self {

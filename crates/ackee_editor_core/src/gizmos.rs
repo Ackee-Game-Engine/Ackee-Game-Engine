@@ -86,6 +86,12 @@ pub enum GizmoShape {
     ReverbZone,
     /// Where a `reverb_zone` is at full strength: its face pulled in by the blend.
     ReverbZoneInner,
+    /// A `room`'s box (ADR 0064).
+    Room,
+    /// An open `portal`'s opening, and the tick that says which way it faces.
+    Portal,
+    /// A shut `portal`: its opening crossed out.
+    PortalShut,
 }
 
 /// A world-space line.
@@ -348,6 +354,46 @@ pub fn reverb_zone_lines(
             }
         }
     }
+    lines
+}
+
+/// A `room`'s box: its half extents about its offset, in the entity's frame.
+pub fn room_lines(
+    transform: &Transform,
+    room: &ackee_engine::scene::format::RoomDesc,
+) -> Vec<GizmoLine> {
+    let matrix = transform.matrix() * Mat4::from_translation(Vec3::from(room.offset));
+    box_lines(
+        &matrix,
+        Vec3::from(room.half_extents).abs(),
+        GizmoShape::Room,
+    )
+}
+
+/// A `portal`'s opening in the entity's X and Y, a tick along its +Z (the side it calls its
+/// front), and across it, when it is shut, a cross.
+pub fn portal_lines(
+    transform: &Transform,
+    portal: &ackee_engine::scene::format::PortalDesc,
+) -> Vec<GizmoLine> {
+    let matrix = transform.matrix();
+    let (w, h) = (portal.size[0].abs() * 0.5, portal.size[1].abs() * 0.5);
+    let shape = match portal.open {
+        true => GizmoShape::Portal,
+        false => GizmoShape::PortalShut,
+    };
+    let corners = [(-w, -h), (w, -h), (w, h), (-w, h)]
+        .map(|(x, y)| matrix.transform_point3(Vec3::new(x, y, 0.0)));
+    let mut lines: Vec<GizmoLine> = (0..4)
+        .map(|i| line(corners[i], corners[(i + 1) % 4], shape))
+        .collect();
+    if !portal.open {
+        lines.push(line(corners[0], corners[2], shape));
+        lines.push(line(corners[1], corners[3], shape));
+    }
+    let centre = matrix.transform_point3(Vec3::ZERO);
+    let front = transform.rotation * Vec3::Z;
+    lines.push(line(centre, centre + front * 0.4, shape));
     lines
 }
 
@@ -1092,6 +1138,12 @@ impl Editor {
             }
             if let Some(zone) = &desc.reverb_zone {
                 lines.extend(reverb_zone_lines(&transform, zone));
+            }
+            if let Some(room) = &desc.room {
+                lines.extend(room_lines(&transform, room));
+            }
+            if let Some(portal) = &desc.portal {
+                lines.extend(portal_lines(&transform, portal));
             }
         }
         lines

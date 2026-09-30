@@ -326,6 +326,11 @@ pub struct UiState {
     pub nav_overlay: bool,
     /// Which agent type's navigation the overlay draws.
     pub nav_agent: usize,
+    /// Draw the rooms and portals, and which rooms the last frame reached (Show > Rooms).
+    pub rooms_overlay: bool,
+    /// Whether the scene view culls by rooms and portals, as the game does (Show > Room
+    /// Culling). On by default, so what the view draws is what the game draws.
+    pub room_culling: bool,
     /// A navigation bake in progress.
     pub nav_bake: Option<ackee_editor_core::navigation::NavBakeJob>,
     /// The scale tool resizes the selection's collider shape instead of the entity.
@@ -588,6 +593,8 @@ impl EditorApp {
                 physics_debug: false,
                 nav_overlay: false,
                 nav_agent: 0,
+                rooms_overlay: false,
+                room_culling: true,
                 nav_bake: None,
                 collider_handles: false,
                 ragdoll_preview: None,
@@ -1089,6 +1096,20 @@ impl EditorApp {
     }
 
     /// Bakes the scene's navigation in the background and shows it.
+    /// Fits the selected entity's room to what is under it (adding a room if it has none):
+    /// a group becomes the room it holds.
+    pub fn fit_room_to_children(&mut self) {
+        let Some(entity) = self.editor.selection() else {
+            self.ui
+                .error("select the group to fit a room to".to_owned());
+            return;
+        };
+        match self.editor.fit_room_to_children(entity, 0.0) {
+            Ok(_) => self.ui.notify("Room fitted to the selection's children"),
+            Err(error) => self.ui.error(format!("cannot fit a room: {error}")),
+        }
+    }
+
     pub fn bake_navigation(&mut self) {
         if self.ui.nav_bake.is_some() {
             return;
@@ -1325,10 +1346,17 @@ impl EditorApp {
         } else {
             Default::default()
         };
+        let (rooms_overlay, room_culling) = (self.ui.rooms_overlay, self.ui.room_culling);
         let world = self.editor.world_mut();
         let result = world.resource_scope::<Renderer, _>(|world, renderer| {
             if let Some([width, height]) = pixels {
                 renderer.resize(width, height);
+            }
+            // The rooms, green where the last frame reached them (ADR 0064).
+            renderer.set_room_culling(room_culling);
+            if rooms_overlay && !game_view {
+                let report = renderer.room_report();
+                renderer.draw_debug_lines(ackee_engine::render::rooms::debug_lines(world, &report));
             }
             renderer.set_hidden(hidden);
             renderer.set_orthographic(if game_view { None } else { orthographic });
@@ -2333,6 +2361,8 @@ impl EditorApp {
                 Command::BakeLighting => self.bake_lighting(),
                 Command::BakeNavigation => self.bake_navigation(),
                 Command::ToggleNavigationOverlay => self.ui.nav_overlay = !self.ui.nav_overlay,
+                Command::ToggleRoomsOverlay => self.ui.rooms_overlay = !self.ui.rooms_overlay,
+                Command::FitRoomToChildren => self.fit_room_to_children(),
                 Command::BakeFromDynamicGi => self.bake_from_dynamic_gi(),
                 Command::ProjectSettings => self.ui.dialog = Some(Dialog::ProjectSettings),
                 Command::EditorPreferences => self.ui.dialog = Some(Dialog::Preferences),

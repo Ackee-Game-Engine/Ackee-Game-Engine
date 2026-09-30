@@ -32,6 +32,8 @@ const PRESETS: &[&str] = &[
     "Sprite",
     "2D Camera",
     "Particle Emitter",
+    "Room",
+    "Portal",
 ];
 
 const VEC3: ParamType = ParamType::Array(&ParamType::Number);

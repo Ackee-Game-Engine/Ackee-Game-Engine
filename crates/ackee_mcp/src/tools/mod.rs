@@ -10,6 +10,7 @@ pub mod graph;
 pub mod live;
 pub mod nav;
 pub mod project;
+pub mod rooms;
 pub mod run;
 pub mod scene;
 pub mod terrain;
@@ -33,6 +34,7 @@ pub fn add_all(
         .add(Box::new(scene::SceneTools::new(session.clone())))
         .add(Box::new(terrain::TerrainTools::new(session.clone())))
         .add(Box::new(nav::NavTools::new(session.clone())))
+        .add(Box::new(rooms::RoomTools::new(session.clone())))
         .add(Box::new(code::CodeTools::new(session.clone())))
         .add(Box::new(graph::GraphTools::new(session.clone())))
         .add(Box::new(characters::CharacterTools::new(session.clone())))
@@ -55,6 +57,7 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(scene::TOOLS)
         .chain(terrain::TOOLS)
         .chain(nav::TOOLS)
+        .chain(rooms::TOOLS)
         .chain(code::TOOLS)
         .chain(graph::TOOLS)
         .chain(characters::TOOLS)

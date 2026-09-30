@@ -347,7 +347,7 @@ Permission: `edit`
 
 | Argument | Type | | Description |
 |---|---|---|---|
-| `preset` | Empty \| Cube \| Sphere \| Plane \| Capsule \| Physics Cube \| Directional Light \| Point Light \| Spot Light \| Camera \| Sprite \| 2D Camera \| Particle Emitter | required | Which entity to create |
+| `preset` | Empty \| Cube \| Sphere \| Plane \| Capsule \| Physics Cube \| Directional Light \| Point Light \| Spot Light \| Camera \| Sprite \| 2D Camera \| Particle Emitter \| Room \| Portal | required | Which entity to create |
 | `name` | string | optional | A name for it |
 | `position` | array<number> | optional | Where to put it, as [x, y, z] |
 
@@ -364,7 +364,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `parent` | int | required | The parent's scene id |
-| `preset` | Empty \| Cube \| Sphere \| Plane \| Capsule \| Physics Cube \| Directional Light \| Point Light \| Spot Light \| Camera \| Sprite \| 2D Camera \| Particle Emitter | required | Which entity to create |
+| `preset` | Empty \| Cube \| Sphere \| Plane \| Capsule \| Physics Cube \| Directional Light \| Point Light \| Spot Light \| Camera \| Sprite \| 2D Camera \| Particle Emitter \| Room \| Portal | required | Which entity to create |
 | `name` | string | optional | A name for it |
 | `position` | array<number> | optional | Where to put it, relative to the parent |
 
@@ -799,6 +799,52 @@ Permission: `read`
 | `seed` | int | optional | Which random point |
 
 Returns: `point` for nearest and random, `height` for height, and for raycast `hit`, with `point`, `normal` and `fraction` where it met a wall.
+
+## `rooms`
+
+### `rooms.layout`
+
+The scene's rooms, and which rooms each portal joins.
+
+Rooms and portals are the `room` and `portal` sections (`scene.set_section`). A portal joins the room its front (+Z) looks into within a metre and the room behind it; a side with no room is the outside (`null`). A portal with no room either side, or the same room on both, joins nothing and is listed in `unjoined`: it culls nothing, which is almost always a portal placed a little off its wall.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: `rooms` (id, centre, half extents in world metres), `portals` (id, centre, open, front and back room ids, `null` for the outside) and `unjoined` ids.
+
+### `rooms.visit`
+
+The rooms a camera at a point, looking at another, would draw.
+
+Walks from the eye's room out through every open portal in view, as the renderer does each frame, and reports the rooms reached and the portals crossed. Everything in a room not reached is left out of that frame; the outside is always drawn.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `eye` | array<number> | required | Where the camera is, as [x, y, z] |
+| `target` | array<number> | required | What it looks at, as [x, y, z] |
+| `fov` | number | optional | Vertical field of view in degrees (60 by default) |
+| `aspect` | number | optional | Width over height (16:9 by default) |
+
+Returns: `camera_room` (null outside every room), `reached` room ids, `outside` (whether the walk reached the outside) and `crossed` portal ids.
+
+### `rooms.fit`
+
+Makes an entity's room the box around everything under it.
+
+Adds a `room` section to the entity, or replaces its box, so that it holds the entity's children: in the entity's frame, centred by its offset, pulled in by `inset` metres on every side (a group that holds its walls is fitted to their inner faces by their thickness). One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The group's scene id |
+| `inset` | number | optional | Metres to pull the box in by on every side (0 by default) |
+
+Returns: the room written: `half_extents` and `offset`.
 
 ## `code`
 

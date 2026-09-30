@@ -1,7 +1,7 @@
 # ADR 0063: RTX Mega Geometry — acceleration structures from virtual geometry's clusters
 
-- **Status:** Proposed (the prototype is built and measured; the integration waits for Phase 23's
-  renderer split)
+- **Status:** Accepted (2026-09-30: the cluster BLAS in the ray scene on Vulkan, as built below;
+  the partitioned TLAS, skinned clusters and D3D12 are still to come)
 - **Date:** 2026-09-29
 
 ## Context
@@ -171,6 +171,91 @@ level 0; 1,114,112 rays (a 1024² view from 3 m and 65,536 rays skimming the sil
   sized destinations.
 - **Trace.** The same speed as the triangle BLAS for these rays (5.3 against 5.1 billion rays a
   second; coherent rays against one instance, so this says nothing yet about incoherent GI rays).
+
+## As built (2026-09-30)
+
+The Vulkan cluster path is in the ray scene: `crates/ackee_render/src/mega_geometry/vulkan/scene.rs`
+(`ClusterRays`, in the frame half), with the wiring in `renderer.rs`, `ray_scene.rs` and
+`common/ray_scene.wgsl`. What changed from the plan above, and why:
+
+- **wgpu-hal is vendored and patched**, not upgraded: `third_party/wgpu-hal` is 30.0.1 from
+  crates.io with `AccelerationStructure::raw_handle` backported from gfx-rs/wgpu#10187 and
+  nothing else, wired in with `[patch.crates-io]` and kept out of the workspace
+  (`third_party/PATCHES.md`). `ackee package --static`, whose player is a workspace of its own,
+  repeats the engine's patches in its manifest (parity's static samples found that it has to).
+  The handle serves the TLAS (the destination of the raw build) and the ordinary BLAS (their
+  addresses for the raw instances).
+- **The geometry index is a row of a cluster table, not a position in the BLAS.** A CLAS is built
+  once, when its page lands, and shared by every BLAS whose cut takes it, so the index cannot be
+  "where in this BLAS". Each landed page's clusters get rows in `ray_clusters` (the cluster's
+  first vertex float and first index word in the resident page buffer, and its material index),
+  the CLAS is built with its row as its geometry index, and a hit reads the row: the page slot's
+  offsets flattened into the row at landing rather than looked up through the page table and the
+  cluster array at every hit. A model's materials are rows of the same table (`RayObject`'s
+  `index_offset` and `vertex_offset` say where and how many), so a multi-material asset shades
+  each cluster with its own. The scene layout gains two storage bindings (8, the page buffer; 9,
+  the table) only on a device with the capability, whose shaders are built with `MEGA_GEOMETRY`;
+  the traced passes then bind ten storage buffers a stage, so a device made for RTX Mega Geometry
+  asks for twelve (the renderer asks for eight elsewhere).
+- **CLAS are sized on the GPU, read back, then built.** A landed page's CLAS go through
+  `COMPUTE_SIZES` (at most 512 pages a batch, one batch out at a time), the sizes are read from a
+  host-visible buffer once the frame is done (waited for by the next frame under deterministic
+  streaming, so what is built when follows the frame counter), and the page's CLAS are then built
+  with explicit destinations side by side in a region of a chunked pool (32 MiB chunks, never
+  moved), at most 64 pages a frame. Sizes are not cached across evictions: a CLAS's size could
+  depend on its geometry index, which is a new row each time. Cluster BLAS are built with
+  explicit destinations too, into space the size query gives for the next power of two of their
+  clusters.
+- **The ray cut is the CPU traversal's** (`virtual_geometry_cpu::select`), with the scale set so
+  that an error of `e` is allowed at `e / 0.001` metres (a millimetre a metre), a new
+  `max_error` capping it at `PROXY_ERROR`, and residency meaning "the page's CLAS are built". A
+  model is cut again when its asset's pages change (so an evicted page's clusters leave every
+  BLAS the frame they are freed, before a new page can take the slot the hit lookup reads), and
+  when the camera has moved a tenth of the way to it, on that model's turn (one frame in four). A
+  cut that is not all built, or is coarser than the proxy, traces the proxy. Rays never request
+  pages. A GPU cut writing the CLAS list without a readback, as the plan had it, was not needed
+  at these sizes: the cuts cost 0.09 ms of the render thread for sixteen statues walking.
+- **The frame's recording is cut in two around the raw encoder**, inside the `build acceleration
+  structures` pass: what was recorded so far (the skinning pass and the ordinary BLAS builds, which
+  the TLAS names) is finished there and submitted first, then the raw encoder (a global barrier;
+  sizing; CLAS; cluster BLAS; the TLAS into the `wgpu::Tlas`'s handle; a global barrier; marked
+  built), then the rest of the frame. The raw TLAS's BLAS are held until the queue says the frame
+  is done, since wgpu does not know they are named. A frame with no virtual models takes the wgpu
+  build, as does every frame with the switch off.
+- **Everything a frame decides is rewound if it never reaches the GPU** (the pass left out of the
+  graph, or a frame that prepared and then did not submit), so the pool never counts a CLAS that
+  was not built.
+- **Where it is on:** `RenderCaps::mega_geometry` is set when the device was made with the
+  extension, which only happens where it was asked for (`allow_mega_geometry`, which the
+  windowed player now calls, or `ACKEE_MEGA_GEOMETRY=on`), with ray queries, bindless
+  materials and the GPU-driven path, on Vulkan. `Renderer::set_mega_geometry` (the graphics
+  setting `mega_geometry`, on by default) switches its use per frame without rebuilding
+  anything; `mega_geometry_available` and `mega_geometry_active` read back. Headless runs,
+  parity, screenshots and the editor never ask, so they are made exactly as before, and every
+  parity sample stayed byte-identical at `ACKEE_THREADS=1` and by default. The windowed player's
+  run report says what the clusters held. **The Problems panel says nothing**: the editor never
+  asks for the extension, so there is nothing there to report.
+
+Tests: `tests/mega_geometry.rs` traces through the renderer (`Renderer::trace_rays`, which
+calls the same `ray_trace` and `ray_hit_surface` the reflections, the probes' rays and the
+shadow rays at their hits do): a virtual model's 3,328 rays agree with the CPU's cast on the
+full-resolution clusters and with the full triangle BLAS of the same mesh to 0.1 mm (none off),
+the 110 rays at a 4 mm bump the proxy smoothed away hit (and the proxy path misses all 110), and
+every hit's point, worked out from the vertices read out of its page, is where the ray hit; a
+walk round the model on a page budget half its size evicts and lands pages throughout with every
+one of 30,720 hits consistent; and a render thread presents the same 24 frames byte for byte as
+the synchronous renderer, all 24 traced through clusters. Measured in `docs/perf.md` ("RTX Mega
+Geometry in the ray scene"): on the gallery's statues the trace costs what the proxies' does, the
+builds 0.05–0.15 ms a frame while streaming or walking and nothing beyond the TLAS standing
+still, and the CLAS 13.6 MiB for 225 resident pages.
+
+**Still to come:** the **partitioned TLAS** (it binds through a descriptor type wgpu's bind groups
+cannot hold; the ordinary TLAS is rebuilt every frame and costs 0.04 ms at these instance
+counts); **skinned characters' cluster templates** (not prototyped; characters trace their
+refitted triangle BLAS as before); **D3D12** (its own roadmap item, through NVAPI first). Also
+left: rays asking for pages (a model the camera has not looked at traces its proxy), incoherent
+trace numbers for DDGI's rays, and compaction of the CLAS pool (freed regions are reused first
+fit, never moved).
 
 ## Consequences
 - The cluster path's output is the driver's, so it gets tolerance tests (hits against a CPU cast,

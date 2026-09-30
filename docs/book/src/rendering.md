@@ -2291,6 +2291,11 @@ INFO ackee_render::backend: D3D12 compiles with DXC dir=C:\...\my_game from="bes
 Vulkan needs none of this. The engine asks the adapter rather than checking a list of backends,
 so nothing here is a special case.
 
+A virtual model is traced as its proxy, a centimetre from what the raster draws, except on an
+NVIDIA GPU with RTX Mega Geometry on Vulkan, where the windowed player traces its full-detail
+clusters instead; [Virtual geometry](virtual-geometry.md#ray-tracing-the-full-detail-rtx-mega-geometry)
+has the details and the `mega_geometry` setting.
+
 ### DLSS
 
 NVIDIA's DLSS is one more capability of the same kind: the Full tier, an NVIDIA RTX GPU on D3D12

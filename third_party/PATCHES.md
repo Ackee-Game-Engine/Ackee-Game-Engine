@@ -28,5 +28,8 @@ says when the copy can be dropped.
      [gfx-rs/wgpu#10187](https://github.com/gfx-rs/wgpu/pull/10187) ("add raw_handle to Vulkan
      AccelerationStructure", merged 2026-08-30 for wgpu 31). The line above the `impl` names
      this file.
+- **Also carried by:** `ackee package --static`, whose player builds in a workspace of its own and
+  so would not see the patch: `crates/ackee_cli/src/static_player.rs` repeats the engine's
+  `[patch.crates-io]` in the manifest it writes, with the paths made absolute.
 - **Drop when:** the engine moves to wgpu 31 or later, which has the same method: delete this
   directory, the `[patch.crates-io]` entry and the `exclude`.

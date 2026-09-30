@@ -2268,3 +2268,61 @@ cargo run --release -p ackee_render --example room_block -- --frames 300
 cargo run --release -p ackee_render --example room_block -- --frames 300 --no-sun-shadows
 cargo test -p ackee_render --test rooms      # the pictures culling on and off, and threaded
 ```
+
+## RTX Mega Geometry in the ray scene (Phase 23, ADR 0063)
+
+What building the ray scene from virtual geometry's clusters costs and holds, against the proxies
+every other GPU traces. `crates/ackee_render/examples/mega_geometry_scene.rs` cooks the gallery's
+five statues (`samples/gallery_assets/models/statue*.gltf`, 61,008 triangles each, about 2,070
+clusters in 10 or 11 levels and 45 pages) as `ackee cook` does, stands sixteen of them in two rows
+down a hall over a mirror floor with ray-traced reflections on, and walks the camera down the hall
+and back at up to 4.5 m/s (or holds it still, `--still`). Headless at 1920×1080, waiting for the
+GPU after every frame: *while streaming* is the first 120 frames, from the first page landing;
+*steady* the 300 after. `--off` is the same device with `set_mega_geometry(false)`. Measured
+2026-09-30 on the Ryzen 5 7600 and the RTX 4070 (driver 617.14, Vulkan), release, quiet machine.
+The build times are the raw encoder's own timestamps (sizing and CLAS, cluster BLAS, TLAS); the
+pass times are the profiler's (`build acceleration structures` holds the ordinary BLAS builds
+and, with the clusters, the raw encoder).
+
+| Case | frame (mean) | `build acceleration structures` | `ray-traced reflections` | models through clusters |
+|---|---:|---:|---:|---|
+| Walking, proxies (`--off`) | 3.66 ms | 0.046 ms | 0.268 ms | 0 of 16 |
+| Walking, clusters | 3.85 ms | 0.131 ms | 0.274 ms | 16 of 16 (930k triangles, 14,990 clusters) |
+| Still, proxies | 3.85 ms | 0.046 ms | 0.336 ms | 0 of 16 |
+| Still, clusters | 3.88 ms | 0.051 ms | 0.338 ms | 10 of 16 (573k triangles); 6 on proxies |
+
+The builds, per frame:
+
+| | CLAS (sizing + builds) | cluster BLAS | TLAS (17 instances) |
+|---|---|---|---|
+| While streaming (225 pages, 10,353 CLAS in the first frames) | max 0.149 ms, mean 0.033 ms | max 0.435 ms, mean 0.059 ms | 0.042 ms |
+| Steady, walking (222 BLAS rebuilt in 300 frames) | none | median 0.133 ms on a frame that rebuilds, mean 0.077 ms | 0.043 ms |
+| Steady, still | none | none | 0.043 ms |
+
+- **Trace cost is the proxy's.** The reflections trace in the same time through clusters as
+  through proxies (0.274 against 0.268 ms walking, 0.338 against 0.336 ms still), as the
+  prototype found for coherent rays. The statues are not the case that shows the detail: their
+  proxies keep 55,000 of their 61,000 triangles. The bumpy sphere of ADR 0063's table is (a
+  4 mm bump the proxy loses; `tests/mega_geometry.rs` traces it through the renderer).
+- **What it costs is the builds.** Streaming in the whole hall (225 pages) is sized and built
+  in a handful of frames at 64 pages a frame, 0.15 ms at worst. Walking, a statue's BLAS is
+  rebuilt when the camera has come a tenth of the way closer and it is that statue's turn (one
+  frame in four): 0.09 ms of GPU a frame and 0.09 ms of the render thread's CPU (the ray cuts;
+  0.8 ms before they were cut a model at a time). Standing still costs the TLAS's raw build,
+  the same 0.04 ms the wgpu build takes.
+- **Still, six statues trace their proxies**: rays never ask for pages, so a statue the camera
+  has not looked at has only the pages the raster wanted, and a ray cut coarser than the proxy
+  falls back to it. Walking past them brings their pages in.
+- **Memory.** The CLAS take 13.6 MiB for 225 resident pages (28 MiB of pages), in a 32 MiB
+  chunk; the sixteen cluster BLAS 2.6 MiB (the space kept for each is sized for the next power of
+  two of clusters), in another; the builds share 1 MiB of scratch. The proxies' triangle BLAS,
+  which the ray scene keeps either way, are 3.7–3.8 MiB a statue asset (18.7 MiB for the five);
+  a triangle BLAS of each whole statue would be 4.07 MiB. The CLAS are shared by every model
+  of an asset and follow the page budget, not the source meshes.
+
+```bash
+cargo run --release -p ackee_render --example mega_geometry_scene            # walking, clusters
+cargo run --release -p ackee_render --example mega_geometry_scene -- --off   # the proxies
+cargo run --release -p ackee_render --example mega_geometry_scene -- --still [--off]
+cargo test -p ackee_render --test mega_geometry -- --nocapture
+```

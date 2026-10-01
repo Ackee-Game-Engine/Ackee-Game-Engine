@@ -158,13 +158,18 @@ fn each_level_is_the_whole_model_and_the_last_wears_its_own_material() {
     assert_eq!(colour(&world, lods.level_parts[1][0].material), FAR_CROWN);
     // The shell is one primitive, and wears the level's material file.
     assert!(lods.level_parts[2].is_empty());
+    // The model itself wears the entity's material; a level of its own file wears that file's
+    // own material for its first primitive.
     assert_eq!(lods.levels[0].material, None);
-    assert_eq!(lods.levels[1].material, None);
+    let middle = lods.levels[1]
+        .material
+        .expect("the middle level's own material");
+    assert_eq!(colour(&world, middle), TRUNK);
     let shell = lods.levels[2].material.expect("the shell's own material");
     assert_eq!(colour(&world, shell), SHELL);
 
     // Despawning gives every one of those materials back: none of them is left alive.
-    let held = [shell, lods.level_parts[1][0].material];
+    let held = [shell, middle, lods.level_parts[1][0].material];
     assert!(despawn_entity(&mut world, tree));
     let renderer = world.resource::<Renderer>().unwrap();
     for material in held {
@@ -187,6 +192,10 @@ fn without_lod_primitives_the_crown_stays_and_only_the_material_is_new() {
     assert!(
         lods.level_parts.is_empty(),
         "the further primitives draw at every level, as they always did"
+    );
+    assert_eq!(
+        lods.levels[1].material, None,
+        "a level without a material file wears the entity's, as it always did"
     );
     let shell = lods.levels[2].material.expect("the shell's own material");
     assert_eq!(colour(&world, shell), SHELL);
@@ -211,11 +220,7 @@ fn a_character_whose_levels_are_whole() {
         segments: 4,
         ..Default::default()
     };
-    std::fs::write(
-        dir.join("models/human.glb"),
-        test_human_glb(options),
-    )
-    .unwrap();
+    std::fs::write(dir.join("models/human.glb"), test_human_glb(options)).unwrap();
     // The coarse level keeps the body and two more primitives.
     let mut coarse = test_human(options);
     coarse.primitives.truncate(3);
@@ -323,5 +328,9 @@ fn models_with_the_same_picture_share_one_texture() {
             .texture
     };
     assert_eq!(texture("A"), texture("B"), "one picture, one texture");
-    assert_ne!(texture("A"), texture("C"), "another picture, another texture");
+    assert_ne!(
+        texture("A"),
+        texture("C"),
+        "another picture, another texture"
+    );
 }

@@ -1586,20 +1586,33 @@ fn load_lods(
                 }
             },
         };
-        let material = level.material.as_ref().map(|file| {
-            let scene = SceneMaterial {
-                asset: Some(file.clone()),
-                ..Default::default()
-            };
-            shared_material(
+        // A level's own material file, else -- where every level is the whole model -- the
+        // material its own file gives its first primitive, else the entity's.
+        let material = match (&level.material, settings.lod_primitives, &level_model) {
+            (Some(file), ..) => {
+                let scene = SceneMaterial {
+                    asset: Some(file.clone()),
+                    ..Default::default()
+                };
+                Some(shared_material(
+                    cache,
+                    renderer,
+                    asset_root,
+                    Some(&scene),
+                    Some(level_model.as_deref().unwrap_or(model)),
+                    ModelMaterial::First,
+                ))
+            }
+            (None, true, Some(path)) => Some(shared_material(
                 cache,
                 renderer,
                 asset_root,
-                Some(&scene),
-                Some(level_model.as_deref().unwrap_or(model)),
+                None,
+                Some(path),
                 ModelMaterial::First,
-            )
-        });
+            )),
+            _ => None,
+        };
         if settings.lod_primitives {
             level_parts.push(match &level_model {
                 None => parts.parts.clone(),
@@ -1684,6 +1697,9 @@ fn character_lods(
                 handle
             }
         };
+        // A whole level wears its own first primitive's material too, dressed by the
+        // character's materials as the model's is.
+        let mut material = None;
         if whole {
             // The level's first primitive is the mesh above; its further ones go up beside
             // it, dressed by the character's materials as the model's are.
@@ -1692,10 +1708,20 @@ fn character_lods(
                 .entry(path.clone())
                 .or_insert_with(|| vec![mesh]);
             level_parts.push(mesh_parts(cache, renderer, asset_root, &path, Some(character)).parts);
+            let scene = first_character_material(cache, &path, Some(character));
+            let slot = first_slot(cache, &path, Some(character));
+            material = Some(shared_material(
+                cache,
+                renderer,
+                asset_root,
+                scene.as_ref(),
+                Some(&path),
+                slot,
+            ));
         }
         levels.push(ackee_render::LodLevel {
             mesh,
-            material: None,
+            material,
             screen_size: lod.screen_height,
         });
     }

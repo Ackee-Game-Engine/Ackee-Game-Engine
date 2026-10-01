@@ -1120,3 +1120,71 @@ fn a_spot_lights_fog_intensity_scales_its_shaft_and_not_its_light() {
         ground(&none)
     );
 }
+
+/// A fog volume that moves takes its thicker air with it, frame by frame: the Veilwood's fog
+/// banks drift along their paths by their transforms, and nothing about them is baked.
+///
+/// A wall behind a 12 m box of thick air on the left of the view; the box is then moved to the
+/// right, a step a frame, and within a few frames the right is the dim side. The Full tier's
+/// froxels only: the Downlevel tier draws height fog in closed form and has no volumes.
+#[test]
+fn a_moving_fog_volume_takes_its_air_with_it() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer(Tier::Full) else {
+        return;
+    };
+    let distance = 40.0;
+    let mut world = wall_world(&mut renderer, distance);
+    renderer.set_fog(FogSettings {
+        density: 0.002,
+        falloff: 0.0,
+        albedo: [0.0; 3],
+        ..Default::default()
+    });
+    let bank = world.spawn_bundle((
+        Transform::from_xyz(-10.0, 0.0, -20.0),
+        FogVolume {
+            shape: VolumeShapeDesc::Box {
+                size: [12.0, 40.0, 20.0],
+            },
+            blend: 1.0,
+            fog: FogSettings {
+                density: 0.08,
+                falloff: 0.0,
+                albedo: [0.0; 3],
+                ..Default::default()
+            },
+        },
+    ));
+    // The light on the wall a quarter of the way in from each side of the frame.
+    let sides = |image: &ImageData| {
+        let side = |x: u32| {
+            (SIZE / 2 - 4..SIZE / 2 + 4)
+                .map(|y| f32::from(image.pixel(x, y)[0]))
+                .sum::<f32>()
+        };
+        (side(SIZE / 4), side(SIZE * 3 / 4))
+    };
+    let mut image = render(&mut renderer, &world);
+    for _ in 0..24 {
+        image = render(&mut renderer, &world);
+    }
+    let (left, right) = sides(&image);
+    assert!(
+        left < right * 0.8,
+        "the bank on the left dims the left: {left} against {right}"
+    );
+    // Across to the right, two metres a frame.
+    for step in 1..=10 {
+        world.get_mut::<Transform>(bank).unwrap().translation.x = -10.0 + 2.0 * step as f32;
+        image = render(&mut renderer, &world);
+    }
+    for _ in 0..3 {
+        image = render(&mut renderer, &world);
+    }
+    let (left, right) = sides(&image);
+    assert!(
+        right < left * 0.8,
+        "the bank went right and took its air with it: {left} against {right}"
+    );
+}

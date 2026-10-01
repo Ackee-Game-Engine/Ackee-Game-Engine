@@ -499,3 +499,77 @@ fn a_socketed_child_rides_the_joint() {
         at(&world, torch)
     );
 }
+
+/// A prefab's material on a skinned piece whose animator follows (the Veilwood's Fetch, before
+/// the appearance override): the piece wears the prefab's material and takes its leader's pose
+/// every frame.
+///
+/// The prefab's material dresses the model's first primitive and only that one -- the rule
+/// `mesh_parts` keeps so that one colour for a person does not paint their eyes -- so a piece
+/// that is several primitives (a head with its eyes and teeth) needs a character file mapping
+/// each of its glTF materials, or the appearance override, to be all one material.
+#[test]
+fn a_prefab_material_on_a_following_skinned_piece() {
+    let Some(renderer) = headless_renderer() else {
+        return;
+    };
+    let dir = assets("follow_material");
+    std::fs::create_dir_all(dir.join("materials")).unwrap();
+    std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+    std::fs::write(
+        dir.join("materials/fog.material.ron"),
+        "(template: Transparent, base_color: (0.8, 0.85, 0.9, 0.65), roughness: 0.6)",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("prefabs/piece.ron"),
+        r#"(
+            name: Some("Piece"),
+            mesh: Some(Gltf("models/human.glb")),
+            material: Some((asset: Some("materials/fog.material.ron"))),
+            animator: Some((clip: None, follow: true)),
+        )"#,
+    )
+    .unwrap();
+    let scene = r#"(entities: [
+        (name: Some("Leader"),
+         mesh: Some(Gltf("models/human.glb")),
+         animator: Some((clip: Some("Walk"))),
+         children: [(prefab: Some("prefabs/piece.ron"))]),
+    ])"#;
+    let mut world = world_with(&dir, scene, Some(renderer));
+    let (leader, piece) = (named(&world, "Leader"), named(&world, "Piece"));
+    let wears = world.get::<SkinnedMeshRenderer>(piece).unwrap().material;
+    let desc = world
+        .resource::<Renderer>()
+        .unwrap()
+        .material_desc(wears)
+        .unwrap();
+    assert_eq!(
+        desc.base_color,
+        [0.8, 0.85, 0.9, 0.65],
+        "the piece's first primitive wears the prefab's material"
+    );
+    // The leader's other primitives keep their own; so do the piece's.
+    let leader_parts = world.get::<MeshParts>(leader).unwrap().parts.clone();
+    let piece_parts = world.get::<MeshParts>(piece).unwrap().parts.clone();
+    assert_eq!(
+        leader_parts.iter().map(|p| p.material).collect::<Vec<_>>(),
+        piece_parts.iter().map(|p| p.material).collect::<Vec<_>>(),
+        "a prefab's material is the first primitive's alone"
+    );
+    // A quarter, a half and three quarters of a second into the walk, the piece is posed as
+    // its leader is, joint for joint.
+    for _ in 0..3 {
+        update_animations(&mut world, 0.25);
+        let lead = &world.get::<SkinnedMeshRenderer>(leader).unwrap().joints;
+        let follow = &world.get::<SkinnedMeshRenderer>(piece).unwrap().joints;
+        assert_eq!(lead.len(), follow.len());
+        let worst = lead
+            .iter()
+            .zip(follow.iter())
+            .map(|(a, b)| (*a - *b).abs().to_cols_array().into_iter().fold(0.0f32, f32::max))
+            .fold(0.0f32, f32::max);
+        assert!(worst < 1e-5, "the piece follows its leader's pose: {worst}");
+    }
+}

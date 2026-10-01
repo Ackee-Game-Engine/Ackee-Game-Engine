@@ -9,8 +9,9 @@ use ackee_core::math::Vec3;
 use ackee_ecs::World;
 use ackee_render::shadows::ShadowSettings;
 use ackee_render::{
-    Camera, DirectionalLight, Exposure, MaterialDesc, MaterialTemplate, MeshRenderer,
-    OutlineSettings, ParticleEmitter, PostSettings, RenderError, Renderer, Tier, ToonSettings,
+    Camera, DirectionalLight, Exposure, MaterialDesc, MaterialTemplate, MeshPart, MeshParts,
+    MeshRenderer, OutlineSettings, ParticleEmitter, PostSettings, RenderError, Renderer,
+    SkinnedMeshRenderer, Tier, ToonSettings,
 };
 use ackee_scene::Transform;
 use ackee_scene::format::ParticlesDesc;
@@ -540,5 +541,110 @@ fn what_blends_in_front_of_the_ink_covers_it() {
                  of the ink shows"
             );
         }
+    }
+}
+
+/// A transparent skinned model takes the toon bands (the ghosts' fallback, before the
+/// appearance override): the transparent pass shades through the same `shade_lit` the opaque
+/// one does, so a see-through figure is banded like a solid one.
+///
+/// It takes no ink of its own, and this says so rather than leaving it to be found: the
+/// outline is found on the depth pre-pass, which draws opaque surfaces only, and is drawn
+/// before anything that blends. A transparent ghost is ringed only where something opaque
+/// behind it has an edge. A dithered `Appearance` is what gets a see-through creature its line.
+#[test]
+fn a_transparent_skinned_model_is_banded_and_takes_no_ink_of_its_own() {
+    let _guard = gpu_lock();
+    for tier in [Tier::Full, Tier::Downlevel] {
+        let Some(mut renderer) = headless_renderer(tier) else {
+            continue;
+        };
+        let model = ackee_asset::test_human::test_human(ackee_asset::test_human::TestHumanOptions {
+            segments: 24,
+            ..Default::default()
+        });
+        let material = renderer.create_material(MaterialDesc {
+            template: MaterialTemplate::Transparent,
+            base_color: [0.7, 0.75, 0.8, 0.6],
+            roughness: 0.9,
+            toon: true,
+            ..Default::default()
+        });
+        let mut meshes = model
+            .primitives
+            .iter()
+            .map(|primitive| renderer.upload_mesh(&primitive.mesh));
+        let mesh = meshes.next().expect("the figure has primitives");
+        let parts = MeshParts {
+            parts: meshes.map(|mesh| MeshPart { mesh, material }).collect(),
+        };
+        let skeleton = model.skeleton.as_ref().expect("the figure is rigged");
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 1.2, 2.2).looking_at(Vec3::new(0.0, 1.2, 0.0), Vec3::Y),
+            Camera {
+                fov_y_radians: 40f32.to_radians(),
+                near: 0.05,
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(Vec3::new(-1.0, -0.4, -0.6), Vec3::Y),
+            DirectionalLight {
+                color: [1.0; 3],
+                intensity: 1.5,
+                ambient: [0.0; 3],
+                shadows: false,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default(),
+            SkinnedMeshRenderer {
+                mesh,
+                material,
+                joints: skeleton.palette(&skeleton.rest_pose()),
+            },
+            parts,
+        ));
+        // The figure's pixels, brightest channel, row by row through the chest.
+        let figure = |image: &ImageData| -> Vec<u32> {
+            (SIZE / 2 - 6..SIZE / 2 + 6)
+                .flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+                .map(|(x, y)| image.pixel(x, y))
+                .filter(|p| luma(*p) > 0)
+                .map(luma)
+                .collect()
+        };
+        let physical = figure(&render(&mut renderer, &world));
+        assert!(physical.len() > 50, "{tier:?}: the figure is in the frame");
+        renderer.set_toon(Some(two_bands()));
+        let toon_frame = render(&mut renderer, &world);
+        let toon = figure(&toon_frame);
+        assert!(
+            levels(&physical, 3) > levels(&toon, 3) + 3,
+            "{tier:?}: the see-through figure is banded: {} levels physical, {} toon",
+            levels(&physical, 3),
+            levels(&toon, 3)
+        );
+        // No ink of its own: against the black clear colour there is nothing opaque behind it.
+        renderer.set_outline(Some(OutlineSettings {
+            thickness: 12.0,
+            color: [1.0, 0.0, 0.0],
+            fade_start: 100.0,
+            fade_end: 200.0,
+            ..Default::default()
+        }));
+        render(&mut renderer, &world);
+        let outlined = render(&mut renderer, &world);
+        let inked = outlined
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 120 && p[1] < 40 && p[2] < 40)
+            .count();
+        assert_eq!(inked, 0, "{tier:?}: a transparent figure has no outline of its own");
     }
 }

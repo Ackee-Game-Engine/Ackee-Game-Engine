@@ -1541,37 +1541,70 @@ pub(crate) fn grading_from(
 /// The renderer's post-processing settings for the scene-wide settings in force.
 /// A model's levels of detail, from the `lods` beside it. `None` where it has none, or where
 /// it has one level, which is the same thing said twice.
+///
+/// A level's `material` file dresses that level's mesh (each one a share of a cached render
+/// material, given back by [`despawn_entity`]). A model whose settings say `lod_primitives`
+/// has every level's further primitives too, each wearing its own glTF material, and the
+/// model's own `parts` (the entity's [`MeshParts`]) at the level that is the model itself.
 fn load_lods(
     cache: &mut RenderAssetCache,
     renderer: &mut Renderer,
     asset_root: &Path,
     model: &Path,
     base: ackee_core::Handle<ackee_render::GpuMesh>,
+    parts: &MeshParts,
 ) -> Option<ackee_render::MeshLods> {
     let settings = ackee_scene::format::ModelSettings::load_for(model).ok()?;
     if settings.lods.len() < 2 || settings.virtual_geometry {
         return None;
     }
     let mut levels = Vec::with_capacity(settings.lods.len());
+    let mut level_parts = Vec::new();
     for level in &settings.lods {
-        let mesh = match &level.model {
+        let level_model = level.model.as_ref().map(|path| asset_root.join(path));
+        let mesh = match &level_model {
             None => base,
-            Some(path) => {
-                let path = asset_root.join(path);
-                match cache.model_meshes.get(&path) {
-                    Some(handle) => *handle,
-                    None => {
-                        let data = load_model(cache, &path)?.primitives[0].mesh.clone();
-                        let handle = renderer.upload_mesh(&data);
-                        cache.model_meshes.insert(path, handle);
-                        handle
-                    }
+            Some(path) => match cache.model_meshes.get(path) {
+                Some(handle) => *handle,
+                None => {
+                    let data = load_model(cache, path)?.primitives[0].mesh.clone();
+                    let handle = renderer.upload_mesh(&data);
+                    cache.model_meshes.insert(path.clone(), handle);
+                    handle
                 }
-            }
+            },
         };
+        let material = level.material.as_ref().map(|file| {
+            let scene = SceneMaterial {
+                asset: Some(file.clone()),
+                ..Default::default()
+            };
+            shared_material(
+                cache,
+                renderer,
+                asset_root,
+                Some(&scene),
+                Some(level_model.as_deref().unwrap_or(model)),
+                ModelMaterial::First,
+            )
+        });
+        if settings.lod_primitives {
+            level_parts.push(match &level_model {
+                None => parts.parts.clone(),
+                Some(path) => {
+                    // The level's first primitive is the mesh above; its further ones go up
+                    // beside it, each wearing the level's own material for it.
+                    cache
+                        .primitive_meshes
+                        .entry(path.clone())
+                        .or_insert_with(|| vec![mesh]);
+                    mesh_parts(cache, renderer, asset_root, path, None).parts
+                }
+            });
+        }
         levels.push(ackee_render::LodLevel {
             mesh,
-            material: None,
+            material,
             screen_size: level.screen_size,
         });
     }
@@ -1581,6 +1614,7 @@ fn load_lods(
             0.0 => ackee_scene::format::DEFAULT_LOD_FADE,
             fade => fade,
         },
+        level_parts,
     })
 }
 
@@ -1601,7 +1635,9 @@ fn character_lods(
     renderer: &mut Renderer,
     asset_root: &Path,
     character: &Character,
+    parts: &MeshParts,
 ) -> Option<ackee_render::MeshLods> {
+    let whole = character.asset.lod_primitives;
     if character.asset.lods.is_empty() {
         return None;
     }
@@ -1614,13 +1650,15 @@ fn character_lods(
         screen_size: 1.0,
     }];
     let mut skipped = 0usize;
+    let mut level_parts = vec![parts.parts.clone()];
     for lod in &character.asset.lods {
         let path = asset_root.join(&lod.model);
         let Some(model) = load_model(cache, &path) else {
             skipped += 1;
             continue;
         };
-        if model.primitives.len() != base_primitives {
+        // A whole level brings its own further primitives, so it need not have the model's.
+        if !whole && model.primitives.len() != base_primitives {
             skipped += 1;
             continue;
         }
@@ -1634,6 +1672,15 @@ fn character_lods(
                 handle
             }
         };
+        if whole {
+            // The level's first primitive is the mesh above; its further ones go up beside
+            // it, dressed by the character's materials as the model's are.
+            cache
+                .primitive_meshes
+                .entry(path.clone())
+                .or_insert_with(|| vec![mesh]);
+            level_parts.push(mesh_parts(cache, renderer, asset_root, &path, Some(character)).parts);
+        }
         levels.push(ackee_render::LodLevel {
             mesh,
             material: None,
@@ -1651,6 +1698,10 @@ fn character_lods(
     (levels.len() > 1).then_some(ackee_render::MeshLods {
         levels,
         fade_band: ackee_scene::format::DEFAULT_LOD_FADE,
+        level_parts: match whole {
+            true => level_parts,
+            false => Vec::new(),
+        },
     })
 }
 
@@ -1960,6 +2011,26 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
         for material in parts {
             release_material(world, material);
         }
+        // So do levels of detail with a material file of their own, and the further
+        // primitives of levels that carry them (the first level's are the entity's parts,
+        // given back above).
+        let levels: Vec<Handle<Material>> = world
+            .get::<ackee_render::MeshLods>(member)
+            .map(|lods| {
+                let own = lods.levels.iter().filter_map(|level| level.material);
+                let parts = lods
+                    .level_parts
+                    .iter()
+                    .zip(&lods.levels)
+                    .zip(lod_is_model(&lods.levels))
+                    .filter(|(_, is_model)| !is_model)
+                    .flat_map(|((parts, _), _)| parts.iter().map(|part| part.material));
+                own.chain(parts).collect()
+            })
+            .unwrap_or_default();
+        for material in levels {
+            release_material(world, material);
+        }
         // A groom's buffers, with its last wearer. Hair rides on children of the character it
         // belongs to, and `with_descendants` above has those children in this list.
         if let Some(path) = world
@@ -1976,6 +2047,16 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
         world.despawn(member);
     }
     true
+}
+
+/// Which levels of detail are the model itself rather than a file of their own: the levels
+/// whose mesh is the first level's, whose further primitives are the entity's own parts.
+fn lod_is_model(levels: &[ackee_render::LodLevel]) -> Vec<bool> {
+    let first = levels.first().map(|level| level.mesh);
+    levels
+        .iter()
+        .map(|level| Some(level.mesh) == first)
+        .collect()
 }
 
 /// Drops an entity's use of a material, freeing it with its last user. Materials the game
@@ -3553,8 +3634,8 @@ fn attach_mesh(
         }
         match skinned {
             Some((skeleton, clips)) => {
-                let lods =
-                    character.and_then(|c| character_lods(&mut cache, renderer, asset_root, c));
+                let lods = character
+                    .and_then(|c| character_lods(&mut cache, renderer, asset_root, c, &parts));
                 let mut animator = new_animator(desc, skeleton, clips);
                 let joints = animator.update(0.0);
                 let _ = world.insert(
@@ -3586,9 +3667,9 @@ fn attach_mesh(
                 // next milestone's problem. The meshes are uploaded first, while the renderer
                 // is still borrowed, and inserted after -- the world cannot be touched until
                 // it is not.
-                let lods = model_path
-                    .as_deref()
-                    .and_then(|path| load_lods(&mut cache, renderer, asset_root, path, mesh));
+                let lods = model_path.as_deref().and_then(|path| {
+                    load_lods(&mut cache, renderer, asset_root, path, mesh, &parts)
+                });
                 let _ = world.insert(entity, MeshRenderer { mesh, material });
                 if let Some(lods) = lods {
                     let _ = world.insert(entity, lods);

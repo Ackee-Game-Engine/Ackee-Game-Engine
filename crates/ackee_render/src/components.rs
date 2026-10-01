@@ -158,6 +158,16 @@ pub struct MeshLods {
     /// How wide the crossover is, as a fraction of the threshold. A tenth is a few frames of
     /// walking; zero snaps.
     pub fade_band: f32,
+    /// The model's further primitives at each level, each with its material: one list per
+    /// entry of `levels`, the first of which is usually the entity's own [`MeshParts`]. A
+    /// level drawing a tree as its bark and its leaves draws the coarser bark and the coarser
+    /// leaves together, and a level that merged them into one shell has an empty list.
+    ///
+    /// Empty (the default) keeps the rule every model had before levels had parts: the
+    /// entity's [`MeshParts`] draw at every level, because a second primitive was taken for
+    /// another part of the object rather than a coarser version of one. A list whose length
+    /// is not the number of levels is taken as empty.
+    pub level_parts: Vec<Vec<MeshPart>>,
 }
 
 impl Component for MeshLods {}
@@ -167,6 +177,7 @@ impl Default for MeshLods {
         Self {
             levels: Vec::new(),
             fade_band: 0.1,
+            level_parts: Vec::new(),
         }
     }
 }

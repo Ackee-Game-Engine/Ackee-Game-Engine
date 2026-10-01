@@ -454,6 +454,7 @@ pub fn bake(
                 screen_height: *screen_height,
             })
             .collect(),
+        lod_primitives: false,
         ragdoll: ragdoll_file,
         animations: Vec::new(),
         animation_graph: None,

@@ -139,11 +139,13 @@ fn hand_written_levels_are_kept() {
             model: None,
             screen_size: 0.4,
             imported: false,
+            ..Default::default()
         },
         LodDesc {
             model: Some("props/boulder_far.glb".into()),
             screen_size: 0.2,
             imported: false,
+            ..Default::default()
         },
     ];
     let written = ModelSettings {

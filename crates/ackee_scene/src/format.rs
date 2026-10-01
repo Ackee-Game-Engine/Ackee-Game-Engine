@@ -1207,6 +1207,12 @@ pub struct LodDesc {
     /// survives it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub imported: bool,
+    /// A material file (`*.material.ron`, relative to the asset root) this level's mesh wears
+    /// instead of the entity's: an opaque shell standing in for alpha-tested leaves far off,
+    /// which then draws through the opaque pipeline. Unset, the level wears what the entity
+    /// does, as every level did before levels had materials.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
 }
 
 /// `<model>.model.ron`: how a glTF file is cooked, beside the file it is about.
@@ -1235,6 +1241,13 @@ pub struct ModelSettings {
     /// rather than in one.
     #[serde(skip_serializing_if = "is_default_fade")]
     pub lod_fade: f32,
+    /// Every level is the whole model: each level's glTF carries all of the model's
+    /// primitives (a tree's bark and its leaves), and each level draws its own further
+    /// primitives, with their own materials, in place of the model's. Off, a model's further
+    /// primitives draw at full detail at every distance beside whichever level its first
+    /// primitive is at, which is what every model did before levels had parts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lod_primitives: bool,
     /// The screen error in pixels this model's clusters are picked at, overriding
     /// `[rendering] virtual_geometry_error`. Below a pixel is finer than the screen can show;
     /// above it trades detail for triangles, which is what a background model wants.

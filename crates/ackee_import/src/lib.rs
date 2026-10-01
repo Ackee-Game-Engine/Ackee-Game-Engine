@@ -434,6 +434,7 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
                 model: None,
                 screen_size: sizes[0],
                 imported: true,
+                ..Default::default()
             });
         }
         for (suffix, size) in extras.levels.iter().zip(&sizes[1..]) {
@@ -441,6 +442,7 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
                 model: Some(file_of(suffix)),
                 screen_size: *size,
                 imported: true,
+                ..Default::default()
             });
         }
     }

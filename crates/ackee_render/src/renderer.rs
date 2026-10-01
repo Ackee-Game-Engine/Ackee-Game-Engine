@@ -1810,9 +1810,15 @@ type SkinnedEntry = (
     crate::skinning::SkinningMode,
     // The levels of detail to draw the model's own mesh at, and how much of each one's dither
     // survives: one entry at a level, two while it crosses between two. Its other primitives
-    // draw at every level, as a static model's do.
-    Vec<(usize, Handle<GpuMesh>, Handle<Material>, f32)>,
+    // draw at every level, as a static model's do -- unless its levels carry their own
+    // ([`crate::components::MeshLods::level_parts`]), which are then each level's last field
+    // and the entry's parts are empty.
+    Vec<SkinnedLevel>,
 );
+
+/// One level of detail a skinned model draws at: which, its mesh and material, its fade, and
+/// the further primitives that level carries of its own.
+type SkinnedLevel = (usize, Handle<GpuMesh>, Handle<Material>, f32, Vec<MeshPart>);
 
 /// A groom as a frame sees it: whose it is, where, the groom, and the pose of what it is
 /// rooted to (see [`FrameContent::hair`]).
@@ -10653,7 +10659,13 @@ impl RenderFrame {
             updates.extend(
                 levels
                     .iter()
-                    .map(|(_, _, material, _)| (*material, weights)),
+                    .map(|(_, _, material, ..)| (*material, weights)),
+            );
+            updates.extend(
+                levels
+                    .iter()
+                    .flat_map(|level| &level.4)
+                    .map(|part| (part.material, weights)),
             );
         }
         let pupil = self.pupil_radius;
@@ -11342,14 +11354,21 @@ impl Renderer {
     /// of it. What differs is that every level shares the skeleton — a simplified body is the
     /// same body with fewer vertices, bound to the same joints — so they share the palette, and
     /// the model's other primitives are not levels of anything and draw at all of them.
+    /// The levels a skinned model draws at, and whether they carry their own further
+    /// primitives (in which case the entity's own parts are not drawn beside them).
     fn skinned_levels(
         &self,
         view: &FrameCamera,
         model: Mat4,
         renderer: &SkinnedMeshRenderer,
         lods: Option<&crate::components::MeshLods>,
-    ) -> Vec<(usize, Handle<GpuMesh>, Handle<Material>, f32)> {
-        let plain = || vec![(0, renderer.mesh, renderer.material, 1.0)];
+    ) -> (Vec<SkinnedLevel>, bool) {
+        let plain = || {
+            (
+                vec![(0, renderer.mesh, renderer.material, 1.0, Vec::new())],
+                false,
+            )
+        };
         let Some(lods) = lods.filter(|lods| lods.levels.len() > 1) else {
             return plain();
         };
@@ -11357,6 +11376,7 @@ impl Renderer {
             return plain();
         };
         let (index, fade) = lods.select(screen_size(view, &model, &mesh.bounds));
+        let own = has_level_parts(lods);
         let at = |index: usize, fade: f32| {
             let level = &lods.levels[index];
             (
@@ -11364,15 +11384,19 @@ impl Renderer {
                 level.mesh,
                 level.material.unwrap_or(renderer.material),
                 fade,
+                match own {
+                    true => lods.level_parts[index].clone(),
+                    false => Vec::new(),
+                },
             )
         };
         if fade >= 1.0 || index + 1 >= lods.levels.len() {
-            return vec![at(index, 1.0)];
+            return (vec![at(index, 1.0)], own);
         }
         // Mid-crossover, exactly as a static model does it: the fine level keeps the dither
         // cells below `fade` and the coarse one is given the negative of the same number, so
         // the two interleave rather than both keeping the same half.
-        vec![at(index, fade), at(index + 1, fade - 1.0)]
+        (vec![at(index, fade), at(index + 1, fade - 1.0)], own)
     }
 
     /// Reads one frame out of the world. Touches no GPU state, so it can run while the GPU is
@@ -11738,9 +11762,13 @@ impl Renderer {
                 kept
             })
             .map(|(e, t, g, i, r, parts, mode, lods)| {
-                let parts = parts.map_or_else(Vec::new, |parts| parts.parts.clone());
                 let model = render_transform(t, g, i, alpha).matrix();
-                let levels = self.skinned_levels(&view, model, r, lods);
+                let (levels, own_parts) = self.skinned_levels(&view, model, r, lods);
+                // Levels with further primitives of their own draw those in place of these.
+                let parts = match own_parts {
+                    true => Vec::new(),
+                    false => parts.map_or_else(Vec::new, |parts| parts.parts.clone()),
+                };
                 (
                     Some(e),
                     model,
@@ -11838,17 +11866,35 @@ impl Renderer {
                         if behind && !carry_culled {
                             return (e, found, behind, Vec::new());
                         }
-                        let mut levels = levels_of(mesh_pool, view, Some(e), model, *r, lods);
-                        // Levels are the *model's*: a second primitive is another part of the
-                        // same object, not a coarser version of it, so it draws at every
-                        // distance.
-                        levels.extend(parts.iter().flat_map(|p| &p.parts).map(|part| {
-                            let renderer = MeshRenderer {
-                                mesh: part.mesh,
-                                material: part.material,
-                            };
-                            (Some(e), model, renderer, 1.0)
-                        }));
+                        let chosen = level_choice(mesh_pool, view, model, *r, lods);
+                        let mut levels = levels_at(&chosen, Some(e), model, *r, lods);
+                        match lods.filter(|lods| has_level_parts(lods) && !chosen.is_empty()) {
+                            // A model whose levels carry their own further primitives: each
+                            // drawn level's own, at its fade.
+                            Some(lods) => {
+                                levels.extend(chosen.iter().flat_map(|&(index, fade)| {
+                                    lods.level_parts[index].iter().map(move |part| {
+                                        let renderer = MeshRenderer {
+                                            mesh: part.mesh,
+                                            material: part.material,
+                                        };
+                                        (Some(e), model, renderer, fade)
+                                    })
+                                }))
+                            }
+                            // Otherwise the levels are the *model's*: a second primitive is
+                            // another part of the same object, not a coarser version of it,
+                            // so it draws at every distance.
+                            None => {
+                                levels.extend(parts.iter().flat_map(|p| &p.parts).map(|part| {
+                                    let renderer = MeshRenderer {
+                                        mesh: part.mesh,
+                                        material: part.material,
+                                    };
+                                    (Some(e), model, renderer, 1.0)
+                                }));
+                            }
+                        }
                         let levels = levels
                             .into_iter()
                             .map(|(e, model, r, fade)| (e, model, r, fade, behind))
@@ -13360,6 +13406,12 @@ impl RenderFrame {
                     .iter()
                     .map(|&(_, mesh, ..)| joint_span(mesh))
                     .chain(parts.iter().map(|part| joint_span(part.mesh)))
+                    .chain(
+                        levels
+                            .iter()
+                            .flat_map(|level| &level.4)
+                            .map(|part| joint_span(part.mesh)),
+                    )
                     .chain([renderer.joints.len(), joint_span(renderer.mesh)])
                     .max()
                     .unwrap_or(0)
@@ -13378,7 +13430,13 @@ impl RenderFrame {
                 let meshes = levels
                     .iter()
                     .map(|&(_, mesh, ..)| mesh)
-                    .chain(parts.iter().map(|part| part.mesh));
+                    .chain(parts.iter().map(|part| part.mesh))
+                    .chain(
+                        levels
+                            .iter()
+                            .flat_map(|level| &level.4)
+                            .map(|part| part.mesh),
+                    );
                 for mesh in meshes {
                     let Some(gpu_mesh) = self.drawn.meshes.get(mesh) else {
                         continue;
@@ -13608,9 +13666,10 @@ impl RenderFrame {
                         // mid-crossover draws both levels and they are different geometry.
                         levels
                             .iter()
-                            .flat_map(move |(level, mesh, material, fade)| {
+                            .flat_map(move |(level, mesh, material, fade, own)| {
                                 std::iter::once((*mesh, *material))
                                     .chain(parts.iter().map(|part| (part.mesh, part.material)))
+                                    .chain(own.iter().map(|part| (part.mesh, part.material)))
                                     .enumerate()
                                     .map(move |(part, (mesh, material))| {
                                         let slot = crate::skinning::posed_slot(*level, part);
@@ -20089,44 +20148,68 @@ fn screen_size(view: &FrameCamera, model: &Mat4, bounds: &Aabb) -> f32 {
     }
 }
 
-/// The draws one mesh turns into: itself, or the level of detail its size on screen picks, or
-/// the two either side of a crossover each dithered to a fraction. Over the mesh pool alone, so
-/// that extraction's walk can call it on the worker pool (Phase 23).
-fn levels_of(
+/// The levels of detail one mesh draws at, and each one's fade: none for a mesh drawn as it
+/// is (it has no levels, or its mesh is gone), the level its size on screen picks, or the two
+/// either side of a crossover each dithered to a fraction. Over the mesh pool alone, so that
+/// extraction's walk can call it on the worker pool (Phase 23).
+fn level_choice(
     meshes: &crate::shared_pool::SharedPool<GpuMesh>,
     view: &FrameCamera,
-    entity: Option<Entity>,
     model: Mat4,
     renderer: MeshRenderer,
     lods: Option<&crate::components::MeshLods>,
-) -> Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> {
+) -> Vec<(usize, f32)> {
     let Some(lods) = lods.filter(|lods| lods.levels.len() > 1) else {
-        return vec![(entity, model, renderer, 1.0)];
+        return Vec::new();
     };
     let Some(mesh) = meshes.get(renderer.mesh) else {
-        return vec![(entity, model, renderer, 1.0)];
+        return Vec::new();
     };
     let (index, fade) = lods.select(screen_size(view, &model, &mesh.bounds));
-    let at = |level: &crate::components::LodLevel, fade: f32| {
-        (
-            entity,
-            model,
-            MeshRenderer {
-                mesh: level.mesh,
-                material: level.material.unwrap_or(renderer.material),
-            },
-            fade,
-        )
-    };
-    let level = &lods.levels[index];
     if fade >= 1.0 || index + 1 >= lods.levels.len() {
-        return vec![at(level, 1.0)];
+        return vec![(index, 1.0)];
     }
     // Mid-crossover: both levels. The fine one keeps the dither cells below `fade`; the
     // coarse one is given the negative of the same number, which is how it is told to keep
     // the cells the other left. Two draws each keeping "half" would otherwise keep the
     // same half, and the coarse level would never appear at all.
-    vec![at(level, fade), at(&lods.levels[index + 1], fade - 1.0)]
+    vec![(index, fade), (index + 1, fade - 1.0)]
+}
+
+/// The draws of the model's own mesh at the levels [`level_choice`] picked: the mesh itself
+/// where it picked none.
+fn levels_at(
+    chosen: &[(usize, f32)],
+    entity: Option<Entity>,
+    model: Mat4,
+    renderer: MeshRenderer,
+    lods: Option<&crate::components::MeshLods>,
+) -> Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> {
+    let Some(lods) = lods.filter(|lods| lods.levels.len() > 1 && !chosen.is_empty()) else {
+        return vec![(entity, model, renderer, 1.0)];
+    };
+    chosen
+        .iter()
+        .map(|&(index, fade)| {
+            let level = &lods.levels[index];
+            (
+                entity,
+                model,
+                MeshRenderer {
+                    mesh: level.mesh,
+                    material: level.material.unwrap_or(renderer.material),
+                },
+                fade,
+            )
+        })
+        .collect()
+}
+
+/// Whether a model's levels carry their own further primitives ([`MeshLods::level_parts`]).
+///
+/// [`MeshLods::level_parts`]: crate::components::MeshLods::level_parts
+fn has_level_parts(lods: &crate::components::MeshLods) -> bool {
+    lods.levels.len() > 1 && lods.level_parts.len() == lods.levels.len()
 }
 
 /// Binds a draw's vertices: the mesh's own, or the copy the skinning pass posed into the arena.

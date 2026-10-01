@@ -766,7 +766,11 @@ pub fn serve_rebuilds(world: &mut World) -> usize {
     let Some(desc) = world.resource::<NavigationSettings>().map(|s| s.0.clone()) else {
         return 0;
     };
-    let input = collect_input(world, &desc);
+    let input = {
+        let _scope = ackee_core::profile::scope("nav rebuild input");
+        collect_input(world, &desc)
+    };
+    let _scope = ackee_core::profile::scope("nav rebuild");
     let nav = world.resource_mut::<NavWorld>().expect("checked above");
     nav.serve_requests(&input)
 }

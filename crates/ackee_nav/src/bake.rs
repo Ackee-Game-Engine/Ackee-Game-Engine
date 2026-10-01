@@ -134,9 +134,13 @@ impl NavData {
         for &(_, t) in &jobs {
             wanted[t as usize] = true;
         }
-        let lists = tile_triangles_where(input, &settings, margin(&settings, &self.agents), |t| {
-            wanted[t]
-        });
+        let lists = {
+            let _scope = ackee_core::profile::scope("nav rebake triangles");
+            tile_triangles_where(input, &settings, margin(&settings, &self.agents), |t| {
+                wanted[t]
+            })
+        };
+        let tiles_scope = ackee_core::profile::scope("nav rebake tiles");
         let agents = &self.agents;
         let tiles = ackee_core::tasks::par_map(jobs.clone(), |(a, t)| {
             bake_tile(
@@ -148,6 +152,8 @@ impl NavData {
                 t / tw,
             )
         });
+        drop(tiles_scope);
+        let _scope = ackee_core::profile::scope("nav rebake connect");
         let count = tiles.len();
         for ((a, t), tile) in jobs.into_iter().zip(tiles) {
             if let AgentNav::Walk(mesh) = &mut self.navs[a] {

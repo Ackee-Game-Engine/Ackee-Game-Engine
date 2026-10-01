@@ -625,7 +625,8 @@ fn report_presents(world: &mut World) {
         "last frame: {} meshes in view ({} culled on the CPU), {} forward draws, {} shadow \
          casters in {} draws over {} cascades, {} meshlets ({} culled, {} occluded), {} local \
          lights, {} terrain nodes ({} in shadows), foliage {} candidates ({} in shadows), {} \
-         skinned draws, {} particles",
+         skinned draws, {} particles; GPU-driven {} (mesh shaders {}), forward pass over the \
+         pre-pass depth {}",
         stats.visible,
         stats.culled,
         stats.forward_draws,
@@ -642,6 +643,9 @@ fn report_presents(world: &mut World) {
         stats.foliage_shadow_instances,
         stats.skinned_draws,
         stats.particles,
+        stats.gpu_driven,
+        stats.mesh_shader_draws,
+        stats.depth_reused,
     );
     if let Some(report) = renderer.device().generate_allocator_report() {
         println!(

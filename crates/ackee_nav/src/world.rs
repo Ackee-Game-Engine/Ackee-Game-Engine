@@ -202,6 +202,15 @@ impl NavWorld {
         self.requests.push((min.min(max), min.max(max)));
     }
 
+    /// The ground, in plan, the pending requests read ([`NavData::rebake_reach`] over each):
+    /// what [`NavWorld::serve_requests`] needs of its input, and nothing more.
+    pub fn requests_reach(&self) -> Option<(Vec3, Vec3)> {
+        self.requests
+            .iter()
+            .filter_map(|&(min, max)| self.data.rebake_reach(min, max))
+            .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+    }
+
     /// Rebuilds every requested box from `input`, in the order they were asked for, and clears
     /// the requests. Returns how many tiles were rebaked.
     pub fn serve_requests(&mut self, input: &NavInput) -> usize {

@@ -145,6 +145,52 @@ fn a_rebuild_after_the_wall_is_despawned_opens_the_way() {
     assert!(nav.path_stale(0, &[from, to], before));
 }
 
+/// A rebuild collects only the ground it reads, from the chunks the last collection made where
+/// nothing changed: what it bakes is, byte for byte, what it bakes from the whole input made
+/// afresh -- after a collider is despawned, and after one is moved.
+#[test]
+fn a_rebuild_from_its_own_ground_bakes_what_the_whole_input_would() {
+    let rebuild = |world: &mut World, min: Vec3, max: Vec3, whole: bool| {
+        world
+            .resource_mut::<NavWorld>()
+            .unwrap()
+            .request_rebuild(min, max);
+        if whole {
+            let desc = scene().environment.navigation.unwrap();
+            let input = ackee_engine::navigation::collect_input(world, &desc);
+            world
+                .resource_mut::<NavWorld>()
+                .unwrap()
+                .serve_requests(&input);
+        } else {
+            assert!(serve_rebuilds(world) > 0);
+        }
+        world.resource::<NavWorld>().unwrap().data.hash()
+    };
+    let (mut fast, mut whole) = (spawned(), spawned());
+    for world in [&mut fast, &mut whole] {
+        let wall = find(world, "Wall");
+        world.despawn(wall);
+    }
+    let (min, max) = (Vec3::new(-1.0, 0.0, -15.0), Vec3::new(1.0, 3.0, 11.0));
+    assert_eq!(
+        rebuild(&mut fast, min, max, false),
+        rebuild(&mut whole, min, max, true),
+        "the wall gone"
+    );
+    for world in [&mut fast, &mut whole] {
+        let deck = find(world, "Deck");
+        world.get_mut::<Transform>(deck).unwrap().translation = Vec3::new(8.0, 2.85, 6.5);
+        ackee_engine::scene::hierarchy::propagate_transforms(world);
+    }
+    let (min, max) = (Vec3::new(4.0, 0.0, 3.0), Vec3::new(12.0, 4.0, 12.0));
+    assert_eq!(
+        rebuild(&mut fast, min, max, false),
+        rebuild(&mut whole, min, max, true),
+        "the deck moved"
+    );
+}
+
 #[test]
 fn the_cooked_file_is_used_when_current_and_ignored_when_a_collider_moved() {
     let dir = std::env::temp_dir().join(format!("ackee_nav_cooked_{}", std::process::id()));

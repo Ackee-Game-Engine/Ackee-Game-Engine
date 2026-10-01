@@ -113,6 +113,51 @@ impl NavData {
         }
     }
 
+    /// The ground, in plan, a [`NavData::rebake`] of the box reads: every tile it rebakes with
+    /// the border its triangles are gathered from, and a flying agent's columns a cell beyond
+    /// the box. Input wholly outside it changes nothing the rebake makes, so a caller may hand
+    /// `rebake` only the triangles that reach into it (y is unbounded). `None` for a box no
+    /// tile and no grid is under.
+    pub fn rebake_reach(&self, min: Vec3, max: Vec3) -> Option<(Vec3, Vec3)> {
+        let settings = &self.settings;
+        // A cell more than the margin: a triangle is binned by the cells its bounds fall in.
+        let border = (margin(settings, &self.agents) + 1) as f32 * settings.cell_size;
+        let mut reach: Option<(Vec3, Vec3)> = None;
+        let mut cover = |lo: Vec3, hi: Vec3| {
+            reach = Some(match reach {
+                Some((a, b)) => (a.min(lo), b.max(hi)),
+                None => (lo, hi),
+            });
+        };
+        for (a, nav) in self.navs.iter().enumerate() {
+            match nav {
+                AgentNav::Walk(mesh) => {
+                    let pad = Vec3::new(1.0, 0.0, 1.0)
+                        * (AgentCells::of(&self.agents[a], settings).border as f32
+                            * settings.cell_size);
+                    let size = mesh.tile_world_size();
+                    for t in mesh.tiles_in(min - pad, max + pad) {
+                        let (tx, tz) = (t as i32 % mesh.tiles_x, t as i32 / mesh.tiles_x);
+                        let lo = settings.bounds_min
+                            + Vec3::new(tx as f32 * size - border, 0.0, tz as f32 * size - border);
+                        let hi = lo + Vec3::new(size + 2.0 * border, 0.0, size + 2.0 * border);
+                        cover(lo, hi);
+                    }
+                }
+                AgentNav::Fly(grid) => {
+                    let pad = Vec3::new(1.0, 0.0, 1.0) * grid.cell;
+                    cover(min - pad, max + pad);
+                }
+            }
+        }
+        reach.map(|(lo, hi)| {
+            (
+                Vec3::new(lo.x, f32::NEG_INFINITY, lo.z),
+                Vec3::new(hi.x, f32::INFINITY, hi.z),
+            )
+        })
+    }
+
     /// Rebakes, for every agent type, the tiles whose baked area (with its border) overlaps the
     /// box, from `input` as it is now, and stamps them with `version`. Returns how many tiles
     /// were rebaked.

@@ -81,6 +81,19 @@ pub struct NavDebugDraw {
 #[derive(Debug, Default)]
 struct NavTerrainCache(BTreeMap<PathBuf, Arc<ackee_terrain::TerrainAsset>>);
 
+/// Each static collider's and terrain's triangles as the last collection made them, by entity,
+/// with what they were made from (the entity's world transform and its shape, or the terrain's
+/// file and place): a rebuild collects the input again, and of a level's thousands of colliders
+/// it is the few that changed it has to make again.
+#[derive(Default)]
+struct NavChunkCache(std::collections::HashMap<u64, CachedChunk>);
+
+struct CachedChunk {
+    made_from: String,
+    /// The chunk, its key and its bounds; `None` for a collider with nothing to give.
+    chunk: Option<(u64, Chunk, (Vec3, Vec3))>,
+}
+
 /// The file a scene's navigation is cooked to: `main_street.ron` gives `main_street.nav`.
 pub fn nav_file_for(scene: &Path) -> PathBuf {
     scene.with_extension("nav")
@@ -221,7 +234,7 @@ fn is_static(world: &World, entity: Entity) -> bool {
 }
 
 /// One collider's triangles, in world space, before they join the input.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Chunk {
     vertices: Vec<Vec3>,
     triangles: Vec<[u32; 3]>,
@@ -262,6 +275,45 @@ impl Chunk {
             self.triangles.push([t[0] + base, t[1] + base, t[2] + base]);
             self.areas.push(AREA_WALKABLE);
         }
+    }
+
+    /// Its vertices' bounds.
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.vertices.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), &v| (lo.min(v), hi.max(v)),
+        )
+    }
+
+    /// The triangles whose bounds reach into `min..max`, in their order, with the vertices
+    /// they use.
+    fn within(&self, min: Vec3, max: Vec3) -> Chunk {
+        let mut out = Chunk::default();
+        let mut remap = vec![u32::MAX; self.vertices.len()];
+        for (t, area) in self.triangles.iter().zip(&self.areas) {
+            let v = t.map(|i| self.vertices[i as usize]);
+            let (lo, hi) = (v[0].min(v[1]).min(v[2]), v[0].max(v[1]).max(v[2]));
+            if hi.x < min.x
+                || lo.x > max.x
+                || hi.y < min.y
+                || lo.y > max.y
+                || hi.z < min.z
+                || lo.z > max.z
+            {
+                continue;
+            }
+            let corner = t.map(|i| {
+                let slot = &mut remap[i as usize];
+                if *slot == u32::MAX {
+                    *slot = out.vertices.len() as u32;
+                    out.vertices.push(self.vertices[i as usize]);
+                }
+                *slot
+            });
+            out.triangles.push(corner);
+            out.areas.push(*area);
+        }
+        out
     }
 
     fn key(&self) -> u64 {
@@ -557,6 +609,18 @@ fn terrain_chunk(world: &mut World, entity: Entity, bounds: Option<(Vec3, Vec3)>
 /// triangles, the `nav_area` boxes and the `nav_link`s. The order does not depend on the order
 /// entities were spawned in, so two worlds holding the same scene collect the same input.
 pub fn collect_input(world: &mut World, desc: &NavigationDesc) -> NavInput {
+    collect_input_in(world, desc, None)
+}
+
+/// [`collect_input`], with only the triangles that reach into `reach` (a rebuild's ground,
+/// [`ackee_nav::NavWorld::requests_reach`]) and in the order the whole input would have them,
+/// so what a rebuild bakes from it is what it would bake from the whole. The areas and links
+/// are all there.
+pub fn collect_input_in(
+    world: &mut World,
+    desc: &NavigationDesc,
+    reach: Option<(Vec3, Vec3)>,
+) -> NavInput {
     let explicit = desc.bounds.map(|b| {
         (
             Vec3::from(b.min).min(Vec3::from(b.max)),
@@ -569,53 +633,106 @@ pub fn collect_input(world: &mut World, desc: &NavigationDesc) -> NavInput {
         .filter(|(_, c)| desc.layers.is_empty() || desc.layers.contains(&c.0.layer))
         .map(|(e, c)| (e, c.0.shape.clone()))
         .collect();
-    let mut chunks: Vec<Chunk> = Vec::new();
+    // The chunks, made again only where what makes them changed, in the order collected.
+    let mut cache = world.remove_resource::<NavChunkCache>().unwrap_or_default();
+    let mut order: Vec<u64> = Vec::new();
+    let mut take = |world: &mut World,
+                    cache: &mut NavChunkCache,
+                    entity: Entity,
+                    made_from: String,
+                    make: &dyn Fn(&mut World) -> Option<Chunk>| {
+        let id = entity.to_bits();
+        if cache.0.get(&id).is_none_or(|c| c.made_from != made_from) {
+            let chunk = make(world).map(|c| (c.key(), c.bounds(), c));
+            cache.0.insert(
+                id,
+                CachedChunk {
+                    made_from,
+                    chunk: chunk.map(|(key, bounds, c)| (key, c, bounds)),
+                },
+            );
+        }
+        order.push(id);
+    };
     for (entity, shape) in colliders {
         if !is_static(world, entity) {
             continue;
         }
-        if let Some(chunk) = collider_chunk(world, entity, &shape) {
-            chunks.push(chunk);
-        }
+        let made_from = format!("{:?} {shape:?}", world_transform(world, entity));
+        take(
+            world,
+            &mut cache,
+            entity,
+            made_from,
+            &|world: &mut World| collider_chunk(world, entity, &shape),
+        );
     }
     let terrains: Vec<Entity> = world
         .query_ref::<(Entity, &ackee_terrain::Terrain)>()
         .map(|(e, _)| e)
         .collect();
     for entity in terrains {
-        if let Some(chunk) = terrain_chunk(world, entity, explicit) {
-            chunks.push(chunk);
-        }
+        let made_from = format!(
+            "{:?} {:?} {explicit:?}",
+            world.get::<ackee_terrain::Terrain>(entity),
+            world_transform(world, entity)
+        );
+        take(
+            world,
+            &mut cache,
+            entity,
+            made_from,
+            &|world: &mut World| terrain_chunk(world, entity, explicit),
+        );
     }
-    // Outside explicit bounds a chunk only costs time.
-    if let Some((min, max)) = explicit {
-        chunks.retain(|c| {
-            let (lo, hi) = c.vertices.iter().fold(
-                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-                |(lo, hi), &v| (lo.min(v), hi.max(v)),
-            );
-            hi.x >= min.x
-                && lo.x <= max.x
-                && hi.y >= min.y
-                && lo.y <= max.y
-                && hi.z >= min.z
-                && lo.z <= max.z
-        });
-    }
-    let mut keyed: Vec<(u64, Chunk)> = chunks.into_iter().map(|c| (c.key(), c)).collect();
-    keyed.sort_by_key(|(k, _)| *k);
+    // What no longer stands is let go.
+    let kept: std::collections::HashSet<u64> = order.iter().copied().collect();
+    cache.0.retain(|id, _| kept.contains(id));
+    let overlaps = |(lo, hi): (Vec3, Vec3), (min, max): (Vec3, Vec3)| {
+        hi.x >= min.x
+            && lo.x <= max.x
+            && hi.y >= min.y
+            && lo.y <= max.y
+            && hi.z >= min.z
+            && lo.z <= max.z
+    };
+    let mut keyed: Vec<(u64, &Chunk, (Vec3, Vec3))> = order
+        .iter()
+        .filter_map(|id| cache.0.get(id).and_then(|c| c.chunk.as_ref()))
+        .map(|(key, chunk, bounds)| (*key, chunk, *bounds))
+        // Outside explicit bounds a chunk only costs time.
+        .filter(|(_, _, bounds)| explicit.is_none_or(|b| overlaps(*bounds, b)))
+        .collect();
+    keyed.sort_by_key(|(k, ..)| *k);
     let mut input = NavInput::default();
-    for (_, chunk) in keyed {
+    let mut add = |chunk: &Chunk| {
         let base = input.vertices.len() as u32;
-        input.vertices.extend(chunk.vertices);
+        input.vertices.extend_from_slice(&chunk.vertices);
         input.triangles.extend(
             chunk
                 .triangles
-                .into_iter()
+                .iter()
                 .map(|t| [t[0] + base, t[1] + base, t[2] + base]),
         );
-        input.areas.extend(chunk.areas);
+        input.areas.extend_from_slice(&chunk.areas);
+    };
+    for (_, chunk, bounds) in keyed {
+        match reach {
+            // A rebuild's ground: the chunks that reach into it, and of a chunk that reaches
+            // out of it (the terrain) only its triangles that reach in.
+            Some(reach) if !overlaps(bounds, reach) => {}
+            Some((min, max))
+                if bounds.0.x < min.x
+                    || bounds.0.z < min.z
+                    || bounds.1.x > max.x
+                    || bounds.1.z > max.z =>
+            {
+                add(&chunk.within(min, max));
+            }
+            _ => add(chunk),
+        }
     }
+    world.insert_resource(cache);
 
     let names = area_names(desc);
     let mut volumes: Vec<AreaVolume> = Vec::new();
@@ -766,9 +883,13 @@ pub fn serve_rebuilds(world: &mut World) -> usize {
     let Some(desc) = world.resource::<NavigationSettings>().map(|s| s.0.clone()) else {
         return 0;
     };
+    // Only the ground the requests read: a rebuild is a few tiles of a map of hundreds.
+    let reach = world
+        .resource::<NavWorld>()
+        .and_then(NavWorld::requests_reach);
     let input = {
         let _scope = ackee_core::profile::scope("nav rebuild input");
-        collect_input(world, &desc)
+        collect_input_in(world, &desc, reach)
     };
     let _scope = ackee_core::profile::scope("nav rebuild");
     let nav = world.resource_mut::<NavWorld>().expect("checked above");

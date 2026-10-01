@@ -57,6 +57,39 @@ Virtual geometry ([GPU-driven rendering](gpu-driven.md)) needs none of this — 
 through its cluster DAG *is* the level of detail — so a model that is both keeps the DAG and
 ignores the list.
 
+**A model of several materials.** A level replaces the model's *first* primitive and wears the
+model's material; a tree of bark and leaves would keep its leaves at full detail at every
+distance. Two settings make a level the whole model
+([ADR 0072](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0072-levels-of-detail-that-are-whole-models-and-shared-textures.md)):
+
+```ron
+// models/birch.glb.model.ron
+(
+    lods: [
+        (screen_size: 0.3),
+        (model: Some("models/birch_lod1.glb"), screen_size: 0.12),
+        (model: Some("models/birch_lod2.glb"), screen_size: 0.04),
+        // The far shell: one primitive, drawn opaque in a material of its own.
+        (model: Some("models/birch_lod3.glb"), screen_size: 0.0,
+         material: Some("materials/birch_shell.material.ron")),
+    ],
+    lod_primitives: true,
+)
+```
+
+With `lod_primitives: true` every level's glTF is the whole model — the bark and the leaves, each
+primitive wearing its own material — and each level draws its own; a level that merged them into
+one shell draws just that. A level's `material` dresses its mesh in a material file of its own,
+which is how a far level of alpha-tested leaves becomes an opaque shell drawn through the opaque
+pipeline. A character's file takes `lod_primitives: true` too, for the levels it lists: each
+level's further primitives are dressed by the character's `materials` as the model's are. Without
+the flag nothing changes: the further primitives draw at every level, as they always did.
+
+Levels exported from one source usually carry the same textures, and so do kit pieces exported
+with one atlas. A model's images are shared by what they hold: two files carrying the same
+picture get one GPU texture between them, so a level costs its triangles and not another copy of
+its textures.
+
 ### Switching things off
 
 The GPU culls what the camera cannot see, but the CPU builds the frame's draw lists, each shadow
@@ -961,6 +994,11 @@ records it. The field fades in over the last couple of degrees of the sun's elev
 — and a cloud deck hides it, because the stars are added to the sky before the deck is
 composited over it. Both tiers. There is no star *texture* and nothing to author: what a scene
 sets is how dark its night is.
+
+**A night with no sun.** A scene that is always night can leave the `sun` out and give its
+`moon` light shadows: the moon is then the key light, casting the cascades, and the sky still
+draws the night around it rather than a day lit from the moon's direction. See
+[Weather and time of day](weather.md#the-clock-the-sun-and-the-moon).
 
 ## Clouds
 

@@ -2512,175 +2512,1006 @@ impl RenderFrame {
     }
 }
 
-// ----- Frame generation's real frame, presented while the next frame is drawn (Phase 23) ----
+// ----- Frame generation's frames, presented while the next frame is drawn (Phase 23) -----
 
-/// A held real frame for the presenter: what to copy into which window, and when.
+/// Where one of the presenter's copies stands, for a render thread's submit to decide whether
+/// it must wait for it.
 #[cfg(not(target_arch = "wasm32"))]
-struct HeldReal {
-    due: Option<std::time::Duration>,
+#[derive(Debug, Clone, Copy)]
+enum CopyDue {
+    /// Submitted, or given up.
+    Done,
+    /// Due at this time on the profiler's clock (`None`: at once).
+    Due(Option<std::time::Duration>),
+    /// The presenter has not got to it yet.
+    Unknown,
+}
+
+/// A copy the presenter has been handed, which the render thread's own submits must not hold
+/// up on the GPU's queue: its number among the presenter's copies (from 1), and where the
+/// copies go by place, before which of the next frame's command buffers the render thread
+/// lets it go (by time, the presenter says when it is due).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy)]
+struct PendingCopy {
+    count: u64,
+    place: Option<usize>,
+}
+
+/// A render thread's generating window's submits, scheduled around the copies the presenter
+/// makes into the window (Phase 23).
+///
+/// The GPU runs one queue in order, so a copy the presenter submits at its time waits behind
+/// whatever the render thread submitted before it: a real frame due while the next frame's
+/// forward pass runs is shown when the pass ends. The copies go one of two ways.
+///
+/// **By time**, where the GPU has room: the presenter submits each at its time, and the render
+/// thread submits a frame's command buffers one at a time while a copy is pending, asking
+/// before each whether it would still be running when the copy is due. If so, what is batched
+/// goes first and the command buffer waits for the copy: all of it where the GPU has nothing
+/// else to do (waiting costs nothing), and where the GPU is behind (waiting leaves it idle)
+/// only if the copy is due in the command buffer's first half.
+///
+/// **By place**, where a frame's own work spans half the interval or more (the GPU sets the
+/// pace, or nearly: waiting would leave it idle for want of room): a copy can only go where one
+/// command buffer ends and the next begins, so the render thread chooses, among the next
+/// frame's command buffers, a place for the generated frame's copy and one for the real
+/// frame's whose GPU times are nearest half the interval apart
+/// ([`CopySchedule::placing`]), and lets each go when its submits get there. The generated
+/// frame is then shown a little later than its generation pass allows, which is what puts the
+/// real frame half-way.
+///
+/// How long each command buffer takes comes from timestamps between them
+/// ([`crate::present_timing::ChunkTimer`]), with work submitted some other way between them
+/// (DLSS's own submits) counted in; when the GPU is free, from those and the generation pass's
+/// own timestamps.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct CopySchedule {
+    /// The presenter's copies so far.
+    handed: u64,
+    /// Those that may still have to go before the render thread's next submits.
+    pending: std::collections::VecDeque<PendingCopy>,
+    /// When the GPU will have finished what was submitted so far, as well as the render
+    /// thread can tell, on the profiler's clock.
+    free_at: std::time::Duration,
+    timer: Option<crate::present_timing::ChunkTimer>,
+    frame: Option<crate::present_timing::ChunkFrame>,
+    /// The command buffers of this frame submitted or batched so far, and those batched.
+    index: usize,
+    batch: Vec<wgpu::CommandBuffer>,
+    /// Whether the render thread held a batch back since the last was submitted.
+    waited: bool,
+    /// Smoothed GPU times, in seconds: a frame's command buffers by their place in it, the
+    /// work the GPU does before each that went to it some other way, and the generation pass.
+    lasting: Vec<Option<f64>>,
+    before: Vec<Option<f64>>,
+    generation: Option<f64>,
+    /// The generation passes' timestamps not back yet (start and end keys).
+    generation_pending: std::collections::VecDeque<(u64, u64)>,
+    /// The end of the last generation pass on the GPU, once known (its end key, and time).
+    generation_end: Option<(u64, Option<std::time::Duration>)>,
+    /// Where the copies go by place: the places last chosen, the GPU time asked for between
+    /// the generated and the real frame, and how much longer the GPU has made it, smoothed
+    /// (seconds).
+    placed: Option<(usize, usize)>,
+    placed_gap: Option<f64>,
+    gap_bias: f64,
+    /// When a generating draw last ended, how long the frame half has waited for the next
+    /// frame since, smoothed, and the interval between generated frames (seconds).
+    drawn_at: Option<std::time::Duration>,
+    waited_for_frames: f64,
+    interval: Option<f64>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CopySchedule {
+    /// How much of each new time the smoothed ones take.
+    const SMOOTHING: f64 = 0.125;
+    /// What a copy into the window takes on the GPU, about.
+    const COPY: std::time::Duration = std::time::Duration::from_micros(50);
+
+    /// A new presenter: its copies count from nothing.
+    fn presenter_started(&mut self) {
+        self.handed = 0;
+        self.pending.clear();
+    }
+
+    /// Where a frame's copies go among the next frame's command buffers, if by place: before
+    /// the `.0`th for the generated frame's and the `.1`th for the real frame's (a place past
+    /// the last is before the next generation pass). `None` where they go by time: the frame's
+    /// own work spans less than half the interval, or no two places come near enough half the
+    /// interval apart, or nothing is known yet.
+    ///
+    /// The generated frame's place is the first that leaves another nearly half the interval
+    /// further on (it is shown no later than it must be); the places chosen before stay while
+    /// they still do nearly as well as the best, so that the noise in the times does not move
+    /// the copies about. What the GPU has added to the gap asked for (the copies' own submits,
+    /// the render thread letting them go) is learnt, and taken off the target.
+    fn placing(&mut self, interval: Option<std::time::Duration>) -> Option<(usize, usize)> {
+        self.interval = interval.map(|interval| interval.as_secs_f64());
+        self.drawn_at = Some(ackee_core::profile::now());
+        let chosen = interval.and_then(|interval| self.choose_places(interval.as_secs_f64()));
+        let places = chosen.map(|(places, _)| places);
+        // What the GPU added to one pair of places' gap is not another's.
+        if places != self.placed {
+            self.gap_bias = 0.0;
+        }
+        self.placed = places;
+        self.placed_gap = chosen.map(|(_, gap)| gap);
+        self.placed
+    }
+
+    fn choose_places(&self, interval: f64) -> Option<((usize, usize), f64)> {
+        let copy = Self::COPY.as_secs_f64();
+        let generation = self.generation?;
+        // When the GPU reaches each place: the end of the command buffer before it, and the
+        // work submitted some other way before the next (DLSS's own submits, made while the
+        // frame records, so before the copy can be let go there).
+        let mut ends = vec![0.0];
+        let mut places = Vec::new();
+        let mut longest: f64 = 0.0;
+        for (lasting, before) in self.lasting.iter().zip(&self.before) {
+            let (lasting, before) = (lasting.unwrap_or_default(), before.unwrap_or_default());
+            let end = ends.last().copied().unwrap_or_default();
+            places.push(end + before);
+            ends.push(end + before + lasting);
+            longest = longest.max(before + lasting);
+        }
+        let span = ends.last().copied().unwrap_or_default();
+        places.push(span);
+        // A copy by time waits at worst for a command buffer that would run past it, leaving
+        // the GPU idle as long: where the interval has room for that, the copies go by time.
+        // (Once placing, a little more room is asked for before going back, so that a frame
+        // with about that much does not go back and forth.)
+        let room = interval - (span + generation + 2.0 * copy);
+        let enough = match self.placed {
+            Some(_) => longest * 1.5,
+            None => longest,
+        };
+        if room >= enough {
+            return None;
+        }
+        let target = interval / 2.0 - self.gap_bias;
+        let gap = |(j, k): (usize, usize)| places[k] - places[j] + copy;
+        let count = places.len();
+        let nearest = |j: usize| {
+            (j..count)
+                .map(|k| (j, k))
+                .min_by(|a, b| {
+                    (gap(*a) - target)
+                        .abs()
+                        .total_cmp(&(gap(*b) - target).abs())
+                })
+                .unwrap_or((j, j))
+        };
+        let miss = |places: (usize, usize)| (gap(places) - target).abs();
+        let best = (0..count)
+            .map(nearest)
+            .find(|places| miss(*places) <= interval * 0.02)
+            .or_else(|| {
+                (0..count)
+                    .map(nearest)
+                    .min_by(|a, b| miss(*a).total_cmp(&miss(*b)))
+            })?;
+        // The places chosen before stay while they miss by little (the real frame within 3.5 %
+        // of half-way, of the 5 % it may be off), or by little more than the best do.
+        let chosen = match self.placed {
+            Some(kept)
+                if kept.1 < count
+                    && miss(kept) <= (miss(best) + interval * 0.02).max(interval * 0.035) =>
+            {
+                kept
+            }
+            _ => best,
+        };
+        // No two places near enough: the copies go by time after all.
+        (miss(chosen) <= interval * 0.05).then(|| (chosen, gap(chosen)))
+    }
+
+    /// Where the copies go by place, whether they do.
+    fn by_place(&self) -> bool {
+        self.placed.is_some()
+    }
+
+    /// A draw begins: how long the frame half waited for it since the last one ended.
+    fn draw_began(&mut self) {
+        if let Some(drawn) = self.drawn_at.take() {
+            let waited = ackee_core::profile::now()
+                .saturating_sub(drawn)
+                .as_secs_f64();
+            self.waited_for_frames += (waited - self.waited_for_frames) * Self::SMOOTHING;
+        }
+    }
+
+    /// Whether the frames come as the CPU hands them over rather than as fast as the frame half
+    /// draws them: it waits for them for a tenth of the interval or more (a frame rate limit,
+    /// or a simulation slower than the draw).
+    fn fed_by_the_cpu(&self) -> bool {
+        self.interval
+            .is_some_and(|interval| self.waited_for_frames >= interval * 0.1)
+    }
+
+    /// A generated frame and its real frame came `gap` apart on the GPU: where they were
+    /// placed, what the GPU added to the gap asked for is learnt.
+    fn observed_gap(&mut self, gap: std::time::Duration) {
+        if let Some(asked) = self.placed_gap {
+            let added = gap.as_secs_f64() - asked;
+            self.gap_bias += (added - self.gap_bias) * Self::SMOOTHING;
+        }
+    }
+
+    /// The copies of a frame just handed to the presenter: the generated frame's where there
+    /// is one, and the real frame's, by place or by time. With the display pacing presents
+    /// (V-Sync) nothing waits for them.
+    fn handed(&mut self, generated: bool, pacing: &HeldPacing) {
+        let first = self.handed + 1;
+        self.handed += u64::from(generated) + 1;
+        if pacing.display_paced {
+            self.pending.clear();
+            return;
+        }
+        let (generated_place, real_place) = match pacing.places {
+            Some((generated, real)) => (Some(generated), Some(real)),
+            None => (None, None),
+        };
+        if generated {
+            self.pending.push_back(PendingCopy {
+                count: first,
+                place: generated_place,
+            });
+        }
+        self.pending.push_back(PendingCopy {
+            count: self.handed,
+            place: real_place,
+        });
+    }
+
+    /// Learns from the timestamps that have come back.
+    fn learn(&mut self, clock: &crate::present_timing::ReadyClock) {
+        let smooth = |smoothed: &mut Option<f64>, seconds: f64| {
+            *smoothed = Some(match *smoothed {
+                Some(smoothed) => smoothed + (seconds - smoothed) * Self::SMOOTHING,
+                None => seconds,
+            });
+        };
+        if let Some(timer) = self.timer.as_mut() {
+            for frame in timer.collect() {
+                // Each command buffer ran from the mark before it to the mark after it; between
+                // a command buffer's end and the next batch's start, the GPU did work submitted
+                // some other way, which counts as the next command buffer's -- unless the batch
+                // was held back, when the GPU may have idled too, and the gap says nothing.
+                let mut previous: Option<std::time::Duration> = None;
+                let mut gap = None;
+                for (mark, at) in frame {
+                    let since =
+                        previous.map_or(0.0, |previous| at.saturating_sub(previous).as_secs_f64());
+                    match mark {
+                        crate::present_timing::Mark::Batch { waited } => {
+                            gap = (!waited && previous.is_some()).then_some(since);
+                        }
+                        crate::present_timing::Mark::After(index) => {
+                            if self.lasting.len() <= index {
+                                self.lasting.resize(index + 1, None);
+                                self.before.resize(index + 1, None);
+                            }
+                            smooth(&mut self.lasting[index], since);
+                            if let Some(gap) = gap {
+                                smooth(&mut self.before[index], gap);
+                            }
+                            gap = Some(0.0);
+                        }
+                    }
+                    previous = Some(at);
+                }
+            }
+        }
+        while let Some(&(began, ended)) = self.generation_pending.front() {
+            let (Some(began), Some(ended)) = (clock.ready(began), clock.ready(ended)) else {
+                break;
+            };
+            self.generation_pending.pop_front();
+            smooth(
+                &mut self.generation,
+                ended.saturating_sub(began).as_secs_f64(),
+            );
+        }
+        // When the last generation pass ended, on the CPU's clock, once its timestamp is back.
+        if let Some((key, None)) = self.generation_end {
+            let ended = clock.ready(key).and_then(|ended| clock.to_cpu(ended));
+            self.generation_end = Some((key, ended));
+        }
+    }
+
+    /// Starts a frame's submits; `scheduled`: whether they go around a presenter's copies.
+    fn begin_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scheduled: bool) {
+        self.index = 0;
+        self.frame = None;
+        self.waited = false;
+        if !scheduled {
+            return;
+        }
+        if self.timer.is_none() {
+            self.timer = crate::present_timing::ChunkTimer::new(device, queue);
+        }
+        self.frame = self
+            .timer
+            .as_mut()
+            .and_then(crate::present_timing::ChunkTimer::begin);
+        // What the GPU has been seen to finish puts the guess of when it is free right.
+        if let Some((_, Some(ended))) = self.generation_end {
+            self.free_at = ended;
+        }
+    }
+
+    /// Submits a frame's command buffers in order, around the presenter's pending copies
+    /// (straight away without a presenter).
+    fn submit(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        presenter: Option<&FramePresenter>,
+        commands: Vec<wgpu::CommandBuffer>,
+    ) {
+        let Some(presenter) = presenter else {
+            queue.submit(commands);
+            return;
+        };
+        for commands in commands {
+            let index = self.index;
+            self.index += 1;
+            let seconds = |times: &[Option<f64>]| times.get(index).copied().flatten();
+            let lasting = std::time::Duration::from_secs_f64(
+                seconds(&self.lasting).unwrap_or_default()
+                    + seconds(&self.before).unwrap_or_default(),
+            );
+            // The copies pending are the frame before's (its generation pass waited for the
+            // ones before them), all by place or all by time.
+            self.let_go(queue, presenter, index);
+            self.hold_for_copies(queue, presenter, lasting);
+            if self.batch.is_empty() {
+                let waited = std::mem::take(&mut self.waited);
+                self.mark(device, crate::present_timing::Mark::Batch { waited });
+            }
+            self.batch.push(commands);
+            self.mark(device, crate::present_timing::Mark::After(index));
+            self.free_at = self.free_at.max(ackee_core::profile::now()) + lasting;
+        }
+        self.flush(queue);
+        // What goes to the GPU next some other way (DLSS's own submits, as the rest of the
+        // frame records) must not hold up a copy by time either.
+        if let Some(upcoming) = self.before.get(self.index).copied().flatten()
+            && upcoming > 0.0
+        {
+            let upcoming = std::time::Duration::from_secs_f64(upcoming);
+            self.hold_for_copies(queue, presenter, upcoming);
+            self.free_at = self.free_at.max(ackee_core::profile::now()) + upcoming;
+        }
+    }
+
+    /// Before a frame's generation pass: the frame before's copies go first, whenever they
+    /// are due. The generated frame this pass makes is shown half an interval after the real
+    /// frame before it, and the pass itself runs up to that: a real frame due while it runs
+    /// would be shown late, and one due after it, after the generated frame it should precede.
+    /// So the interval is at least twice the pass, and a frame rate that would make it shorter
+    /// is held to that ([`crate::presentation::ReadyPacer`]).
+    fn before_generation(&mut self, queue: &wgpu::Queue, presenter: Option<&FramePresenter>) {
+        if let Some(presenter) = presenter {
+            while !self.pending.is_empty() {
+                self.let_go(queue, presenter, usize::MAX);
+                self.hold_for_copies(queue, presenter, std::time::Duration::MAX / 4);
+            }
+        }
+    }
+
+    /// After a frame's generation pass is submitted, with its timestamps' keys where it has
+    /// them.
+    fn generation_submitted(&mut self, keys: Option<(u64, u64)>) {
+        let lasting = self.generation.map_or(
+            std::time::Duration::ZERO,
+            std::time::Duration::from_secs_f64,
+        );
+        self.free_at = self.free_at.max(ackee_core::profile::now()) + lasting;
+        if let Some(keys) = keys {
+            if self.generation_pending.len() == 8 {
+                self.generation_pending.pop_front();
+            }
+            self.generation_pending.push_back(keys);
+            self.generation_end = Some((keys.1, None));
+        }
+    }
+
+    /// Lets the copies placed before the frame's command buffer `index` go, and waits for
+    /// them, submitting what is batched first.
+    fn let_go(&mut self, queue: &wgpu::Queue, presenter: &FramePresenter, index: usize) {
+        while let Some(&PendingCopy {
+            count,
+            place: Some(place),
+            ..
+        }) = self.pending.front()
+        {
+            if place > index {
+                break;
+            }
+            self.flush(queue);
+            presenter.let_go(count);
+            presenter.wait_copy(count);
+            self.waited = true;
+            self.pending.pop_front();
+        }
+    }
+
+    /// Waits for the copies going by time that work taking `lasting`, submitted now, would
+    /// hold up on the GPU's queue, submitting what is batched first.
+    fn hold_for_copies(
+        &mut self,
+        queue: &wgpu::Queue,
+        presenter: &FramePresenter,
+        lasting: std::time::Duration,
+    ) {
+        while let Some(&PendingCopy {
+            count, place: None, ..
+        }) = self.pending.front()
+        {
+            let due = match presenter.copy_state(count) {
+                CopyDue::Done => {
+                    self.pending.pop_front();
+                    continue;
+                }
+                CopyDue::Due(due) => due,
+                // The presenter says as soon as the GPU has finished the generated frame.
+                CopyDue::Unknown => {
+                    self.flush(queue);
+                    presenter.wait_known(count);
+                    continue;
+                }
+            };
+            let now = ackee_core::profile::now();
+            // Where the GPU has nothing to do, waiting for a copy costs nothing and the work
+            // waits for any copy due before it would end; where the GPU is behind, waiting
+            // leaves it idle, and the work waits only for a copy due in its first half.
+            let start = self.free_at.max(now);
+            let reach = match self.free_at <= now {
+                true => lasting,
+                false => lasting / 2,
+            };
+            if due.is_some_and(|due| due >= start + reach) {
+                break;
+            }
+            self.flush(queue);
+            presenter.wait_copy(count);
+            self.waited = true;
+            self.pending.pop_front();
+            self.free_at = self.free_at.max(ackee_core::profile::now()) + Self::COPY;
+        }
+    }
+
+    fn mark(&mut self, device: &wgpu::Device, mark: crate::present_timing::Mark) {
+        if let (Some(timer), Some(frame)) = (self.timer.as_ref(), self.frame.as_mut())
+            && let Some(commands) = timer.mark(device, frame, mark)
+        {
+            self.batch.push(commands);
+        }
+    }
+
+    fn flush(&mut self, queue: &wgpu::Queue) {
+        if !self.batch.is_empty() {
+            queue.submit(std::mem::take(&mut self.batch));
+        }
+    }
+
+    /// After the frame's last submit: its timestamps are read out.
+    fn finish_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.flush(queue);
+        if let (Some(timer), Some(frame)) = (self.timer.as_mut(), self.frame.take())
+            && let Some((commands, token)) = timer.finish(device, frame)
+        {
+            queue.submit([commands]);
+            timer.submitted(token);
+        }
+    }
+}
+
+/// On the web there is no render thread, and no presenter to schedule around.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+struct CopySchedule;
+
+#[cfg(target_arch = "wasm32")]
+type FramePresenter = std::convert::Infallible;
+
+#[cfg(target_arch = "wasm32")]
+impl CopySchedule {
+    fn by_place(&self) -> bool {
+        false
+    }
+    fn draw_began(&mut self) {}
+    fn observed_gap(&mut self, _: std::time::Duration) {}
+    fn learn(&mut self, _: &crate::present_timing::ReadyClock) {}
+    fn begin_frame(&mut self, _: &wgpu::Device, _: &wgpu::Queue, _: bool) {}
+    fn submit(
+        &mut self,
+        _: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _: Option<&FramePresenter>,
+        commands: Vec<wgpu::CommandBuffer>,
+    ) {
+        queue.submit(commands);
+    }
+    fn before_generation(&mut self, _: &wgpu::Queue, _: Option<&FramePresenter>) {}
+    fn generation_submitted(&mut self, _: Option<(u64, u64)>) {}
+    fn finish_frame(&mut self, _: &wgpu::Device, _: &wgpu::Queue) {}
+}
+
+/// How the presenter paces one generating frame's two images.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy)]
+struct HeldPacing {
+    /// The display paces presents (V-Sync): each image goes as soon as it can.
+    display_paced: bool,
+    /// Where the copies go by place, the places among the next frame's command buffers
+    /// ([`CopySchedule::placing`]): the presenter submits each when the render thread lets it
+    /// go. Otherwise they go by time, as below.
+    places: Option<(usize, usize)>,
+    /// The generated frame goes no sooner than this after the one before went
+    /// ([`crate::presentation::ReadyPacer::floor`]).
+    floor: Option<std::time::Duration>,
+    /// The real frame goes this long after its generated frame
+    /// ([`crate::presentation::ReadyPacer::hold`], or the CPU's reckoning,
+    /// [`crate::presentation::RealFramePacer::hold_after`], where the GPU keeps no time).
+    hold: Option<std::time::Duration>,
+}
+
+/// A render thread's generating frame's images, for the presenter: its generated frame (unless
+/// the generator started over, when the real frame goes alone and at once) and its real frame,
+/// each held in a texture of its own.
+#[cfg(not(target_arch = "wasm32"))]
+struct HeldFrame {
     surface: std::sync::Arc<wgpu::Surface<'static>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// The copy into the window's texture, and its inputs.
     pipeline: wgpu::RenderPipeline,
-    group: wgpu::BindGroup,
+    generated: Option<wgpu::BindGroup>,
+    real: wgpu::BindGroup,
     profiler_frame: Option<u64>,
+    /// Where the GPU keeps time ([`crate::present_timing`]).
+    clock: Option<std::sync::Arc<crate::present_timing::ReadyClock>>,
+    pacing: HeldPacing,
 }
 
-/// Presents frame generation's real frames from a thread of its own (`ackee-present`), each
-/// at its time, while the render thread draws the next frame.
-///
-/// A render thread's generating frame acquires the window's texture after the frame is
-/// submitted, presents the generated frame, and puts the real frame together into a texture of
-/// its own ([`crate::frame_generation`], `held`), which this thread copies into the window
-/// halfway to the next generated frame ([`crate::presentation::RealFramePacer`]). The render
-/// thread's next acquire of the window waits for it first ([`RenderFrame::flush_real_present`]),
-/// so the window's images are still shown generated, real, generated, and the hold is spent on
-/// neither the main thread nor the render thread.
+/// What the presenter did with a frame's images.
 #[cfg(not(target_arch = "wasm32"))]
-struct RealFramePresenter {
-    requests: Option<std::sync::mpsc::Sender<HeldReal>>,
+#[derive(Debug, Default)]
+struct Shown {
+    /// Each image presented, in order: when, whether it was the generated frame, and the key
+    /// of the timestamp after its copy.
+    presents: Vec<(std::time::Duration, bool, Option<u64>)>,
+    /// The window's surface is out of date, lost or no longer optimal, and wants configuring.
+    reconfigure: bool,
+}
+
+/// Presents a render thread's generating frames from a thread of its own (`ackee-present`),
+/// each image at its time or its place, while the render thread draws the next frame.
+///
+/// A render thread's window draws a generating frame's generated frame and its real frame into
+/// textures of its own ([`crate::frame_generation::FrameGeneration::held`]), two frames' worth,
+/// and hands them here. This thread copies each into the window's next texture and presents
+/// it. By time: the generated frame as soon as the GPU has finished it, but no sooner than the
+/// pacer's floor after the one before, and the real frame half the interval between generated
+/// frames after the GPU finished the generated one, both on the GPU's own timestamps
+/// ([`crate::present_timing`], [`crate::presentation::ReadyPacer`]). By place: each when the
+/// render thread lets it go ([`CopySchedule`]). Neither the main thread nor the render thread
+/// spends the hold, and the frame-generation pass runs on the GPU while the real frame before
+/// is held. With V-Sync the display spaces them and both go at once.
+#[cfg(not(target_arch = "wasm32"))]
+struct FramePresenter {
+    requests: Option<std::sync::mpsc::Sender<HeldFrame>>,
     /// Behind a lock only so that the renderer stays `Sync`: one thread ever receives.
-    done: std::sync::Mutex<std::sync::mpsc::Receiver<Option<std::time::Duration>>>,
-    /// Present the held frame at once rather than at its time.
+    done: std::sync::Mutex<std::sync::mpsc::Receiver<Shown>>,
+    /// Present what is held at once rather than at its time.
     now: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    in_flight: bool,
+    /// Frames handed over and not yet reported on.
+    in_flight: usize,
+    /// Its copies into the window: submitted, let go, and when the next is due.
+    copies: std::sync::Arc<CopyGate>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
+/// The copies into the window the presenter has submitted or given up on, those the render
+/// thread has let go (by place), when its next one is due (by time), and a condition to wait
+/// on them with.
 #[cfg(not(target_arch = "wasm32"))]
-impl RealFramePresenter {
+#[derive(Default)]
+struct CopyGate {
+    state: std::sync::Mutex<CopyState>,
+    changed: std::sync::Condvar,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct CopyState {
+    /// How many copies are submitted or given up on.
+    done: u64,
+    /// How many the render thread has let go.
+    let_go: u64,
+    /// The next copy's number (counting from 1) and when it is due on the profiler's clock
+    /// (`None`: at once), once the presenter knows.
+    next: Option<(u64, Option<std::time::Duration>)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CopyGate {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CopyState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn change(&self, change: impl FnOnce(&mut CopyState)) {
+        change(&mut self.lock());
+        self.changed.notify_all();
+    }
+
+    /// Waits on the state until `until` holds of it, or `stop`.
+    fn wait(&self, until: impl Fn(&CopyState) -> bool, stop: impl Fn() -> bool) {
+        let mut state = self.lock();
+        while !until(&state) && !stop() {
+            state = self
+                .changed
+                .wait_timeout(state, std::time::Duration::from_millis(1))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FramePresenter {
     fn spawn() -> Self {
         let (requests, received) = std::sync::mpsc::channel();
         let (finished, done) = std::sync::mpsc::channel();
         let now = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let copies = std::sync::Arc::new(CopyGate::default());
         let handle = std::thread::Builder::new()
             .name("ackee-present".into())
             .spawn({
-                let now = std::sync::Arc::clone(&now);
-                move || present_held(&received, &finished, &now)
+                let (now, copies) = (std::sync::Arc::clone(&now), std::sync::Arc::clone(&copies));
+                move || present_held(&received, &finished, &now, &copies)
             })
             .expect("the presenting thread starts");
         Self {
             requests: Some(requests),
             done: std::sync::Mutex::new(done),
             now,
-            in_flight: false,
+            in_flight: 0,
+            copies,
             handle: Some(handle),
         }
     }
 
-    /// Hands over a real frame to present at its time.
-    fn hand(&mut self, held: HeldReal) {
-        self.now.store(false, std::sync::atomic::Ordering::Release);
-        self.in_flight = self
-            .requests
-            .as_ref()
-            .is_some_and(|requests| requests.send(held).is_ok());
+    /// Where the presenter's copy number `count` (counting from 1) stands.
+    fn copy_state(&self, count: u64) -> CopyDue {
+        let state = self.copies.lock();
+        match state.next {
+            _ if state.done >= count || !self.alive() => CopyDue::Done,
+            Some((next, due)) if next == count => CopyDue::Due(due),
+            _ => CopyDue::Unknown,
+        }
     }
 
-    /// Waits for the real frame handed over to be presented -- at once (`now`), or at its time
-    /// -- and says when it was, or `None` if nothing was held or the window had no texture for
-    /// it.
-    fn finish(&mut self, now: bool) -> Option<std::time::Duration> {
-        if !std::mem::take(&mut self.in_flight) {
-            return None;
+    /// Waits until the presenter knows when its copy number `count` is due (or has submitted
+    /// it).
+    fn wait_known(&self, count: u64) {
+        ackee_core::profile_scope!("wait for the presenter");
+        self.copies.wait(
+            |state| state.done >= count || state.next.is_some_and(|(next, _)| next == count),
+            || !self.alive(),
+        );
+    }
+
+    /// Lets the presenter's copy number `count` go, where the copies go by place.
+    fn let_go(&self, count: u64) {
+        self.copies
+            .change(|state| state.let_go = state.let_go.max(count));
+    }
+
+    /// Waits until the presenter has submitted its copy number `count` (or given it up).
+    fn wait_copy(&self, count: u64) {
+        if self.copies.lock().done >= count {
+            return;
         }
-        if now {
-            self.now.store(true, std::sync::atomic::Ordering::Release);
+        ackee_core::profile_scope!("wait for the presenter");
+        self.copies
+            .wait(|state| state.done >= count, || !self.alive());
+    }
+
+    fn alive(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+    }
+
+    /// Hands over a frame's images to present at their times.
+    fn hand(&mut self, held: HeldFrame) {
+        self.now.store(false, std::sync::atomic::Ordering::Release);
+        if self
+            .requests
+            .as_ref()
+            .is_some_and(|requests| requests.send(held).is_ok())
+        {
+            self.in_flight += 1;
         }
-        self.done
+    }
+
+    /// What the presenter has shown since the last call: without waiting, and then waiting
+    /// until at most `keep` frames are left with it -- at once (`now`), or at their times.
+    fn collect(&mut self, keep: usize, now: bool) -> Vec<Shown> {
+        let done = self
+            .done
             .get_mut()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .recv()
-            .ok()
-            .flatten()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut shown = Vec::new();
+        while let Ok(frame) = done.try_recv() {
+            self.in_flight = self.in_flight.saturating_sub(1);
+            shown.push(frame);
+        }
+        if self.in_flight > keep && now {
+            self.now.store(true, std::sync::atomic::Ordering::Release);
+            self.copies.change(|_| {});
+        }
+        while self.in_flight > keep {
+            match done.recv() {
+                Ok(frame) => {
+                    self.in_flight -= 1;
+                    shown.push(frame);
+                }
+                // The thread is gone (a panic there): nothing more will be shown.
+                Err(_) => self.in_flight = 0,
+            }
+        }
+        shown
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl Drop for RealFramePresenter {
+impl Drop for FramePresenter {
     fn drop(&mut self) {
         drop(self.requests.take());
+        self.now.store(true, std::sync::atomic::Ordering::Release);
+        self.copies.change(|_| {});
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
     }
 }
 
-/// The presenting thread: for each held real frame, acquires the window's next texture (waiting,
-/// where the GPU is behind, while it holds the frame anyway), waits for the frame's time (or to be
-/// told to go at once), copies the frame in and presents it.
+/// The presenting thread: for each generating frame, presents the generated frame and the
+/// real one, each at its time or when let go (or at once, when told to go now).
 #[cfg(not(target_arch = "wasm32"))]
 fn present_held(
-    requests: &std::sync::mpsc::Receiver<HeldReal>,
-    done: &std::sync::mpsc::Sender<Option<std::time::Duration>>,
+    requests: &std::sync::mpsc::Receiver<HeldFrame>,
+    done: &std::sync::mpsc::Sender<Shown>,
     now: &std::sync::atomic::AtomicBool,
+    copies: &CopyGate,
 ) {
     ackee_core::profile::name_thread("ackee-present");
     let mut margin = crate::presentation::SleepMargin::default();
+    // When the last generated frame was finished on the GPU, on the profiler's clock.
+    let mut last_generated: Option<std::time::Duration> = None;
+    // The copies submitted or given up on.
+    let mut count = 0;
     while let Ok(held) = requests.recv() {
         ackee_core::profile::file_thread_under(held.profiler_frame);
-        let texture = {
-            ackee_core::profile_scope!("acquire");
-            match held.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(texture)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Some(texture),
-                // The render thread reconfigures the window at its next acquire.
-                _ => None,
+        let stop = || now.load(std::sync::atomic::Ordering::Acquire);
+        let mut shown = Shown::default();
+        let by_time = !held.pacing.display_paced && held.pacing.places.is_none();
+        let mut real_due = None;
+        if let Some(generated) = held.generated.as_ref() {
+            count += 1;
+            // By time, as soon as the GPU has finished the frame -- the copy follows the
+            // frame-generation pass on the GPU's queue, so it can be submitted before then --
+            // but no sooner than the floor after the generated frame before.
+            let when = match (by_time, held.pacing.places) {
+                (true, _) => When::At(
+                    last_generated
+                        .zip(held.pacing.floor)
+                        .map(|(last, floor)| last + floor)
+                        .filter(|due| *due > ackee_core::profile::now()),
+                ),
+                (false, Some(_)) => When::LetGo(count),
+                (false, None) => When::At(None),
+            };
+            if let When::At(due) = when {
+                copies.change(|state| state.next = Some((count, due)));
             }
-        };
-        if let (Some(due), Some(_)) = (held.due, texture.as_ref()) {
-            crate::presentation::wait_until_or(due, &mut margin, || {
-                now.load(std::sync::atomic::Ordering::Acquire)
+            let presented = present_held_image(
+                &held,
+                generated,
+                when,
+                true,
+                (&mut margin, copies),
+                stop,
+                &mut shown,
+            );
+            copies.change(|state| {
+                state.done = count;
+                state.next = None;
             });
+            if let Some((at, key)) = presented {
+                // When the GPU finished it, which is when it could be shown: the real frame
+                // is held from there.
+                let ready = match (&held.clock, key, by_time) {
+                    (Some(clock), Some(key), true) => wait_for_gpu(clock, &held.device, key, stop),
+                    _ => None,
+                };
+                last_generated = Some(ready.unwrap_or(at));
+                real_due = held
+                    .pacing
+                    .hold
+                    .filter(|_| by_time)
+                    .map(|hold| ready.unwrap_or(at) + hold);
+            }
         }
-        let at = {
-            ackee_core::profile_scope!("frame generation present");
-            texture.map(|texture| {
-                let view = texture.texture.create_view(&Default::default());
-                let mut encoder =
-                    held.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("ackee frame generation held real frame"),
-                        });
-                {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("ackee frame generation held real frame"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    pass.set_pipeline(&held.pipeline);
-                    pass.set_bind_group(0, &held.group, &[]);
-                    pass.draw(0..3, 0..1);
-                }
-                held.queue.submit([encoder.finish()]);
-                drop(view);
-                ackee_core::profile_scope!("present");
-                held.queue.present(texture);
-                ackee_core::profile::now()
-            })
+        count += 1;
+        let when = match held.pacing.places {
+            Some(_) if !held.pacing.display_paced => When::LetGo(count),
+            _ => When::At(real_due),
         };
+        if let When::At(due) = when {
+            copies.change(|state| state.next = Some((count, due)));
+        }
+        present_held_image(
+            &held,
+            &held.real,
+            when,
+            false,
+            (&mut margin, copies),
+            stop,
+            &mut shown,
+        );
+        copies.change(|state| {
+            state.done = count;
+            state.next = None;
+        });
         ackee_core::profile::file_thread_under(None);
-        if done.send(at).is_err() {
+        if done.send(shown).is_err() {
             return;
         }
     }
 }
 
+/// When the presenter submits a copy.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy)]
+enum When {
+    /// At this time on the profiler's clock, or at once.
+    At(Option<std::time::Duration>),
+    /// When the render thread has let copy number this go.
+    LetGo(u64),
+}
+
+/// When the GPU finished what was stamped under `key`, on the profiler's clock: looked for
+/// every quarter of a millisecond until it comes back, or until `stop`, or for a tenth of a
+/// second (a readback that failed never comes). `None` where it did not come, or the clock
+/// cannot yet say where the GPU's time falls on the CPU's.
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for_gpu(
+    clock: &crate::present_timing::ReadyClock,
+    device: &wgpu::Device,
+    key: u64,
+    stop: impl Fn() -> bool,
+) -> Option<std::time::Duration> {
+    ackee_core::profile_scope!("wait for the GPU");
+    let given_up = ackee_core::profile::now() + std::time::Duration::from_millis(100);
+    loop {
+        clock.poll(device);
+        if let Some(ready) = clock.ready(key) {
+            return clock.to_cpu(ready);
+        }
+        if stop() || ackee_core::profile::now() > given_up {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_micros(250));
+    }
+}
+
+/// Copies one held image into the window's next texture and presents it `when` (at once when
+/// `stop` says so), and notes it in `shown`. Returns when it was presented and the key of the
+/// timestamp after its copy, or `None` where the window had no texture to give.
+#[cfg(not(target_arch = "wasm32"))]
+fn present_held_image(
+    held: &HeldFrame,
+    image: &wgpu::BindGroup,
+    when: When,
+    generated: bool,
+    (margin, copies): (&mut crate::presentation::SleepMargin, &CopyGate),
+    stop: impl Fn() -> bool,
+    shown: &mut Shown,
+) -> Option<(std::time::Duration, Option<u64>)> {
+    let texture = {
+        ackee_core::profile_scope!("acquire");
+        match held.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
+            wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
+                shown.reconfigure = true;
+                Some(texture)
+            }
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                // The render thread configures the window again before its next frame.
+                shown.reconfigure = true;
+                None
+            }
+            // Hidden, or timed out: this image is not shown.
+            _ => None,
+        }
+    }?;
+    // The copy is recorded before the wait, so that what is left at the image's time is the
+    // submit and the present.
+    let view = texture.texture.create_view(&Default::default());
+    let mut encoder = held
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ackee frame generation held frame"),
+        });
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ackee frame generation held frame"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&held.pipeline);
+        pass.set_bind_group(0, image, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    let stamp = held.clock.as_ref().and_then(|clock| {
+        let key = clock.next_key();
+        clock.stamp(&held.device, &mut encoder, key, true)
+    });
+    let commands = encoder.finish();
+    drop(view);
+    match when {
+        When::At(Some(due)) => {
+            crate::presentation::wait_until_or(due, margin, &stop);
+        }
+        When::At(None) => {}
+        When::LetGo(count) => {
+            ackee_core::profile_scope!("wait to be let go");
+            copies.wait(|state| state.let_go >= count, &stop);
+        }
+    }
+    // A real frame's present is inside this scope, a generated frame's is not: what the traces
+    // tell them apart by.
+    let _scope = (!generated).then(|| ackee_core::profile::scope("frame generation present"));
+    let submitted = ackee_core::profile::now();
+    held.queue.submit([commands]);
+    let key = match (held.clock.as_ref(), stamp) {
+        (Some(clock), Some(stamp)) => Some(clock.submitted(stamp, submitted)),
+        _ => None,
+    };
+    {
+        ackee_core::profile_scope!("present");
+        held.queue.present(texture);
+    }
+    let at = ackee_core::profile::now();
+    shown.presents.push((at, generated, key));
+    Some((at, key))
+}
+
 impl RenderFrame {
-    /// Whether this frame's generated frame is shown at the end of its draw and its real frame
-    /// by the presenter ([`RealFramePresenter`]): a render thread's window, generating.
+    /// Whether this frame's images are shown by the presenter ([`FramePresenter`]): a render
+    /// thread's window, generating.
     fn late_generation(&self) -> bool {
         !cfg!(target_arch = "wasm32")
             && self.pipelined
@@ -2689,41 +3520,108 @@ impl RenderFrame {
             && self.frame_generation_available()
     }
 
-    /// Lets the presenter show the real frame it holds, at once if it has not yet, and notes
-    /// it: before anything else acquires or reconfigures the window's surface.
-    fn flush_real_present(&mut self) {
-        self.wait_real_present(true);
+    /// The clock a render thread's generating window times its presents on the GPU with, made
+    /// the first time it is asked for; `None` where the device writes no timestamps inside
+    /// encoders.
+    fn ready_clock(&mut self) -> Option<std::sync::Arc<crate::present_timing::ReadyClock>> {
+        let (device, queue) = (&self.device, &self.queue);
+        self.ready_clock
+            .get_or_insert_with(|| crate::present_timing::ReadyClock::new(device, queue))
+            .clone()
     }
 
-    /// Waits for the presenter to show the real frame it holds -- at once (`now`), or at its
-    /// time -- and notes it.
-    fn wait_real_present(&mut self, now: bool) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(presenter) = self.real_presenter.as_mut()
-            && let Some(at) = presenter.finish(now)
+    /// Notes when the GPU finished the presents it has reported on since the last call, and
+    /// what that says of the real frames' place so far.
+    fn collect_ready_times(&mut self) {
+        let Some(Some(clock)) = self.ready_clock.as_ref() else {
+            return;
+        };
+        clock.poll(&self.device);
+        self.copy_schedule.learn(clock);
+        let log = self.frame_generation.log_mut();
+        for (key, ready) in clock.take_arrived() {
+            log.set_ready(key, ready);
+        }
+        let recent = log.recent();
+        let skip = recent.len().saturating_sub(64);
+        let first = log.presented() - recent.len() as u64 + skip as u64;
+        // Where the copies go by place, the real frames' misses are the places' and not the
+        // hold's to correct.
+        let correcting = !self.copy_schedule.by_place();
+        self.ready_pacer
+            .observe(first, recent.iter().skip(skip), correcting);
+        // The newest generated and real frames the GPU has timed: how far apart they came.
+        let newest = recent
+            .iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .find_map(|pair| match (pair[1], pair[0]) {
+                (g, r) if g.generated && !r.generated => r.ready.zip(g.ready),
+                _ => None,
+            });
+        if let Some((r, g)) = newest
+            && let Some(gap) = r.checked_sub(g)
+            && self.observed_key != Some(r)
         {
-            self.frame_generation.log_mut().record_at(at, false);
+            self.observed_key = Some(r);
+            self.copy_schedule.observed_gap(gap);
+        }
+    }
+
+    /// Notes what the presenter has shown, leaving at most `keep` frames with it, and
+    /// configures the window again where it said to.
+    fn note_shown(&mut self, keep: usize, now: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(presenter) = self.real_presenter.as_mut() else {
+                return;
+            };
+            let mut shown = presenter.collect(keep, now);
+            // The window is configured again with nothing of the presenter's in flight, since
+            // it may be holding the window's texture.
+            let reconfigure = shown.iter().any(|shown| shown.reconfigure);
+            if reconfigure {
+                shown.extend(presenter.collect(0, true));
+            }
+            for shown in shown {
+                for (at, generated, key) in shown.presents {
+                    self.frame_generation
+                        .log_mut()
+                        .record_timed(at, generated, key);
+                }
+            }
+            if reconfigure && let Target::Surface { surface, config } = &self.target {
+                surface.configure(&self.device, config);
+            }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = now;
+        let _ = (keep, now);
     }
 
-    /// A render thread's generating frame, after the frame is submitted: acquires the window's
-    /// texture, draws the generated frame into it and presents it, and puts the real frame
-    /// together for the presenter to show halfway to the next generated frame. The real frame
-    /// the frame before left is shown first, since a window shows its images in the order they
-    /// are acquired. `motion`: whether the frame drew the depth and motion the generator reads.
+    /// Lets the presenter show everything it holds, at once, and notes it: before anything
+    /// else acquires or reconfigures the window's surface.
+    fn flush_real_present(&mut self) {
+        self.note_shown(0, true);
+    }
+
+    /// A render thread's generating frame, after the frame is submitted: draws the generated
+    /// frame and puts the real frame together into held textures, and hands both to the
+    /// presenter, which shows them while the next frame is drawn. `motion`: whether the frame
+    /// drew the depth and motion the generator reads.
     fn present_generated_late(
         &mut self,
         frame: crate::frame_generation::GenerationFrame,
         motion: bool,
     ) -> Result<(), RenderError> {
-        // The real frame the frame before left is shown at its time, before this frame's
-        // generated one: a frame that got here early waits for it (it would mostly have waited in
-        // the acquire, for the GPU, anyway), and one that got here late finds it shown.
-        self.wait_real_present(false);
-        let Some(acquired) = self.acquire()? else {
-            // Nothing to show it on: the generator starts over with the next frame.
+        // What the presenter showed since the frame before, and room for this frame's images:
+        // it holds at most the frame before's.
+        self.note_shown(crate::frame_generation::HELD_SLOTS - 1, false);
+        // The frame before's copies go to the GPU before this frame's generation pass (DLSS's
+        // submits as it records).
+        self.copy_schedule
+            .before_generation(&self.queue, self.real_presenter.as_ref());
+        let Some(slot) = self.frame_generation.next_held(&self.device) else {
             let _ = self.frame_generation.finish_frame();
             self.frame_generation.skip_frame();
             return Ok(());
@@ -2733,7 +3631,16 @@ impl RenderFrame {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ackee frame generation"),
             });
-        if motion {
+        let clock = self.ready_clock();
+        let generation_began = clock.as_ref().and_then(|clock| {
+            let key = clock.next_key();
+            clock.stamp(&self.device, &mut encoder, key, false)
+        });
+        // Before anything is recorded: DLSS's generator submits what it is handed as it
+        // records, and a timestamp's clock is only learnt from if it was submitted no sooner
+        // than said ([`crate::present_timing::ReadyClock`]).
+        let submitted = ackee_core::profile::now();
+        if motion && let Some(output) = self.frame_generation.held_generated(slot).cloned() {
             ackee_core::profile_scope!("frame generation");
             self.frame_generation.record(
                 &self.device,
@@ -2742,42 +3649,70 @@ impl RenderFrame {
                 &frame,
                 self.screen_space.depth_texture(),
                 self.screen_space.velocity_texture(),
-                acquired.texture(),
+                &output,
             );
         }
-        // As a synchronous window's: a generator that started over or failed draws the real
-        // frame over the window's texture instead, shown at once.
+        // As a synchronous window's: a generator that started over or failed shows the real
+        // frame alone, at once.
         let drew = self.frame_generation.finish_frame();
         let present_generated = drew && !frame.reset;
-        let view = acquired.texture().create_view(&Default::default());
-        match present_generated {
-            true => self.frame_generation.record_real_held(&mut encoder),
-            false => self.frame_generation.record_real(&mut encoder, &view),
-        }
-        drop(view);
+        self.frame_generation.record_real_held(&mut encoder, slot);
+        let generation_ended = clock.as_ref().and_then(|clock| {
+            let key = clock.next_key();
+            clock.stamp(&self.device, &mut encoder, key, false)
+        });
         self.queue.submit([encoder.finish()]);
-        self.present(acquired, present_generated)?;
+        let keys = match (clock.as_ref(), generation_began, generation_ended) {
+            (Some(clock), Some(began), Some(ended)) => Some((
+                clock.submitted(began, submitted),
+                clock.submitted(ended, submitted),
+            )),
+            _ => None,
+        };
+        self.copy_schedule.generation_submitted(keys);
         #[cfg(not(target_arch = "wasm32"))]
-        if present_generated
-            && let (Target::Surface { surface, .. }, Some((pipeline, group))) =
-                (&self.target, self.frame_generation.held())
+        if let (Target::Surface { surface, config }, Some((pipeline, generated, real))) =
+            (&self.target, self.frame_generation.held(slot))
         {
-            let due = self
-                .real_pacer
-                .due(self.frame_generation.log().recent().iter().copied());
-            let held = HeldReal {
-                due,
+            let display_paced = crate::presentation::waits_for_display(config.present_mode);
+            if self.real_presenter.is_none() {
+                self.real_presenter = Some(FramePresenter::spawn());
+                self.copy_schedule.presenter_started();
+            }
+            let places = match display_paced {
+                true => None,
+                false => self.copy_schedule.placing(self.ready_pacer.interval()),
+            };
+            let log = self.frame_generation.log();
+            let pacing = HeldPacing {
+                display_paced,
+                places,
+                floor: self.ready_pacer.floor(self.copy_schedule.fed_by_the_cpu()),
+                hold: self.ready_pacer.hold().or_else(|| {
+                    self.real_pacer
+                        .hold_after(log.recent().iter().rev().take(8).copied())
+                }),
+            };
+            // The copies this frame's images take, which the next frame's submits must not
+            // hold up on the GPU's queue. With V-Sync the display holds them, not the queue.
+            self.copy_schedule.handed(present_generated, &pacing);
+            let held = HeldFrame {
                 surface: std::sync::Arc::clone(surface),
                 device: self.device.clone(),
                 queue: self.queue.clone(),
                 pipeline,
-                group,
+                generated: present_generated.then_some(generated),
+                real,
                 profiler_frame: self.profiler_frame,
+                clock,
+                pacing,
             };
-            self.real_presenter
-                .get_or_insert_with(RealFramePresenter::spawn)
-                .hand(held);
+            if let Some(presenter) = self.real_presenter.as_mut() {
+                presenter.hand(held);
+            }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (clock, present_generated);
         Ok(())
     }
 }
@@ -3074,11 +4009,21 @@ pub(crate) struct RenderFrame {
     /// reads, the real frame waiting to be presented, and what was presented
     /// ([`crate::frame_generation`]).
     frame_generation: crate::frame_generation::FrameGeneration,
-    /// With a render thread, the thread that presents frame generation's real frames and when
-    /// it does (Phase 23; [`RealFramePresenter`]).
-    #[cfg(not(target_arch = "wasm32"))]
-    real_presenter: Option<RealFramePresenter>,
+    /// With a render thread, the thread that presents frame generation's images and when it
+    /// does (Phase 23; [`FramePresenter`]). Never one on the web.
+    real_presenter: Option<FramePresenter>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     real_pacer: crate::presentation::RealFramePacer,
+    /// Where the GPU says when presents were finished, when a render thread's real frames go
+    /// ([`crate::presentation::ReadyPacer`]).
+    ready_pacer: crate::presentation::ReadyPacer,
+    /// A render thread's generating window's submits, around the presenter's copies, and the
+    /// last real frame whose gap after its generated frame it has learnt from.
+    copy_schedule: CopySchedule,
+    observed_key: Option<std::time::Duration>,
+    /// When a render thread's generating window's presents were finished on the GPU, where the
+    /// device can say ([`crate::present_timing`]): made with the first such present.
+    ready_clock: Option<Option<std::sync::Arc<crate::present_timing::ReadyClock>>>,
     /// Whether this frame half draws on a render thread ([`Renderer::set_pipelined`]).
     pipelined: bool,
     /// Dynamic resolution: the setting, and the controller and frame timer while it runs
@@ -4287,9 +5232,12 @@ impl Renderer {
                 upscale_key: None,
                 upscale_fallbacks_logged: [false; 2],
                 frame_generation,
-                #[cfg(not(target_arch = "wasm32"))]
                 real_presenter: None,
                 real_pacer: crate::presentation::RealFramePacer::default(),
+                ready_clock: None,
+                ready_pacer: Default::default(),
+                copy_schedule: CopySchedule::default(),
+                observed_key: None,
                 pipelined: false,
                 dynamic,
                 vsync_mode: Default::default(),
@@ -7052,8 +8000,10 @@ impl Renderer {
     /// simulation never runs more than one frame ahead of the draw. What only the frame
     /// half knows -- the render size and scale, dynamic resolution, frame generation's log --
     /// reads back as the frame before the one being drawn left it; the settings and the
-    /// commands (a resize, a shader reload) go with the next packet. Frame generation's real
-    /// frame is presented by the thread ([`crate::presentation::RealFramePacer`]).
+    /// commands (a resize, a shader reload) go with the next packet. Frame generation's images
+    /// are presented off the thread that simulates: a window's by a thread of its own, on the
+    /// GPU's times ([`crate::presentation::ReadyPacer`]), and a recording renderer's real frame
+    /// by the render thread ([`crate::presentation::RealFramePacer`]).
     ///
     /// Turning it off waits for the thread's draw and stops the thread, and returns what that
     /// draw came to. Headless runs, the editor and the tests stay synchronous; on the web
@@ -11499,6 +12449,9 @@ impl RenderFrame {
         } = packet;
         let (camera, light_transform, light) = (&camera, &light_transform, &light);
         self.apply_frame_settings(settings);
+        // How long this frame half waited for the frame since it drew the last one: where it
+        // waits, the CPU hands the frames over at its own pace (a frame rate limit).
+        self.copy_schedule.draw_began();
         // The pools the draw reads are the packet's (`self.drawn`), not the renderer's own.
         self.drawn = pools;
         // What was uploaded since the last frame, into the arena the frame owns.
@@ -11514,6 +12467,7 @@ impl RenderFrame {
         if let Some(timer) = self.gpu_timer.as_mut() {
             timer.collect(&self.device);
         }
+        self.collect_ready_times();
         // An upscaler draws below the output's size, so textures are sampled as sharply as they
         // would be at the output's: the mip bias rides in the parameter uniform, written before
         // it is uploaded. Zero whenever no upscaler draws, which uploads nothing new.
@@ -16172,8 +17126,15 @@ impl RenderFrame {
             }
         }
         let head = encoder.finish();
+        // A render thread's generating window submits around the copies the presenter has to
+        // make, and times each command buffer on the GPU to know what it would hold up.
+        let mut schedule = std::mem::take(&mut self.copy_schedule);
+        let presenter = self.real_presenter.as_ref().filter(|_| late);
+        schedule.begin_frame(device, queue, presenter.is_some());
         let recorded = graph
-            .record(device, queue, graph_pool, timer, vec![head])
+            .record_submitting(device, graph_pool, timer, vec![head], &mut |commands| {
+                schedule.submit(device, queue, presenter, commands);
+            })
             .expect("the frame graph is well formed");
         let mut encoder = self
             .device
@@ -16228,8 +17189,11 @@ impl RenderFrame {
             // The groups' command buffers in declaration order, RTX Mega Geometry's raw one
             // among them where it was spliced, then the frame's end.
             ackee_core::profile_scope!("render submit");
-            self.queue
-                .submit(recorded.commands.into_iter().chain([encoder.finish()]));
+            let presenter = self.real_presenter.as_ref().filter(|_| late);
+            let commands = recorded.commands.into_iter().chain([encoder.finish()]);
+            schedule.submit(&self.device, &self.queue, presenter, commands.collect());
+            schedule.finish_frame(&self.device, &self.queue);
+            self.copy_schedule = schedule;
         }
         if let Some(rays) = self.cluster_rays.as_mut() {
             rays.submitted(&self.queue);
@@ -19164,6 +20128,56 @@ fn newest_modification(dir: &std::path::Path) -> Option<std::time::SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where a frame's own work spans half the interval, the copies go by place: the first
+    /// place for the generated frame that leaves one for the real frame nearly half the
+    /// interval on, with DLSS's own work before a command buffer counted before its place.
+    /// With room to wait for a command buffer, they go by time.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn copies_go_by_place_where_the_frame_leaves_no_room() {
+        let ms = |ms: f64| Some(ms / 1000.0);
+        // The villa at 1600x900 with FSR 3: its command buffers (ms), then a 2.64 ms pass.
+        let mut schedule = CopySchedule {
+            lasting: [0.0, 0.1, 0.0, 0.6, 1.0, 3.1, 0.7, 0.2, 0.0, 0.0]
+                .map(ms)
+                .to_vec(),
+            before: vec![ms(0.0); 10],
+            generation: ms(2.64),
+            ..CopySchedule::default()
+        };
+        let interval = |ms: f64| Some(std::time::Duration::from_secs_f64(ms / 1000.0));
+        assert_eq!(schedule.placing(interval(16.7)), None, "60 fps leaves room");
+        let (generated, real) = schedule.placing(interval(8.9)).expect("placed");
+        let places: [f64; 11] = [0.0, 0.0, 0.1, 0.1, 0.7, 1.7, 4.8, 5.5, 5.7, 5.7, 5.7];
+        let gap = places[real] - places[generated] + 0.05;
+        assert!(
+            (gap - 4.45).abs() <= 8.9 * 0.05,
+            "{gap} ms from place {generated} to {real}"
+        );
+        assert!(schedule.by_place());
+        // The same places stay while they do nearly as well.
+        assert_eq!(schedule.placing(interval(9.0)), Some((generated, real)));
+        // DLSS's own submits before the eighth command buffer come before the copy there.
+        let mut dlss = CopySchedule {
+            lasting: [0.0, 0.1, 0.0, 0.6, 0.5, 1.5, 0.4, 0.2, 0.0]
+                .map(ms)
+                .to_vec(),
+            before: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+                .map(ms)
+                .to_vec(),
+            generation: ms(2.2),
+            ..CopySchedule::default()
+        };
+        let (generated, real) = dlss.placing(interval(6.7)).expect("placed");
+        let places: [f64; 10] = [0.0, 0.0, 0.1, 0.1, 0.7, 1.2, 2.7, 4.1, 4.3, 4.3];
+        let gap = places[real] - places[generated] + 0.05;
+        assert!(
+            (gap - 3.35).abs() <= 6.7 * 0.02,
+            "{gap} ms from place {generated} to {real}"
+        );
+        assert_eq!(dlss.placing(None), None, "nothing known, nothing placed");
+    }
 
     /// An oversized texture is a bug in an asset, not in the GPU, and the renderer's answer is
     /// to draw the biggest version of it the device can hold rather than to fail validating.

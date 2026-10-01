@@ -53,6 +53,7 @@ mod pipeline_cache;
 mod post;
 pub mod precipitation;
 mod presence;
+mod present_timing;
 pub mod presentation;
 mod probes;
 mod ray_reconstruction;
@@ -149,7 +150,6 @@ pub use presence::{insert_renderer, remove_renderer};
 pub use presentation::VsyncMode;
 pub use ray_reconstruction::RayReconstructionGuideImages;
 pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLECTION_PROBE_SIZE};
-pub use rooms::{Portal, Room, RoomReport};
 pub use renderer::{
     DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,
     WIND_REFERENCE_SPEED, WindFrame,
@@ -158,6 +158,7 @@ pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
     TextureOptions, read_texture, read_texture_async,
 };
+pub use rooms::{Portal, Room, RoomReport};
 pub use skinning::{MORPH_WEIGHT_SLOTS, SkinningMode};
 pub use subsurface::{DiffusionProfile, MAX_DIFFUSION_PROFILES};
 pub use surface_state::{

@@ -64,6 +64,14 @@ use ackee_upscale::frame_generation::{
 /// How many presents the log keeps the time of: several minutes at a few hundred a second.
 const PRESENT_HISTORY: usize = 1 << 16;
 
+/// GPU times, or presents waiting for theirs, kept at most: a few frames' worth, as they come
+/// back a frame or two late.
+const KEYS_KEPT: usize = 64;
+
+/// How many generating frames' images a render thread's window holds at once: one the
+/// presenter shows while the next is drawn into the other.
+pub(crate) const HELD_SLOTS: usize = 2;
+
 /// The formats the generators take the frame in: the window's format must be one of them.
 const GENERATOR_FORMATS: [wgpu::TextureFormat; 6] = [
     wgpu::TextureFormat::Rgba8Unorm,
@@ -81,6 +89,11 @@ pub struct PresentRecord {
     pub at: Duration,
     /// Whether it was a generated frame rather than a rendered one.
     pub generated: bool,
+    /// When the GPU finished drawing it, on the GPU's own clock (only differences between two
+    /// of these mean anything), where it was timed: a render thread's generating window
+    /// times its presents, a frame or two after they are made ([`crate::present_timing`]).
+    /// A present is shown no earlier than this, however early `present` was called.
+    pub ready: Option<Duration>,
 }
 
 /// An image a recording renderer presented ([`crate::Renderer::recording`]).
@@ -98,6 +111,12 @@ pub(crate) struct PresentLog {
     presented: u64,
     generated: u64,
     recent: VecDeque<PresentRecord>,
+    /// When the GPU finished images whose presents are not noted yet (a present made on another
+    /// thread is noted when the render thread next hears of it), by the timestamp's key.
+    early: VecDeque<(u64, Duration)>,
+    /// Presents noted whose GPU time has not come back yet: the timestamp's key, and the
+    /// present's number.
+    awaiting: VecDeque<(u64, u64)>,
 }
 
 impl PresentLog {
@@ -108,7 +127,37 @@ impl PresentLog {
 
     /// Notes one present made at `at` (on another thread, which says when).
     pub(crate) fn record_at(&mut self, at: Duration, generated: bool) -> PresentRecord {
-        let record = PresentRecord { at, generated };
+        self.record_timed(at, generated, None)
+    }
+
+    /// Notes one present made at `at` whose image the GPU timed under `key`
+    /// ([`crate::present_timing::ReadyClock`]): its time is filled in when it comes back
+    /// ([`PresentLog::set_ready`]), before or after this.
+    pub(crate) fn record_timed(
+        &mut self,
+        at: Duration,
+        generated: bool,
+        key: Option<u64>,
+    ) -> PresentRecord {
+        let index = self.presented;
+        let ready =
+            key.and_then(
+                |key| match self.early.iter().position(|(early, _)| *early == key) {
+                    Some(position) => self.early.remove(position).map(|(_, ready)| ready),
+                    None => {
+                        if self.awaiting.len() == KEYS_KEPT {
+                            self.awaiting.pop_front();
+                        }
+                        self.awaiting.push_back((key, index));
+                        None
+                    }
+                },
+            );
+        let record = PresentRecord {
+            at,
+            generated,
+            ready,
+        };
         self.presented += 1;
         self.generated += u64::from(generated);
         if self.recent.len() == PRESENT_HISTORY {
@@ -120,6 +169,31 @@ impl PresentLog {
 
     pub(crate) fn presented(&self) -> u64 {
         self.presented
+    }
+
+    /// Notes when the GPU finished the image timed under `key`, whether its present is noted
+    /// yet or not. Times for no present (a window that had no texture to give) are let go
+    /// among the oldest.
+    pub(crate) fn set_ready(&mut self, key: u64, ready: Duration) {
+        let Some(position) = self
+            .awaiting
+            .iter()
+            .position(|(awaiting, _)| *awaiting == key)
+        else {
+            if self.early.len() == KEYS_KEPT {
+                self.early.pop_front();
+            }
+            self.early.push_back((key, ready));
+            return;
+        };
+        let (_, index) = self.awaiting.remove(position).expect("just found");
+        let first = self.presented - self.recent.len() as u64;
+        if let Some(record) = index
+            .checked_sub(first)
+            .and_then(|offset| self.recent.get_mut(offset as usize))
+        {
+            record.ready = Some(ready);
+        }
     }
 
     pub(crate) fn generated(&self) -> u64 {
@@ -207,10 +281,19 @@ pub(crate) struct Targets {
     ui_view: wgpu::TextureView,
     /// The composite's inputs for the real frame.
     real: wgpu::BindGroup,
-    /// The real frame put together and held, for a render thread to present while it draws the
-    /// next frame (Phase 23), and the copy's inputs.
-    held_view: wgpu::TextureView,
-    held: wgpu::BindGroup,
+    /// A render thread's window's generated and real frames, held for the thread presenting
+    /// them while the next frame is drawn (Phase 23): made with the first such frame.
+    held: Option<[HeldImages; HELD_SLOTS]>,
+}
+
+/// One generating frame's images, held for the presenter, and the copies' inputs. (A render
+/// thread's window only, which the web has none of.)
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+struct HeldImages {
+    generated: wgpu::Texture,
+    generated_copy: wgpu::BindGroup,
+    real_view: wgpu::TextureView,
+    real_copy: wgpu::BindGroup,
 }
 
 impl Targets {
@@ -228,7 +311,8 @@ struct Composite {
     format: wgpu::TextureFormat,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
-    /// Copies a held real frame into the window's texture (`fs_copy`).
+    /// Copies a held image -- a render thread's window's generated or real frame -- into the
+    /// window's texture (`fs_copy`).
     copy: wgpu::RenderPipeline,
 }
 
@@ -261,6 +345,8 @@ pub(crate) struct FrameGeneration {
     record_failed: AtomicBool,
     /// A real frame is drawn and waits to be presented.
     pending: bool,
+    /// Which held images the next generating frame of a render thread's window draws into.
+    next_held: usize,
     log: PresentLog,
 }
 
@@ -279,6 +365,7 @@ impl FrameGeneration {
             fresh: false,
             record_failed: AtomicBool::new(false),
             pending: false,
+            next_held: 0,
             log: PresentLog::default(),
         }
     }
@@ -346,21 +433,48 @@ impl FrameGeneration {
         self.generated_last_frame = false;
     }
 
-    /// Puts the real frame together into the held texture rather than the window's (see
-    /// [`FrameGeneration::held`]).
-    pub(crate) fn record_real_held(&self, encoder: &mut wgpu::CommandEncoder) {
-        if let Some(targets) = self.targets.as_ref() {
-            self.record_real(encoder, &targets.held_view);
+    /// The held images a render thread's generating frame draws into (see
+    /// [`FrameGeneration::held`]): the next of [`HELD_SLOTS`], made the first time. `None`
+    /// without targets.
+    pub(crate) fn next_held(&mut self, device: &wgpu::Device) -> Option<usize> {
+        let (targets, composite) = (self.targets.as_mut()?, self.composite.as_ref()?);
+        if targets.held.is_none() {
+            targets.held = Some(std::array::from_fn(|_| {
+                HeldImages::new(device, &composite.layout, targets.format, targets.size)
+            }));
+        }
+        let slot = self.next_held;
+        self.next_held = (slot + 1) % HELD_SLOTS;
+        Some(slot)
+    }
+
+    /// The texture a render thread's generating frame draws its generated frame into, in
+    /// place of the window's.
+    pub(crate) fn held_generated(&self, slot: usize) -> Option<&wgpu::Texture> {
+        Some(&self.targets.as_ref()?.held.as_ref()?[slot].generated)
+    }
+
+    /// Puts the real frame together into a held texture rather than the window's.
+    pub(crate) fn record_real_held(&self, encoder: &mut wgpu::CommandEncoder, slot: usize) {
+        if let Some(held) = self.targets.as_ref().and_then(|t| t.held.as_ref()) {
+            self.record_real(encoder, &held[slot].real_view);
         }
     }
 
-    /// What copies the held real frame into a window's texture: the pipeline and its inputs.
-    pub(crate) fn held(&self) -> Option<(wgpu::RenderPipeline, wgpu::BindGroup)> {
-        let (Some(targets), Some(composite)) = (self.targets.as_ref(), self.composite.as_ref())
-        else {
-            return None;
-        };
-        Some((composite.copy.clone(), targets.held.clone()))
+    /// What copies held images into a window's texture: the pipeline, and its inputs for the
+    /// generated frame and for the real one.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn held(
+        &self,
+        slot: usize,
+    ) -> Option<(wgpu::RenderPipeline, wgpu::BindGroup, wgpu::BindGroup)> {
+        let held = &self.targets.as_ref()?.held.as_ref()?[slot];
+        let composite = self.composite.as_ref()?;
+        Some((
+            composite.copy.clone(),
+            held.generated_copy.clone(),
+            held.real_copy.clone(),
+        ))
     }
 
     /// Takes whether the last frame drawn generated, for the frame starting now.
@@ -707,32 +821,9 @@ impl Targets {
             "ackee ui layer",
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        let held_frame = texture(
-            "ackee held real frame",
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
         let hudless_view = hudless.create_view(&Default::default());
         let ui_view = ui.create_view(&Default::default());
-        let held_view = held_frame.create_view(&Default::default());
-        let group = |colour: &wgpu::TextureView, ui: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("ackee frame generation composite"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(colour),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(ui),
-                    },
-                ],
-            })
-        };
-        let real = group(&hudless_view, &ui_view);
-        // The copy reads only the first; the layout wants both.
-        let held = group(&held_view, &held_view);
+        let real = composite_group(device, layout, &hudless_view, &ui_view);
         Self {
             size,
             format,
@@ -741,8 +832,69 @@ impl Targets {
             ui,
             ui_view,
             real,
-            held_view,
-            held,
+            held: None,
+        }
+    }
+}
+
+/// The composite's inputs: a colour and a UI layer.
+fn composite_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    colour: &wgpu::TextureView,
+    ui: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ackee frame generation composite"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(colour),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(ui),
+            },
+        ],
+    })
+}
+
+impl HeldImages {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+    ) -> Self {
+        let texture = |label| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                // As a window's texture is drawn into, and read by the copy into one.
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let generated = texture("ackee held generated frame");
+        let real = texture("ackee held real frame");
+        let generated_view = generated.create_view(&Default::default());
+        let real_view = real.create_view(&Default::default());
+        // The copy reads only the first; the layout wants both.
+        Self {
+            generated_copy: composite_group(device, layout, &generated_view, &generated_view),
+            real_copy: composite_group(device, layout, &real_view, &real_view),
+            generated,
+            real_view,
         }
     }
 }
@@ -811,6 +963,34 @@ impl Composite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A present timed on the GPU gets its time whether the time comes back before the
+    /// present is noted (a real frame presented on another thread) or after; a time for a
+    /// present never made is let go.
+    #[test]
+    fn gpu_times_find_their_presents_by_key() {
+        let ms = |ms: u64| Duration::from_millis(ms);
+        let mut log = PresentLog::default();
+        log.record_timed(ms(1), true, Some(10));
+        log.set_ready(10, ms(3));
+        log.set_ready(11, ms(6));
+        log.record_timed(ms(2), false, Some(11));
+        log.record_timed(ms(4), true, Some(12));
+        log.record_at(ms(5), false);
+        log.set_ready(99, ms(9));
+        let ready: Vec<_> = log.recent().iter().map(|record| record.ready).collect();
+        assert_eq!(ready, [Some(ms(3)), Some(ms(6)), None, None]);
+        log.set_ready(12, ms(7));
+        assert_eq!(log.recent()[2].ready, Some(ms(7)));
+        for key in 100..100 + KEYS_KEPT as u64 * 2 {
+            log.set_ready(key, ms(1));
+        }
+        assert_eq!(
+            log.early.len(),
+            KEYS_KEPT,
+            "times for no present are let go"
+        );
+    }
 
     #[test]
     fn the_log_counts_every_present_and_keeps_the_recent_ones() {

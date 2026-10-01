@@ -609,9 +609,14 @@ fn report_presents(world: &mut World) {
         None => println!("presented {presented} frames ({generated} generated)"),
     }
     // Where frames were generated, how evenly the real frames sat between them: each real frame's
-    // time after its generated frame, as a share of the time to the next generated frame.
-    if let Some(pacing) = frame_generation_pacing(timed) {
-        println!("{pacing}");
+    // time after its generated frame, as a share of the time to the next generated frame. Once
+    // as presented, and once as the GPU finished the images, where it timed them: an image
+    // reaches the display no earlier than both.
+    if let Some(pacing) = frame_generation_pacing(timed, |present| Some(present.at)) {
+        println!("frame generation pacing: {pacing}");
+    }
+    if let Some(pacing) = frame_generation_pacing(timed, |present| present.ready) {
+        println!("frame generation pacing on the GPU: {pacing}");
     }
     // Whether virtual models traced their full-detail clusters (RTX Mega Geometry), where the
     // GPU could, and what the clusters held at the end.
@@ -654,20 +659,26 @@ fn report_presents(world: &mut World) {
     }
 }
 
-/// `frame generation pacing: ...` for a run's presents (oldest first), where generated and real
-/// frames alternate: the median share of the generated-to-generated interval at which the real
-/// frame was shown (half is even), how many real frames were within a tenth of half, and how many
-/// presents alternated as generated, real, generated.
-fn frame_generation_pacing(presents: &[ackee_engine::render::PresentRecord]) -> Option<String> {
+/// How evenly a run's presents (oldest first) were paced where generated and real frames
+/// alternate, by the time `at` gives each (when it was presented, or when the GPU finished it):
+/// the median share of the generated-to-generated interval at which the real frame came (half is
+/// even), how many real frames were within a tenth of half, and how many presents alternated as
+/// generated, real, generated.
+fn frame_generation_pacing(
+    presents: &[ackee_engine::render::PresentRecord],
+    at: impl Fn(&ackee_engine::render::PresentRecord) -> Option<std::time::Duration>,
+) -> Option<String> {
     let mut shares = Vec::new();
     for triple in presents.windows(3) {
         if let [g, r, next] = triple
             && g.generated
             && !r.generated
             && next.generated
-            && next.at > g.at
+            && let (Some(g), Some(r), Some(next)) = (at(g), at(r), at(next))
+            && next > g
         {
-            shares.push((r.at - g.at).as_secs_f64() / (next.at - g.at).as_secs_f64());
+            let (g, r, next) = (g.as_secs_f64(), r.as_secs_f64(), next.as_secs_f64());
+            shares.push((r - g) / (next - g));
         }
     }
     if shares.is_empty() {
@@ -683,7 +694,7 @@ fn frame_generation_pacing(presents: &[ackee_engine::render::PresentRecord]) -> 
         .count();
     shares.sort_by(f64::total_cmp);
     Some(format!(
-        "frame generation pacing: real frames at {:.1}% of the generated interval (median), \
+        "real frames at {:.1}% of the generated interval (median), \
          {:.1}% of them within 10% of half, {:.1}% of presents alternating, over {} intervals",
         shares[shares.len() / 2] * 100.0,
         within as f64 * 100.0 / shares.len() as f64,

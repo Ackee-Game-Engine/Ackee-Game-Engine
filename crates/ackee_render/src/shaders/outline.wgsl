@@ -19,6 +19,15 @@
 // fog loses its lines with its colours. Its colour arrives already undone for the tonemapper
 // and the white balance; it is divided by this frame's exposure here, the metered one where
 // the scene is metered.
+//
+// A surface under an appearance override's opacity (common/appearance.wgsl) is in the
+// pre-pass as a dither: its gaps are pixels of whatever is behind it, and each would read as a
+// silhouette. The pre-pass marks such a surface's pixels with its opacity (the scatter
+// target's alpha), and where any tap here lands on one, the taps are read with the gaps
+// closed: a pixel off the surface with two or more of its four neighbours on it, and nearer,
+// stands for the nearest of them. The surface is then outlined where it stands, a pixel out
+// at most, and its ink thins with its opacity. Where no tap lands on one, none of this runs
+// and the line is the one it always was.
 
 #include "common/lighting.wgsl"
 #include "common/depth.wgsl"
@@ -43,6 +52,9 @@ struct OutlineParams {
 @group(1) @binding(2) var outline_normals: texture_2d<f32>;
 // 1 x 1: red is log2 of the metered exposure (exposure.rs).
 @group(1) @binding(3) var outline_exposure: texture_2d<f32>;
+// The pre-pass scatter target: its alpha is the opacity of a surface under an appearance
+// override, and 1 everywhere else.
+@group(1) @binding(4) var outline_coverage: texture_2d<f32>;
 
 struct OutlineOut {
     @builtin(position) position: vec4<f32>,
@@ -79,6 +91,61 @@ fn inverse_depth(raw: f32) -> f32 {
 
 fn outline_normal(pixel: vec2<i32>) -> vec3<f32> {
     return octahedral_decode(textureLoad(outline_normals, outline_pixel(pixel), 0).rg);
+}
+
+// The opacity the pre-pass marked a pixel with: below 1 only on a dithered surface.
+fn outline_opacity(pixel: vec2<i32>) -> f32 {
+    return textureLoad(outline_coverage, outline_pixel(pixel), 0).a;
+}
+
+// Whether a pixel is on a dithered surface. An 8-bit 1 is exactly 1.
+fn on_dithered(pixel: vec2<i32>) -> bool {
+    return outline_opacity(pixel) < 1.0;
+}
+
+// A tap with a dithered surface's gaps closed: its inverse depth, the pixel whose normal it
+// stands for, and that pixel's opacity.
+struct Filled {
+    w: f32,
+    at: vec2<i32>,
+    opacity: f32,
+};
+
+fn filled_tap(pixel: vec2<i32>) -> Filled {
+    var out: Filled;
+    out.w = inverse_depth(outline_raw_depth(pixel));
+    out.at = pixel;
+    out.opacity = outline_opacity(pixel);
+    if out.opacity < 1.0 {
+        return out;
+    }
+    var steps = array<vec2<i32>, 4>(
+        vec2<i32>(1, 0),
+        vec2<i32>(-1, 0),
+        vec2<i32>(0, 1),
+        vec2<i32>(0, -1),
+    );
+    var count = 0;
+    var best = out;
+    for (var i = 0; i < 4; i++) {
+        let q = pixel + steps[i];
+        let opacity = outline_opacity(q);
+        if opacity < 1.0 {
+            let w = inverse_depth(outline_raw_depth(q));
+            if w > out.w {
+                count += 1;
+                if w > best.w {
+                    best.w = w;
+                    best.at = q;
+                    best.opacity = opacity;
+                }
+            }
+        }
+    }
+    if count >= 2 {
+        return best;
+    }
+    return out;
 }
 
 // What one ring of taps says about this pixel: how much ink it asks for, and the nearest
@@ -134,40 +201,116 @@ fn ring(centre: vec2<i32>, distance: i32, w0: f32, n0: vec3<f32>, near: f32, far
     return out;
 }
 
+// The same ring over taps with a dithered surface's gaps closed (filled_tap).
+fn filled_ring(centre: vec2<i32>, distance: i32, w0: f32, n0: vec3<f32>, near: f32, far: f32, crease: f32) -> Ring {
+    var steps = array<vec2<i32>, 4>(
+        vec2<i32>(distance, 0),
+        vec2<i32>(0, distance),
+        vec2<i32>(distance, distance),
+        vec2<i32>(distance, -distance),
+    );
+    var out: Ring;
+    out.coverage = 0.0;
+    out.nearest = w0;
+    for (var i = 0; i < 4; i++) {
+        let a = filled_tap(centre - steps[i]);
+        let b = filled_tap(centre + steps[i]);
+        let wa = a.w;
+        let wb = b.w;
+        let nearest = max(w0, max(wa, wb));
+        out.nearest = max(out.nearest, nearest);
+        let second = abs(wa + wb - 2.0 * w0) / max(nearest, 1e-8);
+        let silhouette = smoothstep(outline.settings.y, outline.settings.y * 2.0, second);
+        let side = select(far, near, w0 > 0.5 * (wa + wb));
+        out.coverage = max(out.coverage, silhouette * side);
+        if w0 > 0.0 && wa > 0.0 && wb > 0.0 {
+            let turn_a = 1.0 - dot(n0, outline_normal(a.at));
+            let turn_b = 1.0 - dot(n0, outline_normal(b.at));
+            let fold = abs(turn_a - turn_b);
+            let folded = smoothstep(outline.settings.z, outline.settings.z * 1.5, fold);
+            out.coverage = max(out.coverage, folded * crease);
+        }
+    }
+    return out;
+}
+
+// Whether any tap of a ring `distance` pixels out lands on a dithered surface.
+fn ring_dithered(centre: vec2<i32>, distance: i32) -> bool {
+    var any_on = false;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            any_on = any_on || on_dithered(centre + vec2<i32>(x, y) * distance);
+        }
+    }
+    return any_on;
+}
+
 @fragment
 fn fs_outline(in: OutlineOut) -> @location(0) vec4<f32> {
     let centre = vec2<i32>(floor(in.position.xy));
     // Half the line's width, in pixels: how far it reaches either side of the edge.
     let reach = outline.settings.x;
-    let w0 = inverse_depth(outline_raw_depth(centre));
+    let r = i32(ceil(reach - 0.001));
+    // A dithered surface under any tap: read them all with its gaps closed.
+    let dithered = ring_dithered(centre, 1) || (r >= 2 && ring_dithered(centre, r));
+    var w0 = inverse_depth(outline_raw_depth(centre));
+    var n0_at = centre;
+    // How much of its ink a dithered surface keeps: all of it from about half opacity, none
+    // below a sixth, where its cells are too far apart to close and every one of them would
+    // be ringed.
+    var thinning = 1.0;
+    if dithered {
+        let filled = filled_tap(centre);
+        w0 = filled.w;
+        n0_at = filled.at;
+        thinning = smoothstep(0.15, 0.5, filled.opacity);
+    }
     var n0 = vec3<f32>(0.0, 1.0, 0.0);
     if w0 > 0.0 {
-        n0 = outline_normal(centre);
+        n0 = outline_normal(n0_at);
     }
     // The pixels either side of the edge. The line's width is 2 * reach: up to one pixel of it
     // on the near side, the rest on the far side. A crease splits it evenly, with a quarter of
     // a pixel more so that a thin one is still a line rather than a shading.
     let width = 2.0 * reach;
-    let inner = ring(
-        centre,
-        1,
-        w0,
-        n0,
-        clamp(width, 0.0, 1.0),
-        clamp(width - 1.0, 0.0, 1.0),
-        clamp(reach + 0.25, 0.0, 1.0),
-    );
+    var inner: Ring;
+    if dithered {
+        inner = filled_ring(
+            centre,
+            1,
+            w0,
+            n0,
+            clamp(width, 0.0, 1.0),
+            clamp(width - 1.0, 0.0, 1.0),
+            clamp(reach + 0.25, 0.0, 1.0),
+        );
+    } else {
+        inner = ring(
+            centre,
+            1,
+            w0,
+            n0,
+            clamp(width, 0.0, 1.0),
+            clamp(width - 1.0, 0.0, 1.0),
+            clamp(reach + 0.25, 0.0, 1.0),
+        );
+    }
     var coverage = inner.coverage;
     var nearest = inner.nearest;
     // A line wider than two pixels: the taps as far out as it reaches, the last of them as
     // much as the width asks for.
-    let r = i32(ceil(reach - 0.001));
     if r >= 2 {
         let part = clamp(reach - f32(r - 1), 0.0, 1.0);
-        let outer = ring(centre, r, w0, n0, part, part, part);
+        var outer: Ring;
+        if dithered {
+            outer = filled_ring(centre, r, w0, n0, part, part, part);
+        } else {
+            outer = ring(centre, r, w0, n0, part, part, part);
+        }
         coverage = max(coverage, outer.coverage);
         nearest = max(nearest, outer.nearest);
     }
+    coverage *= thinning;
     if coverage <= 0.001 || nearest <= 0.0 {
         return vec4<f32>(0.0);
     }

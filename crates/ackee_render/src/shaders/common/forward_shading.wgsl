@@ -3,6 +3,8 @@
 // entry points per material template. Include after common/material.wgsl and
 // common/lighting.wgsl.
 
+#include "common/appearance.wgsl"
+
 struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec3<f32>,
@@ -17,6 +19,12 @@ struct VertexOut {
     // How much of this draw's dither survives (common/object.wgsl): 1 for everything but a
     // model crossing between two levels of detail.
     @location(6) @interpolate(flat) fade: f32,
+    // The draw's appearance override (common/appearance.wgsl): rgb one minus its tint, w how
+    // much of the base colour the tint replaces; and its coverage, x one minus its opacity,
+    // y the dither's offset. Zero for no override, which is what a vertex stage that never
+    // sets them leaves.
+    @location(7) @interpolate(flat) appearance: vec4<f32>,
+    @location(8) @interpolate(flat) coverage: vec2<f32>,
 };
 
 // What `VertexOut.meshlet` holds on a triangle that did not come from a meshlet.
@@ -444,6 +452,8 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         material_porosity(),
     );
     albedo = vec4<f32>(weather.albedo, albedo.a);
+    // The appearance override's tint, on the surface as the weather left it.
+    albedo = vec4<f32>(apply_appearance(albedo.rgb, in.appearance), albedo.a);
     roughness = weather.roughness;
     metallic = weather.metallic;
     n = weather.normal;
@@ -702,18 +712,18 @@ fn dither_threshold(pixel: vec2<f32>) -> f32 {
 
 // Whether a fading draw keeps this pixel. A model crossing between two levels of detail draws
 // both, one keeping `fade` of the pixels and the other the rest, so between them they cover
-// the silhouette exactly once.
+// the silhouette exactly once; an appearance override's opacity keeps its share of the cells
+// first (common/appearance.wgsl), turned by the frame's dither phase (`frame.debug.y`).
 fn lod_keeps(in: VertexOut) -> bool {
-    if in.fade >= 1.0 {
+    if in.fade >= 1.0 && in.coverage.x <= 0.0 {
         return true;
     }
-    let threshold = dither_threshold(in.clip_position.xy);
-    // A positive fade keeps the cells below it; a negative one keeps the cells the matching
-    // positive fade left, so the two levels of a crossover interleave exactly.
-    if in.fade > 0.0 {
-        return threshold < in.fade;
-    }
-    return threshold >= 1.0 + in.fade;
+    return coverage_keeps(
+        dither_threshold(in.clip_position.xy),
+        in.fade,
+        in.coverage,
+        f32(frame.debug.y),
+    );
 }
 
 @fragment
@@ -765,7 +775,8 @@ fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
     if !lod_keeps(in) {
         discard;
     }
-    return vec4<f32>(albedo.rgb + material_emissive_factor() * emissive_map, albedo.a);
+    let tinted = apply_appearance(albedo.rgb, in.appearance);
+    return vec4<f32>(tinted + material_emissive_factor() * emissive_map, albedo.a);
 }
 
 // The overdraw debug view: every fragment of every surface adds the same small amount, with

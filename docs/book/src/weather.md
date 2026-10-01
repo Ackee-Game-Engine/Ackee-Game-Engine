@@ -179,6 +179,20 @@ directional light is a direction and nothing else, and one pointing up is not "t
 A sun is expected to be a root entity. One parented to something else is turned in its parent's
 space, which is almost certainly not what was meant.
 
+**A night lit by the moon.** A scene that never has day -- a wood held at midnight -- can leave the
+`sun` out and give the `moon` light `shadows: true`. With no sun, the first light with shadows is
+the main light, so the moon takes the cascades, shades as the key light and lights the clouds; the
+sky still knows it is the moon, and draws the night around it: the stars out, the moon's own disc
+(its `moon_angular_diameter`) and its scattering, rather than a day lit from the moon's direction.
+Its brightness is the light's own `intensity`, which a game can turn with the moon's phase:
+
+```ron
+(
+    name: Some("Moon"),
+    directional_light: Some((color: (0.72, 0.80, 1.0), intensity: 0.6, shadows: true, moon: true)),
+),
+```
+
 **The model** is the textbook declination and hour angle, and its simplifications are deliberate:
 the orbit is a circle, there is no equation of time (solar noon is 12:00 every day), there are no
 time zones and no longitude, and the March equinox is pinned to noon on day 80 — which makes the

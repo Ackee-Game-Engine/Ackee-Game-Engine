@@ -328,6 +328,7 @@ impl OutlineGpu {
                 texture(1),
                 texture(2),
                 texture(3),
+                texture(4),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -398,6 +399,7 @@ impl OutlineGpu {
         depth: &wgpu::TextureView,
         normals: &wgpu::TextureView,
         exposure: &wgpu::TextureView,
+        coverage: &wgpu::TextureView,
     ) {
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(uniform));
         if self
@@ -426,6 +428,10 @@ impl OutlineGpu {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(exposure),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(coverage),
                 },
             ],
         });

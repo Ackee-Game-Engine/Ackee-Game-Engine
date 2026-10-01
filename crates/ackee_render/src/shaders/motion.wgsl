@@ -32,6 +32,7 @@ struct MotionView {
     wind: vec4<f32>,
     // x: this frame's wind time in seconds, y: last frame's. A swaying surface stands still in
     // both matrices, so the difference these two make is the whole of its motion vector.
+    // z: the appearance override's dither phase, as the forward pass has it (`frame.debug.y`).
     wind_time: vec4<f32>,
 };
 
@@ -69,6 +70,11 @@ struct MotionOut {
     // detail writes the fine level's depth over the whole silhouette and the coarse level
     // loses the depth test everywhere -- which is a crossover with only one level in it.
     @location(6) @interpolate(flat) fade: f32,
+    // The appearance override (common/appearance.wgsl), as the forward pass gets it: the
+    // pre-pass keeps exactly the cells the forward pass will, and the tint goes into Ray
+    // Reconstruction's albedo guide.
+    @location(7) @interpolate(flat) appearance: vec4<f32>,
+    @location(8) @interpolate(flat) coverage: vec2<f32>,
 };
 
 fn motion_out(
@@ -93,33 +99,24 @@ fn motion_out(
     out.normal = normal;
     out.tangent = tangent;
     out.fade = fade;
+    out.appearance = object_appearance(object);
+    // The frame's dither phase rides in the offset: the view uniform is the vertex stage's.
+    out.coverage = object_coverage(object) + vec2<f32>(0.0, view.wind_time.z);
     return out;
 }
 
-// A 4x4 ordered dither, the same one the forward pass uses.
-fn motion_dither(pixel: vec2<f32>) -> f32 {
-    let x = u32(pixel.x) & 3u;
-    let y = u32(pixel.y) & 3u;
-    var bayer = array<f32, 16>(
-        0.0, 8.0, 2.0, 10.0,
-        12.0, 4.0, 14.0, 6.0,
-        3.0, 11.0, 1.0, 9.0,
-        15.0, 7.0, 13.0, 5.0,
-    );
-    return (bayer[y * 4u + x] + 0.5) / 16.0;
-}
-
+// The forward pass's test (`lod_keeps` in common/forward_shading.wgsl), on the same 4x4
+// ordered dither and the same phase.
 fn motion_lod_keeps(in: MotionOut) -> bool {
-    if in.fade >= 1.0 {
+    if in.fade >= 1.0 && in.coverage.x <= 0.0 {
         return true;
     }
-    let threshold = motion_dither(in.clip_position.xy);
-    // A positive fade keeps the cells below it; a negative one keeps the cells the matching
-    // positive fade left, so the two levels of a crossover interleave exactly.
-    if in.fade > 0.0 {
-        return threshold < in.fade;
-    }
-    return threshold >= 1.0 + in.fade;
+    return coverage_keeps(
+        ordered_dither(in.clip_position.xy),
+        in.fade,
+        in.coverage,
+        0.0,
+    );
 }
 
 @vertex
@@ -334,11 +331,14 @@ fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
         // an eye's cornea scatters nothing and the rest of the eyeball does.
         material_subsurface_code_at(in.uv),
     );
-    out.scatter = vec4<f32>(material_scatter_albedo(in.uv, in.uv1), 1.0);
+    // Its alpha is the surface's opacity under an appearance override, 1 for everything else
+    // (and where nothing was drawn): the outline reads it to tell a dithered surface's gaps
+    // from its silhouette.
+    out.scatter = vec4<f32>(material_scatter_albedo(in.uv, in.uv1), 1.0 - in.coverage.x);
 #ifdef RR_GUIDES
     // The surface as the forward shader starts from it, before decals and the weather: a face
     // (skin, an eye, a tooth) is shaded as a dielectric whatever its map says.
-    let base = material_albedo(in.uv, in.uv1).rgb;
+    let base = apply_appearance(material_albedo(in.uv, in.uv1).rgb, in.appearance);
     var metallic = material.params.x
         * material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, in.uv, in.uv1).b;
     if surface_kind() != SURFACE_STANDARD {

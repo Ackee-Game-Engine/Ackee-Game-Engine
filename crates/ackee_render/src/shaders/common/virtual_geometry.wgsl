@@ -67,6 +67,24 @@ struct VirtualObject {
     normal_matrix: mat4x4<f32>,
 };
 
+// The object's appearance override, as `object_appearance` in common/object.wgsl reads it.
+fn vg_object_appearance(object: VirtualObject) -> vec4<f32> {
+    return vec4<f32>(
+        object.normal_matrix[0].w,
+        object.normal_matrix[1].w,
+        object.normal_matrix[2].w,
+        object.normal_matrix[3].w,
+    );
+}
+
+// Its coverage, as `object_coverage` reads it: x one minus the opacity, y the dither's offset.
+// A virtual model is never a view model, so the column holds the plain encoding.
+fn vg_object_coverage(object: VirtualObject) -> vec2<f32> {
+    let v = max(object.normal_matrix[3].z, 0.0);
+    let dither = floor(v * 0.5);
+    return vec2<f32>(v - 2.0 * dither, dither);
+}
+
 // What a cluster's page table entry holds when it is not in the resident buffer. Must match
 // `NOT_RESIDENT` in virtual_geometry.rs.
 const VG_NOT_RESIDENT: u32 = 0xffffffffu;

@@ -78,6 +78,9 @@ band the eye is not in (`samples/fogbound_rust/src/sight.rs`); [ADR
 0062](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md)
 has the measurements behind it.
 
+To fade a part out rather than switch it off -- or to draw it tinted, as a ghost or a copy in
+fog -- give it an `Appearance` instead: see [Tints, fades and ghosts](appearance.md).
+
 ### Rooms and portals
 
 A building seen from inside it is mostly walls: whatever is in the other rooms is hidden, and the

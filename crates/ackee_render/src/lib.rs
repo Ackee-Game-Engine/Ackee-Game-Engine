@@ -12,6 +12,7 @@
 //! development.
 
 pub mod animation;
+pub mod appearance;
 mod asset_changes;
 pub mod atmosphere;
 pub mod backend;
@@ -87,6 +88,7 @@ pub use ackee_upscale::Quality as UpscalerQuality;
 /// The network DLSS Super Resolution runs ([`Renderer::set_dlss_model`]).
 pub use ackee_upscale::dlss::DlssModel;
 pub use ackee_upscale::dlss::set_project_id as set_dlss_project_id;
+pub use appearance::Appearance;
 pub use camera_effects::{DepthOfField, MotionBlur, circle_of_confusion};
 pub use caps::{RenderCaps, Tier};
 pub use cloth::{

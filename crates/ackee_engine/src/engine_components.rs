@@ -11,8 +11,8 @@ use ackee_physics::{CharacterController, Collider, RigidBody};
 use ackee_reflect::{PropertyValue, Reflect};
 use ackee_render::animation::Animator;
 use ackee_render::{
-    Camera, Camera2d, DirectionalLight, MaterialParameter, ParticleEmitter, PointLight, Portal,
-    SpotLight, Sprite, Visibility,
+    Appearance, Camera, Camera2d, DirectionalLight, MaterialParameter, ParticleEmitter, PointLight,
+    Portal, SpotLight, Sprite, Visibility,
 };
 use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
@@ -47,6 +47,7 @@ pub fn engine_components() -> EngineComponents {
         "StreamingSource",
     ));
     registry.register(visibility());
+    registry.register(appearance());
     registry.register(mirrored::<Portal, PortalFields>("Portal"));
     registry
 }
@@ -116,6 +117,72 @@ fn visibility() -> EngineComponent {
     EngineComponent {
         name: "Visibility",
         ty: VisibilityFields::type_desc(),
+        get,
+        set: Some(set),
+    }
+}
+
+/// The appearance override (ADR 0070): a tint and a dithered opacity on an entity and its
+/// subtree. Every entity has it, as `Visibility` does: one without reads the plain appearance
+/// (a white tint at no share, opacity 1, dither 0), and writing any field adds the component.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct AppearanceFields {
+    /// rgb multiplies the base colour; the fourth component is how much of it the tint
+    /// colour then replaces.
+    #[reflect(color)]
+    tint: [f32; 4],
+    /// The share of the surface drawn, by an ordered dither: 1 whole, 0 nothing.
+    opacity: f32,
+    /// Which cells of the dither a fraction keeps first, 0 to 15.
+    dither: u32,
+}
+
+impl AppearanceFields {
+    fn of(appearance: &Appearance) -> Self {
+        Self {
+            tint: appearance.tint,
+            opacity: appearance.opacity,
+            dither: appearance.dither,
+        }
+    }
+}
+
+fn appearance() -> EngineComponent {
+    fn get(world: &World, entity: Entity) -> Option<PropertyValue> {
+        world.is_alive(entity).then(|| {
+            let appearance = world.get::<Appearance>(entity).copied().unwrap_or_default();
+            AppearanceFields::of(&appearance).to_value()
+        })
+    }
+    fn set(world: &mut World, entity: Entity, value: &PropertyValue) -> Result<(), String> {
+        if !world.is_alive(entity) {
+            return Err("no such entity".into());
+        }
+        let current = world.get::<Appearance>(entity).copied().unwrap_or_default();
+        let mut fields = AppearanceFields::of(&current);
+        fields.apply(value).map_err(|e| e.to_string())?;
+        let written = Appearance {
+            tint: fields.tint,
+            opacity: fields.opacity,
+            dither: fields.dither % 16,
+        };
+        // Written only when it differs (reading first: `get_mut` marks the value changed), so a
+        // game that sets the same value every frame does not have the renderer resolve the
+        // overrides again every frame.
+        if world.get::<Appearance>(entity) == Some(&written) {
+            return Ok(());
+        }
+        match world.get_mut::<Appearance>(entity) {
+            Some(appearance) => *appearance = written,
+            None => {
+                let _ = world.insert(entity, written);
+            }
+        }
+        Ok(())
+    }
+    EngineComponent {
+        name: "Appearance",
+        ty: AppearanceFields::type_desc(),
         get,
         set: Some(set),
     }
@@ -786,6 +853,86 @@ mod tests {
             panic!("{inner:?}");
         };
         assert!((inner - 5.0).abs() < 1e-4);
+    }
+
+    /// Any live entity reads the plain appearance, and writing a field adds the component with
+    /// the others as they were; the override reaches the entity's subtree.
+    #[test]
+    fn appearance_is_a_field_of_every_entity() {
+        let registry = engine_components();
+        let mut world = World::new();
+        let group = world.spawn_bundle((Transform::default(),));
+        let piece = world.spawn_bundle((Transform::default(),));
+        ackee_scene::hierarchy::set_parent(&mut world, piece, Some(group), false).unwrap();
+        let field =
+            |world: &World, entity, name| registry.get_field(world, entity, "Appearance", name);
+        assert_eq!(
+            field(&world, group, "opacity"),
+            Some(PropertyValue::F32(1.0))
+        );
+        assert_eq!(
+            field(&world, group, "tint"),
+            Some(PropertyValue::Color([1.0, 1.0, 1.0, 0.0]))
+        );
+        assert_eq!(field(&world, group, "dither"), Some(PropertyValue::U32(0)));
+        assert!(ackee_render::appearance::resolved(&world).is_empty());
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Appearance",
+                "opacity",
+                PropertyValue::F32(0.65),
+            )
+            .unwrap();
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Appearance",
+                "tint",
+                PropertyValue::Color([0.8, 0.9, 1.0, 0.35]),
+            )
+            .unwrap();
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Appearance",
+                "dither",
+                PropertyValue::U32(19),
+            )
+            .unwrap();
+        let written = world.get::<Appearance>(group).copied().unwrap();
+        assert_eq!(written.opacity, 0.65);
+        assert_eq!(written.tint, [0.8, 0.9, 1.0, 0.35]);
+        assert_eq!(
+            written.dither, 3,
+            "the offset wraps at the pattern's sixteen cells"
+        );
+        let resolved = ackee_render::appearance::resolved(&world);
+        assert_eq!(resolved.get(&piece), Some(&written));
+        // Writing the value it already has leaves the component unchanged.
+        world.increment_change_tick();
+        let tick = world.change_tick();
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Appearance",
+                "opacity",
+                PropertyValue::F32(0.65),
+            )
+            .unwrap();
+        assert!(
+            world
+                .query_ref_filtered_since::<Entity, ackee_ecs::Changed<Appearance>>(tick)
+                .next()
+                .is_none(),
+            "an unchanged write marks nothing changed"
+        );
+        world.despawn(piece);
+        assert_eq!(field(&world, piece, "opacity"), None);
     }
 
     /// Any live entity reads `visible`, and writing it switches the entity (and so everything

@@ -44,6 +44,8 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
     out.fade = object_fade(object);
+    out.appearance = object_appearance(object);
+    out.coverage = object_coverage(object);
     return out;
 }
 
@@ -66,6 +68,8 @@ fn vs_skinned(
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
     out.fade = object_fade(object);
+    out.appearance = object_appearance(object);
+    out.coverage = object_coverage(object);
     return out;
 }
 
@@ -87,6 +91,8 @@ fn vs_morphed(in: VertexIn, @location(9) morph_row: u32) -> VertexOut {
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
     out.fade = object_fade(object);
+    out.appearance = object_appearance(object);
+    out.coverage = object_coverage(object);
     return out;
 }
 
@@ -115,5 +121,7 @@ fn vs_skinned_morphed(
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
     out.fade = object_fade(object);
+    out.appearance = object_appearance(object);
+    out.coverage = object_coverage(object);
     return out;
 }

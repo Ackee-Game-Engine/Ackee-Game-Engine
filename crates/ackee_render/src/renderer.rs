@@ -809,7 +809,8 @@ struct ShadowViewUniform {
     view_proj: [[f32; 4]; 4],
     /// As the frame uniform's.
     wind: [f32; 4],
-    /// x: this frame's wind time in seconds (the cascade never needs last frame's).
+    /// x: this frame's wind time in seconds (the cascade never needs last frame's), y: the
+    /// appearance override's dither phase.
     wind_time: [f32; 4],
 }
 
@@ -1526,6 +1527,9 @@ struct Draw {
     /// Whether the GPU-driven path culls and draws it (its mesh's meshlets), decided once where
     /// the draw is made rather than again by every list that asks.
     driven: bool,
+    /// The entity's appearance override ([`crate::Appearance`]) as the object buffer carries
+    /// it: zero for none.
+    appearance: crate::appearance::ObjectAppearance,
 }
 
 /// A static mesh's draw as extraction leaves it: entity, model, renderer, fade, and whether
@@ -1537,10 +1541,28 @@ const EXTRACT_CHUNK: usize = 256;
 
 impl Draw {
     /// Whether the material asks for something only the classic vertex path does: a sway, a
-    /// mesh left out of the shadow views, or a view model's squeezed depth. The GPU-driven
-    /// path emits its vertices and picks its casters without a material to ask.
+    /// mesh left out of the shadow views, or a view model's squeezed depth -- or the entity
+    /// has an appearance override, whose dither the shadow views need a fragment stage for.
+    /// The GPU-driven path emits its vertices and picks its casters without a material to ask.
     fn needs_vertex_path(&self) -> bool {
-        self.sway || !self.cast_shadows || self.view_model
+        self.sway
+            || !self.cast_shadows
+            || self.view_model
+            || self.appearance != crate::appearance::ObjectAppearance::default()
+    }
+
+    /// Which shadow pipeline the draw casts with: 0 opaque (depth only), 1 masked (the
+    /// material's cutoff, and an override's dither), 2 an opaque material under an override's
+    /// opacity (the dither alone).
+    fn shadow_mode(&self) -> u8 {
+        match (
+            self.key.template == MaterialTemplate::Masked,
+            self.appearance.dithered(),
+        ) {
+            (true, _) => 1,
+            (false, true) => 2,
+            (false, false) => 0,
+        }
     }
 }
 
@@ -1579,7 +1601,7 @@ type SceneEntry = (
 /// What shadow draws must share: masked, skinned, morphing, the material (masked only), mesh,
 /// palette, posed copy and morph pairs.
 type ShadowBatchKey = (
-    bool,
+    u8,
     bool,
     bool,
     Option<Handle<Material>>,
@@ -1842,6 +1864,10 @@ pub(crate) struct FrameContent {
     hair: Vec<WornHair>,
     /// Cloth, and where the entity wearing it is.
     cloth: Vec<(Entity, Mat4, crate::cloth::ClothRenderer)>,
+    /// The appearance overrides, resolved down the hierarchy ([`crate::appearance::resolved`]):
+    /// every entity drawn with one. Shared with the assets half, which makes it again only
+    /// when an override or the hierarchy changes.
+    appearances: std::sync::Arc<std::collections::HashMap<Entity, crate::Appearance>>,
 }
 
 enum Target {
@@ -3813,6 +3839,10 @@ pub(crate) struct RenderAssets {
     hidden_switched: bool,
     /// The world's change tick when `hidden` was last made; `None` makes it again.
     hidden_tick: Option<u64>,
+    /// The appearance overrides as the last frame resolved them ([`crate::Appearance`]).
+    appearances: std::sync::Arc<std::collections::HashMap<Entity, crate::Appearance>>,
+    /// The world's change tick when `appearances` was last made; `None` makes it again.
+    appearance_tick: Option<u64>,
     /// Whether rooms and portals cull what their walls hide ([`Renderer::set_room_culling`]).
     room_culling: bool,
     /// What the last frame's room culling came to ([`Renderer::room_report`]). Behind a lock
@@ -5208,6 +5238,8 @@ impl Renderer {
                 editor_hidden: std::collections::HashSet::new(),
                 hidden_switched: false,
                 hidden_tick: None,
+                appearances: std::sync::Arc::default(),
+                appearance_tick: None,
                 room_culling: true,
                 room_report: std::sync::Mutex::default(),
                 room_graph: std::sync::Mutex::default(),
@@ -6344,6 +6376,34 @@ impl Renderer {
                 .copied()
                 .collect(),
         };
+    }
+
+    /// Makes the appearance overrides again ([`crate::Appearance`], ADR 0070): every frame
+    /// while any is in force, and otherwise only when an override has changed since the last
+    /// time, so a world that has none costs a scan of an empty query.
+    ///
+    /// Every frame, rather than when an override or the hierarchy changed, because the map
+    /// is keyed by entity: a different world handed to the same renderer (an editor's, a
+    /// test's) has the same entity numbers, and only walking the world again tells the two
+    /// apart. What it walks is the overridden subtrees and nothing else.
+    fn refresh_appearances(&mut self, world: &World) {
+        let now = world.change_tick();
+        if self.assets.appearances.is_empty()
+            && let Some(tick) = self.assets.appearance_tick.filter(|&tick| tick <= now)
+        {
+            let after = tick.saturating_sub(1);
+            let mut changed = world
+                .query_ref_filtered_since::<Entity, ackee_ecs::Changed<crate::Appearance>>(after);
+            if changed.next().is_none() {
+                return;
+            }
+        }
+        self.assets.appearance_tick = Some(now);
+        let resolved = crate::appearance::resolved(world);
+        if resolved.is_empty() && self.assets.appearances.is_empty() {
+            return;
+        }
+        self.assets.appearances = std::sync::Arc::new(resolved);
     }
 
     /// Draws the 3D camera orthographically, `half_height` metres above and below the middle
@@ -7769,6 +7829,9 @@ impl RenderFrame {
                 self.screen_space.depth_view(),
                 self.screen_space.normal_view(),
                 &post.exposure.result_view,
+                // The pre-pass's opacity marks (its scatter target's alpha): where a surface
+                // under an appearance override is dithered.
+                self.screen_space.scatter_view(),
             );
         }
     }
@@ -11119,6 +11182,7 @@ impl Renderer {
             .map_or(1.0 / 60.0, ackee_core::Time::delta_secs);
         let physical_camera = camera.and_then(|(_, camera)| camera.physical);
         self.refresh_hidden(world);
+        self.refresh_appearances(world);
         let extract_scope = ackee_core::profile::scope("render extract");
         let settings = self.take_frame_settings(frame_delta, physical_camera);
         let changes = std::mem::take(&mut self.assets.pending);
@@ -11813,6 +11877,14 @@ impl Renderer {
                 &VirtualMeshRenderer,
             )>()
             .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            // A model at no opacity under an appearance override is drawn nowhere.
+            .filter(|(e, ..)| {
+                !self
+                    .assets
+                    .appearances
+                    .get(e)
+                    .is_some_and(crate::Appearance::is_invisible)
+            })
             .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), *r))
             .filter(|(e, model, r)| {
                 let kept = !rooms.active || {
@@ -11833,6 +11905,7 @@ impl Renderer {
             })
             .collect();
         let content = FrameContent {
+            appearances: self.assets.appearances.clone(),
             meshes,
             virtual_meshes,
             virtual_room_culled,
@@ -12482,6 +12555,17 @@ impl RenderFrame {
         // would be at the output's: the mip bias rides in the parameter uniform, written before
         // it is uploaded. Zero whenever no upscaler draws, which uploads nothing new.
         let upscaling = self.upscaling();
+        // The appearance override's dither phase (common/appearance.wgsl): stepped through the
+        // pattern's sixteen cells a frame at a time wherever a temporal filter or an upscaler
+        // resolves the frames, so a dithered surface comes out see-through; 0 without one,
+        // where a moving pattern would only shimmer. Every pass that dithers reads this one.
+        let temporal = matches!(self.post.settings.anti_aliasing, AntiAliasing::Taa)
+            || self.post.settings.anti_aliasing.upscales()
+            || self.capture_jitter.is_some();
+        let dither_phase = match temporal {
+            true => self.screen_space.frame_counter() % 16,
+            false => 0,
+        };
         // The upscaler for the mode, made before anything is sized: DLSS's recommended render
         // size is its to give, and one that could not start after all gives the size back.
         if upscaling && self.ensure_upscaler() {
@@ -12722,7 +12806,7 @@ impl RenderFrame {
                 let view = ShadowViewUniform {
                     view_proj: view_proj.to_cols_array_2d(),
                     wind: self.wind.packed(),
-                    wind_time: [self.wind.seconds, 0.0, 0.0, 0.0],
+                    wind_time: [self.wind.seconds, dither_phase as f32, 0.0, 0.0],
                 };
                 bytes[i * stride..i * stride + entry].copy_from_slice(bytemuck::bytes_of(&view));
             }
@@ -13038,7 +13122,7 @@ impl RenderFrame {
             probe_min: self.light_probes.min,
             probe_cell: self.light_probes.cell,
             probe_counts: self.light_probes.counts,
-            debug: [self.debug_view.code(), 0, 0, 0],
+            debug: [self.debug_view.code(), dither_phase, 0, 0],
             screen: [
                 1.0 / self.width as f32,
                 1.0 / self.height as f32,
@@ -13739,7 +13823,17 @@ impl RenderFrame {
                 view_model: desc.view_model,
                 behind,
                 driven: false,
+                appearance: entity
+                    .and_then(|e| content.appearances.get(&e))
+                    .map(crate::appearance::ObjectAppearance::new)
+                    .unwrap_or_default(),
             };
+            // An override at no opacity draws nothing, casts nothing and is in no bounce of
+            // light: the draw stops here, after its cloth has been asked for, so a cape that
+            // fades back in is where it should be.
+            if draw.appearance.transparency >= 1.0 {
+                continue;
+            }
             let transparent_template = desc.template == MaterialTemplate::Transparent;
             // Skinned meshes stand still in the clipmap: the voxelizer reads a mesh's vertices
             // as they were uploaded, without its joints.
@@ -13856,7 +13950,6 @@ impl RenderFrame {
         };
         opaque.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         transparent.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let masked = |d: &Draw| d.key.template == MaterialTemplate::Masked;
         drop(cpu_scope);
         cpu_scope = ackee_core::profile::scope("render shadow lists");
         // Each shadow view's casters: candidates in its frustum, sorted for batching. The
@@ -13895,9 +13988,13 @@ impl RenderFrame {
                     .map(|(d, _)| *d)
                     .collect();
                 casters.sort_by_key(|d| {
-                    let material = if masked(d) { d.material.to_bits() } else { 0 };
+                    let material = if d.shadow_mode() != 0 {
+                        d.material.to_bits()
+                    } else {
+                        0
+                    };
                     (
-                        masked(d),
+                        d.shadow_mode(),
                         d.key.skinned,
                         d.key.morphing,
                         material,
@@ -14071,6 +14168,22 @@ impl RenderFrame {
             .map(|(entity, model, _)| (*entity, *model))
             .collect();
         let virtual_models: Vec<Mat4> = virtual_placed.iter().map(|(_, model)| *model).collect();
+        // Their appearance overrides, in the same order (extraction left out the ones at no
+        // opacity); a frame with one under an opacity draws the visibility buffer and the
+        // cascades with the pipelines that dither, and the hardware raster takes both bins.
+        let virtual_appearances: Vec<crate::appearance::ObjectAppearance> = virtual_placed
+            .iter()
+            .map(|(entity, _)| {
+                entity
+                    .and_then(|e| content.appearances.get(&e))
+                    .map(crate::appearance::ObjectAppearance::new)
+                    .unwrap_or_default()
+            })
+            .collect();
+        let virtual_dithered = virtual_appearances.iter().any(|a| a.dithered());
+        if let Some(rasterer) = self.virtual_rasterer.as_mut() {
+            rasterer.set_dithered(virtual_dithered);
+        }
         // One resolve pass per material, so the buckets are the distinct materials the
         // frame's virtual models name. The CPU knows them — a virtual model names one — which
         // is why there is no list built on the GPU here.
@@ -14274,7 +14387,7 @@ impl RenderFrame {
         }
         for draw in shadow_casters.iter().flatten().filter(|d| d.key.morphing) {
             self.scene
-                .ensure_shadow(&self.device, masked(draw), draw.key.skinned);
+                .ensure_shadow(&self.device, draw.shadow_mode(), draw.key.skinned);
         }
         for draw in forward
             .iter()
@@ -14298,13 +14411,18 @@ impl RenderFrame {
             true => SWAY_AMPLITUDE,
             false => 0.0,
         };
-        let objects: Vec<ObjectUniform> = forward
-            .iter()
-            .chain(shadow_casters.iter().flatten())
-            .map(|d| ObjectUniform::drawn(&d.model, d.fade, sway(d), d.view_model))
-            .chain(tint_models.iter().map(ObjectUniform::new))
-            .chain(virtual_models.iter().map(ObjectUniform::new))
-            .collect();
+        let objects: Vec<ObjectUniform> =
+            forward
+                .iter()
+                .chain(shadow_casters.iter().flatten())
+                .map(|d| {
+                    ObjectUniform::drawn(&d.model, d.fade, sway(d), d.view_model, &d.appearance)
+                })
+                .chain(tint_models.iter().map(ObjectUniform::new))
+                .chain(virtual_models.iter().zip(&virtual_appearances).map(
+                    |(model, appearance)| ObjectUniform::drawn(model, 1.0, 0.0, false, appearance),
+                ))
+                .collect();
         let object_layout = match (&self.object_storage_layout, self.caps.tier) {
             (Some(storage), Tier::Full) => storage,
             _ => &self.object_chunk_layout,
@@ -14355,7 +14473,12 @@ impl RenderFrame {
                     current: view_proj.to_cols_array_2d(),
                     previous: previous_view_proj.to_cols_array_2d(),
                     wind: self.wind.packed(),
-                    wind_time: [self.wind.seconds, self.previous_wind_seconds, 0.0, 0.0],
+                    wind_time: [
+                        self.wind.seconds,
+                        self.previous_wind_seconds,
+                        dither_phase as f32,
+                        0.0,
+                    ],
                 },
                 &self.objects,
                 &previous_models,
@@ -14457,10 +14580,10 @@ impl RenderFrame {
                     .iter()
                     .map(|d| DrawItem {
                         key: (
-                            masked(d),
+                            d.shadow_mode(),
                             d.key.skinned,
                             d.key.morphing,
-                            masked(d).then_some(d.material),
+                            (d.shadow_mode() != 0).then_some(d.material),
                             d.mesh,
                             d.skin_offset,
                             d.posed.map(|range| range.current),
@@ -15395,9 +15518,12 @@ impl RenderFrame {
             let seen = graph.import("visibility", visibility);
             // The compute rasterizer takes the small bin when it is on, and the hardware
             // pipeline draws one bin instead of two.
+            // A frame that dithers a virtual model leaves it to the hardware raster, whose
+            // fragment stage is where the dither is.
             let software = virtual_software
                 .as_ref()
                 .filter(|_| !virtual_software_frame.is_empty())
+                .filter(|_| !rasterer.dithered())
                 .zip(virtual_culler.as_ref());
             let bins = if software.is_some() { 1 } else { 2 };
             graph.add_pass("virtual raster", &[], &[seen, depth], move |ctx| {
@@ -19139,14 +19265,15 @@ struct ScenePipelines {
     meshlet_tasks: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
     /// The overdraw debug view: `[static, skinned]`, additive with no depth test.
     overdraw: [wgpu::RenderPipeline; 2],
-    /// Shadow pipelines: `[opaque, masked]` × `[static, skinned]`.
-    shadows: [[wgpu::RenderPipeline; 2]; 2],
+    /// Shadow pipelines: `[opaque, masked, dithered]` × `[static, skinned]`, where dithered
+    /// is an opaque material under an appearance override's opacity ([`Draw::shadow_mode`]).
+    shadows: [[wgpu::RenderPipeline; 2]; 3],
     /// The coloured shadow layer's, `[static, skinned]`. Empty on Downlevel, which has no
     /// layer to draw into.
     tints: Vec<wgpu::RenderPipeline>,
-    /// The morphing halves of the shadow and overdraw sets, built on demand: `(masked,
+    /// The morphing halves of the shadow and overdraw sets, built on demand: `(shadow mode,
     /// skinned)` and `skinned`. The forward ones go into `forward` beside the rest.
-    shadows_morphing: std::collections::HashMap<(bool, bool), wgpu::RenderPipeline>,
+    shadows_morphing: std::collections::HashMap<(u8, bool), wgpu::RenderPipeline>,
     overdraw_morphing: std::collections::HashMap<bool, wgpu::RenderPipeline>,
     /// What a morphing pipeline is built from, kept because the first frame that needs one is
     /// not the frame the renderer started on.
@@ -19194,6 +19321,8 @@ impl MorphPipelineParts {
         masked: bool,
         skinned: bool,
     ) -> wgpu::PipelineLayout {
+        // `masked` here is whether the material is bound: a masked caster's, and a dithered
+        // one's, whose vertex stage is the masked one.
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ackee morphing shadow layout"),
             bind_group_layouts: &[
@@ -19208,13 +19337,13 @@ impl MorphPipelineParts {
 }
 
 impl ScenePipelines {
-    fn shadow(&self, masked: bool, skinned: bool, morphing: bool) -> &wgpu::RenderPipeline {
+    fn shadow(&self, mode: u8, skinned: bool, morphing: bool) -> &wgpu::RenderPipeline {
         match morphing {
             true => self
                 .shadows_morphing
-                .get(&(masked, skinned))
+                .get(&(mode, skinned))
                 .expect("the frame asked for this before it recorded"),
-            false => &self.shadows[usize::from(masked)][usize::from(skinned)],
+            false => &self.shadows[usize::from(mode)][usize::from(skinned)],
         }
     }
 
@@ -19341,11 +19470,13 @@ impl ScenePipelines {
         self.overdraw_morphing.insert(skinned, pipeline);
     }
 
-    /// A cascade's morphing casters.
-    fn ensure_shadow(&mut self, device: &wgpu::Device, masked: bool, skinned: bool) {
-        if self.shadows_morphing.contains_key(&(masked, skinned)) {
+    /// A cascade's morphing casters, in a shadow mode ([`Draw::shadow_mode`]).
+    fn ensure_shadow(&mut self, device: &wgpu::Device, mode: u8, skinned: bool) {
+        if self.shadows_morphing.contains_key(&(mode, skinned)) {
             return;
         }
+        // A dithered caster takes the masked vertex stage, which hands on the coverage.
+        let masked = mode != 0;
         let parts = &self.morph_parts;
         let layout = parts.shadow_layout(device, masked, skinned);
         let attributes: &[wgpu::VertexAttribute] = if masked {
@@ -19392,14 +19523,17 @@ impl ScenePipelines {
             multisample: Default::default(),
             fragment: masked.then(|| wgpu::FragmentState {
                 module: &parts.shadow,
-                entry_point: Some("fs_shadow_masked"),
+                entry_point: Some(match mode {
+                    2 => "fs_shadow_dithered",
+                    _ => "fs_shadow_masked",
+                }),
                 compilation_options: Default::default(),
                 targets: &[],
             }),
             multiview_mask: None,
             cache: parts.cache.as_ref(),
         });
-        self.shadows_morphing.insert((masked, skinned), pipeline);
+        self.shadows_morphing.insert((mode, skinned), pipeline);
     }
 }
 
@@ -19709,7 +19843,10 @@ fn create_scene_pipelines(
         VERTEX_ATTRIBUTES[2],
         VERTEX_ATTRIBUTES[4],
     ];
-    let shadow = |masked: bool, skinned: bool| {
+    // `mode` as `Draw::shadow_mode`: a dithered caster (2) is drawn with the masked vertex
+    // stage and material, and a fragment stage that discards by the dither alone.
+    let shadow = |mode: u8, skinned: bool| {
+        let masked = mode != 0;
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ackee shadow layout"),
             bind_group_layouts: &[
@@ -19764,7 +19901,10 @@ fn create_scene_pipelines(
             multisample: Default::default(),
             fragment: masked.then(|| wgpu::FragmentState {
                 module: &shadow_shader,
-                entry_point: Some("fs_shadow_masked"),
+                entry_point: Some(match mode {
+                    2 => "fs_shadow_dithered",
+                    _ => "fs_shadow_masked",
+                }),
                 compilation_options: Default::default(),
                 targets: &[],
             }),
@@ -19900,8 +20040,9 @@ fn create_scene_pipelines(
         meshlet_tasks,
         overdraw: [overdraw(false), overdraw(true)],
         shadows: [
-            [shadow(false, false), shadow(false, true)],
-            [shadow(true, false), shadow(true, true)],
+            [shadow(0, false), shadow(0, true)],
+            [shadow(1, false), shadow(1, true)],
+            [shadow(2, false), shadow(2, true)],
         ],
         tints: match layouts.coloured_shadows {
             true => vec![tint(false), tint(true)],

@@ -1,5 +1,6 @@
 // Depth-only pass rendering scene geometry from the directional light. Masked materials
-// cut out texels below their alpha cutoff here too.
+// cut out texels below their alpha cutoff here too, and a draw under an appearance override's
+// opacity (common/appearance.wgsl) keeps the share of the map's texels it keeps on screen.
 
 #define SKINNING
 #include "common/object.wgsl"
@@ -13,7 +14,7 @@ struct Light {
     // caster that sways has to bend here by exactly what it bends by in the forward pass, or a
     // banner waves while its shadow stands still.
     wind: vec4<f32>,
-    // x: this frame's wind time in seconds.
+    // x: this frame's wind time in seconds, y: the appearance override's dither phase.
     wind_time: vec4<f32>,
 };
 
@@ -45,7 +46,14 @@ struct MaskedOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) uv1: vec2<f32>,
+    // The object's appearance coverage (object_coverage), with the frame's dither phase added
+    // to its offset here, where the light's uniform is visible: zero for a draw without one.
+    @location(2) @interpolate(flat) coverage: vec2<f32>,
 };
+
+fn shadow_coverage(object: Object) -> vec2<f32> {
+    return object_coverage(object) + vec2<f32>(0.0, light.wind_time.y);
+}
 
 @vertex
 fn vs_shadow_masked(
@@ -61,6 +69,7 @@ fn vs_shadow_masked(
     out.clip_position = light.view_proj * vec4<f32>(world, placed.w);
     out.uv = uv;
     out.uv1 = uv1;
+    out.coverage = shadow_coverage(object);
     return out;
 }
 
@@ -78,6 +87,7 @@ fn vs_shadow_masked_skinned(
     out.clip_position = light.view_proj * object.model * deform * vec4<f32>(position, 1.0);
     out.uv = uv;
     out.uv1 = uv1;
+    out.coverage = shadow_coverage(object);
     return out;
 }
 
@@ -122,6 +132,7 @@ fn vs_shadow_masked_morphed(
     out.clip_position = light.view_proj * object.model * vec4<f32>(position + delta.position, 1.0);
     out.uv = uv;
     out.uv1 = uv1;
+    out.coverage = shadow_coverage(object);
     return out;
 }
 
@@ -142,6 +153,7 @@ fn vs_shadow_masked_skinned_morphed(
         light.view_proj * object.model * deform * vec4<f32>(position + delta.position, 1.0);
     out.uv = uv;
     out.uv1 = uv1;
+    out.coverage = shadow_coverage(object);
     return out;
 }
 
@@ -163,10 +175,29 @@ fn fs_shadow_tint(in: MaskedOut) -> @location(0) vec4<f32> {
     return vec4<f32>(transmitted, 1.0);
 }
 
+// Whether a caster under an appearance override keeps this texel of the map: the same share
+// of the cells the camera's view keeps of the surface, so the shadow thins as the surface
+// does.
+fn shadow_coverage_keeps(in: MaskedOut) -> bool {
+    if in.coverage.x <= 0.0 {
+        return true;
+    }
+    return coverage_keeps(ordered_dither(in.clip_position.xy), 1.0, in.coverage, 0.0);
+}
+
 @fragment
 fn fs_shadow_masked(in: MaskedOut) {
     material_screen_gradients(in.uv, in.uv1);
-    if material_albedo(in.uv, in.uv1).a < material.alpha.x {
+    if material_albedo(in.uv, in.uv1).a < material.alpha.x || !shadow_coverage_keeps(in) {
+        discard;
+    }
+}
+
+// An opaque caster under an appearance override's opacity: the dither alone, on the masked
+// vertex stages (which hand it the coverage).
+@fragment
+fn fs_shadow_dithered(in: MaskedOut) {
+    if !shadow_coverage_keeps(in) {
         discard;
     }
 }

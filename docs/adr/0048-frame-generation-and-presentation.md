@@ -290,10 +290,10 @@ did not happen.
 - **Multi-frame generation** (RTX 50 series): one generated frame per rendered one.
 - **HDR frame generation beyond HDR10.** NVIDIA supports PQ in `Rgb10a2Unorm`; scRGB and
   scene-linear colour are passed as HDR and may interpolate worse.
-- **Pacing off the main thread**, which waited for Phase 23's render thread: done by it (see
-  *Phase 23* below), evenly wherever the frame's pace is the CPU's or a limit's. Where the GPU
-  sets the pace without V-Sync, the real frame still waits for the window to give back a texture
-  like any other present, and nothing on the CPU side can space it better.
+- **Pacing off the main thread**, which waited for Phase 23's render thread: done by it, on the
+  GPU's own times (see *Phase 23* and *On the GPU's times* below). What is left is a cost rather
+  than a gap: the real frame has to reach the GPU before the next frame-generation pass, so a
+  frame shorter than twice the pass is held to that; splitting FSR 3's pass would ease it.
 - **Frame generation on Downlevel.** It is compute, so it is the Full tier's.
 
 ## Phase 23: the real frame off the main thread
@@ -317,10 +317,11 @@ synchronous window, as above.
   own, and the real frame is shown half of it after its generated frame
   (`ackee_render::presentation::RealFramePacer`: smoothed by an eighth, gaps over 250 ms ignored,
   at most 25 ms). Under a frame rate limit that interval is the limit's.
-- **What it measures** ([`docs/perf.md`](../perf.md), *The render thread*): under a 60 or 100 fps
-  limit the real frame is within a tenth of half the interval for 96–99.7 % of frames on the
-  RTX 4070, where a synchronous window at 100 fps with the villa missed the limit and showed the
-  real frame at a third of the interval. Unlimited and bound by the CPU (the demo at 280 rendered
+- **What it measured** ([`docs/perf.md`](../perf.md), *Frame generation's pacing*), by when each
+  image was *presented* (which the next section found is not when it was shown): under a 60 or
+  100 fps limit the real frame is within a tenth of half the interval for 96–99.7 % of frames on
+  the RTX 4070, where a synchronous window at 100 fps with the villa missed the limit and showed
+  the real frame at a third of the interval. Unlimited and bound by the CPU (the demo at 280 rendered
   frames a second, a 3.6 ms interval) the median is 55 % with 43–48 % of frames within a tenth;
   unlimited and bound by the GPU (the villa) it is 62 %: the presenting thread's acquire waits for
   the GPU to give back a texture, and the present follows it.
@@ -330,6 +331,59 @@ synchronous window, as above.
 The windowed player's tests present the same counts (359 presents for 180 rendered) and write the
 same reports on the thread as without it, and the recording surface's generated and real frames are
 byte-identical to a synchronous run's (`crates/ackee_render/tests/render_thread.rs`).
+
+### On the GPU's times (2026-09-30)
+A present is shown no sooner than the GPU finishes its image, and a generated frame is presented as
+soon as its frame-generation pass is *submitted*: the pass then runs 2.6 ms (FSR 3 at 2400×1350,
+a 1600×900 window at 150 %, on the RTX 4070; DLSS's 2.2 ms) behind whatever the GPU still had queued. Timed on the GPU, the design
+above showed the real frame 0.4–30 % of the interval after its generated frame under a limit and in
+the demo, and at 68 % in the villa uncapped (behind the next frame's work), with under 1 % of real
+frames within a tenth of half in every case: on the display the two came nearly together, which the
+present calls hid. So the pacing moved onto the GPU's times.
+
+- **Presents are timed on the GPU** (`ackee_render::present_timing::ReadyClock`): a timestamp after
+  the last commands that draw each image a render thread's window presents, read back a frame or two
+  later without waiting, and `PresentRecord::ready` in the log. The GPU's clock is put on the CPU's
+  with an offset learnt from the same timestamps: the GPU cannot finish commands before they were
+  submitted, so each bounds the offset from below, and a copy submitted to an idle GPU bounds it
+  within its own few microseconds; the bound is the largest seen, let down 20 µs a second for drift.
+  The player prints a second pacing line, `on the GPU`.
+- **The presenter presents both images.** The generator writes the generated frame into a texture
+  held for the presenting thread, beside the real frame (two frames' worth), and `ackee-present`
+  copies each into the window's next texture and presents it. The render thread no longer acquires,
+  so the frame-generation pass runs on the GPU while the real frame before it is held.
+- **By time**, where the GPU has room: the generated frame as soon as its pass is done (its copy is
+  submitted behind it on the queue), but no sooner than a floor after the one before (97 % of the
+  interval; 99.5 % where the render thread waits for its frames, as under a frame rate limit, which
+  holds the generated frames to the limit's grid however the frame's own work wavers); the real
+  frame half the smoothed interval between generated frames after the GPU *finished* the generated
+  one, less a correction learnt from where the real frames landed
+  (`presentation::ReadyPacer`).
+- **The render thread submits around the copies** (`CopySchedule`): one queue runs everything in
+  order, and a copy submitted at its time waits behind whatever was submitted before it. The render
+  thread submits a frame's command buffers one at a time while a copy is pending, and one that would
+  still be running when the copy is due waits for it (all of it where the GPU is idle, its first half
+  where the GPU is behind). How long each takes comes from timestamps between them
+  (`present_timing::ChunkTimer`), with DLSS's own submits between them counted in.
+- **By place**, where the frame's own work leaves no room to wait for a command buffer: the copies
+  go where one of the next frame's command buffers ends and the next begins, the render thread
+  letting each go as its submits get there, at a pair of places chosen from those timestamps to put
+  the real frame half an interval after the generated one (the generated frame is then shown up to
+  a millisecond later than its pass allows).
+- **The real frame always goes to the GPU before the next frame-generation pass.** The pass runs
+  right up to the generated frame it makes, so a real frame due during it would be shown late. The
+  interval is therefore at least twice the pass: a light scene uncapped renders fewer frames (the
+  demo 250 to 141 a second with FSR 3, 233 to 168 with DLSS), evenly; a GPU-bound one about 1 %
+  fewer. Before, the extra frames were shown in near-pairs.
+- **Without timestamps inside encoders** the presenter presents the generated frame at once and the
+  real frame half the interval between generated presents later, as before; **with V-Sync** both go
+  at once and the display spaces them; **the web** has no render thread.
+- **What it measures** ([`docs/perf.md`](../perf.md), *On the GPU's times*), on the GPU's times on
+  the RTX 4070: under a 60 or 100 fps limit 99–100 % of real frames within a tenth of half the
+  interval (92.3 % for FSR 3 in the villa at 100 fps, by place); uncapped 95.7–99.5 %, and 87.4 %
+  for DLSS in the villa (by place, where DLSS's own submits sit between the places).
+- **Latency** stays two frames: the generated frame is shown when its pass is done (by place, up to
+  a millisecond later), the real frame half an interval after it.
 
 ## Alternatives considered
 
@@ -351,3 +405,13 @@ byte-identical to a synchronous run's (`crates/ackee_render/tests/render_thread.
 - **Dynamic resolution in replays, with the scale recorded.** Possible — a replay could carry the
   scale each frame had — and it would make the render size of a replay a property of the machine
   that recorded it. A fixed scale is the rule parity already relies on.
+- **Present timing from the swapchain** (Phase 23). NVIDIA's driver 617.14 offers
+  `VK_KHR_present_wait`/`present_id` and `VK_EXT_present_timing` on Vulkan, not
+  `VK_GOOGLE_display_timing`; DXGI's frame statistics on D3D12 are the counterpart. wgpu-hal 30
+  chains no present id or target time into `vkQueuePresentKHR`, so using them means a wgpu-hal
+  patch that is not a backport, which `third_party/PATCHES.md` does not take; and all of them say
+  when an image was *shown*, which above the refresh rate (Mailbox at 144 Hz, 300–560 presents a
+  second) is only some of them, at refresh boundaries. When the GPU finished each image is what the
+  copies' places and times need, on Vulkan and D3D12 alike, and timestamps give it.
+- **Holding the real frame on a second queue.** A copy on a queue of its own would not wait behind
+  the next frame's work; wgpu 30 opens one queue.

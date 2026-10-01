@@ -132,6 +132,18 @@ between generated frames, which under a limit is the limit's (ADR 0048, *Phase 2
 test, `window_pacing` and Fogbound's menu limit hold their rates on the thread as they did
 without it ([`docs/perf.md`](../perf.md), *The render thread*).
 
+*Frame generation on the GPU's times (2026-09-30):* frame generation's two images are now placed by
+when the GPU finishes them (ADR 0048, *On the GPU's times*), and the limit is what they lean on most:
+where the render thread waits for its frames, as it does under a limit, the generated frames are
+held to 99.5 % of the smoothed interval after the one before (97 % otherwise), which keeps them on
+the limit's grid however much the frame's own GPU work wavers, and the real frame goes half the
+interval after the generated one. The limiter itself is unchanged: it still gates the start of each
+simulated frame on the main thread. Measured on the RTX 4070 at 60 and 100 fps, the real frame is
+within a tenth of half the interval on the GPU for 99–100 % of frames (92.3 % for FSR 3 in the villa
+at 100 fps, where the frame's own work leaves too little room and the copies go by place), where on
+the GPU's times the earlier pacer managed under 1 %. With V-Sync both images go at once and the
+display spaces them, as before; `present_mode`, `vsync_mode` and the limit by name are unchanged.
+
 ## Alternatives considered
 - **`ControlFlow::WaitUntil` instead of sleeping in the redraw.** Winit would handle input while
   waiting, but its wake-ups on Windows are only as precise as the message loop's timer and a

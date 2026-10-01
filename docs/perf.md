@@ -2184,7 +2184,9 @@ processes, and the one-run rows are a single sample.
 With frame generation on, the render thread acquires the window's texture after the frame is
 submitted and a thread of its own shows the real frame half-way between generated frames (ADR 0048,
 *Phase 23*). The player prints, at the end of a windowed run, where the real frames were shown as a
-share of the interval from their generated frame to the next (half is even). The same builds and
+share of the interval from their generated frame to the next (half is even). *These first numbers
+are by when each image was presented, which is not when it reached the display: see* On the GPU's
+times *below, which replaced this design.* The same builds and
 machine, 1600×900, V-Sync off, 1,200 frames (2,000 for the demo), the first tenth left out; FSR 3's
 generator (DLSS's needs the NGX shim, not built here):
 
@@ -2206,6 +2208,89 @@ generator (DLSS's needs the NGX shim, not built here):
   sets the pace (the villa) the real frame is shown at 62 % of the interval: the presenting thread
   waits for the window to give back a texture, which it does when the GPU has finished with one.
   Only the GPU's own pacing could place it better; with V-Sync the display does.
+
+#### On the GPU's times
+
+An image reaches the display no sooner than the GPU finishes drawing it, and a generated frame is
+presented the moment its frame-generation pass is *submitted*: the pass then runs 2.6 ms (FSR 3 in
+a 1600×900 window, 2400×1350 pixels at the display's 150 %, on the RTX 4070; DLSS's 2.2 ms) behind
+whatever the GPU still had queued. So the player
+now also says where the real frames came by when the GPU *finished* each image, from a timestamp
+written after the last commands that draw it (`ackee_render::present_timing`, the line `frame
+generation pacing on the GPU`). Timed that way, the design above, FSR 3 (the tip `efb3f2e7` with
+only the timestamps added):
+
+| Scene, limit | By the present calls: real frame's share (median), within a tenth of half | On the GPU |
+|---|---:|---:|
+| The demo, none | 54.6 %, 60.2 % | 25.6 %, 0.0 % |
+| The villa, none | 63.0 %, 1.0 % | 68.4 %, 0.4 % |
+| The demo, 60 fps | 51.6 %, 99.9 % | 30.4 %, 0.0 % |
+| The villa, 60 fps | 52.0 %, 99.6 % | 2.2 %, 0.0 % |
+| The demo, 100 fps | 52.5 %, 98.3 % | 17.5 %, 0.0 % |
+| The villa, 100 fps | 51.7 %, 97.8 % | 0.4 %, 0.0 % |
+
+On the display the real frame came right behind its generated frame, under a limit too: in the
+villa at 60 fps the generated frame was finished 7 ms after it was presented (behind the frame's own
+5.7 ms of GPU work and the 2.6 ms pass), and the real frame, held half an interval from the
+*present call*, 0.4 ms after that. The rework (ADR 0048, *On the GPU's times*): the generator
+draws both images into textures held for the presenting thread, which presents both; by time where
+the GPU has room (the generated frame when its pass is done, the real frame half the interval
+between generated frames later, on the GPU's timestamps put on the CPU's clock), and by place where
+the frame's own work leaves none (the render thread lets each copy go between two of the next
+frame's command buffers, chosen from their timestamps so the two land half an interval apart); the
+render thread's own submits wait for a copy they would hold up on the queue.
+
+Before and after, the same machine and hour, run in turn (the tip `efb3f2e7` built beside this work),
+a 1600×900 window (2400×1350 pixels: `--window-size` is in logical pixels, and the display is at
+150 %), V-Sync off (Mailbox), 1,200 frames with the first tenth left out, release builds, Vulkan.
+DLSS's runs with `ACKEE_DLSS=on ACKEE_GRAPHICS=anti_aliasing=4,upscaler_quality=1` (DLSS Quality)
+and NVIDIA's libraries from `target/release` (`ACKEE_DLSS_DIR`):
+
+| Generator, scene, limit | Before: fps rendered, by the present calls | After: fps rendered | After, on the GPU | After, by the present calls |
+|---|---:|---:|---:|---:|
+| FSR 3, the demo, none | 249.8, 55.3 %, 47.0 % | **140.7** | **50.1 %, 99.5 %** | 53.8 %, 73.2 % |
+| FSR 3, the demo, 60 fps | 60.0, 51.9 %, 99.2 % | 60.0 | 50.2 %, 100.0 % | 49.1 %, 100.0 % |
+| FSR 3, the demo, 100 fps | 100.0, 53.0 %, 93.1 % | 100.1 | 50.0 %, 99.7 % | 48.7 %, 99.4 % |
+| FSR 3, the villa, none | 110.1, 63.3 %, 0.9 % | **108.9** | **48.5 %, 95.7 %** | 46.6 %, 76.5 % |
+| FSR 3, the villa, 60 fps | 60.0, 52.5 %, 96.6 % | 60.0 | 49.6 %, 99.3 % | 48.6 %, 99.7 % |
+| FSR 3, the villa, 100 fps | 100.0, 51.9 %, 95.8 % | 100.0 | 51.5 %, 92.3 % | 3.4 %, 0.0 % (by place) |
+| DLSS, the demo, none | 232.7, 55.5 %, 43.7 % | **168.4** | **50.2 %, 97.8 %** | 54.3 %, 61.4 % |
+| DLSS, the demo, 60 fps | 60.0, 51.7 %, 99.2 % | 60.0 | 50.2 %, 100.0 % | 49.4 %, 100.0 % |
+| DLSS, the demo, 100 fps | 100.0, 52.8 %, 89.9 % | 99.9 | 50.1 %, 99.1 % | 49.2 %, 99.3 % |
+| DLSS, the villa, none | 141.6, 64.8 %, 0.0 % | **139.8** | **48.8 %, 87.4 %** | 48.6 %, 86.6 % |
+| DLSS, the villa, 60 fps | 60.0, 52.5 %, 96.5 % | 60.0 | 50.2 %, 100.0 % | 48.7 %, 99.9 % |
+| DLSS, the villa, 100 fps | 100.0, 53.8 %, 74.8 % | 100.1 | 50.0 %, 99.9 % | 50.4 %, 99.6 % |
+
+- **On the GPU's times the real frame is half-way** for 99–100 % of frames under a limit and for
+  95.7–99.5 % uncapped, except DLSS in the villa uncapped (87.4 %) and FSR 3 in the villa at
+  100 fps (92.3 %), both by place: there the real frame can only land where one of the next frame's
+  command buffers ends, the villa's forward pass is 3.1 ms of a 9.2 ms interval (1.5 of 7.1 with
+  DLSS's smaller render size, but DLSS's own submits land between them), and the ends' times move
+  a little from frame to frame. Other runs of the same build gave 88–96 % for DLSS's villa
+  uncapped; the place choice is the noisiest part.
+- **The cost is where the frame-generation pass is most of the frame.** One queue runs everything
+  in order, and the real frame has to reach the display half an interval before the next generated
+  frame, whose pass runs right up to it: so the real frame goes to the GPU before the next pass,
+  and the interval is at least twice the pass. The demo, whose own frame is 0.9 ms of GPU work,
+  renders 141 frames a second rather than 250 with FSR 3 (a 2.6 ms pass) and 168 rather than 233
+  with DLSS (2.2 ms). The 250 shown before were in pairs, though: on the GPU the real frame was
+  finished about a quarter of the interval (0.9 ms) after its generated frame, so the display
+  showed the two nearly together. Where the GPU's own work is most of the frame (the villa) the cost is about 1 %
+  (110.1 to 108.9, 141.6 to 139.8). Splitting the pass so the real frame could go between its
+  halves would lift the limit for FSR 3; DLSS's pass is one NGX call.
+- **By the present calls** the real frames now look worse uncapped (73 % rather than 47 % for the
+  demo's FSR 3, but 76 % rather than 0.9 % for the villa) and, by place, nowhere at all (3.4 %):
+  where the copies go by place the presenting thread presents each as soon as the render thread
+  lets it go, which on the CPU is long before the GPU gets to it. The present calls were never when
+  the images were shown, and the GPU's line is the one the windowed test now holds to.
+- **A larger window** moves the demo to where the pass is most of the frame: in a 2560×1440 window
+  (3840×2160 pixels) the windowed test's demo renders 68 frames a second with FSR 3 and 131 with DLSS, 100 % and 94 % on
+  the GPU (`runtime/ackee_player/tests/frame_generation.rs`).
+
+The windowed frame-generation test now holds the real frame within a tenth of half the interval on
+the GPU's times for 90 % of frames or more, at a 60 fps limit, uncapped, and uncapped at
+a 2560×1440 window (4K here), with FSR 3 and, where `ACKEE_DLSS_DIR` is set, DLSS (measured:
+94–100 %).
 
 ## Rooms and portals (Phase 23, ADR 0064)
 

@@ -163,13 +163,19 @@ thread that simulates, so every picture they make is the one they always made. A
 runs pipelined too and still repeats itself: virtual geometry's pages are finished on the render
 thread after each draw, where the synchronous engine finished them on the main thread.
 
-With frame generation on, a third thread, `ackee-present`, shows each real frame half-way
-between two generated ones while the render thread draws the next frame.
+With frame generation on, a third thread, `ackee-present`, presents both of a frame's images
+while the render thread draws the next frame: the generated frame as soon as the GPU has finished
+it, the real frame half the interval between generated frames after that. It goes by the GPU's own
+timestamps of when each image was finished, since an image is shown no sooner than that, and the
+render thread submits the next frame's work around those two copies so that neither waits behind
+it on the GPU's queue (ADR 0048, *On the GPU's times*).
 
 In a trace the render thread is a track of its own, and its scopes (`render thread`, the passes,
 `acquire`, `render submit`, `present`) are filed under the frame they drew, which the main
-thread has usually finished by then; so are the presenting thread's (`frame generation
-present`). The main thread's `wait for the render thread` is how long
+thread has usually finished by then; so are the presenting thread's (`acquire`, `present`, a real
+frame's inside `frame generation present`, and `wait for the GPU`), and the render thread's `wait
+for the presenter`, where its own submit waited for a copy. The main thread's `wait for the render
+thread` is how long
 it waited for the draw before; where that is most of the frame, the render thread is the
 bottleneck, and where it is nothing, the simulation is.
 

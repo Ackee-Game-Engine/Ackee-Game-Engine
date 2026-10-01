@@ -1992,6 +1992,40 @@ cargo test -p ackee_render --release --test visibility     # the switch draws th
 cargo test -p fogbound_rust --release sight                 # the level bands and groups
 ```
 
+### The bosses' first coming (D2, after SB-C)
+
+Shaft Nine had no countdown prewarm, so the first Foreman and the first Lodeworm (about 40 MB of
+prefab each) were instantiated in the frame they came. The Lodeworm's first coming also worked
+out its ground in that frame: about 1,000 nearest-point queries of the navigation (a 2.5 m grid
+over Level 2's flood areas and Level 3's cavern). Measured 2026-10-01 on the RTX 4070 on a quiet
+machine: the game windowed at 4K Ultra with DLSS Quality, dev mode, the countdown held, the
+player at SB-C's test stands, the boss brought by the console at frame ~360, two runs each. The
+frame is the time between frame starts; the median frame around it was 9-10 ms.
+
+| The first coming | Before: that frame | of which `engine requests` / scripts | After: that frame | of which `engine requests` / scripts |
+|---|---:|---:|---:|---:|
+| The Foreman, Level 1's station | **678, 626 ms** | 674, 622 / 3.4, 2.8 ms | **12.0, 12.5 ms** | 8.7, 8.9 / 2.3, 2.7 ms |
+| The Lodeworm, the West Stope (flood at step 2) | **767, 665 ms** | 760, 660 / 6.3, 5.6 ms | **10.7, 10.7 ms** | 5.6, 5.6 / 2.8, 2.8 ms |
+
+- **The prewarm** (`run_mine_prewarm` in `boss_mine.rs`, like the Veilwood's `run_prewarm`): in
+  the countdown, once a run, one of each of 28 prefabs is spawned 1,500 m under the mine and
+  despawned two frames later. These are the rotation's bosses (the Old Growth, the Foreman and the
+  Lodeworm), the Lodeworm's humps, both bosses' effects, the gas and the rock fall's boulder. The
+  cost moves to the first frame of the countdown, the scene's load frame: it went from 1.83-1.93 s
+  to 3.20-3.26 s, so the load is 1.35 s longer.
+- **The Lodeworm's ground** is worked out 64 of the grid's points a frame from the map's start
+  (`work_worm_cells`, `WORM_CELL_QUERIES`): about 16 frames of the countdown at under 0.2 ms
+  each. If the navigation is rebuilt before the worm first comes, the job starts again. The
+  worm's first coming takes the finished ground (or asks what is left), so its cells are the same:
+  517 on Level 2 and 518 on Level 3, before and after.
+- Left as it was: a regular kind's first spawn in wave 1 (the hitch noted above) is not
+  prewarmed on Shaft Nine.
+
+```bash
+cargo test -p ackee_engine --release --test fogbound -- --test-threads 1 \
+    shaft_nine_prewarms_its_bosses_and_has_the_lodeworms_ground_ready_before_it_comes
+```
+
 ## The owned packet (Phase 23, step 1)
 
 What owning the `FramePacket` costs before there is a thread to send it to: the extraction copies

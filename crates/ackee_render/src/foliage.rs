@@ -757,6 +757,7 @@ impl FoliageGpu {
         meshes: &PoolSnapshot<GpuMesh>,
         (camera, view_proj): (Vec3, &Mat4),
         cascades: &[Mat4],
+        scalability: &crate::scalability::Scalability,
     ) -> FoliageFrame {
         let mut frame = FoliageFrame {
             shadows: vec![Vec::new(); cascades.len()],
@@ -809,7 +810,18 @@ impl FoliageGpu {
                         direction: [direction.x, direction.y, direction.z, 0.0],
                     }),
                 );
-                let reach = layer_desc.cull_distance;
+                // The layer's reach and its switch distances under the scalability settings
+                // (ADR 0071), which leave them as they are by default.
+                let reach = scalability.cull_distance(layer_desc.cull_distance);
+                let thinned = scalability.foliage_density < 1.0;
+                let kept = |instance: &InstanceGpu| {
+                    !thinned
+                        || scalability.keeps_foliage([
+                            instance.placement[0],
+                            instance.placement[1],
+                            instance.placement[2],
+                        ])
+                };
                 // Patches in view and within reach.
                 let mut candidates: Vec<InstanceGpu> = Vec::new();
                 let mut shadow_patches: Vec<&Patch> = Vec::new();
@@ -827,13 +839,20 @@ impl FoliageGpu {
                         shadow_patches.push(patch);
                     }
                     if sphere_in(&planes, patch.center, sphere_radius) {
-                        candidates.extend_from_slice(&patch.instances);
+                        match thinned {
+                            true => candidates
+                                .extend(patch.instances.iter().filter(|i| kept(i)).copied()),
+                            false => candidates.extend_from_slice(&patch.instances),
+                        }
                     }
                 }
                 frame.candidates += candidates.len() as u32;
                 self.grow(device, layer, layer_desc, candidates.len() as u64);
                 let lod_ends = std::array::from_fn::<f32, 4, _>(|i| {
-                    layer_desc.lods.get(i).map_or(f32::MAX, |lod| lod.distance)
+                    layer_desc
+                        .lods
+                        .get(i)
+                        .map_or(f32::MAX, |lod| scalability.switch_distance(lod.distance))
                 });
                 let lod_of = |instance: &InstanceGpu| -> Option<usize> {
                     let base = Vec3::from_slice(&instance.placement[..3]);
@@ -967,6 +986,9 @@ impl FoliageGpu {
                                 continue;
                             }
                             for instance in &patch.instances {
+                                if !kept(instance) {
+                                    continue;
+                                }
                                 let scale = instance.placement[3];
                                 let base = Vec3::from_slice(&instance.placement[..3]);
                                 if !sphere_in(

@@ -1746,6 +1746,9 @@ pub(crate) struct FrameSettings {
     /// Whether virtual models trace through their clusters where the device can
     /// ([`Renderer::set_mega_geometry`]).
     mega_geometry: bool,
+    /// The scalability settings ([`Renderer::set_scalability`]): read by extraction (the level
+    /// of detail bias) and by the draw (foliage, the light list, the fog shafts).
+    scalability: crate::scalability::Scalability,
 }
 
 /// The render scales a renderer is asked to draw at: `scale` without an upscaler, `upscale`
@@ -3845,6 +3848,9 @@ pub(crate) struct RenderAssets {
     hidden_switched: bool,
     /// The world's change tick when `hidden` was last made; `None` makes it again.
     hidden_tick: Option<u64>,
+    /// The shadow settings the scene asked for, under the scalability overrides
+    /// ([`Renderer::set_shadow_settings`], [`Renderer::set_scalability`]).
+    scene_shadows: crate::shadows::ShadowSettings,
     /// The appearance overrides as the last frame resolved them ([`crate::Appearance`]).
     appearances: std::sync::Arc<std::collections::HashMap<Entity, crate::Appearance>>,
     /// The world's change tick when `appearances` was last made; `None` makes it again.
@@ -3981,6 +3987,8 @@ pub(crate) struct RenderFrame {
     /// Whether this frame may trace virtual models through their clusters
     /// ([`Renderer::set_mega_geometry`]).
     mega_geometry_on: bool,
+    /// The scalability settings the frame draws with ([`Renderer::set_scalability`]).
+    scalability: crate::scalability::Scalability,
     shadow_light_layout: wgpu::BindGroupLayout,
     /// The materials' layout, which the pipelines bind (the assets half's own).
     material_layout: wgpu::BindGroupLayout,
@@ -5213,6 +5221,7 @@ impl Renderer {
             display_brightness: post.brightness,
             scene_lists_clustered: true,
             mega_geometry: true,
+            scalability: Default::default(),
         };
         let photometric_view = photometric_profiles.view.clone();
         let mut renderer = Self {
@@ -5246,6 +5255,7 @@ impl Renderer {
                 hidden_tick: None,
                 appearances: std::sync::Arc::default(),
                 appearance_tick: None,
+                scene_shadows: shadow_settings,
                 room_culling: true,
                 room_report: std::sync::Mutex::default(),
                 room_graph: std::sync::Mutex::default(),
@@ -5310,6 +5320,7 @@ impl Renderer {
                 scene_lists_clustered: true,
                 cluster_rays,
                 mega_geometry_on: true,
+                scalability: Default::default(),
                 shadow_light_layout,
                 shadow_maps,
                 shadow_settings,
@@ -9082,7 +9093,14 @@ impl RenderFrame {
 impl Renderer {
     /// How far the main light's shadows reach, how finely they are sampled and how soft
     /// they are.
+    /// The shadow settings the scene asked for. What is drawn is these under the scalability
+    /// overrides ([`Renderer::effective_shadow_settings`]).
     pub fn shadow_settings(&self) -> crate::shadows::ShadowSettings {
+        self.assets.scene_shadows
+    }
+
+    /// The shadow settings drawn with: the scene's under the scalability overrides.
+    pub fn effective_shadow_settings(&self) -> crate::shadows::ShadowSettings {
         self.assets.settings.shadows
     }
 
@@ -9090,12 +9108,98 @@ impl Renderer {
     /// frame bind group that holds them, so this is not a per-frame call; the distance and the
     /// two filters are read afresh each frame and cost nothing to change.
     pub fn set_shadow_settings(&mut self, settings: crate::shadows::ShadowSettings) {
+        self.assets.scene_shadows = settings;
+        let settings = self.assets.settings.scalability.shadows(settings);
         self.assets.settings.shadows = settings;
         if let Some(frame) = self.frame.eager()
             && frame.apply_shadow_settings(settings)
         {
             frame.rebuild_frame_bind_group();
         }
+    }
+}
+
+impl Renderer {
+    /// The scalability settings ([`crate::Scalability`], ADR 0071), which a game's graphics
+    /// presets set by name. Out-of-range values are brought into range. The shadow overrides
+    /// apply at once (a new resolution or cascade count rebuilds the maps); the texture size
+    /// cap applies to textures uploaded from now on; the rest are read every frame.
+    pub fn set_scalability(&mut self, scalability: crate::scalability::Scalability) {
+        let scalability = scalability.sanitized();
+        if scalability == self.assets.settings.scalability {
+            return;
+        }
+        self.assets.settings.scalability = scalability;
+        let scene = self.assets.scene_shadows;
+        self.set_shadow_settings(scene);
+    }
+
+    pub fn scalability(&self) -> crate::scalability::Scalability {
+        self.assets.settings.scalability
+    }
+
+    /// The local lights a view lists at most on this tier, under the scalability budget.
+    pub fn light_budget(&self) -> u32 {
+        let tier = match self.assets.caps.tier {
+            Tier::Full => crate::clustered::FULL_LIGHTS,
+            Tier::Downlevel => crate::clustered::DOWNLEVEL_LIGHTS,
+        } as u32;
+        self.assets.settings.scalability.light_budget.min(tier)
+    }
+
+    /// Frees a texture. Materials still naming it sample as if the map were missing; an engine
+    /// frees only what nothing it loaded uses any more ([`Renderer::textures_in_use`]).
+    pub fn remove_texture(&mut self, handle: Handle<GpuTexture>) -> bool {
+        let removed = self.assets.textures.remove(handle).is_some();
+        if removed {
+            self.assets.settings.material_table_stale = true;
+        }
+        removed
+    }
+
+    /// How many triangles a mesh has: what a `mesh_quality` setting left resident.
+    pub fn mesh_triangles(&self, handle: Handle<GpuMesh>) -> Option<u32> {
+        self.assets
+            .meshes
+            .get(handle)
+            .map(|mesh| mesh.index_count() / 3)
+    }
+
+    /// A texture's size as it was uploaded: what a `texture_quality` cap left of it.
+    pub fn texture_size(&self, handle: Handle<GpuTexture>) -> Option<(u32, u32)> {
+        self.assets.textures.get(handle).map(|texture| {
+            let size = texture._texture.size();
+            (size.width, size.height)
+        })
+    }
+
+    /// Every texture a live material names.
+    pub fn textures_in_use(&self) -> std::collections::HashSet<Handle<GpuTexture>> {
+        self.assets
+            .materials
+            .iter()
+            .flat_map(|(_, material)| {
+                let d = &material.desc;
+                [
+                    d.base_color_texture,
+                    d.metallic_roughness_texture,
+                    d.normal_texture,
+                    d.occlusion_texture,
+                    d.height_texture,
+                    d.detail_normal_texture,
+                    d.emissive_texture,
+                    d.clearcoat_texture,
+                    d.sheen_texture,
+                    d.layer_texture,
+                    d.region_texture,
+                    d.micro_texture,
+                    d.wrinkle_texture,
+                ]
+                .into_iter()
+                .flatten()
+                .map(|map| map.texture)
+            })
+            .collect()
     }
 }
 
@@ -10279,8 +10383,9 @@ impl Renderer {
     ) -> Handle<GpuTexture> {
         // A map larger than the device can hold is not a reason to lose the frame. A cooked
         // texture already carries the smaller versions of itself, so the top levels are simply
-        // not uploaded and the first one that fits becomes level zero.
-        let limit = self.assets.caps.max_texture_size;
+        // not uploaded and the first one that fits becomes level zero. The scalability's
+        // `texture_quality` caps it further, the same way (ADR 0071).
+        let limit = self.material_texture_limit();
         let dropped = levels_over_limit(texture.width, texture.height, texture.levels.len(), limit);
         if dropped > 0 {
             let (width, height) = (texture.width, texture.height);
@@ -10374,8 +10479,12 @@ impl Renderer {
             "image data size mismatch"
         );
         // A raw image has no smaller version of itself to fall back on, so one is made: halved,
-        // averaging each 2x2 block, until both sides fit what the device allows.
-        let limit = self.assets.caps.max_texture_size;
+        // averaging each 2x2 block, until both sides fit what the device allows -- and, for a
+        // material map (one with mips), what the scalability's `texture_quality` allows.
+        let limit = match options.mipmaps {
+            true => self.material_texture_limit(),
+            false => self.assets.caps.max_texture_size,
+        };
         if !fits_texture_limit(image.width, image.height, limit) {
             let fitted = downsample_to_fit(image, options.color_space, limit);
             tracing::warn!(
@@ -10410,6 +10519,16 @@ impl Renderer {
             .expect("just created")
             .options = options;
         handle
+    }
+
+    /// The largest a material texture is uploaded at: the device's limit, under the
+    /// scalability's `texture_quality`.
+    fn material_texture_limit(&self) -> u32 {
+        let device = self.assets.caps.max_texture_size;
+        match self.assets.settings.scalability.max_texture_size() {
+            Some(cap) => cap.min(device),
+            None => device,
+        }
     }
 
     /// Creates a sampled texture from every mip level's bytes, level 0 first.
@@ -11278,6 +11397,7 @@ impl RenderFrame {
             display_brightness,
             scene_lists_clustered,
             mega_geometry,
+            scalability,
         } = settings;
         if dlss != self.dlss_enabled {
             // What `Renderer::set_dlss` does as it sets the switch.
@@ -11343,6 +11463,7 @@ impl RenderFrame {
         self.apply_display_brightness(display_brightness);
         self.scene_lists_clustered = scene_lists_clustered;
         self.mega_geometry_on = mega_geometry;
+        self.scalability = scalability;
     }
 }
 
@@ -11362,6 +11483,7 @@ impl Renderer {
         model: Mat4,
         renderer: &SkinnedMeshRenderer,
         lods: Option<&crate::components::MeshLods>,
+        scalability: &crate::scalability::Scalability,
     ) -> (Vec<SkinnedLevel>, bool) {
         let plain = || {
             (
@@ -11375,7 +11497,8 @@ impl Renderer {
         let Some(mesh) = self.assets.meshes.get(renderer.mesh) else {
             return plain();
         };
-        let (index, fade) = lods.select(screen_size(view, &model, &mesh.bounds));
+        let (index, fade) =
+            lods.select(scalability.biased_screen_size(screen_size(view, &model, &mesh.bounds)));
         let own = has_level_parts(lods);
         let at = |index: usize, fade: f32| {
             let level = &lods.levels[index];
@@ -11763,7 +11886,8 @@ impl Renderer {
             })
             .map(|(e, t, g, i, r, parts, mode, lods)| {
                 let model = render_transform(t, g, i, alpha).matrix();
-                let (levels, own_parts) = self.skinned_levels(&view, model, r, lods);
+                let (levels, own_parts) =
+                    self.skinned_levels(&view, model, r, lods, &settings.scalability);
                 // Levels with further primitives of their own draw those in place of these.
                 let parts = match own_parts {
                     true => Vec::new(),
@@ -11837,6 +11961,7 @@ impl Renderer {
             .collect();
         let walked: Vec<(Entity, crate::rooms::Found, bool, Vec<MeshEntry>)> = {
             let (rooms, members, view) = (&rooms, &*room_members, &view);
+            let scalability = &settings.scalability;
             let mesh_pool = &self.assets.meshes;
             ackee_core::tasks::par_chunks_here(&rows, EXTRACT_CHUNK, |_, chunk| {
                 chunk
@@ -11866,7 +11991,7 @@ impl Renderer {
                         if behind && !carry_culled {
                             return (e, found, behind, Vec::new());
                         }
-                        let chosen = level_choice(mesh_pool, view, model, *r, lods);
+                        let chosen = level_choice(mesh_pool, view, model, *r, lods, scalability);
                         let mut levels = levels_at(&chosen, Some(e), model, *r, lods);
                         match lods.filter(|lods| has_level_parts(lods) && !chosen.is_empty()) {
                             // A model whose levels carry their own further primitives: each
@@ -12729,7 +12854,10 @@ impl RenderFrame {
                 camera.perspective && camera_frustum.intersects(&Mat4::IDENTITY, &reach)
             })
             .collect();
-        let budget = self.clusters.light_budget();
+        let budget = self
+            .clusters
+            .light_budget()
+            .min(self.scalability.light_budget as usize);
         if local_lights.len() > budget {
             local_lights.sort_by(|a, b| {
                 let distance = |l: &LocalLight| l.position.distance_squared(camera_position);
@@ -12806,7 +12934,7 @@ impl RenderFrame {
                             }
                         })
                         .collect();
-                    crate::fog::select_beams(
+                    let mut beams = crate::fog::select_beams(
                         &spots,
                         &crate::fog::BeamView {
                             camera: camera_position,
@@ -12814,7 +12942,10 @@ impl RenderFrame {
                             fog: self.fog_settings,
                             volumes: &content.fog_volumes,
                         },
-                    )
+                    );
+                    // The brightest first, the camera's own lamp before them all.
+                    beams.truncate(self.scalability.fog_beams as usize);
+                    beams
                 }
                 false => Vec::new(),
             };
@@ -14812,6 +14943,7 @@ impl RenderFrame {
             &self.drawn.meshes,
             (camera.position, &view_proj),
             &cascade_view_projs,
+            &self.scalability,
         );
         // Hair, decided before the statistics and before the graph: what the passes will draw
         // is laid out here, on the CPU, and the passes below only record it. A frame with no
@@ -20158,6 +20290,7 @@ fn level_choice(
     model: Mat4,
     renderer: MeshRenderer,
     lods: Option<&crate::components::MeshLods>,
+    scalability: &crate::scalability::Scalability,
 ) -> Vec<(usize, f32)> {
     let Some(lods) = lods.filter(|lods| lods.levels.len() > 1) else {
         return Vec::new();
@@ -20165,7 +20298,8 @@ fn level_choice(
     let Some(mesh) = meshes.get(renderer.mesh) else {
         return Vec::new();
     };
-    let (index, fade) = lods.select(screen_size(view, &model, &mesh.bounds));
+    let (index, fade) =
+        lods.select(scalability.biased_screen_size(screen_size(view, &model, &mesh.bounds)));
     if fade >= 1.0 || index + 1 >= lods.levels.len() {
         return vec![(index, 1.0)];
     }

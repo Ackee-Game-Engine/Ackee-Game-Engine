@@ -161,6 +161,19 @@ fn get(world: &World, name: &str) -> f32 {
             .present_mode()
             .map_or(0.0, |mode| present_mode_index(mode) as f32),
         "display_refresh_rate" => renderer.display_refresh_rate(),
+        // The scalability settings (ADR 0071): what a graphics preset turns down. Each reads
+        // what was set; `light_budget` reads what the tier allows of it, and the shadow
+        // overrides read 0 where the scene's own settings stand.
+        "texture_quality" => renderer.scalability().texture_quality as f32,
+        "mesh_quality" => renderer.scalability().mesh_quality as f32,
+        "lod_bias" => renderer.scalability().lod_bias,
+        "foliage_density" => renderer.scalability().foliage_density,
+        "foliage_distance" => renderer.scalability().foliage_distance,
+        "shadow_resolution" => renderer.scalability().shadow_resolution as f32,
+        "shadow_distance" => renderer.scalability().shadow_distance,
+        "shadow_cascades" => renderer.scalability().shadow_cascades as f32,
+        "light_budget" => renderer.light_budget() as f32,
+        "fog_beams" => renderer.scalability().fog_beams as f32,
         // Read-only: the rendering tier this machine runs, 2 Full and 1 Downlevel (ADR 0062),
         // so a game can size what it asks for to it -- a shorter far plane, fewer lights. A host
         // that does not know the name reads 0, which a game takes as "not told".
@@ -390,6 +403,29 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
             renderer.set_mega_geometry(on);
             return true;
         }
+        // The scalability settings (ADR 0071), written straight to the renderer: no scene or
+        // volume sets them. A value out of the setting's range is refused rather than clamped,
+        // so a menu learns it asked for something that is not there.
+        "texture_quality" | "mesh_quality" | "lod_bias" | "foliage_density"
+        | "foliage_distance" | "shadow_resolution" | "shadow_distance" | "shadow_cascades"
+        | "light_budget" | "fog_beams" => {
+            let Some(scalability) = scalability_with(renderer.scalability(), name, value) else {
+                return false;
+            };
+            renderer.set_scalability(scalability);
+            // Kept with the player's settings, so the next run starts at the preset before
+            // its first scene loads anything (`ackee_engine::game`'s `restore_scalability`).
+            if world.resource::<PlayerSettings>().is_none() {
+                world.insert_resource(PlayerSettings::default());
+            }
+            let settings = world
+                .resource_mut::<PlayerSettings>()
+                .expect("inserted above");
+            let key = format!("scalability.{name}");
+            let value = f64::from(value);
+            settings.dirty |= settings.values.insert(key, value) != Some(value);
+            return true;
+        }
         _ => {}
     }
     if !BLENDED.contains(&name) {
@@ -404,6 +440,45 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         .0
         .insert(name.to_owned(), value);
     true
+}
+
+/// The scalability settings with one of them set by name, or `None` for a value it cannot
+/// take: a whole number where one is asked for, and within the setting's range.
+fn scalability_with(
+    current: ackee_render::Scalability,
+    name: &str,
+    value: f32,
+) -> Option<ackee_render::Scalability> {
+    let whole = |low: f32, high: f32| {
+        (value.fract() == 0.0 && (low..=high).contains(&value)).then_some(value as u32)
+    };
+    let positive = || (value.is_finite() && value > 0.0).then_some(value);
+    let budget = ackee_render::scalability::MAX_BUDGET as f32;
+    let mut out = current;
+    match name {
+        "texture_quality" => out.texture_quality = whole(0.0, 3.0)?,
+        "mesh_quality" => out.mesh_quality = whole(0.0, 2.0)?,
+        "lod_bias" => out.lod_bias = positive()?,
+        "foliage_density" => {
+            out.foliage_density = (0.0..=1.0).contains(&value).then_some(value)?;
+        }
+        "foliage_distance" => out.foliage_distance = positive()?,
+        "shadow_resolution" => {
+            let size = whole(0.0, 4096.0)?;
+            if size != 0 && size < 256 {
+                return None;
+            }
+            out.shadow_resolution = size;
+        }
+        "shadow_distance" => {
+            out.shadow_distance = (value.is_finite() && value >= 0.0).then_some(value)?;
+        }
+        "shadow_cascades" => out.shadow_cascades = whole(0.0, 4.0)?,
+        "light_budget" => out.light_budget = whole(0.0, budget)?,
+        "fog_beams" => out.fog_beams = whole(0.0, budget)?,
+        _ => return None,
+    }
+    Some(out)
 }
 
 pub(crate) unsafe extern "C" fn graphics_get(
@@ -724,6 +799,94 @@ mod tests {
         let renderer = world.resource::<Renderer>().unwrap();
         assert_eq!(renderer.render_size(), (192, 128));
         assert_eq!(get(&world, "render_scale"), 1.0);
+    }
+
+    /// The scalability settings by name (ADR 0071): their defaults are the renderer's own,
+    /// each takes what is in its range and refuses what is not, and the shadow overrides lie
+    /// over the scene's settings without replacing them.
+    #[test]
+    fn the_scalability_settings_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        let full = world.resource::<Renderer>().unwrap().caps().tier == ackee_render::Tier::Full;
+        let tier_budget = if full { 4096.0 } else { 170.0 };
+        for (name, default) in [
+            ("texture_quality", 0.0),
+            ("mesh_quality", 0.0),
+            ("lod_bias", 1.0),
+            ("foliage_density", 1.0),
+            ("foliage_distance", 1.0),
+            ("shadow_resolution", 0.0),
+            ("shadow_distance", 0.0),
+            ("shadow_cascades", 0.0),
+            ("light_budget", tier_budget),
+            ("fog_beams", 4096.0),
+        ] {
+            assert_eq!(get(&world, name), default, "{name}'s default");
+        }
+        // Low, from the Veilwood's preset table.
+        for (name, value) in [
+            ("texture_quality", 2.0),
+            ("mesh_quality", 2.0),
+            ("lod_bias", 0.5),
+            ("foliage_density", 0.4),
+            ("foliage_distance", 0.55),
+            ("shadow_resolution", 1024.0),
+            ("shadow_distance", 50.0),
+            ("shadow_cascades", 2.0),
+            ("light_budget", 48.0),
+            ("fog_beams", 1.0),
+        ] {
+            assert!(set(&mut world, name, value), "{name} takes {value}");
+            assert_eq!(get(&world, name), value, "{name} reads back");
+        }
+        for (name, value) in [
+            ("texture_quality", 4.0),
+            ("texture_quality", 1.5),
+            ("mesh_quality", 3.0),
+            ("lod_bias", 0.0),
+            ("lod_bias", f32::INFINITY),
+            ("foliage_density", 1.2),
+            ("foliage_distance", -1.0),
+            ("shadow_resolution", 100.0),
+            ("shadow_resolution", 8192.0),
+            ("shadow_cascades", 5.0),
+            ("light_budget", -1.0),
+            ("fog_beams", 0.5),
+        ] {
+            assert!(!set(&mut world, name, value), "{name} refuses {value}");
+        }
+        assert_eq!(
+            get(&world, "texture_quality"),
+            2.0,
+            "a refused value changes nothing"
+        );
+        // The scene's shadows stand under the overrides, and come back when they are lifted.
+        let renderer = world.resource_mut::<Renderer>().unwrap();
+        renderer.set_shadow_settings(ackee_render::shadows::ShadowSettings {
+            distance: 120.0,
+            cascades: 4,
+            resolution: 2048,
+            ..Default::default()
+        });
+        let drawn = renderer.effective_shadow_settings();
+        assert_eq!(
+            (drawn.distance, drawn.cascades, drawn.resolution),
+            (50.0, 2, 1024)
+        );
+        assert_eq!(renderer.shadow_settings().distance, 120.0);
+        for name in ["shadow_resolution", "shadow_distance", "shadow_cascades"] {
+            assert!(set(&mut world, name, 0.0));
+        }
+        let drawn = world
+            .resource::<Renderer>()
+            .unwrap()
+            .effective_shadow_settings();
+        assert_eq!(
+            (drawn.distance, drawn.cascades, drawn.resolution),
+            (120.0, 4, 2048)
+        );
     }
 
     /// The tier reads as the renderer's, 2 Full or 1 Downlevel, follows it when it changes,

@@ -63,6 +63,7 @@ mod ray_scene;
 pub mod reflection_probes;
 mod renderer;
 pub mod rooms;
+pub mod scalability;
 mod screen_space;
 pub mod shader;
 pub mod shadows;
@@ -161,6 +162,7 @@ pub use renderer::{
     TextureOptions, read_texture, read_texture_async,
 };
 pub use rooms::{Portal, Room, RoomReport};
+pub use scalability::Scalability;
 pub use skinning::{MORPH_WEIGHT_SLOTS, SkinningMode};
 pub use subsurface::{DiffusionProfile, MAX_DIFFUSION_PROFILES};
 pub use surface_state::{

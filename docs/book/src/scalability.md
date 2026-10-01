@@ -1,0 +1,73 @@
+# Graphics presets: the scalability settings
+
+A game made for the best machine has to run on the others too. Author every asset for the top
+preset — its textures at full size, its levels of detail as fine as Ultra wants near the eye —
+and let the presets turn down what is drawn and what is loaded. The engine's part of that is a
+set of **scalability settings**, by name, on both tiers and both graphics APIs
+([ADR 0071](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0071-scalability-settings.md)).
+
+```rust
+// Low, for a 4 GB card.
+ctx.set_graphics("texture_quality", 2.0); // textures at most 1024
+ctx.set_graphics("mesh_quality", 2.0);    // models from their second level
+ctx.set_graphics("lod_bias", 0.5);        // coarser levels at half the distance
+ctx.set_graphics("foliage_density", 0.4);
+ctx.set_graphics("foliage_distance", 0.55);
+ctx.set_graphics("shadow_resolution", 1024.0);
+ctx.set_graphics("shadow_distance", 50.0);
+ctx.set_graphics("shadow_cascades", 2.0);
+ctx.set_graphics("light_budget", 48.0);
+ctx.set_graphics("fog_beams", 1.0);
+```
+
+```cpp
+set_graphics("lod_bias", 1.5f); // Ultra keeps the fine levels half as far again
+const float bias = graphics("lod_bias");
+```
+
+| Setting | Default | What it does | Takes hold |
+|---|---|---|---|
+| `texture_quality` | 0 | the largest size a material texture is loaded at: 0 as authored, 1 2048, 2 1024, 3 512 | next scene load |
+| `mesh_quality` | 0 | 0 every level of a model resident; 1 models whose finest level is over 100,000 triangles load from their second; 2 every model with levels does | next scene load |
+| `lod_bias` | 1 | a multiplier on every model's and foliage layer's level switch distances; above 1 keeps detail further out | next frame |
+| `foliage_density` | 1 | the share of every foliage layer drawn, 0 to 1, by a stable hash of where each instance stands | next frame |
+| `foliage_distance` | 1 | a multiplier on every foliage layer's cull distance | next frame |
+| `shadow_resolution` | 0 | the shadow maps' size, 256 to 4096; 0 keeps the scene's | at once |
+| `shadow_distance` | 0 | how far the cascades reach, metres; 0 keeps the scene's | at once |
+| `shadow_cascades` | 0 | how many cascades, 1 to 4; 0 keeps the scene's | at once |
+| `light_budget` | the tier's | the most local lights a view lists, nearest first (4,096 on the Full tier, 170 on Downlevel at most) | next frame |
+| `fog_beams` | 4096 | the most spot lights given a shaft through the fog, the camera's own lamp first | next frame |
+
+Every default is what the renderer did before the settings existed, so a game that never sets
+them draws exactly what it drew. A value a setting cannot take is refused — `set_graphics`
+returns false and nothing changes — so a menu can tell. Reading a setting gives back what was set;
+`light_budget` reads what the tier allows of it.
+
+**At the next scene load.** `texture_quality` and `mesh_quality` decide what is uploaded, so they
+apply to the next scene that loads: it lets go of textures loaded at the old size (freeing those
+nothing uses any more) and loads its models from the levels the new quality keeps. Meshes already
+uploaded are not freed until the game restarts, so lower the preset before loading a level rather
+than in the middle of one.
+
+**Remembered.** A setting made by name is also kept in the player's settings
+(`player_settings.ron`, as `scalability.<name>`), and the engine applies those before the first
+scene of the next run loads anything — so a 4 GB card starts on Low from the title screen, not
+after it. A game that keeps its own options file can go on doing so; the two agree.
+
+**The shadow settings** lie over the scene's own `shadows` and its render volumes' rather than
+replacing them: set `shadow_distance` back to 0 and the scene's distance is back.
+
+## What a preset does not need
+
+Nothing here turns on or needs ray tracing, and nothing changes a game's simulation, collisions
+or navigation: the settings are about pictures and memory. Ultra's assets are the assets as
+authored — no setting raises a texture above its file or a level above the model — and Ultra at
+4K is reached at 60 frames a second with an upscaler ([Upscaling](upscaling.md)) rather than by
+cutting the assets.
+
+## Tests
+
+`crates/ackee_render/tests/scalability.rs` (each setting doing what it says, and the defaults —
+including coming back to them — changing nothing byte for byte, on both tiers) and
+`crates/ackee_engine/tests/scalability.rs` (what a scene load uploads under each quality, and the
+player's settings in force before the first load).

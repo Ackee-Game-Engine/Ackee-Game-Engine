@@ -213,7 +213,7 @@ fn a_character_whose_levels_are_whole() {
     };
     std::fs::write(
         dir.join("models/human.glb"),
-        test_human_glb(options.clone()),
+        test_human_glb(options),
     )
     .unwrap();
     // The coarse level keeps the body and two more primitives.

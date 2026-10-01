@@ -1253,6 +1253,8 @@ pub fn spawn_scene(
     let scene = scene
         .resolve_prefabs(asset_root)
         .map_err(|e| e.to_string())?;
+    restore_scalability(world);
+    refit_render_cache(world);
     if world.resource::<Globals>().is_none() {
         world.insert_resource(Globals::default());
     }
@@ -1553,15 +1555,25 @@ fn load_lods(
     model: &Path,
     base: ackee_core::Handle<ackee_render::GpuMesh>,
     parts: &MeshParts,
+    skip_first: bool,
 ) -> Option<ackee_render::MeshLods> {
     let settings = ackee_scene::format::ModelSettings::load_for(model).ok()?;
     if settings.lods.len() < 2 || settings.virtual_geometry {
         return None;
     }
+    // Under `mesh_quality` the entity was loaded from the second level, which is then the
+    // first: its mesh is the entity's own, and so are its further primitives.
+    let skip = usize::from(skip_first);
+    if settings.lods.len() - skip < 2 {
+        return None;
+    }
     let mut levels = Vec::with_capacity(settings.lods.len());
     let mut level_parts = Vec::new();
-    for level in &settings.lods {
-        let level_model = level.model.as_ref().map(|path| asset_root.join(path));
+    for (index, level) in settings.lods.iter().enumerate().skip(skip) {
+        let level_model = match index == skip && skip_first {
+            true => None,
+            false => level.model.as_ref().map(|path| asset_root.join(path)),
+        };
         let mesh = match &level_model {
             None => base,
             Some(path) => match cache.model_meshes.get(path) {
@@ -1962,6 +1974,140 @@ pub fn clear_scene(world: &mut World) {
     if let Some(globals) = world.resource_mut::<Globals>() {
         globals.0.clear();
     }
+}
+
+/// The scalability settings the player chose in an earlier run (`scalability.<name>` in
+/// `player_settings.ron`, written by the named graphics settings), given to the renderer before
+/// the first scene loads anything, so a 4 GB card's Low preset is in force from the title on.
+/// Once a run.
+fn restore_scalability(world: &mut World) {
+    #[derive(Debug, Clone, Copy)]
+    struct Restored;
+    if world.resource::<Restored>().is_some() {
+        return;
+    }
+    world.insert_resource(Restored);
+    let Some(values) = world
+        .resource::<ackee_scene::PlayerSettings>()
+        .map(|settings| settings.values.clone())
+    else {
+        return;
+    };
+    let Some(renderer) = world.resource_mut::<Renderer>() else {
+        return;
+    };
+    let mut scalability = renderer.scalability();
+    let mut any = false;
+    for (name, value) in values {
+        let Some(name) = name.strip_prefix(SCALABILITY_PREFIX) else {
+            continue;
+        };
+        let value = value as f32;
+        any = true;
+        match name {
+            "texture_quality" => scalability.texture_quality = value as u32,
+            "mesh_quality" => scalability.mesh_quality = value as u32,
+            "lod_bias" => scalability.lod_bias = value,
+            "foliage_density" => scalability.foliage_density = value,
+            "foliage_distance" => scalability.foliage_distance = value,
+            "shadow_resolution" => scalability.shadow_resolution = value as u32,
+            "shadow_distance" => scalability.shadow_distance = value,
+            "shadow_cascades" => scalability.shadow_cascades = value as u32,
+            "light_budget" => scalability.light_budget = value as u32,
+            "fog_beams" => scalability.fog_beams = value as u32,
+            _ => {}
+        }
+    }
+    if any {
+        renderer.set_scalability(scalability);
+    }
+}
+
+/// What a scalability setting is kept under in the player's settings.
+pub const SCALABILITY_PREFIX: &str = "scalability.";
+
+/// Lets go of what the cache holds under a `texture_quality` or `mesh_quality` other than the
+/// renderer's now ([`ackee_render::Scalability`], ADR 0071), so the scene about to load uploads
+/// its textures at the new size and its models from the levels the new setting keeps.
+///
+/// Textures nothing uses any more are freed; meshes are only forgotten, as the cache never
+/// frees a mesh (they stay resident until the game restarts). Called as a scene starts loading,
+/// which is when a game's graphics preset is promised to take hold.
+fn refit_render_cache(world: &mut World) {
+    let Some(quality) = world.resource::<Renderer>().map(|renderer| {
+        let scalability = renderer.scalability();
+        (scalability.texture_quality, scalability.mesh_quality)
+    }) else {
+        return;
+    };
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let cache = world
+        .resource_mut::<RenderAssetCache>()
+        .expect("inserted above");
+    let Some(before) = cache.loaded_quality.replace(quality) else {
+        return;
+    };
+    let mut evicted: Vec<Handle<GpuTexture>> = Vec::new();
+    if before.0 != quality.0 {
+        evicted.extend(cache.material_textures.drain().map(|(_, handle)| handle));
+        evicted.extend(cache.model_textures.drain().map(|(_, handle)| handle));
+        cache.content_textures.clear();
+    }
+    if before.1 != quality.1 {
+        cache.meshes.clear();
+        cache.model_meshes.clear();
+        cache.primitive_meshes.clear();
+    }
+    if evicted.is_empty() {
+        return;
+    }
+    let renderer = world.resource_mut::<Renderer>().expect("read above");
+    let in_use = renderer.textures_in_use();
+    evicted.sort_unstable_by_key(|handle| handle.to_bits());
+    evicted.dedup();
+    for texture in evicted {
+        if !in_use.contains(&texture) {
+            renderer.remove_texture(texture);
+        }
+    }
+}
+
+/// The level of detail a model is loaded from under the renderer's `mesh_quality`, where that
+/// is not the model itself: its second level, for a model with levels, at `mesh_quality` 2, or
+/// at 1 where its finest level is heavier than [`HEAVY_MESH_TRIANGLES`].
+///
+/// [`HEAVY_MESH_TRIANGLES`]: ackee_render::scalability::HEAVY_MESH_TRIANGLES
+fn quality_level(
+    cache: &mut RenderAssetCache,
+    asset_root: &Path,
+    mesh: &MeshDesc,
+    mesh_quality: u32,
+) -> Option<String> {
+    let MeshDesc::Gltf(path) = mesh else {
+        return None;
+    };
+    if mesh_quality == 0 {
+        return None;
+    }
+    let model = asset_root.join(path);
+    let settings = ackee_scene::format::ModelSettings::load_for(&model).ok()?;
+    if settings.lods.len() < 2 || settings.virtual_geometry {
+        return None;
+    }
+    let next = settings.lods[1].model.clone()?;
+    if mesh_quality == 1 {
+        let triangles: usize = load_model(cache, &model)?
+            .primitives
+            .iter()
+            .map(|primitive| primitive.mesh.indices.len() / 3)
+            .sum();
+        if triangles <= ackee_render::scalability::HEAVY_MESH_TRIANGLES {
+            return None;
+        }
+    }
+    Some(next)
 }
 
 /// Despawns an entity and its descendants (without running `on_end_play`) and frees their
@@ -2833,6 +2979,10 @@ type SharedAnimation = (
     std::sync::Arc<Vec<ackee_asset::animation::AnimationClip>>,
 );
 
+/// Uploaded model images by a fingerprint of what they hold and their colour space: each upload
+/// with the file and image index it was first read from.
+type ContentTextures = HashMap<(u64, ColorSpace), Vec<((PathBuf, usize), Handle<GpuTexture>)>>;
+
 /// Uploaded meshes and textures, shared by entities that use the same asset.
 #[derive(Debug, Default)]
 struct RenderAssetCache {
@@ -2847,7 +2997,11 @@ struct RenderAssetCache {
     /// and the uploads with that fingerprint by the file and image they were first read from.
     /// Two models carrying the same picture -- a kit's shared atlas exported into every piece,
     /// a level of detail beside its model -- share one GPU texture rather than one each.
-    content_textures: HashMap<(u64, ColorSpace), Vec<((PathBuf, usize), Handle<GpuTexture>)>>,
+    content_textures: ContentTextures,
+    /// The renderer's `texture_quality` and `mesh_quality` when what is cached here was
+    /// loaded ([`ackee_render::Scalability`], ADR 0071). A scene loaded under others has what
+    /// they decide evicted first ([`refit_render_cache`]).
+    loaded_quality: Option<(u32, u32)>,
     /// GPU materials shared by the entities that use them, by [`material_key`].
     materials: HashMap<String, SharedMaterial>,
     /// Loaded `*.material.ron` files.
@@ -3534,7 +3688,7 @@ fn attach_mesh(
     asset_root: &Path,
     character: Option<&Character>,
 ) {
-    let mesh = mesh_desc;
+    let mut mesh = mesh_desc;
     if ackee_render::is_headless(world) {
         // Headless simulation: nothing to draw, but a skinned model's animator and ragdoll
         // still run, so replays and parity tests play out as they do on screen.
@@ -3548,6 +3702,16 @@ fn attach_mesh(
         .remove_resource::<RenderAssetCache>()
         .expect("inserted above");
     let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    // Under `mesh_quality` a model may be loaded from its second level: the entity draws
+    // that level as its own mesh and keeps the rest of the model's levels (ADR 0071).
+    let mesh_quality = renderer.scalability().mesh_quality;
+    let quality_desc =
+        quality_level(&mut cache, asset_root, mesh, mesh_quality).map(MeshDesc::Gltf);
+    let levels_of = mesh.model().map(|path| asset_root.join(path));
+    let skip_first = quality_desc.is_some();
+    if let Some(desc) = quality_desc.as_ref() {
+        mesh = desc;
+    }
 
     // A virtual model is a cluster DAG rather than a mesh, wherever the device can draw one.
     // Where it cannot — a Downlevel GPU, or a pack cooked before the model was made virtual —
@@ -3686,8 +3850,10 @@ fn attach_mesh(
                 // next milestone's problem. The meshes are uploaded first, while the renderer
                 // is still borrowed, and inserted after -- the world cannot be touched until
                 // it is not.
-                let lods = model_path.as_deref().and_then(|path| {
-                    load_lods(&mut cache, renderer, asset_root, path, mesh, &parts)
+                let lods = levels_of.as_deref().and_then(|path| {
+                    load_lods(
+                        &mut cache, renderer, asset_root, path, mesh, &parts, skip_first,
+                    )
                 });
                 let _ = world.insert(entity, MeshRenderer { mesh, material });
                 if let Some(lods) = lods {
@@ -4898,18 +5064,21 @@ fn model_texture(
             let fingerprint = (texture_fingerprint(image), color_space);
             // The same picture already uploaded from another file (or another image of this
             // one): compared in full, so a fingerprint that happens to match is never trusted.
-            let same = cache.content_textures.get(&fingerprint).and_then(|uploads| {
-                uploads
-                    .iter()
-                    .find(|((file, index), _)| {
-                        cache
-                            .models
-                            .get(file)
-                            .and_then(|model| model.images.get(*index))
-                            == Some(image)
-                    })
-                    .map(|(_, handle)| *handle)
-            });
+            let same = cache
+                .content_textures
+                .get(&fingerprint)
+                .and_then(|uploads| {
+                    uploads
+                        .iter()
+                        .find(|((file, index), _)| {
+                            cache
+                                .models
+                                .get(file)
+                                .and_then(|model| model.images.get(*index))
+                                == Some(image)
+                        })
+                        .map(|(_, handle)| *handle)
+                });
             let handle = match same {
                 Some(handle) => handle,
                 None => {

@@ -77,3 +77,35 @@ from one buffer with indices in the other.
   this record's change must not; it wants its own commit and test. *Fixed in `282c9d7`*, with a
   test that streams tiles out, places a mesh and reads the shared run back; no parity sample
   had hit it.
+
+## Large arenas (2026-10-01)
+Fogbound's painted Veilwood is about 6.8 million vertices with every level of detail, which is
+380 MB of arena vertices at 56 bytes each. The device had been created with the WebGPU-class
+limits, a 256 MiB buffer and a 128 MiB storage binding, so the vertex region's growth to 512 MiB
+panicked the player ("Buffer size 536870912 is greater than the maximum buffer size"), at every
+`mesh_quality`.
+
+- **The device asks for the adapter's own** `max_buffer_size` and
+  `max_storage_buffer_binding_size`, up to 2 GiB (`LARGE_BUFFER` in `renderer.rs`): the RTX 4070
+  reports far more on Vulkan, and D3D12 2 GiB less a byte. The Downlevel tier's adapters report
+  the WebGPU-class figures and keep them.
+- **Only the arena sizes itself from them.** The fog shafts' tile lists (`fog.rs`), the ray
+  scene's instance budget (`ray_instance_limit`) and virtual geometry's page pool read the
+  binding limit too, and each keeps the WebGPU-class 128 MiB (`CLASSIC_STORAGE_BINDING`), so
+  what they draw and stream is what it was: a raised limit changes no frame that did not need it.
+- **A ceiling, not a panic.** A region is one buffer bound whole, so it grows (doubling) only as
+  far as the smaller of the two limits. A mesh whose copy would take any region past it is not
+  placed: it keeps drawing from its own vertex and index buffers on the vertex path, as every mesh
+  did before the arena, and is left out of the ray scene and the GPU-driven cull. The arena warns
+  once, with what it holds and its limit. A posed character past it is skinned in the vertex
+  shader (as before), and a traced terrain tile past it is left out of the ray scene. So a device
+  at the WebGPU floor loads a large level too, drawing what does not fit the classic way; a game's
+  `mesh_quality` (ADR 0071) is how it brings the level under the ceiling.
+- Chunking the arena into several buffers was weighed and not done: every pass that reads it
+  (skinning, the meshlet cull and draw, the ray scene's hit shading, the terrain grids) binds one
+  vertex and one index buffer and indexes them with one offset, and splitting that touches every
+  one of them for devices that, under the Full tier's own floor, already have the vertex path.
+- Tests: `tests/large_arena.rs` (294 MiB of geometry placed and drawn; an arena capped at 16 MiB
+  leaves the rest on their own buffers and draws every mesh). The whole Veilwood loads headless at
+  `mesh_quality` 0 on the RTX 4070 on Vulkan and D3D12, where the player before this panicked.
+  Every parity sample is byte-identical.

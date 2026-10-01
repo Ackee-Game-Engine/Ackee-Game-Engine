@@ -35,6 +35,14 @@
 //! Ranges come from free lists, so replacing a mesh reuses the space the old one had. Growing
 //! a region reallocates it, which bumps [`GeometryArena::generation`] — every bind group and
 //! every acceleration structure built against the old buffer is then stale.
+//!
+//! **A ceiling, not a panic.** A region is one buffer, bound whole, so it can grow only as far
+//! as the device's largest buffer and storage binding (2 GiB on a desktop GPU, which the
+//! renderer asks for; 128 MiB at the WebGPU floor). A mesh whose copy would take a region past
+//! that is not placed: it draws from its own vertex and index buffers on the vertex path, as
+//! every mesh did before the arena, and is left out of the ray scene and the GPU-driven cull.
+//! The arena says so once, with how much it holds. A posed character or a traced terrain tile
+//! that would not fit is skinned in the vertex shader or left untraced the same way.
 
 use std::collections::HashMap;
 
@@ -194,6 +202,8 @@ struct Region {
     /// mesh's posed copy lives here and is bound as an ordinary vertex buffer — so they carry
     /// `VERTEX` as well.
     extra: wgpu::BufferUsages,
+    /// The most elements the buffer may ever hold: the device's buffer and binding limit.
+    limit: u32,
 }
 
 impl Region {
@@ -205,7 +215,9 @@ impl Region {
         blas_input: bool,
         extra: wgpu::BufferUsages,
     ) -> Self {
+        let limit = u32::try_from(region_byte_limit(device) / element_size).unwrap_or(u32::MAX);
         Self {
+            limit,
             buffer: create_arena_buffer(
                 device,
                 label,
@@ -223,14 +235,27 @@ impl Region {
     }
 
     /// A run of `count` elements, growing the buffer when the free list has to reach past it.
-    /// Returns the offset and whether the buffer was reallocated.
+    /// Returns the offset and whether the buffer was reallocated. Growth doubles, up to the
+    /// region's limit; a caller asks [`Region::fits`] first.
     fn allocate(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, count: u32) -> (u32, bool) {
         let start = self.slots.allocate(count);
         if start + count <= self.capacity {
             return (start, false);
         }
-        self.grow(device, queue, (start + count).next_power_of_two());
+        let needed = start + count;
+        self.grow(
+            device,
+            queue,
+            needed.next_power_of_two().min(self.limit).max(needed),
+        );
         (start, true)
+    }
+
+    /// Whether `count` more elements fit under the region's limit. Conservative: it asks
+    /// about the mark everything handed out sits below, not about the holes under it, because
+    /// a request that fits a hole fits this too.
+    fn fits(&self, count: u64) -> bool {
+        u64::from(self.slots.used) + count <= u64::from(self.limit)
     }
 
     /// Reallocates to `capacity` elements, copying what is there.
@@ -266,6 +291,17 @@ impl Region {
             queue.write_buffer(&self.buffer, u64::from(offset) * self.element_size, bytes);
         }
     }
+}
+
+/// The most bytes one region of the arena may hold on `device`: its largest buffer and its
+/// largest storage binding, whichever is smaller (the vertex region is bound whole), rounded
+/// down to whole words.
+fn region_byte_limit(device: &wgpu::Device) -> u64 {
+    let limits = device.limits();
+    limits
+        .max_buffer_size
+        .min(limits.max_storage_buffer_binding_size)
+        & !3
 }
 
 fn create_arena_buffer(
@@ -305,10 +341,9 @@ pub(crate) struct GeometryArena {
     /// Bumped whenever a buffer is reallocated, so the bind group and every BLAS built from
     /// the old buffer are rebuilt.
     generation: u64,
-    /// The largest storage buffer this device will bind. The vertex region is bound whole by
-    /// the skinning pass and by everything that traces, so a region past this is not a slow
-    /// frame but a device that refuses the bind group.
-    binding_limit: u64,
+    /// Meshes left unplaced because their copy would take a region past the device's limit,
+    /// and whether that has been said yet.
+    unplaced: u32,
     /// Where each placed mesh sits.
     placements: HashMap<Handle<GpuMesh>, MeshPlacement>,
 }
@@ -362,7 +397,7 @@ impl GeometryArena {
                 wgpu::BufferUsages::empty(),
             ),
             generation: 0,
-            binding_limit: device.limits().max_storage_buffer_binding_size,
+            unplaced: 0,
             placements: HashMap::new(),
         }
     }
@@ -374,9 +409,31 @@ impl GeometryArena {
     /// holes under it, because a request that fits a hole fits this too. A caller told `false`
     /// does without the copy rather than being handed one the next bind group would refuse.
     pub fn fits_vertices(&self, vertices: u32) -> bool {
-        let floats =
-            u64::from(self.vertices.slots.used) + u64::from(vertices) * ARENA_VERTEX_FLOATS as u64;
-        floats * 4 <= self.binding_limit
+        self.vertices
+            .fits(u64::from(vertices) * u64::from(ARENA_VERTEX_FLOATS))
+    }
+
+    /// Whether a mesh of `vertices` and `indices`, and its meshlet tables where it has them,
+    /// fits under every region's limit.
+    fn fits_upload(&self, upload: &ArenaUpload) -> bool {
+        let fits_mesh = self.vertices.fits(upload.vertices.len() as u64 / 4)
+            && self.indices.fits(upload.indices.len() as u64);
+        let fits_meshlets = upload.meshlets.as_ref().is_none_or(|data| {
+            self.meshlets.fits(data.meshlets.len() as u64)
+                && self.meshlet_vertices.fits(data.vertices.len() as u64)
+                && self
+                    .meshlet_triangles
+                    .fits(data.triangles.len().div_ceil(4) as u64)
+        });
+        fits_mesh && fits_meshlets
+    }
+
+    /// The bytes the vertex region holds and may hold: what the arena says when it is full.
+    pub fn vertex_bytes(&self) -> (u64, u64) {
+        (
+            u64::from(self.vertices.slots.used) * 4,
+            u64::from(self.vertices.limit) * 4,
+        )
     }
 
     pub fn vertex_buffer(&self) -> &wgpu::Buffer {
@@ -589,6 +646,19 @@ impl GeometryArena {
         for command in commands {
             match command {
                 ArenaCommand::Place(upload) => {
+                    // Past the ceiling: the mesh keeps its own buffers and the vertex path.
+                    if !self.fits_upload(&upload) {
+                        if self.unplaced == 0 {
+                            let (held, limit) = self.vertex_bytes();
+                            tracing::warn!(
+                                held_mib = held >> 20,
+                                limit_mib = limit >> 20,
+                                "the geometry arena is at this device's buffer limit; meshes                                  past it draw from their own buffers, untraced and outside the                                  GPU-driven cull (lower `mesh_quality` to load fewer levels)",
+                            );
+                        }
+                        self.unplaced += 1;
+                        continue;
+                    }
                     let range = self.insert(device, queue, &upload.vertices, &upload.indices);
                     let meshlets = upload
                         .meshlets
@@ -616,6 +686,26 @@ impl GeometryArena {
                     }
                 }
             }
+        }
+    }
+
+    /// How many meshes the arena has left unplaced at the device's limit.
+    pub fn unplaced(&self) -> u32 {
+        self.unplaced
+    }
+
+    /// Lowers every region's ceiling to `bytes`: for a test of a device at the WebGPU floor,
+    /// which a desktop GPU never is.
+    pub fn cap(&mut self, bytes: u64) {
+        for region in [
+            &mut self.vertices,
+            &mut self.indices,
+            &mut self.meshlets,
+            &mut self.meshlet_vertices,
+            &mut self.meshlet_triangles,
+        ] {
+            let elements = u32::try_from(bytes / region.element_size).unwrap_or(u32::MAX);
+            region.limit = region.limit.min(elements).max(region.capacity);
         }
     }
 

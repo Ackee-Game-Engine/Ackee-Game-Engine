@@ -554,9 +554,12 @@ struct MeshBlas {
 /// TLAS with a warning ([`nearest_instances`]). The TLAS is rebuilt every frame, so well
 /// before this the budget that bites is frame time, which `docs/perf.md` measures.
 pub(crate) fn ray_instance_limit(limits: &wgpu::Limits) -> u32 {
+    // The WebGPU-class binding, whatever larger one the device was given for the geometry
+    // arena (ADR 0065), so a scene's TLAS budget is the one it always had.
     let binding = limits
         .max_storage_buffer_binding_size
-        .min(limits.max_buffer_size);
+        .min(limits.max_buffer_size)
+        .min(crate::renderer::CLASSIC_STORAGE_BINDING);
     let objects = u32::try_from(binding / size_of::<RayObject>() as u64).unwrap_or(u32::MAX);
     limits.max_tlas_instance_count.min(objects).max(1)
 }
@@ -1253,6 +1256,11 @@ impl RayScene {
                 // grid's to give back: only its vertices were reserved.
                 if let Some(grid) = self.terrain.remove(&tile.key) {
                     arena.remove_reserved(grid.vertices);
+                }
+                // A tile the arena has no room for is left out of the ray scene, as a mesh
+                // past the arena's ceiling is (ADR 0065).
+                if !arena.fits_vertices(RAY_TERRAIN_VERTICES) {
+                    continue;
                 }
                 let indices = self.terrain_indices.expect("written above");
                 let range = arena.reserve(

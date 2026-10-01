@@ -954,7 +954,13 @@ impl VirtualGeometryRenderer {
         // wgpu refuses a binding past its limit rather than splitting it. The budget is lowered
         // here instead of failing later, and `budget` reports what it came to, so the profiler
         // and `docs/perf.md` say what is true of the machine they ran on.
-        let device_pages = (device.limits().max_storage_buffer_binding_size / PAGE_BYTES) as u32;
+        // The WebGPU-class binding, whatever larger one the device was given for the geometry
+        // arena (ADR 0065): the pool, and so what streams, stays what it was.
+        let binding = device
+            .limits()
+            .max_storage_buffer_binding_size
+            .min(crate::renderer::CLASSIC_STORAGE_BINDING);
+        let device_pages = (binding / PAGE_BYTES) as u32;
         streamer.cap_budget(device_pages);
         let slots = streamer.slot_target(MIN_SLOTS, device_pages);
         streamer.set_slots(slots);

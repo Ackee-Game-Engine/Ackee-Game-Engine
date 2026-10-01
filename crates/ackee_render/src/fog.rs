@@ -961,7 +961,10 @@ impl FogGpu {
         // one storage binding holds for this many tiles (`beams_per_tile`).
         let beams = frame.beams.len().min(MAX_FOG_BEAMS);
         let tiles = beam_tiles(frame.size);
-        let binding = device.limits().max_storage_buffer_binding_size;
+        let binding = device
+            .limits()
+            .max_storage_buffer_binding_size
+            .min(crate::renderer::CLASSIC_STORAGE_BINDING);
         let mut capacity = (beams as u32)
             .next_power_of_two()
             .min(beams_per_tile(binding, tiles.0 * tiles.1));

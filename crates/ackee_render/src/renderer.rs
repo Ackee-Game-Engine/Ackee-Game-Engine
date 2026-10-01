@@ -9015,6 +9015,25 @@ impl Renderer {
             .map_or(0, |fog| fog.beam_capacity() as usize)
     }
 
+    /// The geometry arena's vertex bytes held and allowed, and how many meshes its ceiling has
+    /// left unplaced (ADR 0065): `None` where the device has no arena.
+    #[doc(hidden)]
+    pub fn geometry_arena_report(&self) -> Option<(u64, u64, u32)> {
+        self.frame.sync().geometry.as_ref().map(|arena| {
+            let (held, limit) = arena.vertex_bytes();
+            (held, limit, arena.unplaced())
+        })
+    }
+
+    /// Lowers the geometry arena's ceiling to `bytes` a region, as a device at the WebGPU floor
+    /// would have it: for a test of what a full arena does, which a desktop GPU never has.
+    #[doc(hidden)]
+    pub fn cap_geometry_arena(&mut self, bytes: u64) {
+        if let Some(arena) = self.frame.sync_mut().geometry.as_mut() {
+            arena.cap(bytes);
+        }
+    }
+
     /// Caps [`Renderer::fog_beams_per_tile`] below the device's, or lifts the cap: for a test of
     /// what a full list keeps, which a desktop GPU never has.
     #[doc(hidden)]
@@ -18103,6 +18122,15 @@ pub fn read_texture(
     }
 }
 
+/// The most the device is asked to allow in one buffer and one storage binding: 2 GiB, or what
+/// the adapter has where that is less. See [`request_device`].
+const LARGE_BUFFER: u64 = 1 << 31;
+
+/// The WebGPU-class storage binding every device has: what the passes that size themselves
+/// from the binding limit go on sizing themselves from now that the device is asked for more
+/// (the arena alone takes the larger figure), so what they draw does not change with it.
+pub(crate) const CLASSIC_STORAGE_BINDING: u64 = 128 << 20;
+
 /// How long a blocking readback waits for the GPU before giving up on that copy.
 #[cfg(not(target_arch = "wasm32"))]
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -18223,6 +18251,24 @@ async fn request_device(
         limits.max_binding_array_elements_per_shader_stage =
             adapter_limits.max_binding_array_elements_per_shader_stage;
     }
+    // The geometry arena's buffers (ADR 0065's "Large arenas"): a second copy of every static
+    // mesh, 56 bytes a vertex, which a painted level of millions of vertices takes past the
+    // WebGPU-class 256 MiB buffer and 128 MiB storage binding the limits above start from.
+    // The adapter's own are asked for, up to 2 GiB (D3D12 reports 2 GiB less a byte, Vulkan on
+    // desktop GPUs far more). Only the arena sizes itself from them: the passes that used to
+    // read the binding limit -- the fog shafts' tile lists, the ray scene's instance budget,
+    // virtual geometry's page pool -- keep the WebGPU-class figure ([`CLASSIC_STORAGE_BINDING`])
+    // so every frame they draw is the frame it was, and past the arena's own ceiling a mesh
+    // draws from its own buffers without a second copy (`geometry.rs`).
+    let adapter_limits = adapter.limits();
+    limits.max_buffer_size = limits
+        .max_buffer_size
+        .max(adapter_limits.max_buffer_size.min(LARGE_BUFFER));
+    limits.max_storage_buffer_binding_size = limits.max_storage_buffer_binding_size.max(
+        adapter_limits
+            .max_storage_buffer_binding_size
+            .min(LARGE_BUFFER),
+    );
     // The WebGPU-class guarantee is sixteen sampled textures a stage, and the forward pass is
     // past it: twenty-two in the frame group on the Full tier, eight in the material group
     // once a material can have layers over its base slab, and eleven more in virtual

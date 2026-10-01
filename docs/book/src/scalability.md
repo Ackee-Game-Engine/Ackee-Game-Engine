@@ -38,6 +38,9 @@ const float bias = graphics("lod_bias");
 | `light_budget` | the tier's | the most local lights a view lists, nearest first (4,096 on the Full tier, 170 on Downlevel at most) | next frame |
 | `fog_beams` | 4096 | the most spot lights given a shaft through the fog, the camera's own lamp first | next frame |
 
+`vram_gb` is read-only: the GPU's own memory in GiB (0 where the engine could not ask the driver),
+for a game that picks its preset, or its texture size, by the card.
+
 Every default is what the renderer did before the settings existed, so a game that never sets
 them draws exactly what it drew. A value a setting cannot take is refused — `set_graphics`
 returns false and nothing changes — so a menu can tell. Reading a setting gives back what was set;

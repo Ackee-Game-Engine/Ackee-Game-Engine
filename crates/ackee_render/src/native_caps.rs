@@ -89,6 +89,10 @@ pub struct NativeCaps {
     /// D3D12; on Vulkan every equivalent (ray queries, mesh shaders, per-draw, per-primitive and
     /// image shading rates), sampler feedback having none. Descriptive only.
     pub dx12_ultimate: bool,
+    /// The GPU's own memory, in bytes: DXGI's dedicated video memory on D3D12, the largest
+    /// device-local heap on Vulkan. What a game's presets choose a texture size by (the
+    /// `vram_gb` graphics setting, ADR 0071); 0 where it was not asked.
+    pub video_memory: u64,
 }
 
 impl NativeCaps {
@@ -200,6 +204,8 @@ impl NativeCaps {
                 .then(|| tier_version(sampler_feedback_tier)),
             enhanced_barriers,
             dx12_ultimate: feature_level.is_some_and(|level| level >= Version::new(12, 2)),
+            // Asked of the adapter beside this, by `query`.
+            video_memory: 0,
         }
     }
 
@@ -235,6 +241,8 @@ impl NativeCaps {
                 && rate.pipeline
                 && rate.primitive
                 && rate.attachment,
+            // Asked of the adapter beside this, by `query`.
+            video_memory: 0,
         }
     }
 }
@@ -278,8 +286,14 @@ pub(crate) fn query(adapter: &wgpu::Adapter, device: &wgpu::Device) -> NativeCap
     #[cfg(windows)]
     {
         match adapter.get_info().backend {
-            wgpu::Backend::Dx12 => windows::d3d12(device),
-            wgpu::Backend::Vulkan => windows::vulkan(adapter),
+            wgpu::Backend::Dx12 => NativeCaps {
+                video_memory: windows::d3d12_memory(adapter),
+                ..windows::d3d12(device)
+            },
+            wgpu::Backend::Vulkan => NativeCaps {
+                video_memory: windows::vulkan_memory(adapter),
+                ..windows::vulkan(adapter)
+            },
             _ => NativeCaps::default(),
         }
     }
@@ -433,6 +447,41 @@ mod windows {
             feedback,
             barriers,
         )
+    }
+
+    /// The dedicated video memory DXGI reports for the adapter, 0 where it cannot say.
+    pub(super) fn d3d12_memory(adapter: &wgpu::Adapter) -> u64 {
+        // SAFETY: the adapter is only read for its DXGI adapter, within this function, while
+        // wgpu's adapter lives.
+        let Some(hal) = (unsafe { adapter.as_hal::<Dx12>() }) else {
+            return 0;
+        };
+        // SAFETY: a plain query of a live DXGI adapter.
+        match unsafe { hal.raw_adapter().GetDesc1() } {
+            Ok(desc) => desc.DedicatedVideoMemory as u64,
+            Err(_) => 0,
+        }
+    }
+
+    /// The largest device-local heap of the physical device, 0 where it cannot say. A
+    /// discrete GPU's is its own memory; an integrated one's is the share of system memory the
+    /// driver gives it.
+    pub(super) fn vulkan_memory(adapter: &wgpu::Adapter) -> u64 {
+        // SAFETY: as in `vulkan` below.
+        let Some(hal) = (unsafe { adapter.as_hal::<Vulkan>() }) else {
+            return 0;
+        };
+        let instance = hal.shared_instance().raw_instance();
+        // SAFETY: the physical device belongs to the instance.
+        let memory =
+            unsafe { instance.get_physical_device_memory_properties(hal.raw_physical_device()) };
+        let count = (memory.memory_heap_count as usize).min(memory.memory_heaps.len());
+        memory.memory_heaps[..count]
+            .iter()
+            .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|heap| heap.size)
+            .max()
+            .unwrap_or(0)
     }
 
     pub(super) fn vulkan(adapter: &wgpu::Adapter) -> NativeCaps {

@@ -174,6 +174,9 @@ fn get(world: &World, name: &str) -> f32 {
         "shadow_cascades" => renderer.scalability().shadow_cascades as f32,
         "light_budget" => renderer.light_budget() as f32,
         "fog_beams" => renderer.scalability().fog_beams as f32,
+        // Read-only: the GPU's own memory in GiB, which a preset picks its texture size by
+        // (DESIGN: 512 under 5 GB). 0 where the driver was not asked (not Windows, or GL).
+        "vram_gb" => renderer.caps().native.video_memory as f32 / (1u64 << 30) as f32,
         // Read-only: the rendering tier this machine runs, 2 Full and 1 Downlevel (ADR 0062),
         // so a game can size what it asks for to it -- a shorter far plane, fewer lights. A host
         // that does not know the name reads 0, which a game takes as "not told".
@@ -301,7 +304,8 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "backend_active"
         | "backend_fell_back"
         | "backend_available_vulkan"
-        | "backend_available_dx12" => return false,
+        | "backend_available_dx12"
+        | "vram_gb" => return false,
         _ if name.starts_with("present_mode_available_") => return false,
         // Written straight to the renderer, like frame generation: a window's surface takes
         // the present mode at once (ADR 0058), and any other renderer stores it.
@@ -862,6 +866,14 @@ mod tests {
             2.0,
             "a refused value changes nothing"
         );
+        // The GPU's memory reads where the driver was asked, and is not a setting.
+        let vram = get(&world, "vram_gb");
+        eprintln!("vram_gb reads {vram}");
+        assert!(vram >= 0.0);
+        if world.resource::<Renderer>().unwrap().caps().native.queried {
+            assert!(vram > 0.5, "a GPU with its own memory: {vram} GiB");
+        }
+        assert!(!set(&mut world, "vram_gb", 4.0));
         // The scene's shadows stand under the overrides, and come back when they are lifted.
         let renderer = world.resource_mut::<Renderer>().unwrap();
         renderer.set_shadow_settings(ackee_render::shadows::ShadowSettings {

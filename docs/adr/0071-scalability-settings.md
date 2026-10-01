@@ -43,6 +43,11 @@ drew, byte for byte:
 | `light_budget` | the tier's | the most local lights a view lists, nearest first, after the frustum; never more than the tier's own (4,096 Full, 170 Downlevel) | every frame |
 | `fog_beams` | 4,096 | the most spot lights given a fog shaft, the camera's own lamp first, then the brightest at the camera | every frame |
 
+A preset that depends on the card -- the Veilwood's Low takes textures to 512 on a card under
+5 GB -- reads **`vram_gb`**, read-only: the GPU's own memory in GiB, DXGI's dedicated video memory
+on D3D12 and the largest device-local heap on Vulkan (0 where the driver was not asked: not
+Windows, or GL). The RTX 4070 reads 11.7 on both.
+
 The shadow overrides lie *over* the scene's settings rather than replacing them: the scene and its
 render volumes go on setting their own (`Renderer::shadow_settings` reads those), and what is drawn
 is theirs under the overrides (`Renderer::effective_shadow_settings`); setting an override back to

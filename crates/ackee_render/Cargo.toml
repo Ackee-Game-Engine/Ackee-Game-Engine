@@ -34,7 +34,7 @@ libloading.workspace = true
 # The D3D12 feature queries behind wgpu-hal's device, for `RenderCaps::native` (Phase 28d).
 # wgpu-hal 30's own `windows` (MIT or Apache-2.0), with the D3D12 bindings it already enables,
 # so it adds nothing to the build.
-windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12"] }
+windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi"] }
 
 [dev-dependencies]
 # The hair tests compare the compute simulation against the CPU one. The renderer itself does

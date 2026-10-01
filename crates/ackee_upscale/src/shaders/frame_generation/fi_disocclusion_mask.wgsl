@@ -34,12 +34,13 @@
 // #include fi_common.wgsl
 // #include fi_vector_field.wgsl
 
-@group(0) @binding(1) var<storage, read> r_game_motion_vector_field: array<u32>;
+@group(0) @binding(1) var<storage, read> r_game_motion_vector_field_x: array<u32>;
 @group(0) @binding(2) var<storage, read> r_reconstructed_depth_previous_frame: array<u32>;
 @group(0) @binding(3) var r_dilated_depth: texture_2d<f32>;
 @group(0) @binding(4) var<storage, read> r_reconstructed_depth_interpolated_frame: array<u32>;
 @group(0) @binding(5) var<storage, read> r_inpainting_pyramid: array<vec2<u32>>;
 @group(0) @binding(6) var rw_disocclusion_mask: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(7) var<storage, read> r_game_motion_vector_field_y: array<u32>;
 
 fn LoadDilatedDepth(iPxPos: vec2<i32>) -> f32 {
     if (InBounds(iPxPos, TextureSize(textureDimensions(r_dilated_depth)))) {

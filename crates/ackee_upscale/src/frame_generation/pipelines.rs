@@ -1,5 +1,9 @@
 //! The bind group layouts and pipelines of the frame generation passes. Each layout lists its
 //! bindings in the order of the pass's `@binding` numbers, from 0.
+//!
+//! The game vector field is two buffers, X and Y (see `resources.rs`). Y is the last binding of
+//! each pass that binds the field, so the others keep the numbers they had while one buffer
+//! held both. Three passes bind five storage buffers ([`MAX_STORAGE_BUFFERS`]).
 
 use super::constants::{
     FRAME_INTERPOLATION_CONSTANTS_SIZE, INPAINTING_PYRAMID_CONSTANTS_SIZE,
@@ -98,10 +102,11 @@ const FI_RECONSTRUCT_AND_DILATE: &[Slot] = &[
 const FI_SETUP: &[Slot] = &[
     FI,
     ReadOnlyBuffer, // r_optical_flow_scd
-    StorageBuffer,  // rw_game_motion_vector_field
+    StorageBuffer,  // rw_game_motion_vector_field_x
     StorageBuffer,  // rw_optical_flow_motion_vector_field
     StorageBuffer,  // rw_counters
     Storage(TextureFormat::Rgba8Unorm),
+    StorageBuffer, // rw_game_motion_vector_field_y
 ];
 
 const FI_RECONSTRUCT_PREVIOUS_DEPTH: &[Slot] = &[
@@ -118,14 +123,16 @@ const FI_GAME_MOTION_VECTOR_FIELD: &[Slot] = &[
     Texture,             // r_previous_interpolation_source
     Texture,             // r_current_interpolation_source
     Sampler,
-    StorageBuffer, // rw_game_motion_vector_field
+    StorageBuffer, // rw_game_motion_vector_field_x
+    StorageBuffer, // rw_game_motion_vector_field_y
 ];
 
 const FI_GAME_VECTOR_FIELD_INPAINTING_PYRAMID: &[Slot] = &[
     FI,
     SPD,
-    ReadOnlyBuffer, // r_game_motion_vector_field
+    ReadOnlyBuffer, // r_game_motion_vector_field_x
     StorageBuffer,  // rw_inpainting_pyramid
+    ReadOnlyBuffer, // r_game_motion_vector_field_y
 ];
 
 const FI_OPTICAL_FLOW_VECTOR_FIELD: &[Slot] = &[
@@ -139,18 +146,19 @@ const FI_OPTICAL_FLOW_VECTOR_FIELD: &[Slot] = &[
 
 const FI_DISOCCLUSION_MASK: &[Slot] = &[
     FI,
-    ReadOnlyBuffer,      // r_game_motion_vector_field
+    ReadOnlyBuffer,      // r_game_motion_vector_field_x
     ReadOnlyBuffer,      // r_reconstructed_depth_previous_frame
     UnfilterableTexture, // r_dilated_depth
     ReadOnlyBuffer,      // r_reconstructed_depth_interpolated_frame
     ReadOnlyBuffer,      // r_inpainting_pyramid
     Storage(TextureFormat::Rgba8Unorm),
+    ReadOnlyBuffer, // r_game_motion_vector_field_y
 ];
 
-fn fi_interpolation(intermediate: TextureFormat) -> [Slot; 10] {
+fn fi_interpolation(intermediate: TextureFormat) -> [Slot; 11] {
     [
         FI,
-        ReadOnlyBuffer, // r_game_motion_vector_field
+        ReadOnlyBuffer, // r_game_motion_vector_field_x
         ReadOnlyBuffer, // r_optical_flow_motion_vector_field
         Texture,        // r_previous_interpolation_source
         Texture,        // r_current_interpolation_source
@@ -159,6 +167,7 @@ fn fi_interpolation(intermediate: TextureFormat) -> [Slot; 10] {
         ReadOnlyBuffer, // r_counters
         Sampler,
         Storage(intermediate), // rw_output
+        ReadOnlyBuffer,        // r_game_motion_vector_field_y
     ]
 }
 
@@ -178,6 +187,11 @@ fn fi_inpainting(output: TextureFormat) -> [Slot; 5] {
         Storage(output),
     ]
 }
+
+/// The most storage buffers a pass binds: five, in the setup, the disocclusion mask and the
+/// interpolation. WebGPU's default and the engine's Full tier allow eight a shader stage;
+/// wgpu's downlevel defaults allow four, too few for these passes.
+pub(crate) const MAX_STORAGE_BUFFERS: u32 = 5;
 
 fn layout_entry(binding: u32, slot: Slot) -> wgpu::BindGroupLayoutEntry {
     let texture = |filterable| wgpu::BindingType::Texture {
@@ -459,5 +473,53 @@ impl Blit {
             }
         };
         &self.pipelines[index].1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_pass_binds_more_storage_buffers_than_the_port_asks_for() {
+        let interpolation = STORAGE_FORMATS.map(fi_interpolation);
+        let inpainting = STORAGE_FORMATS.map(fi_inpainting);
+        let passes: Vec<&[Slot]> = [
+            OF_PREPARE_LUMA,
+            OF_LUMA_PYRAMID,
+            OF_SCD_HISTOGRAM,
+            OF_SCD_DIVERGENCE,
+            OF_SCD_FINISH,
+            OF_SEARCH,
+            OF_FILTER,
+            OF_SCALE,
+            FI_RECONSTRUCT_AND_DILATE,
+            FI_SETUP,
+            FI_RECONSTRUCT_PREVIOUS_DEPTH,
+            FI_GAME_MOTION_VECTOR_FIELD,
+            FI_GAME_VECTOR_FIELD_INPAINTING_PYRAMID,
+            FI_OPTICAL_FLOW_VECTOR_FIELD,
+            FI_DISOCCLUSION_MASK,
+            FI_INPAINTING_PYRAMID,
+        ]
+        .into_iter()
+        .chain(interpolation.iter().map(|slots| &slots[..]))
+        .chain(inpainting.iter().map(|slots| &slots[..]))
+        .collect();
+        let count = |slots: &[Slot], wanted: fn(&Slot) -> bool| {
+            slots.iter().filter(|slot| wanted(slot)).count() as u32
+        };
+        let most = passes
+            .iter()
+            .map(|slots| count(slots, |slot| matches!(slot, StorageBuffer | ReadOnlyBuffer)))
+            .max();
+        assert_eq!(most, Some(MAX_STORAGE_BUFFERS));
+        assert!(
+            MAX_STORAGE_BUFFERS <= wgpu::Limits::default().max_storage_buffers_per_shader_stage
+        );
+        // WebGPU's four storage textures a stage still hold.
+        for slots in &passes {
+            assert!(count(slots, |slot| matches!(slot, Storage(_))) <= 4);
+        }
     }
 }

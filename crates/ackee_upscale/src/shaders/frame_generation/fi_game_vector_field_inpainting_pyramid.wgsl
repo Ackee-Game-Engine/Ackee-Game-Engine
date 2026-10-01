@@ -38,12 +38,15 @@
 // #include fi_spd_common.wgsl
 // #include spd.wgsl
 
-@group(0) @binding(2) var<storage, read> r_game_motion_vector_field: array<u32>;
+// The game vector field's X and Y (the SDK's two R32_UINT surfaces); Y is the last binding, after
+// the pyramid fi_spd_common.wgsl declares.
+@group(0) @binding(2) var<storage, read> r_game_motion_vector_field_x: array<u32>;
+@group(0) @binding(4) var<storage, read> r_game_motion_vector_field_y: array<u32>;
 
 fn LoadGameFieldMv(iPxSample: vec2<i32>) -> vec2<u32> {
     if (InBounds(iPxSample, GetMaxRenderSize())) {
-        let index = 2u * MaxRenderIndex(iPxSample);
-        return vec2<u32>(r_game_motion_vector_field[index], r_game_motion_vector_field[index + 1u]);
+        let index = MaxRenderIndex(iPxSample);
+        return vec2<u32>(r_game_motion_vector_field_x[index], r_game_motion_vector_field_y[index]);
     }
     return vec2<u32>(0u);
 }

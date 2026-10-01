@@ -1,8 +1,8 @@
 // FSR 3 frame generation, WGSL port for Ackee: reading the game vector field, with the holes
-// filled from the inpainting pyramid. The including pass declares r_game_motion_vector_field
-// and r_inpainting_pyramid. Ported from ffx_frameinterpolation_common.h and the loads of
-// ffx_frameinterpolation_callbacks_hlsl.h from the AMD FidelityFX SDK v1.1.4. See
-// crates/ackee_upscale/LICENSES.md. The original notice:
+// filled from the inpainting pyramid. The including pass declares r_game_motion_vector_field_x,
+// r_game_motion_vector_field_y and r_inpainting_pyramid. Ported from
+// ffx_frameinterpolation_common.h and the loads of ffx_frameinterpolation_callbacks_hlsl.h from
+// the AMD FidelityFX SDK v1.1.4. See crates/ackee_upscale/LICENSES.md. The original notice:
 //
 // This file is part of the FidelityFX SDK.
 //
@@ -26,12 +26,11 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-// The SDK's GameMotionVectorFieldX and Y (R32_UINT) interleaved in one buffer: X at 2i, Y at
-// 2i + 1.
+// The SDK's GameMotionVectorFieldX and Y (R32_UINT), a buffer each.
 fn LoadGameFieldMv(iPxSample: vec2<i32>) -> vec2<u32> {
     if (InBounds(iPxSample, GetMaxRenderSize())) {
-        let index = 2u * MaxRenderIndex(iPxSample);
-        return vec2<u32>(r_game_motion_vector_field[index], r_game_motion_vector_field[index + 1u]);
+        let index = MaxRenderIndex(iPxSample);
+        return vec2<u32>(r_game_motion_vector_field_x[index], r_game_motion_vector_field_y[index]);
     }
     return vec2<u32>(0u);
 }

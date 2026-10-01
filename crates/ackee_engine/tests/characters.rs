@@ -568,7 +568,13 @@ fn a_prefab_material_on_a_following_skinned_piece() {
         let worst = lead
             .iter()
             .zip(follow.iter())
-            .map(|(a, b)| (*a - *b).abs().to_cols_array().into_iter().fold(0.0f32, f32::max))
+            .map(|(a, b)| {
+                (*a - *b)
+                    .abs()
+                    .to_cols_array()
+                    .into_iter()
+                    .fold(0.0f32, f32::max)
+            })
             .fold(0.0f32, f32::max);
         assert!(worst < 1e-5, "the piece follows its leader's pose: {worst}");
     }

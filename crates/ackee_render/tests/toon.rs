@@ -559,10 +559,11 @@ fn a_transparent_skinned_model_is_banded_and_takes_no_ink_of_its_own() {
         let Some(mut renderer) = headless_renderer(tier) else {
             continue;
         };
-        let model = ackee_asset::test_human::test_human(ackee_asset::test_human::TestHumanOptions {
-            segments: 24,
-            ..Default::default()
-        });
+        let model =
+            ackee_asset::test_human::test_human(ackee_asset::test_human::TestHumanOptions {
+                segments: 24,
+                ..Default::default()
+            });
         let material = renderer.create_material(MaterialDesc {
             template: MaterialTemplate::Transparent,
             base_color: [0.7, 0.75, 0.8, 0.6],
@@ -645,6 +646,9 @@ fn a_transparent_skinned_model_is_banded_and_takes_no_ink_of_its_own() {
             .iter()
             .filter(|p| p[0] > 120 && p[1] < 40 && p[2] < 40)
             .count();
-        assert_eq!(inked, 0, "{tier:?}: a transparent figure has no outline of its own");
+        assert_eq!(
+            inked, 0,
+            "{tier:?}: a transparent figure has no outline of its own"
+        );
     }
 }

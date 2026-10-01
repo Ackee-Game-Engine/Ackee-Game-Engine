@@ -2843,6 +2843,11 @@ struct RenderAssetCache {
     material_textures: HashMap<(PathBuf, ColorSpace), Handle<GpuTexture>>,
     /// Images embedded in glTF files that materials use: file, image index, color space.
     model_textures: HashMap<(PathBuf, usize, ColorSpace), Handle<GpuTexture>>,
+    /// The same textures by what they hold: a fingerprint of the image and its colour space,
+    /// and the uploads with that fingerprint by the file and image they were first read from.
+    /// Two models carrying the same picture -- a kit's shared atlas exported into every piece,
+    /// a level of detail beside its model -- share one GPU texture rather than one each.
+    content_textures: HashMap<(u64, ColorSpace), Vec<((PathBuf, usize), Handle<GpuTexture>)>>,
     /// GPU materials shared by the entities that use them, by [`material_key`].
     materials: HashMap<String, SharedMaterial>,
     /// Loaded `*.material.ron` files.
@@ -3230,6 +3235,20 @@ pub fn reload_changed_render_assets(world: &mut World) {
                         .iter()
                         .filter(|((file, ..), _)| *file == path)
                     {
+                        // A texture another model shares (the same picture in two files) is
+                        // left as it is: writing this file's new picture into it would change
+                        // the other model too. This file's models pick it up at the next load.
+                        let shared = cache
+                            .model_textures
+                            .iter()
+                            .any(|((file, ..), &other)| other == texture && *file != path);
+                        if shared {
+                            ackee_core::log::info!(
+                                path = %path.display(),
+                                "a texture this model shares with another is not reloaded in place",
+                            );
+                            continue;
+                        }
                         if let Some(image) = model.images.get(*image) {
                             renderer.replace_texture(texture, &image.image());
                         }
@@ -4876,11 +4895,37 @@ fn model_texture(
         Some(&handle) => handle,
         None => {
             let image = cache.models.get(path)?.images.get(reference.image)?;
-            let options = TextureOptions {
-                color_space,
-                mipmaps: true,
+            let fingerprint = (texture_fingerprint(image), color_space);
+            // The same picture already uploaded from another file (or another image of this
+            // one): compared in full, so a fingerprint that happens to match is never trusted.
+            let same = cache.content_textures.get(&fingerprint).and_then(|uploads| {
+                uploads
+                    .iter()
+                    .find(|((file, index), _)| {
+                        cache
+                            .models
+                            .get(file)
+                            .and_then(|model| model.images.get(*index))
+                            == Some(image)
+                    })
+                    .map(|(_, handle)| *handle)
+            });
+            let handle = match same {
+                Some(handle) => handle,
+                None => {
+                    let options = TextureOptions {
+                        color_space,
+                        mipmaps: true,
+                    };
+                    let handle = renderer.upload_texture_data(image, options);
+                    cache
+                        .content_textures
+                        .entry(fingerprint)
+                        .or_default()
+                        .push(((path.to_owned(), reference.image), handle));
+                    handle
+                }
             };
-            let handle = renderer.upload_texture_data(image, options);
             cache.model_textures.insert(key, handle);
             handle
         }
@@ -4889,6 +4934,40 @@ fn model_texture(
         texture: handle,
         uv_set: reference.uv_set,
     })
+}
+
+/// A fingerprint of a texture's contents: its size, its encoding and every byte, folded eight
+/// at a time. Fast enough for a 4K atlas at load (a few milliseconds), and only ever a hint:
+/// two textures are shared after their contents compare equal, not before.
+fn texture_fingerprint(texture: &ackee_asset::TextureData) -> u64 {
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut fold = |bytes: &[u8]| {
+        let (words, tail) = bytes.as_chunks::<8>();
+        for word in words {
+            hash = (hash ^ u64::from_le_bytes(*word)).wrapping_mul(PRIME);
+        }
+        for &byte in tail {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(PRIME);
+        }
+        hash = (hash ^ bytes.len() as u64).wrapping_mul(PRIME);
+    };
+    match texture {
+        ackee_asset::TextureData::Image(image) => {
+            fold(&image.width.to_le_bytes());
+            fold(&image.height.to_le_bytes());
+            fold(&image.rgba8);
+        }
+        ackee_asset::TextureData::Cooked(cooked) => {
+            fold(&cooked.width.to_le_bytes());
+            fold(&cooked.height.to_le_bytes());
+            fold(format!("{:?}", cooked.encoding).as_bytes());
+            for level in &cooked.levels {
+                fold(level);
+            }
+        }
+    }
+    hash
 }
 
 /// Loads (once) a model by path, preferring the **proxy** cooked beside a virtual one.

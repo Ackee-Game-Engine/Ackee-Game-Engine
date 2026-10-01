@@ -3219,7 +3219,15 @@ struct AssetWatch {
     scene_modified: Option<SystemTime>,
     /// Whether the renderer was pointed at the development shader directory.
     shaders_watched: bool,
+    /// The changed files a sweep on a thread of its own will hand back, while one runs.
+    sweep: Option<std::sync::Mutex<std::sync::mpsc::Receiver<Vec<PathBuf>>>>,
 }
+
+/// Up to this many watched files are looked at in the frame the check falls in; more are
+/// looked at on a thread of their own, and reloaded in the frame after it has finished. A big
+/// level watches thousands of files, and asking the file system about all of them took the
+/// frame 70 to 90 ms every half second on Windows (the Veilwood).
+const SWEEP_IN_FRAME: usize = 64;
 
 fn asset_watch(world: &mut World) -> (&mut AssetWatch, f32) {
     let now = world.resource::<Time>().map_or(0.0, Time::elapsed_secs);
@@ -3291,11 +3299,25 @@ pub fn reload_changed_scene(world: &mut World) -> bool {
 /// second.
 pub fn reload_changed_render_assets(world: &mut World) {
     let (watch, now) = asset_watch(world);
-    if now < watch.next_asset_check {
-        return;
+    // A sweep on its own thread hands back what changed once it is done.
+    let finished = match &watch.sweep {
+        Some(sweep) => match sweep.lock().map(|r| r.try_recv()) {
+            Err(_) => Some(Vec::new()),
+            Ok(Ok(changed)) => Some(changed),
+            Ok(Err(std::sync::mpsc::TryRecvError::Empty)) => return,
+            Ok(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Some(Vec::new()),
+        },
+        None => None,
+    };
+    if finished.is_some() {
+        watch.sweep = None;
+    } else {
+        if now < watch.next_asset_check {
+            return;
+        }
+        watch.next_asset_check = now + 0.5;
+        reload_changed_shaders(world);
     }
-    watch.next_asset_check = now + 0.5;
-    reload_changed_shaders(world);
 
     let (Some(mut cache), true) = (
         world.remove_resource::<RenderAssetCache>(),
@@ -3303,15 +3325,46 @@ pub fn reload_changed_render_assets(world: &mut World) {
     ) else {
         return;
     };
-    let changed: Vec<PathBuf> = cache
-        .watched
-        .iter()
-        .filter(|(path, time)| {
-            let current = modified(path);
-            current.is_some() && current != **time
-        })
-        .map(|(path, _)| path.clone())
-        .collect();
+    let changed: Vec<PathBuf> = match finished {
+        Some(changed) => changed,
+        None if cache.watched.len() > SWEEP_IN_FRAME => {
+            let watched: Vec<(PathBuf, Option<SystemTime>)> = cache
+                .watched
+                .iter()
+                .map(|(path, time)| (path.clone(), *time))
+                .collect();
+            let (send, receive) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("ackee asset watch".into())
+                .spawn(move || {
+                    let changed = watched
+                        .into_iter()
+                        .filter(|(path, time)| {
+                            let current = modified(path);
+                            current.is_some() && current != *time
+                        })
+                        .map(|(path, _)| path)
+                        .collect();
+                    let _ = send.send(changed);
+                });
+            if spawned.is_ok()
+                && let Some(watch) = world.resource_mut::<AssetWatch>()
+            {
+                watch.sweep = Some(std::sync::Mutex::new(receive));
+            }
+            world.insert_resource(cache);
+            return;
+        }
+        None => cache
+            .watched
+            .iter()
+            .filter(|(path, time)| {
+                let current = modified(path);
+                current.is_some() && current != **time
+            })
+            .map(|(path, _)| path.clone())
+            .collect(),
+    };
     let renderer = world.resource_mut::<Renderer>().expect("checked above");
     let downlevel = renderer.caps().tier == ackee_render::Tier::Downlevel;
     for path in changed {

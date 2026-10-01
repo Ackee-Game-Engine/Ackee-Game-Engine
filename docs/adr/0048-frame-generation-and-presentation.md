@@ -62,6 +62,23 @@ Against the true midpoint of a moving disk the generated frame scores SSIM 0.996
 blend of the two frames scores 0.9408, and 0.9757 against 0.5010 under a panning camera; two
 generators agree byte for byte. It costs 1.44 ms at 1080p and 4.6 ms at 4K on the RTX 4070.
 
+**Its buffers fit the device's binding limit.** The port binds each storage buffer whole, so
+each must fit the device's `max_storage_buffer_binding_size` (wgpu's 128 MiB default, which
+Ackee requests) and its `max_buffer_size`. The game motion vector field, the SDK's two
+`R32_UINT` surfaces for X and Y, was first one buffer with the two interleaved: 8 bytes a texel
+of the maximum render size, over 128 MiB past 16,777,216 texels. It is two buffers now, as in
+the SDK, which puts five storage buffers in three passes (the Full tier binds eight). The
+render-sized buffers fit up to 33,554,432 texels: 8K, or a 5K output with a 1.5x maximum render
+size. Past that, the generator fails its first frame with the reason before it makes anything,
+and frame generation turns off as it does for any FSR 3 failure. Generated frames are
+byte-identical to the interleaved layout's wherever it fit. 4K always fit: 66 MB at 3840×2160,
+the size the costs above were measured at. What panicked was a 5760×3240 window on its first
+generated frame (`Buffer binding 2 range 149299200 exceeds max_*_buffer_binding_size limit
+134217728`). `--window-size 3840x2160` is in logical pixels, and the display was scaled to 150 %.
+The renderer could instead ask for the adapter's binding limit on the Full tier: Vulkan on the
+RTX 4070 reports 4 GiB − 1, D3D12 2 GiB − 1. It does not, because the fog's beam tiles, the
+geometry arena, the ray scene and virtual geometry size themselves from that limit.
+
 **DLSS Frame Generation, through NGX rather than Streamline.** NGX's `DLSSG` feature, in
 `nvngx_dlssg.dll`, through version 3 of the `ackee_ngx` shim
 ([ADR 0047](0047-temporal-upscalers.md)). NGX's Frame Generation only *generates*: it needs no

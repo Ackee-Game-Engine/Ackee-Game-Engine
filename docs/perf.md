@@ -2497,3 +2497,143 @@ Each run's frame median agreed with the other two of its set within 0.1 ms, exce
 Nine's 640×360 runs before (5.11 against 4.90 and 4.90); "less acquire" is noisier, within
 0.35 ms of the set, since `acquire` swings with when the GPU hands an image back. The profile itself adds its scopes and
 the GPU timestamps to every run, before and after alike.
+
+## Veilwood's frame (Fogbound)
+
+Fogbound's fifth map, the Veilwood, against its budget (`samples/fogbound_assets/DESIGN.md` §5,
+*Performance and memory budget*): **Ultra at 60 fps at 4K in raster** on the reference RTX 4070 (12 GB)
+with a Ryzen 5 7600 -- upscaled to 4K by DLSS or FSR at their Quality mode accepted, native 4K
+reported beside it, and never by cutting Ultra's assets -- and High at 1440p, Medium and Low at 1080p
+for the 8 GB and the 4-6 GB cards. Measured 2026-10-01 on Windows 11, Vulkan, release builds, on a quiet
+machine (nothing else running, the GPU idle between runs).
+
+**How.** The game itself, windowed, as the user runs it: the player with the Fogbound module, V-Sync
+off, no frame limit, frame generation and ray tracing off (reflections at screen space; the traced
+cost is given beside it). The desktop runs at 150 %, so `--window-size 2560x1440` is a 3840×2160
+window (checked in the log), `1706x960` 2560×1440 and `1280x720` 1920×1080. Each run is the real
+`veilwood.ron` in dev mode at Survivor, the player stood at a view (`fb_dev_at`), the countdown held
+(or, for the fog and the boss wave, run out so the wave is on), 720 frames of which the first 360
+are left out (1,500 and 900 for the waves); the preset, its anti-aliasing and its scalability
+settings are written into the run's `player_settings.ron` first, so the texture and mesh quality
+hold from the first frame. The frame is the median time between frames, the 1 % low the mean of
+the slowest 1 % turned into frames a second, the GPU the sum of the GPU's timed passes, the main
+thread its frame less its wait for the render thread, and VRAM the driver's dedicated memory for
+the process (Windows' *GPU Process Memory* counter, the largest over the run) with the renderer's
+own allocations beside it (wgpu's allocator report, printed by a measured run).
+
+```bash
+# scratchpad tools (veil/d2): d2_run.py writes the scene copy with the dev globals and the
+# settings, runs the player and reads its profile; final_matrix.py runs every view and preset.
+ackee_player --module fogbound_rust.dll --project samples/fogbound_rust/ackee.toml \
+    --scene <veilwood.ron with dev globals> --frames 720 --no-vsync --mute \
+    --save-dir <settings> --profile trace.json --window-size 2560x1440
+# globals: dev_mode 1, fb_boot 1, fb_map 4, fb_difficulty 1, fb_dev_wave 3, fb_dev_countdown 999,
+# fb_dev_at 2, fb_dev_x/_y/_z/_yaw <view>; fb_dev_<setting> (value + 1) stands over a preset's
+```
+
+### Ultra at 4K: native, DLSS Quality and FSR Quality
+
+| View | Native 4K: frame (fps / 1 % low) | DLSS Quality to 4K | FSR Quality to 4K | GPU native / DLSS / FSR | Main thread |
+|---|---:|---:|---:|---:|---:|
+| The Threshold at the gate | 57.8 ms (17 / 17) | 43.4 ms (23 / 22) | 44.1 ms (23 / 22) | 57.3 / 42.8 / 43.7 ms | 4.7 ms |
+| The Heartwood's arena from the balcony | 70.3 ms (14 / 13) | 57.1 ms (18 / 17) | 57.1 ms (18 / 17) | 69.8 / 56.5 / 56.5 ms | 5.0 ms |
+| The Mere from the south shore | 51.5 ms (19 / 19) | 39.1 ms (26 / 25) | 38.5 ms (26 / 25) | 51.2 / 38.8 / 38.1 ms | 4.2 ms |
+| The ring under the giants | 75.7 ms (13 / 13) | 58.9 ms (17 / 17) | 58.4 ms (17 / 16) | 75.3 / 58.5 / 57.9 ms | 5.5 ms |
+| The Long Root over the Underdrift | 32.4 ms (31 / 29) | 26.2 ms (38 / 36) | 26.4 ms (38 / 36) | 32.0 / 25.8 / 26.1 ms | 3.4 ms |
+| A fog wave (wave 3, the gate) | 69.7 ms (14 / 14) | 49.3 ms (20 / 19) | 49.9 ms (20 / 19) | 69.2 / 48.7 / 49.3 ms | 5.9 ms |
+| A boss wave (wave 10, the Pale Hart, the south shore) | 57.0 ms (18 / 17) | 42.6 ms (24 / 23) | 41.8 ms (24 / 23) | 56.5 / 42.2 / 41.5 ms | 8.2 ms |
+
+The traced reflections Ultra turns on where the GPU has them, as information: with DLSS Quality the
+gate 49.7 ms (43.4 without) and the ring 70.0 ms (58.9). The traced pass itself is 1.7-2.0 ms;
+the rest is the cascades, which take every caster while anything reads them from outside the
+view (the receiver culling below stands aside for the traced reflections).
+
+### High, Medium and Low
+
+| View | High, 1440p TAA: frame (fps / 1 % low), GPU | Medium, 1080p TAA | Low, 1080p FSR Quality |
+|---|---:|---:|---:|
+| The Threshold at the gate | 28.8 ms (35 / 33), GPU 28.4 | 14.6 ms (69 / 61), GPU 14.2 | 6.5 ms (154 / 125), GPU 6.1 |
+| The Heartwood's arena from the balcony | 33.9 ms (30 / 28), GPU 33.4 | 17.3 ms (58 / 53), GPU 17.0 | 8.0 ms (125 / 106), GPU 7.7 |
+| The Mere from the south shore | 25.6 ms (39 / 38), GPU 25.3 | 12.4 ms (81 / 73), GPU 12.1 | 5.8 ms (173 / 133), GPU 5.5 |
+| The ring under the giants | 34.5 ms (29 / 28), GPU 34.2 | 16.7 ms (60 / 37), GPU 16.3 | 7.3 ms (137 / 112), GPU 6.9 |
+| The Long Root over the Underdrift | 18.4 ms (54 / 51), GPU 18.1 | 9.9 ms (101 / 37), GPU 9.6 | 5.5 ms (180 / 132), GPU 5.3 |
+| A fog wave (wave 3, the gate) | 34.3 ms (29 / 28), GPU 33.9 | 15.8 ms (63 / 53), GPU 15.3 | 6.6 ms (151 / 126), GPU 6.3 |
+| A boss wave (wave 10, the Pale Hart, the south shore) | 28.4 ms (35 / 31), GPU 28.0 | 13.5 ms (74 / 63), GPU 13.2 | 6.2 ms (161 / 116), GPU 5.9 |
+
+The targets on the 4070 are 10 ms at High, 7.5 at Medium and 5 at Low (DESIGN 5, the preset
+table: a card of 0.6 of a 4070 at High).
+
+### Memory
+
+| Preset | VRAM in use, the driver (largest over the views) | The renderer's own allocations |
+|---|---:|---|
+| Ultra, 4K native | 8.1 GB | 6.60 GiB in 26 blocks (7.15 GiB reserved) |
+| Ultra, DLSS Quality | 8.1 GB | 6.44 GiB in 25 blocks (6.90 GiB reserved) |
+| Ultra, FSR Quality | 8.1 GB | 6.88 GiB in 27 blocks (7.40 GiB reserved) |
+| High, 1440p | 6.8 GB | 5.53 GiB in 22 blocks (6.15 GiB reserved) |
+| Medium, 1080p | 6.6 GB | 5.30 GiB in 20 blocks (5.65 GiB reserved) |
+| Low, 1080p FSR | 3.8 GB | 3.02 GiB in 13 blocks (3.40 GiB reserved) |
+
+Ultra stays inside its 10.4 GB of 12, and Low (3.8 GB at 1024 on this card, 512 on a card under
+5 GB) inside 4 GB. High at 6.8 GB and Medium at 6.6 GB fit an 8 GB card but not the budget's 6.2
+and 4.2 GB: both keep 2048 textures, which is the table's, and Medium keeps every level under
+100,000 triangles resident.
+
+### What changed
+
+When D2 started, the gate at 4K Ultra native took **137 ms** a frame (the forward pass 97 ms, the
+cascades 21 ms), the Heartwood's roots' navigation rebuilds 57-90 ms each, and a 70-90 ms hitch
+came every half second. What made the difference, each with every other map unchanged (parity
+307/307 byte-identical to the baseline for every engine change):
+
+| Change | Where | What it bought |
+|---|---|---|
+| **The forward pass over the pre-pass's depth** (`depth_reuse`, the game turns it on) | `ackee_render` | The forward pass drew the opaque scene's depth again, `Less` with depth write, and every fragment shader lit its pixel before it discarded: a forest's masked leaves and grass were lit at every layer. Now it tests against the pre-pass's depth (`LessEqual`, no write) and shades each pixel's surface once. The meshlet pre-pass keeps exactly the pixels a level-of-detail crossfade keeps. The gate at 4K: forward 97 -> 23 ms; at 1080p 34.5 -> 9.3 ms. |
+| **Cascades draw only the casters whose shadow can fall where they are read** | `ackee_render` (shadows, meshlet cull) | Each cascade knows the slice of the view it shades and the floor of what the camera sees; a caster whose sphere, swept down the light to that floor, misses the slice is left out (on the GPU and the vertex path). The canopy over the camera no longer draws into the far cascades. 1080p cascades 21.6 -> 18.0 ms at the gate, the picture unchanged to the pixel. |
+| **The meshlet compaction in chunks** | `ackee_render` (`meshlet_cull.wgsl`) | Writing the kept meshlets was one workgroup per bucket walking its draws: 3.2 ms for the Veilwood's 500,000 meshlets over five views. Three passes over chunks of 2,048 marks: 0.8 ms, the same meshlets in the same order. |
+| **Navigation rebuilds from their own ground** | `ackee_engine`, `ackee_nav` | A rebuild collected every collider and the whole terrain again (37 ms) before rebaking a few tiles. Chunks are now kept by what made them and a rebuild reads only the triangles that reach its tiles, in the same order (a test compares the bytes): the heart-roots' rebuilds 57 -> 17 ms each (the budget 25 ms). |
+| **The hot reload's look at the files on a thread** | `ackee_engine` | `stat` on every watched file took 70-90 ms every half second on the main thread; a sweep of more than 64 files now runs on a thread of its own. |
+| **The presets hand the engine every scalability setting** (E2 on), and `shadow_filter` | `settings.rs`, `ackee_render` | Ultra is the assets as authored; Medium and Low take the cascades' hard filter (a soft shadow is forty taps a pixel: 2.4 ms of Medium's 16.7 at the ring). |
+
+The Veil's turn is now an ordinary frame (39 ms against a 38 ms median at 1080p Ultra), well inside
+its 50 ms.
+
+### Where Ultra's time goes, and what 60 would cost
+
+With DLSS Quality (the GPU's passes, ms; native 4K in brackets):
+
+| View | Cascades | Forward | Pre-pass | Over the ink | The rest |
+|---|---:|---:|---:|---:|---:|
+| The gate | 17.4 (17.8) | 13.4 (23.7) | 4.5 (6.8) | - | 7.5 (9.0) |
+| The balcony | 29.6 (29.6) | 12.9 (21.7) | 6.2 (9.4) | - | 7.8 (9.1) |
+| The Mere | 15.1 (15.0) | 12.4 (22.1) | 4.0 (5.9) | - | 7.3 (8.2) |
+| The ring | 26.0 (25.1) | 18.3 (31.6) | 5.1 (7.4) | - | 9.1 (11.2) |
+| The Long Root | 8.9 (9.0) | 6.3 (9.9) | 3.0 (4.0) | 0.5 (0.9) | 7.1 (8.2) |
+| The fog wave | 17.4 (17.6) | 13.3 (23.5) | 4.6 (6.9) | 4.6 (11.3) | 8.8 (9.9) |
+| The boss wave | 15.0 (15.0) | 13.8 (24.3) | 4.6 (6.7) | - (1.3) | 8.8 (9.2) |
+
+"The rest" is the upscaler (2.5 ms), the reflections, the meshlet cull, the ambient occlusion, the
+outlines, the fog, post and the temporal filter.
+
+Native 4K and the upscaled frame are far from 60. Nothing above cuts an asset; what is left is the
+content's own cost at Ultra's settings. Measured at Ultra with DLSS Quality, each alone (frame,
+ms):
+
+| View | Ultra, DLSS Quality | `lod_bias` 1.0 (the authored switches) | Cascades at 2048 | The hard filter | The scene's shadows (2048, 120 m) | All of them |
+|---|---:|---:|---:|---:|---:|---:|
+| The gate | 43.4 | 38.9 | 35.4 | 39.2 | 34.7 | 27.8 |
+| The ring | 58.9 | 51.5 | 45.1 | 51.8 | 44.4 | 33.0 |
+| The balcony | 57.1 | 53.1 | 41.4 | 54.3 | 41.2 | 33.0 |
+
+- **The cascades** are the largest cost upscaled (9-30 ms): four 4096² maps, of which the three
+  near ones are filled by the giant birches' masked canopy (the birches are about 60 % of the
+  cascades' time; a cascade at 1024 still costs 11 ms of geometry at the ring, and 4096 adds
+  13 ms of fill). Ultra's 4096 and 160 m are the preset table's; the scene was authored at
+  2048 and 120 m.
+- **The soft shadow** (PCSS) is about 11 ms of the forward pass at 4K native, 5 ms upscaled.
+- **The fog wave's ghosts** are transparent and lit: 17 Hollows close to the camera added 9 ms
+  ("forward pass over the ink") at native 4K. A4's own prefabs could take E1's dithered opacity
+  (`template: Lit`, `opacity` 0.65) instead, which would put them through the pre-pass and the
+  depth reuse like everything else (art).
+- **The main thread** stays within its 10 ms at every preset and view: 3-6 ms, 7-8 ms in the boss
+  wave (the Pale Hart, its lanterns and 30 enemies), whose 99th percentile reaches 12-15 ms.

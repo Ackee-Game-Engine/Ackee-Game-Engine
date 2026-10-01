@@ -618,6 +618,39 @@ fn report_presents(world: &mut World) {
     if let Some(pacing) = frame_generation_pacing(timed, |present| present.ready) {
         println!("frame generation pacing on the GPU: {pacing}");
     }
+    // What the last frame drew, and the GPU memory the renderer's allocations hold (the
+    // engine's own count; the driver's adds its own and the swapchain).
+    let stats = renderer.stats();
+    println!(
+        "last frame: {} meshes in view ({} culled on the CPU), {} forward draws, {} shadow \
+         casters in {} draws over {} cascades, {} meshlets ({} culled, {} occluded), {} local \
+         lights, {} terrain nodes ({} in shadows), foliage {} candidates ({} in shadows), {} \
+         skinned draws, {} particles",
+        stats.visible,
+        stats.culled,
+        stats.forward_draws,
+        stats.shadow_casters,
+        stats.shadow_draws,
+        stats.shadow_cascades,
+        stats.meshlets,
+        stats.meshlets_culled,
+        stats.meshlets_occluded,
+        stats.local_lights,
+        stats.terrain_nodes,
+        stats.terrain_shadow_nodes,
+        stats.foliage_candidates,
+        stats.foliage_shadow_instances,
+        stats.skinned_draws,
+        stats.particles,
+    );
+    if let Some(report) = renderer.device().generate_allocator_report() {
+        println!(
+            "GPU memory allocated by the renderer: {:.2} GiB in {} blocks ({:.2} GiB reserved)",
+            report.total_allocated_bytes as f64 / (1u64 << 30) as f64,
+            report.blocks.len(),
+            report.total_reserved_bytes as f64 / (1u64 << 30) as f64,
+        );
+    }
     // Whether virtual models traced their full-detail clusters (RTX Mega Geometry), where the
     // GPU could, and what the clusters held at the end.
     if renderer.caps().mega_geometry {

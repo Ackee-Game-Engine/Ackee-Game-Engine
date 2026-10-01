@@ -1,0 +1,41 @@
+# cargo-nextest configuration (https://nexte.st). `cargo nextest run` runs every test in its own
+# process, so tests that share process-wide state (the Fogbound tests' one log capture, a loaded
+# game module's statics) can still run side by side.
+#
+# Fogbound's integration tests: build the module once first, so the test processes don't race to
+# build it (each process's `cargo build` is then a no-op):
+#   cargo build -p fogbound_rust --target-dir target/ackee-test-modules/fogbound_rust
+#   cargo nextest run -p ackee_engine --test fogbound
+# The ignored heavy tests:  ... --run-ignored only -E 'test(/real_veilwood|boss_wave/)'
+
+[store]
+dir = "target/nextest"
+
+[profile.default]
+fail-fast = false
+# Long simulated runs are normal here; flag a test as slow after two minutes and stop it after
+# ten (the heavy group's own limits are below).
+slow-timeout = { period = "120s", terminate-after = 5 }
+
+[test-groups]
+# Whole-map bot runs, boss waves and the real Veilwood each hold a full scene and a bot for
+# minutes: two at a time keeps memory (31 GB on the reference machine) and the CPU in hand.
+fogbound-heavy = { max-threads = 2 }
+# Everything else of Fogbound's: one scene and a few hundred frames each.
+fogbound = { max-threads = 8 }
+
+[[profile.default.overrides]]
+filter = 'binary(fogbound) & (test(/real_veilwood|_bot_|bot_plays|bot_lives|boss_wave_with|five_waves|three_waves|playtest_bot|plays_through_two_waves/) | test(=balance_run))'
+test-group = 'fogbound-heavy'
+slow-timeout = { period = "300s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = 'binary(fogbound)'
+test-group = 'fogbound'
+
+# A test that fails once and then passes is reported as flaky rather than failed.
+[profile.default.junit]
+path = "junit.xml"
+
+[profile.flaky]
+retries = 2

@@ -177,6 +177,7 @@ fn get(world: &World, name: &str) -> f32 {
         "shadow_cascades" => renderer.scalability().shadow_cascades as f32,
         "light_budget" => renderer.light_budget() as f32,
         "fog_beams" => renderer.scalability().fog_beams as f32,
+        "shadow_filter" => renderer.scalability().shadow_filter as f32,
         // Read-only: the GPU's own memory in GiB, which a preset picks its texture size by
         // (DESIGN: 512 under 5 GB). 0 where the driver was not asked (not Windows, or GL).
         "vram_gb" => renderer.caps().native.video_memory as f32 / (1u64 << 30) as f32,
@@ -421,7 +422,7 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // so a menu learns it asked for something that is not there.
         "texture_quality" | "mesh_quality" | "lod_bias" | "foliage_density"
         | "foliage_distance" | "shadow_resolution" | "shadow_distance" | "shadow_cascades"
-        | "light_budget" | "fog_beams" => {
+        | "light_budget" | "fog_beams" | "shadow_filter" => {
             let Some(scalability) = scalability_with(renderer.scalability(), name, value) else {
                 return false;
             };
@@ -489,6 +490,7 @@ fn scalability_with(
         "shadow_cascades" => out.shadow_cascades = whole(0.0, 4.0)?,
         "light_budget" => out.light_budget = whole(0.0, budget)?,
         "fog_beams" => out.fog_beams = whole(0.0, budget)?,
+        "shadow_filter" => out.shadow_filter = whole(0.0, 2.0)?,
         _ => return None,
     }
     Some(out)
@@ -835,6 +837,7 @@ mod tests {
             ("shadow_cascades", 0.0),
             ("light_budget", tier_budget),
             ("fog_beams", 4096.0),
+            ("shadow_filter", 0.0),
         ] {
             assert_eq!(get(&world, name), default, "{name}'s default");
         }
@@ -850,6 +853,7 @@ mod tests {
             ("shadow_cascades", 2.0),
             ("light_budget", 48.0),
             ("fog_beams", 1.0),
+            ("shadow_filter", 2.0),
         ] {
             assert!(set(&mut world, name, value), "{name} takes {value}");
             assert_eq!(get(&world, name), value, "{name} reads back");
@@ -867,6 +871,7 @@ mod tests {
             ("shadow_cascades", 5.0),
             ("light_budget", -1.0),
             ("fog_beams", 0.5),
+            ("shadow_filter", 3.0),
         ] {
             assert!(!set(&mut world, name, value), "{name} refuses {value}");
         }

@@ -47,6 +47,10 @@ pub struct Scalability {
     /// The most spot lights given a fog shaft, brightest first (the camera's own lamp always
     /// first). The default is every one the renderer can draw.
     pub fog_beams: u32,
+    /// How the main light's shadow is filtered: 0 the scene's own; 1 no soft shadows (the
+    /// 3x3 filter, the blocker search and its wide kernel left out); 2 that and no contact
+    /// shadows either. A preset's way down from a soft shadow's forty taps a pixel.
+    pub shadow_filter: u32,
 }
 
 /// A finest level heavier than this many triangles is not loaded at `mesh_quality` 1.
@@ -68,6 +72,7 @@ impl Default for Scalability {
             shadow_cascades: 0,
             light_budget: MAX_BUDGET,
             fog_beams: MAX_BUDGET,
+            shadow_filter: 0,
         }
     }
 }
@@ -102,6 +107,7 @@ impl Scalability {
             shadow_cascades: self.shadow_cascades.min(8),
             light_budget: self.light_budget.min(MAX_BUDGET),
             fog_beams: self.fog_beams.min(MAX_BUDGET),
+            shadow_filter: self.shadow_filter.min(2),
         }
     }
 
@@ -138,7 +144,8 @@ impl Scalability {
                 0 => scene.cascades,
                 count => count,
             },
-            ..scene
+            soft: scene.soft && self.shadow_filter == 0,
+            contact: scene.contact && self.shadow_filter < 2,
         }
     }
 
@@ -198,6 +205,28 @@ mod tests {
         assert_eq!(plain.switch_distance(37.5), 37.5);
         assert!(plain.keeps_foliage([1.0, 2.0, 3.0]));
         assert_eq!(plain.sanitized(), plain);
+    }
+
+    #[test]
+    fn the_shadow_filter_takes_the_soft_shadow_and_then_the_contact_shadow_away() {
+        let scene = ShadowSettings {
+            soft: true,
+            contact: true,
+            ..Default::default()
+        };
+        let filter = |shadow_filter| Scalability {
+            shadow_filter,
+            ..Default::default()
+        };
+        assert_eq!(filter(0).shadows(scene), scene, "the scene's own");
+        let one = filter(1).shadows(scene);
+        assert!(!one.soft && one.contact);
+        let two = filter(2).shadows(scene);
+        assert!(!two.soft && !two.contact);
+        // Nothing is turned on that the scene left off.
+        let plain = ShadowSettings::default();
+        assert_eq!(filter(0).shadows(plain), plain);
+        assert_eq!(filter(7).sanitized().shadow_filter, 2);
     }
 
     #[test]

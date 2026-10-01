@@ -2041,6 +2041,7 @@ fn restore_scalability(world: &mut World) {
             "shadow_cascades" => scalability.shadow_cascades = value as u32,
             "light_budget" => scalability.light_budget = value as u32,
             "fog_beams" => scalability.fog_beams = value as u32,
+            "shadow_filter" => scalability.shadow_filter = value as u32,
             _ => {}
         }
     }

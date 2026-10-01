@@ -279,6 +279,10 @@ pub struct DirectionalLight {
     /// This light is the moon: turned from the same clock, faded at the same horizon, and
     /// preferred over the renderer's old guess at which light the atmosphere should draw a
     /// moon disc for.
+    ///
+    /// In a scene with no `sun`, a moon with shadows is the main light: it takes the cascades
+    /// and shades as the key, and the atmosphere still draws the night sky around it (no sun,
+    /// the stars out, the moon's own disc and scattering) rather than a day lit from it.
     pub moon: bool,
 }
 

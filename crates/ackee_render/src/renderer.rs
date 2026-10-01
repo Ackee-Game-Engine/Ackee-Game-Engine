@@ -826,6 +826,16 @@ fn night(to_sun: Vec3) -> f32 {
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
+/// Whether the frame's main light is the moon standing in for a sun the scene does not have.
+///
+/// The main light is the `sun` where a scene has one; without one it is the first light with
+/// shadows, and a scene that lights its night by a `moon` with shadows makes that the moon.
+/// It then takes the cascades and shades as the key light does, and only the sky is told it
+/// is the moon.
+fn moon_is_key(light: &DirectionalLight) -> bool {
+    light.moon && !light.sun
+}
+
 /// What the scene view shows instead of the lit scene, to inspect how a frame is built.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum DebugView {
@@ -13146,31 +13156,46 @@ impl RenderFrame {
             );
         }
         if let Some(settings) = atmosphere {
+            // A scene with no sun whose key light is the moon: the moon took
+            // the cascades, but it is still the moon to the sky. The air is given no sun at
+            // all -- a direction straight down and no light from it, which is the night a
+            // sun far under the horizon draws -- and the moon as the moon, so the sky is the
+            // night sky with its stars and the moon's own scattering rather than a day sky lit
+            // from the moon's direction.
+            let moon_key = moon_is_key(light);
+            let (to_sun, sun_colour) = match moon_key {
+                true => (Vec3::NEG_Y, [0.0; 3]),
+                false => (-light_transform.forward(), color),
+            };
             // The moon is the light that says it is the moon. Where none does -- every scene
             // written before the flag existed -- the old guess stands: the second directional
             // light, because a scene that wanted a moon said so by spawning one second.
-            let moon = content
-                .extra_directional
-                .iter()
-                .find(|(_, light)| light.moon)
-                .or_else(|| {
-                    content
-                        .extra_directional
-                        .iter()
-                        .find(|(_, light)| light.intensity > 0.0)
-                })
-                .map(|(transform, light)| {
-                    let colour = tinted(light.color, light.temperature);
-                    (-transform.forward(), colour.map(|c| c * light.intensity))
-                });
+            let moon = match moon_key {
+                true => Some((light_transform, light)),
+                false => content
+                    .extra_directional
+                    .iter()
+                    .find(|(_, light)| light.moon)
+                    .or_else(|| {
+                        content
+                            .extra_directional
+                            .iter()
+                            .find(|(_, light)| light.intensity > 0.0)
+                    })
+                    .map(|(transform, light)| (transform, light)),
+            }
+            .map(|(transform, light)| {
+                let colour = tinted(light.color, light.temperature);
+                (-transform.forward(), colour.map(|c| c * light.intensity))
+            });
             self.atmosphere.prepare(
                 &self.queue,
                 &crate::atmosphere::AtmosphereFrame {
                     settings,
                     view_proj: draw_view_proj,
                     camera: camera_position,
-                    sun: -light_transform.forward(),
-                    sun_colour: color,
+                    sun: to_sun,
+                    sun_colour,
                     moon,
                     size: (self.width, self.height),
                     fog: fog_on,
@@ -13184,10 +13209,7 @@ impl RenderFrame {
                     // The stars come out as the sun goes down and are gone by the time it is
                     // properly up: a smooth step over the last few degrees of it, which is
                     // twilight said in one number.
-                    stars: (
-                        STAR_INTENSITY * night(-light_transform.forward()),
-                        self.wind.seconds,
-                    ),
+                    stars: (STAR_INTENSITY * night(to_sun), self.wind.seconds),
                 },
             );
         }

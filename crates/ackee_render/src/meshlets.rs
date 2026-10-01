@@ -116,6 +116,11 @@ struct CullUniform {
     /// marks, a bit per slot of the visible list, which follow every view's control words.
     offsets: [u32; 4],
     pyramid_view_proj: [[f32; 4]; 4],
+    /// A cascade's receivers ([`crate::shadows::CascadeReceivers`]), where `offsets.w` is 1:
+    /// inward planes with their margin; and the sweep, xyz the light's direction of travel and w
+    /// the floor its shadows fall to.
+    receivers: [[f32; 4]; 6],
+    sweep: [f32; 4],
 }
 
 /// One bucket's indirect draw arguments and the block of the visible list it fills. Must match
@@ -822,11 +827,17 @@ impl MeshletRenderer {
                 index * instance_count,
                 index * CONTROL_WORDS as u32,
                 marks.0,
-                0,
+                u32::from(one.receivers.is_some()),
             ],
             pyramid_view_proj: against
                 .map_or(one.view_proj, |p| p.view_proj)
                 .to_cols_array_2d(),
+            receivers: one
+                .receivers
+                .map_or([[0.0; 4]; 6], |(r, _)| r.planes.map(|p| p.to_array())),
+            sweep: one.receivers.map_or([0.0; 4], |(_, s)| {
+                [s.direction.x, s.direction.y, s.direction.z, s.floor]
+            }),
         };
         let mut uniforms = vec![0u8; view.len() * 2 * self.cull_stride as usize];
         for (index, one) in view.iter().enumerate() {
@@ -1375,6 +1386,12 @@ pub(crate) struct MeshletView {
     pub occlusion: bool,
     /// Draw what the pyramid culled instead of what it kept (the Occlusion debug view).
     pub show_occluded: bool,
+    /// A cascade's receivers and how far its shadows fall: a draw whose shadow cannot fall
+    /// into the slice the camera reads the cascade for is not drawn into it.
+    pub receivers: Option<(
+        crate::shadows::CascadeReceivers,
+        crate::shadows::ShadowSweep,
+    )>,
 }
 
 /// A depth pyramid a cull tests against.
@@ -1580,8 +1597,9 @@ mod tests {
         // wgpu reads the first sixteen bytes of these as its own draw arguments.
         assert_eq!(size_of::<DrawArgs>(), DRAW_ARGS_BYTES as usize);
         assert_eq!(size_of::<wgpu::util::DrawIndirectArgs>(), 16);
-        // The cull uniform is std140-shaped: six planes, five vec4s, then a matrix.
-        assert_eq!(size_of::<CullUniform>(), 96 + 80 + 64);
+        // The cull uniform is std140-shaped: six planes, five vec4s, a matrix, then six
+        // receiver planes and the sweep.
+        assert_eq!(size_of::<CullUniform>(), 96 + 80 + 64 + 96 + 16);
         assert_eq!(
             MAX_TRIANGLES as usize,
             ackee_asset::meshlets::MESHLET_MAX_TRIANGLES,

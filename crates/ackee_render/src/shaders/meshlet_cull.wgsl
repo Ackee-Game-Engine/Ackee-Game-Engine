@@ -53,12 +53,35 @@ struct MeshletCull {
     // Where this view's own blocks start, since every view culls the same draws into one set
     // of buffers. x: its surviving draws in the scratch buffer. y: its control words. z: where
     // the marks start in the control buffer, which are every view's and come after every
-    // view's control words. w: unused.
+    // view's control words. w: 1 where the cascade's receivers below cull too.
     offsets: vec4<u32>,
     // What the pyramid's depths were rendered with: the previous frame's view-projection in
     // the second pass, this frame's in the third.
     pyramid_view_proj: mat4x4<f32>,
+    // A cascade's receivers, where `offsets.w` is 1 (`CascadeReceivers` in shadows.rs): the
+    // slice the camera reads this cascade for, as inward planes with their margin. A draw whose
+    // sphere, swept along the light (`sweep.xyz`) down to the lowest surface in view
+    // (`sweep.w`), stays outside it casts onto nothing the cascade shades.
+    receivers: array<vec4<f32>, 6>,
+    sweep: vec4<f32>,
 };
+
+// `CascadeReceivers::reached_by` in shadows.rs, the same arithmetic.
+fn shadow_reaches_receivers(sphere: vec4<f32>) -> bool {
+    let descent = -cull.sweep.y;
+    if descent < 0.05 {
+        return true;
+    }
+    let drop = max(sphere.y + sphere.w - cull.sweep.w, 0.0);
+    let end = sphere.xyz + cull.sweep.xyz * (drop / descent);
+    var reaches = true;
+    for (var p = 0u; p < 6u; p++) {
+        let plane = cull.receivers[p];
+        let near = max(dot(plane.xyz, sphere.xyz), dot(plane.xyz, end)) + plane.w;
+        reaches = reaches && near >= -sphere.w;
+    }
+    return reaches;
+}
 
 // One bucket's indirect draw. wgpu reads the first four words as `DrawIndirectArgs`; the rest
 // is this shader's own, which is why the array is strided at 32 bytes and each bucket's draw is
@@ -129,6 +152,9 @@ fn cs_instance_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let model = objects[instance.data.x].model;
     let sphere = meshlet_world_sphere(model, instance.bounds_min.xyz, instance.bounds_max.xyz);
     if !meshlet_in_frustum(cull.planes, sphere) {
+        return;
+    }
+    if cull.offsets.w == 1u && !shadow_reaches_receivers(sphere) {
         return;
     }
     let slot = atomicAdd(&control[cull.offsets.y + CONTROL_MESHLET_DISPATCH], 1u);

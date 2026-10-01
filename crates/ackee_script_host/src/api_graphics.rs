@@ -136,6 +136,9 @@ fn get(world: &World, name: &str) -> f32 {
         "mega_geometry" => f32::from(renderer.mega_geometry()),
         "mega_geometry_available" => f32::from(renderer.caps().mega_geometry),
         "mega_geometry_active" => f32::from(renderer.mega_geometry_active()),
+        // Whether the forward pass tests against the pre-pass's depth instead of drawing its
+        // own, as set (off by default).
+        "depth_reuse" => f32::from(renderer.depth_reuse()),
         // Whether a generated frame is presented between every two rendered ones, as set;
         // only a window acts on it. And whether this renderer can: a window, on the Full tier.
         "frame_generation" => f32::from(renderer.frame_generation()),
@@ -405,6 +408,12 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // whatever this says.
         "mega_geometry" => {
             renderer.set_mega_geometry(on);
+            return true;
+        }
+        // Likewise: a frame that cannot reuse the pre-pass's depth draws its own whatever this
+        // says.
+        "depth_reuse" => {
+            renderer.set_depth_reuse(on);
             return true;
         }
         // The scalability settings (ADR 0071), written straight to the renderer: no scene or
@@ -934,6 +943,20 @@ mod tests {
         assert!(world.resource::<Renderer>().unwrap().room_culling());
         assert_eq!(get(&world, "rooms_reached"), 0.0, "no frame, no rooms");
         assert!(!set(&mut world, "rooms_reached", 3.0));
+    }
+
+    /// The forward pass's depth reuse is a switch by name, off by default.
+    #[test]
+    fn depth_reuse_is_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "depth_reuse"), 0.0, "off by default");
+        assert!(set(&mut world, "depth_reuse", 1.0));
+        assert_eq!(get(&world, "depth_reuse"), 1.0);
+        assert!(world.resource::<Renderer>().unwrap().depth_reuse());
+        assert!(set(&mut world, "depth_reuse", 0.0));
+        assert!(!world.resource::<Renderer>().unwrap().depth_reuse());
     }
 
     /// RTX Mega Geometry (ADR 0063) is a switch by name, on by default; whether the machine can

@@ -370,6 +370,9 @@ pub(crate) struct TerrainGpu {
 
 pub(crate) struct TerrainPipelines {
     forward: wgpu::RenderPipeline,
+    /// The forward pipeline of a frame that tests against the pre-pass's depth
+    /// (`Renderer::set_depth_reuse`): the same, writing no depth.
+    forward_reuse: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     motion: wgpu::RenderPipeline,
 }
@@ -605,27 +608,36 @@ impl TerrainGpu {
             })
         };
         let forward_layout = pipeline_layout("ackee terrain layout", inputs.frame_layout);
-        let forward = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ackee terrain pipeline"),
-            layout: Some(&forward_layout),
-            vertex: wgpu::VertexState {
-                module: &forward_shader,
-                entry_point: Some("vs_terrain"),
-                compilation_options: Default::default(),
-                buffers: &buffers,
-            },
-            primitive,
-            depth_stencil: Some(depth(Default::default())),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &forward_shader,
-                entry_point: Some("fs_terrain"),
-                compilation_options: Default::default(),
-                targets: &[target(inputs.hdr_format)],
-            }),
-            multiview_mask: None,
-            cache: inputs.cache,
-        });
+        let forward = |reuse: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee terrain pipeline"),
+                layout: Some(&forward_layout),
+                vertex: wgpu::VertexState {
+                    module: &forward_shader,
+                    entry_point: Some("vs_terrain"),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                primitive,
+                depth_stencil: Some(match reuse {
+                    true => wgpu::DepthStencilState {
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        ..depth(Default::default())
+                    },
+                    false => depth(Default::default()),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &forward_shader,
+                    entry_point: Some("fs_terrain"),
+                    compilation_options: Default::default(),
+                    targets: &[target(inputs.hdr_format)],
+                }),
+                multiview_mask: None,
+                cache: inputs.cache,
+            })
+        };
         let shadow_layout =
             pipeline_layout("ackee terrain shadow layout", inputs.shadow_light_layout);
         let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -682,7 +694,8 @@ impl TerrainGpu {
             cache: inputs.cache,
         });
         TerrainPipelines {
-            forward,
+            forward: forward(false),
+            forward_reuse: forward(true),
             shadow,
             motion,
         }
@@ -995,20 +1008,27 @@ impl TerrainGpu {
 
     /// Draws the terrains into the forward pass (the frame bind group is set by the caller at
     /// group 0 before each terrain).
+    /// Draws the terrain into the forward pass; with `reuse`, tested against the pre-pass's
+    /// depth (`Renderer::set_depth_reuse`).
     pub fn draw_forward(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         frame: &wgpu::BindGroup,
         terrains: &crate::shared_pool::PoolSnapshot<GpuTerrain>,
         draws: &[TerrainDraw],
+        reuse: bool,
     ) {
         let Some(pipelines) = &self.pipelines else {
             return;
         };
+        let pipeline = match reuse {
+            true => &pipelines.forward_reuse,
+            false => &pipelines.forward,
+        };
         for draw in draws {
             if let Some(terrain) = terrains.get(draw.terrain) {
                 pass.set_bind_group(0, frame, &[]);
-                self.draw(pass, &pipelines.forward, terrain, &draw.forward);
+                self.draw(pass, pipeline, terrain, &draw.forward);
             }
         }
     }

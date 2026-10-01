@@ -294,6 +294,10 @@ pub(crate) struct FoliageCull {
 pub(crate) struct FoliagePipelines {
     /// Indexed by `masked as usize * 2 + double_sided as usize`.
     forward: [wgpu::RenderPipeline; 4],
+    /// The two a frame takes when its forward pass tests against the pre-pass's depth
+    /// (`Renderer::set_depth_reuse`), `[opaque, masked]`: both faces, as the pre-pass drew them,
+    /// and no depth write.
+    forward_reuse: [wgpu::RenderPipeline; 2],
     shadow: [wgpu::RenderPipeline; 2],
     motion: [wgpu::RenderPipeline; 2],
 }
@@ -447,7 +451,7 @@ impl FoliageGpu {
             })
         };
         let forward_layout = layout("ackee foliage layout", inputs.frame_layout);
-        let forward = |masked: bool, double_sided: bool| {
+        let forward = |masked: bool, double_sided: bool, reuse: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ackee foliage pipeline"),
                 layout: Some(&forward_layout),
@@ -458,10 +462,17 @@ impl FoliageGpu {
                     buffers: &buffers,
                 },
                 primitive: wgpu::PrimitiveState {
-                    cull_mode: (!double_sided).then_some(wgpu::Face::Back),
+                    cull_mode: (!double_sided && !reuse).then_some(wgpu::Face::Back),
                     ..Default::default()
                 },
-                depth_stencil: Some(depth(Default::default())),
+                depth_stencil: Some(match reuse {
+                    true => wgpu::DepthStencilState {
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        ..depth(Default::default())
+                    },
+                    false => depth(Default::default()),
+                }),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &forward_shader,
@@ -537,11 +548,12 @@ impl FoliageGpu {
         };
         let pipelines = FoliagePipelines {
             forward: [
-                forward(false, false),
-                forward(false, true),
-                forward(true, false),
-                forward(true, true),
+                forward(false, false, false),
+                forward(false, true, false),
+                forward(true, false, false),
+                forward(true, true, false),
             ],
+            forward_reuse: [forward(false, true, true), forward(true, true, true)],
             shadow: [shadow(false), shadow(true)],
             motion: [motion(false), motion(true)],
         };
@@ -1117,6 +1129,12 @@ impl FoliageGpu {
     }
 
     /// Draws foliage into the forward pass (the frame bind group is at group 0).
+    /// Draws the frame's foliage into the forward pass; with `reuse`, tested against the
+    /// pre-pass's depth (`Renderer::set_depth_reuse`).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the pass, the frame's group and pools, and which depth test"
+    )]
     pub fn draw_forward(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -1125,6 +1143,7 @@ impl FoliageGpu {
         frame: &FoliageFrame,
         meshes: &PoolSnapshot<GpuMesh>,
         materials: &PoolSnapshot<Material>,
+        reuse: bool,
     ) {
         let Some(pipelines) = &self.pipelines else {
             return;
@@ -1145,7 +1164,12 @@ impl FoliageGpu {
                 meshes,
                 materials,
                 &|masked, double_sided| {
-                    Some(&pipelines.forward[usize::from(masked) * 2 + usize::from(double_sided)])
+                    Some(match reuse {
+                        true => &pipelines.forward_reuse[usize::from(masked)],
+                        false => {
+                            &pipelines.forward[usize::from(masked) * 2 + usize::from(double_sided)]
+                        }
+                    })
                 },
                 Instances::Visible(draw.count),
             );

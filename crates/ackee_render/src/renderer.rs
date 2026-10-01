@@ -1470,6 +1470,24 @@ impl PipelineKey {
         })
     }
 
+    /// The key whose depth-reuse pipeline draws this one ([`Renderer::set_depth_reuse`]), or
+    /// `None` where there is none: a transparent or morphing draw. Those pipelines draw both
+    /// faces, so a single- and a double-sided key come to the double-sided one.
+    fn reuse_key(self) -> Option<Self> {
+        if self.morphing || self.template == MaterialTemplate::Transparent {
+            return None;
+        }
+        Some(Self {
+            template: match self.template {
+                MaterialTemplate::Unlit | MaterialTemplate::Masked => self.template,
+                _ => MaterialTemplate::Lit,
+            },
+            skinned: self.skinned,
+            double_sided: true,
+            morphing: false,
+        })
+    }
+
     /// Opaque draws are sorted by this.
     fn order(self) -> (u8, bool, bool, bool) {
         (
@@ -1746,6 +1764,8 @@ pub(crate) struct FrameSettings {
     /// Whether virtual models trace through their clusters where the device can
     /// ([`Renderer::set_mega_geometry`]).
     mega_geometry: bool,
+    /// Whether the forward pass tests against the pre-pass's depth ([`Renderer::set_depth_reuse`]).
+    depth_reuse: bool,
     /// The scalability settings ([`Renderer::set_scalability`]): read by extraction (the level
     /// of detail bias) and by the draw (foliage, the light list, the fog shafts).
     scalability: crate::scalability::Scalability,
@@ -3987,6 +4007,9 @@ pub(crate) struct RenderFrame {
     /// Whether this frame may trace virtual models through their clusters
     /// ([`Renderer::set_mega_geometry`]).
     mega_geometry_on: bool,
+    /// Whether the forward pass may test against the pre-pass's depth
+    /// ([`Renderer::set_depth_reuse`]).
+    depth_reuse_on: bool,
     /// The scalability settings the frame draws with ([`Renderer::set_scalability`]).
     scalability: crate::scalability::Scalability,
     shadow_light_layout: wgpu::BindGroupLayout,
@@ -5221,6 +5244,7 @@ impl Renderer {
             display_brightness: post.brightness,
             scene_lists_clustered: true,
             mega_geometry: true,
+            depth_reuse: false,
             scalability: Default::default(),
         };
         let photometric_view = photometric_profiles.view.clone();
@@ -5320,6 +5344,7 @@ impl Renderer {
                 scene_lists_clustered: true,
                 cluster_rays,
                 mega_geometry_on: true,
+                depth_reuse_on: false,
                 scalability: Default::default(),
                 shadow_light_layout,
                 shadow_maps,
@@ -9530,6 +9555,28 @@ impl Renderer {
         self.assets.settings.mega_geometry
     }
 
+    /// Whether the forward pass tests against the depth the pre-pass drew, rather than drawing
+    /// the opaque scene's depth again (the graphics setting `depth_reuse`; off by default).
+    ///
+    /// The forward pass then shades each pixel's surface once: the pre-pass has already found
+    /// it, alpha test and level-of-detail dither included, so a masked leaf behind another, or a
+    /// wall behind a wall, never reaches the forward pass's fragment shader. A dense forest's
+    /// forward pass costs a fraction of what it did (`docs/perf.md`, Veilwood's frame). It
+    /// takes a frame with a pre-pass (temporal anti-aliasing, an upscaler, ambient occlusion,
+    /// reflections or outlines), on the Full tier; a frame with hair, virtual geometry, Ray
+    /// Reconstruction's guides, a morphing draw on the vertex path or the overdraw view draws as
+    /// before. What changes in the picture: a single-sided surface seen from behind, which the
+    /// pre-pass already took for the nearest surface there, is drawn rather than seen through.
+    pub fn set_depth_reuse(&mut self, on: bool) {
+        self.assets.settings.depth_reuse = on;
+    }
+
+    /// Whether the forward pass tests against the pre-pass's depth
+    /// ([`Renderer::set_depth_reuse`]).
+    pub fn depth_reuse(&self) -> bool {
+        self.assets.settings.depth_reuse
+    }
+
     /// Whether the last frame drawn traced virtual models through their clusters: the device
     /// can, it is switched on, the frame traced and it had virtual models in it. The graphics
     /// setting `mega_geometry_active` (read only). With a render thread it is a frame late.
@@ -11416,6 +11463,7 @@ impl RenderFrame {
             display_brightness,
             scene_lists_clustered,
             mega_geometry,
+            depth_reuse,
             scalability,
         } = settings;
         if dlss != self.dlss_enabled {
@@ -11482,6 +11530,7 @@ impl RenderFrame {
         self.apply_display_brightness(display_brightness);
         self.scene_lists_clustered = scene_lists_clustered;
         self.mega_geometry_on = mega_geometry;
+        self.depth_reuse_on = depth_reuse;
         self.scalability = scalability;
     }
 }
@@ -13733,6 +13782,14 @@ impl RenderFrame {
         }
         let mut ray_instances: Vec<RayInstance> = Vec::new();
         let mut ray_skinned: Vec<crate::ray_scene::RaySkinned> = Vec::new();
+        // The lowest point of anything in the camera's view, which is as far down as a shadow
+        // can fall onto something the cascades shade (`CascadeReceivers`); a terrain's lowest
+        // possible point, its origin, counts whether or not its ground is that low.
+        let mut receiver_floor = content
+            .terrains
+            .iter()
+            .map(|(origin, _)| origin.y)
+            .fold(f32::INFINITY, f32::min);
         let mut culled = 0;
         let mut skinned_draws = 0u32;
         let mut skinned_culled = 0u32;
@@ -14115,6 +14172,9 @@ impl RenderFrame {
                     self.geometry.as_ref(),
                 );
             draw.driven = driven;
+            if !behind && camera_frustum.intersects(model, &bounds) {
+                receiver_floor = receiver_floor.min(world_lowest(model, &bounds));
+            }
             if behind {
                 // Behind a wall the camera cannot see past (ADR 0064): the sun's views only.
                 // One the GPU culls goes to it marked so, and its view of the camera drops it
@@ -14172,6 +14232,20 @@ impl RenderFrame {
         let occlusion_index = occlusion_view.map(|_| cascade_count);
         // One view a task, the render thread and the worker pool's free threads taking them
         // (Phase 23), back in the views' order.
+        // A cascade leaves out the casters whose shadow cannot fall into the slice the camera
+        // reads it for (`CascadeReceivers`). Not where something reads the cascades from outside
+        // the camera's view -- the voxel clipmap lighting what it injects, the probes and the
+        // traced reflections shading what their rays hit -- nor for a camera with no view to
+        // slice.
+        let receiver_culling = !voxelize && !trace_probes && !traced_reflections;
+        let sweep = crate::shadows::ShadowSweep {
+            direction: light_transform.forward().normalize_or(Vec3::NEG_Y),
+            floor: receiver_floor,
+        };
+        let receivers: Vec<Option<crate::shadows::CascadeReceivers>> = cascades
+            .iter()
+            .map(|c| c.receivers.filter(|_| receiver_culling))
+            .collect();
         let shadow_casters: Vec<Vec<Draw>> =
             ackee_core::tasks::par_chunks_here(&shadow_views, 1, |index, views| {
                 let view_proj = &views[0];
@@ -14194,6 +14268,13 @@ impl RenderFrame {
                         !static_only || (!d.key.skinned && !d.key.morphing && d.posed.is_none())
                     })
                     .filter(|(d, bounds)| d.key.skinned || frustum.intersects(&d.model, bounds))
+                    .filter(|(d, bounds)| {
+                        let Some(slice) = receivers.get(index).copied().flatten() else {
+                            return true;
+                        };
+                        let (center, radius) = world_sphere(&d.model, bounds);
+                        d.key.skinned || slice.reached_by(center, radius, &sweep)
+                    })
                     .map(|(d, _)| *d)
                     .collect();
                 casters.sort_by_key(|d| {
@@ -14892,15 +14973,27 @@ impl RenderFrame {
                     cone_culling: true,
                     occlusion,
                     show_occluded: self.debug_view == DebugView::Occlusion,
+                    receivers: None,
                 }];
-                views.extend(cascade_view_projs.iter().map(|view_proj| MeshletView {
-                    frustum: Frustum::new(view_proj),
-                    view_proj: *view_proj,
-                    camera: camera.position,
-                    cone_culling: false,
-                    occlusion: false,
-                    show_occluded: false,
-                }));
+                views.extend(
+                    cascade_view_projs
+                        .iter()
+                        .enumerate()
+                        .map(|(index, view_proj)| MeshletView {
+                            frustum: Frustum::new(view_proj),
+                            view_proj: *view_proj,
+                            camera: camera.position,
+                            cone_culling: false,
+                            occlusion: false,
+                            show_occluded: false,
+                            // The rain occlusion map, after the cascades, has none.
+                            receivers: receivers
+                                .get(index)
+                                .copied()
+                                .flatten()
+                                .map(|slice| (slice, sweep)),
+                        }),
+                );
                 meshlets.prepare(
                     &self.device,
                     &self.queue,
@@ -15040,6 +15133,8 @@ impl RenderFrame {
             vg_clusters_software: virtual_counts.software,
             vg_shadow_clusters: virtual_counts.shadow,
             forward_draws: forward_batches.len() as u32,
+            // Decided with the depth target, below.
+            depth_reused: false,
             shadow_casters: shadow_casters.iter().map(|c| c.len() as u32).sum(),
             shadow_draws: shadow_batches.iter().map(|b| b.len() as u32).sum(),
             shadow_cascades: cascades.len() as u32,
@@ -15519,6 +15614,27 @@ impl RenderFrame {
         self.post
             .write_frame_params(&self.queue, self.frame_camera_physical.as_ref());
         let delta = self.frame_delta;
+        // Whether the forward pass tests against the pre-pass's depth rather than drawing its
+        // own (`Renderer::set_depth_reuse`): where the pre-pass drew everything opaque the
+        // forward pass draws, with the same levels of detail, dither and cut-outs. Not where
+        // hair or virtual geometry write into either depth first, where Ray Reconstruction's
+        // guides split the pre-pass, or where a morphing draw on the vertex path has no pipeline
+        // that reuses it. The pre-pass's depth is then the frame's.
+        let depth_reuse = self.depth_reuse_on
+            && pre_pass
+            && self.caps.tier == Tier::Full
+            && self.debug_view == DebugView::None
+            && self.screen_space.target_size() == Some((self.width, self.height))
+            && self.hair.is_empty()
+            && !ray_reconstruction
+            && self
+                .virtual_rasterer
+                .as_ref()
+                .is_none_or(|_| self.virtual_raster_frame.is_empty())
+            && forward_batches
+                .iter()
+                .all(|b| b.key.0.template == MaterialTemplate::Transparent || !b.key.0.morphing);
+        self.stats.depth_reused = depth_reuse;
         let Self {
             ref device,
             ref queue,
@@ -15698,7 +15814,10 @@ impl RenderFrame {
             graph.import("spot and point shadow maps", &shadow_maps.local_array);
         let hdr = graph.import("hdr scene", &post.hdr_view);
         let output = graph.import("output", color_view);
-        let depth = graph.create(depth_desc);
+        let depth = match depth_reuse {
+            true => graph.import("pre-pass depth", screen_space.depth_buffer_view()),
+            false => graph.create(depth_desc),
+        };
         // An upscaler's textures: the opaque scene the forward pass keeps, the two masks made
         // from it, and the output the upscaler writes.
         let upscale_targets = upscale_frame.and_then(|_| upscale.targets());
@@ -16188,11 +16307,13 @@ impl RenderFrame {
             for (bucket, &(key, material)) in meshlet_buckets.iter().enumerate() {
                 let masked = key.template == MaterialTemplate::Masked;
                 if current != Some(masked) {
-                    pass.set_pipeline(match guides {
-                        true => pipelines
+                    pass.set_pipeline(match (guides, depth_reuse) {
+                        (true, _) => pipelines
                             .guide_motion(masked, tasks)
                             .expect("built with the guide targets"),
-                        false => pipelines.motion(masked, tasks),
+                        // The forward pass shades exactly what this keeps (`depth_reuse`).
+                        (false, true) => pipelines.faded_motion(masked, tasks),
+                        (false, false) => pipelines.motion(masked, tasks),
                     });
                     pass.set_bind_group(0, &screen_space.view_group, &[]);
                     current = Some(masked);
@@ -16667,14 +16788,24 @@ impl RenderFrame {
             .iter()
             .position(|b| b.key.0.template == MaterialTemplate::Transparent)
             .unwrap_or(forward_batches.len());
-        let draw_batches = |pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<usize>| {
+        // `reuse` draws through the pipelines that test against the pre-pass's depth
+        // (`depth_reuse`), which only the opaque batches have.
+        let draw_batches = |pass: &mut wgpu::RenderPass<'_>,
+                            range: std::ops::Range<usize>,
+                            reuse: bool| {
             let mut current = None;
             for i in range {
                 let b = &forward_batches[i];
                 let (key, material, handle, skin, posed, morph) = b.key;
                 if current != Some(key) {
+                    let reused = key
+                        .reuse_key()
+                        .filter(|_| reuse)
+                        .and_then(|reused| scene.forward_reuse.get(&reused));
                     pass.set_pipeline(if overdraw {
                         scene.overdraw(key.skinned, key.morphing)
+                    } else if let Some(pipeline) = reused {
+                        pipeline
                     } else {
                         &scene.forward[&key]
                     });
@@ -16707,7 +16838,13 @@ impl RenderFrame {
         // batches, and then the sky.
         let draw_opaque = |pass: &mut wgpu::RenderPass<'_>| {
             if !overdraw {
-                terrain.draw_forward(pass, frame_bind_group, terrains, &terrain_draws);
+                terrain.draw_forward(
+                    pass,
+                    frame_bind_group,
+                    terrains,
+                    &terrain_draws,
+                    depth_reuse,
+                );
                 foliage.draw_forward(
                     pass,
                     frame_bind_group,
@@ -16715,6 +16852,7 @@ impl RenderFrame {
                     &foliage_frame,
                     asset_meshes,
                     materials,
+                    depth_reuse,
                 );
             }
             // The GPU-driven buckets: one draw each, covering every mesh in the frame that
@@ -16729,10 +16867,11 @@ impl RenderFrame {
                     let tasks = phase == 0
                         && meshlet_frame.path == crate::meshlets::MeshletPath::MeshShader;
                     for (bucket, &(key, material)) in meshlet_buckets.iter().enumerate() {
-                        let pipeline = if tasks {
-                            scene.meshlet_tasks.get(&key)
-                        } else {
-                            scene.meshlet.get(&key)
+                        let pipeline = match (tasks, key.reuse_key().filter(|_| depth_reuse)) {
+                            (true, Some(reused)) => scene.meshlet_tasks_reuse.get(&reused),
+                            (false, Some(reused)) => scene.meshlet_reuse.get(&reused),
+                            (true, None) => scene.meshlet_tasks.get(&key),
+                            (false, None) => scene.meshlet.get(&key),
                         };
                         let Some(pipeline) = pipeline else {
                             continue;
@@ -16758,7 +16897,7 @@ impl RenderFrame {
                     }
                 }
             }
-            draw_batches(pass, 0..first_blended);
+            draw_batches(pass, 0..first_blended, depth_reuse);
             // The sky goes after opaque geometry (so depth rejects most of it) and before
             // transparent geometry (which blends over it).
             if environment.present || atmosphere_sky {
@@ -16771,7 +16910,7 @@ impl RenderFrame {
         // Everything that blends over the opaque scene: the transparent batches, back to
         // front, then the sprites and the particles.
         let draw_blended = |pass: &mut wgpu::RenderPass<'_>| {
-            draw_batches(pass, first_blended..forward_batches.len());
+            draw_batches(pass, first_blended..forward_batches.len(), false);
             if !sprite_batches.is_empty() {
                 pass.set_pipeline(&overlay.sprite_pipeline);
                 pass.set_bind_group(0, &overlay.view_bind_group, &[]);
@@ -16818,8 +16957,16 @@ impl RenderFrame {
                 b: clear_color[2],
                 a: clear_color[3],
             });
-            let mut pass =
-                begin_forward_pass(ctx.encoder, "ackee forward pass", color, depth, clear);
+            let mut pass = match depth_reuse {
+                // The pre-pass's depth, kept: the colour alone starts afresh.
+                true => begin_forward_pass_over_depth(
+                    ctx.encoder,
+                    color,
+                    depth,
+                    clear.expect("no virtual geometry drew in a frame that reuses the depth"),
+                ),
+                false => begin_forward_pass(ctx.encoder, "ackee forward pass", color, depth, clear),
+            };
             draw_opaque(&mut pass);
             if outline_pass.is_some() {
                 return;
@@ -18630,6 +18777,39 @@ fn create_indirect_buffer(device: &wgpu::Device, batches: usize) -> wgpu::Buffer
     })
 }
 
+/// Begins the forward pass over the depth the pre-pass drew (`Renderer::set_depth_reuse`): the
+/// colour cleared to `clear`, the depth loaded.
+fn begin_forward_pass_over_depth<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    color: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+    clear: wgpu::Color,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("ackee forward pass over the pre-pass depth"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: color,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
 /// Begins the forward pass (or, with `clear` at `None`, its continuation over what is already
 /// in the targets).
 fn begin_forward_pass<'e>(
@@ -19179,9 +19359,21 @@ struct MeshletViewPipelines {
     /// Reconstruction's guides: `[opaque, masked]`, and through a mesh shader where the others
     /// are. Made the first time a frame asks for them.
     guide_motion: Option<([wgpu::RenderPipeline; 2], Option<[wgpu::RenderPipeline; 2]>)>,
+    /// The pre-pass pipelines for a frame whose forward pass tests against the pre-pass's depth
+    /// ([`Renderer::set_depth_reuse`]): a model crossing between two levels of detail keeps
+    /// only the pixels the forward pass keeps of each, `[opaque, masked]`, and through a mesh
+    /// shader where the others are.
+    faded_motion: ([wgpu::RenderPipeline; 2], Option<[wgpu::RenderPipeline; 2]>),
 }
 
 impl MeshletViewPipelines {
+    /// The pre-pass pipeline for a frame that reuses its depth ([`Self::faded_motion`]).
+    fn faded_motion(&self, masked: bool, tasks: bool) -> &wgpu::RenderPipeline {
+        let (motion, motion_mesh) = &self.faded_motion;
+        let set = motion_mesh.as_ref().filter(|_| tasks).unwrap_or(motion);
+        &set[usize::from(masked)]
+    }
+
     /// The pre-pass pipeline for a material, on the path `tasks` asks for.
     fn motion(&self, masked: bool, tasks: bool) -> &wgpu::RenderPipeline {
         let set = self
@@ -19221,7 +19413,7 @@ impl MeshletViewPipelines {
             &module,
             &self.motion_layout,
             targets,
-            self.mesh_shaders,
+            (self.mesh_shaders, false),
             cache,
         ));
     }
@@ -19285,12 +19477,21 @@ fn create_meshlet_view_pipelines(
         ],
         immediate_size: 0,
     });
+    let targets = crate::screen_space::motion_targets(screen_space.packed_depth());
     let (motion, motion_mesh) = meshlet_motion_pipelines(
         device,
         &motion_shader,
         &motion_layout,
-        &crate::screen_space::motion_targets(screen_space.packed_depth()),
-        mesh_shaders,
+        &targets,
+        (mesh_shaders, false),
+        cache,
+    );
+    let faded_motion = meshlet_motion_pipelines(
+        device,
+        &motion_shader,
+        &motion_layout,
+        &targets,
+        (mesh_shaders, true),
         cache,
     );
     let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -19386,20 +19587,29 @@ fn create_meshlet_view_pipelines(
         motion_layout,
         mesh_shaders,
         guide_motion: None,
+        faded_motion,
     })
 }
 
 /// The meshlet path's pre-pass pipelines, `[opaque, masked]`, from `module` (`meshlet_motion.wgsl`
 /// built for the tier, or with `RR_GUIDES` as well) into the colour `targets` it writes; and the
-/// same two through a mesh shader where `mesh_shaders` says the adapter has one.
+/// same two through a mesh shader where `mesh_shaders` says the adapter has one. `faded` takes
+/// the fragment stages that keep only the pixels a crossfading draw keeps in the forward pass
+/// ([`MeshletViewPipelines::faded_motion`]).
 fn meshlet_motion_pipelines(
     device: &wgpu::Device,
     motion_shader: &wgpu::ShaderModule,
     motion_layout: &wgpu::PipelineLayout,
     motion_targets: &[Option<wgpu::ColorTargetState>],
-    mesh_shaders: bool,
+    (mesh_shaders, faded): (bool, bool),
     cache: Option<&wgpu::PipelineCache>,
 ) -> ([wgpu::RenderPipeline; 2], Option<[wgpu::RenderPipeline; 2]>) {
+    let fragment_entry = |masked: bool| match (masked, faded) {
+        (false, false) => "fs_meshlet_motion",
+        (true, false) => "fs_meshlet_motion_masked",
+        (false, true) => "fs_meshlet_motion_faded",
+        (true, true) => "fs_meshlet_motion_masked_faded",
+    };
     let motion = [false, true].map(|masked| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ackee meshlet motion pipeline"),
@@ -19421,11 +19631,7 @@ fn meshlet_motion_pipelines(
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: motion_shader,
-                entry_point: Some(if masked {
-                    "fs_meshlet_motion_masked"
-                } else {
-                    "fs_meshlet_motion"
-                }),
+                entry_point: Some(fragment_entry(masked)),
                 compilation_options: Default::default(),
                 targets: motion_targets,
             }),
@@ -19457,11 +19663,7 @@ fn meshlet_motion_pipelines(
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: motion_shader,
-                    entry_point: Some(if masked {
-                        "fs_meshlet_motion_masked"
-                    } else {
-                        "fs_meshlet_motion"
-                    }),
+                    entry_point: Some(fragment_entry(masked)),
                     compilation_options: Default::default(),
                     targets: motion_targets,
                 }),
@@ -19500,6 +19702,12 @@ struct ScenePipelines {
     /// The same again, with a task and a mesh shader in place of the vertex one. Empty where
     /// the adapter has no mesh shaders.
     meshlet_tasks: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    /// The forward, meshlet and mesh-shader pipelines a frame takes when its forward pass tests
+    /// against the pre-pass's depth ([`Renderer::set_depth_reuse`]): one for each
+    /// [`PipelineKey::reuse_key`], drawing both faces with no depth write.
+    forward_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    meshlet_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    meshlet_tasks_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
     /// The overdraw debug view: `[static, skinned]`, additive with no depth test.
     overdraw: [wgpu::RenderPipeline; 2],
     /// Shadow pipelines: `[opaque, masked, dithered]` × `[static, skinned]`, where dithered
@@ -19822,6 +20030,47 @@ fn morph_vertex_entry(skinned: bool) -> &'static str {
 /// points, with joint matrices in bind group 3 and joints and weights in a second vertex
 /// buffer. Material templates differ in fragment entry point (`fs_main`, `fs_unlit`,
 /// `fs_masked`), blending and depth writes; double-sided materials don't cull.
+/// The lowest world-space point of a model's bounds.
+fn world_lowest(model: &Mat4, bounds: &Aabb) -> f32 {
+    let center = model.transform_point3((bounds.min + bounds.max) * 0.5);
+    let half = (bounds.max - bounds.min) * 0.5;
+    // How far the box reaches along world y: each local axis's half-extent times how much of
+    // world y that axis carries.
+    let reach = model.x_axis.y.abs() * half.x
+        + model.y_axis.y.abs() * half.y
+        + model.z_axis.y.abs() * half.z;
+    center.y - reach
+}
+
+/// A sphere round a model's bounds, in world space.
+fn world_sphere(model: &Mat4, bounds: &Aabb) -> (Vec3, f32) {
+    let center = model.transform_point3((bounds.min + bounds.max) * 0.5);
+    let half = (bounds.max - bounds.min) * 0.5;
+    let scale = model
+        .x_axis
+        .truncate()
+        .length()
+        .max(model.y_axis.truncate().length())
+        .max(model.z_axis.truncate().length());
+    (center, half.length() * scale)
+}
+
+/// The forward pass's depth state: the usual test, writing `write`; or, with `reuse`, the
+/// pre-pass's depth tested and left as it is (a surface passes where it is the one the pre-pass
+/// kept, and its fragment shader runs nowhere else).
+fn forward_depth(write: bool, reuse: bool) -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: Some(write && !reuse),
+        depth_compare: Some(match reuse {
+            true => wgpu::CompareFunction::LessEqual,
+            false => wgpu::CompareFunction::Less,
+        }),
+        stencil: Default::default(),
+        bias: Default::default(),
+    }
+}
+
 fn create_scene_pipelines(
     device: &wgpu::Device,
     layouts: &SceneLayouts<'_>,
@@ -19884,80 +20133,83 @@ fn create_scene_pipelines(
             immediate_size: 0,
         })
     });
-    let forward = PipelineKey::all()
-        .map(|key| {
-            let transparent = key.template == MaterialTemplate::Transparent;
-            // A face is not a pipeline: `PipelineKey::all` builds these four and nothing else,
-            // and a skin or eye material reaches the renderer as `Lit` or `Transparent` with a
-            // `SurfaceKind` in its uniform. The arm is written the way the pre-pass and shadow
-            // pipelines below write theirs.
-            let fragment_entry = match key.template {
-                MaterialTemplate::Unlit => "fs_unlit",
-                MaterialTemplate::Masked => "fs_masked",
-                MaterialTemplate::Transparent => "fs_transparent",
-                _ => "fs_main",
+    // `reuse` builds the permutation a frame takes when its forward pass tests against the
+    // pre-pass's depth (`Renderer::set_depth_reuse`): what is not behind it passes, nothing is
+    // written, and both faces are drawn because the pre-pass drew both. A masked material still
+    // cuts its texels out, which the pre-pass cut out the same way: a texel in front of the depth
+    // it left there would otherwise pass.
+    let forward_pipeline = |key: PipelineKey, reuse: bool| {
+        let transparent = key.template == MaterialTemplate::Transparent;
+        // A face is not a pipeline: `PipelineKey::all` builds these four and nothing else,
+        // and a skin or eye material reaches the renderer as `Lit` or `Transparent` with a
+        // `SurfaceKind` in its uniform. The arm is written the way the pre-pass and shadow
+        // pipelines below write theirs.
+        let fragment_entry = match key.template {
+            MaterialTemplate::Unlit => "fs_unlit",
+            MaterialTemplate::Masked => "fs_masked",
+            MaterialTemplate::Transparent => "fs_transparent",
+            _ => "fs_main",
+        };
+        let (layout, vertex_entry, buffers): (_, _, &[Option<wgpu::VertexBufferLayout<'_>>]) =
+            if key.skinned {
+                (
+                    &skinned_layout,
+                    "vs_skinned",
+                    &[
+                        Some(vertex_layout.clone()),
+                        Some(skin_vertex_layout.clone()),
+                    ],
+                )
+            } else {
+                (&static_layout, "vs_main", &[Some(vertex_layout.clone())])
             };
-            let (layout, vertex_entry, buffers): (_, _, &[Option<wgpu::VertexBufferLayout<'_>>]) =
-                if key.skinned {
-                    (
-                        &skinned_layout,
-                        "vs_skinned",
-                        &[
-                            Some(vertex_layout.clone()),
-                            Some(skin_vertex_layout.clone()),
-                        ],
-                    )
-                } else {
-                    (&static_layout, "vs_main", &[Some(vertex_layout.clone())])
-                };
-            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("ackee forward pipeline"),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vertex_entry),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: (!key.double_sided).then_some(wgpu::Face::Back),
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(!transparent),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fragment_entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: crate::post::HDR_FORMAT,
-                        blend: Some(if transparent {
-                            wgpu::BlendState::ALPHA_BLENDING
-                        } else {
-                            wgpu::BlendState::REPLACE
-                        }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache,
-            });
-            (key, pipeline)
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee forward pipeline"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some(vertex_entry),
+                compilation_options: Default::default(),
+                buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(forward_depth(!transparent, reuse)),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(fragment_entry),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    blend: Some(if transparent {
+                        wgpu::BlendState::ALPHA_BLENDING
+                    } else {
+                        wgpu::BlendState::REPLACE
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache,
         })
+    };
+    let forward = PipelineKey::all()
+        .map(|key| (key, forward_pipeline(key, false)))
+        .collect();
+    let forward_reuse = PipelineKey::all()
+        .filter(|key| key.reuse_key() == Some(*key))
+        .map(|key| (key, forward_pipeline(key, true)))
         .collect();
 
     // The meshlet path draws the keys it can take and leaves the rest to the vertex path: a
     // skinned mesh is posed rather than fetched, and a transparent one has to be drawn back to
     // front, which a GPU that appends in whatever order its lanes finish cannot promise.
-    let meshlet = match (meshlet_shader.as_ref(), meshlet_layout.as_ref()) {
+    let meshlet_pipelines = |reuse: bool| match (meshlet_shader.as_ref(), meshlet_layout.as_ref()) {
         (Some(shader), Some(layout)) => PipelineKey::all()
-            .filter(|key| key.takes_meshlets())
+            .filter(|key| key.takes_meshlets() && (!reuse || key.reuse_key() == Some(*key)))
             .map(|key| {
                 let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("ackee meshlet pipeline"),
@@ -19969,16 +20221,10 @@ fn create_scene_pipelines(
                         buffers: &[],
                     },
                     primitive: wgpu::PrimitiveState {
-                        cull_mode: (!key.double_sided).then_some(wgpu::Face::Back),
+                        cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
                         ..Default::default()
                     },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH_FORMAT,
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::Less),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
+                    depth_stencil: Some(forward_depth(true, reuse)),
                     multisample: Default::default(),
                     fragment: Some(wgpu::FragmentState {
                         module: shader,
@@ -20002,6 +20248,8 @@ fn create_scene_pipelines(
             .collect(),
         _ => std::collections::HashMap::new(),
     };
+    let meshlet = meshlet_pipelines(false);
+    let meshlet_reuse = meshlet_pipelines(true);
 
     // The same keys again through a mesh shader, where the adapter has one. The
     // fragment stages are the forward shader's either way, which is what makes the two paths
@@ -20012,7 +20260,7 @@ fn create_scene_pipelines(
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
         })
     });
-    let meshlet_tasks = match (mesh_shader.as_ref(), layouts.meshlet) {
+    let meshlet_task_pipelines = |reuse: bool| match (mesh_shader.as_ref(), layouts.meshlet) {
         (Some(shader), Some(meshlet)) if layouts.mesh_shaders => {
             // The same groups the vertex path binds: a mesh shader reads the same objects and
             // the same tables, and the layouts say so, so one bind group serves both.
@@ -20027,7 +20275,7 @@ fn create_scene_pipelines(
                 immediate_size: 0,
             });
             PipelineKey::all()
-                .filter(|key| key.takes_meshlets())
+                .filter(|key| key.takes_meshlets() && (!reuse || key.reuse_key() == Some(*key)))
                 .map(|key| {
                     let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
                         label: Some("ackee meshlet mesh pipeline"),
@@ -20039,16 +20287,10 @@ fn create_scene_pipelines(
                             compilation_options: Default::default(),
                         },
                         primitive: wgpu::PrimitiveState {
-                            cull_mode: (!key.double_sided).then_some(wgpu::Face::Back),
+                            cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
                             ..Default::default()
                         },
-                        depth_stencil: Some(wgpu::DepthStencilState {
-                            format: DEPTH_FORMAT,
-                            depth_write_enabled: Some(true),
-                            depth_compare: Some(wgpu::CompareFunction::Less),
-                            stencil: Default::default(),
-                            bias: Default::default(),
-                        }),
+                        depth_stencil: Some(forward_depth(true, reuse)),
                         multisample: Default::default(),
                         fragment: Some(wgpu::FragmentState {
                             module: shader,
@@ -20073,6 +20315,8 @@ fn create_scene_pipelines(
         }
         _ => std::collections::HashMap::new(),
     };
+    let meshlet_tasks = meshlet_task_pipelines(false);
+    let meshlet_tasks_reuse = meshlet_task_pipelines(true);
 
     // Opaque shadows only need positions; masked ones also read UVs and the material.
     let masked_attributes = [
@@ -20275,6 +20519,9 @@ fn create_scene_pipelines(
         forward,
         meshlet,
         meshlet_tasks,
+        forward_reuse,
+        meshlet_reuse,
+        meshlet_tasks_reuse,
         overdraw: [overdraw(false), overdraw(true)],
         shadows: [
             [shadow(0, false), shadow(0, true)],

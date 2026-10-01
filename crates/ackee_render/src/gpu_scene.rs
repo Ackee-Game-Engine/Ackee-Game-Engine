@@ -234,6 +234,9 @@ pub struct RenderStats {
     pub debug_lines: u32,
     /// Whether the frame's static meshes were culled and drawn by the GPU (the meshlet path).
     pub gpu_driven: bool,
+    /// Whether the forward pass tested against the pre-pass's depth rather than drawing its own
+    /// (`Renderer::set_depth_reuse`).
+    pub depth_reused: bool,
     /// Whether task and mesh shaders drew them, rather than a compute cull writing indirect
     /// arguments. The two draw the same frame; this says which one did.
     pub mesh_shader_draws: bool,

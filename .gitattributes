@@ -19,3 +19,18 @@
 samples/import_gallery_assets/source/** -text
 samples/import_gallery_assets/models/** -text
 samples/import_gallery_assets/textures/** -text
+
+# Large binary game assets go through Git LFS (2026-10-01). Scoped to samples/ so the engine's
+# own test fixtures and goldens stay plain git.
+samples/**/*.glb filter=lfs diff=lfs merge=lfs -text
+samples/**/*.gltf filter=lfs diff=lfs merge=lfs -text
+samples/**/*.bin filter=lfs diff=lfs merge=lfs -text
+samples/**/*.png filter=lfs diff=lfs merge=lfs -text
+samples/**/*.jpg filter=lfs diff=lfs merge=lfs -text
+samples/**/*.jpeg filter=lfs diff=lfs merge=lfs -text
+samples/**/*.ktx2 filter=lfs diff=lfs merge=lfs -text
+samples/**/*.exr filter=lfs diff=lfs merge=lfs -text
+samples/**/*.wav filter=lfs diff=lfs merge=lfs -text
+samples/**/*.ogg filter=lfs diff=lfs merge=lfs -text
+samples/**/*.tile filter=lfs diff=lfs merge=lfs -text
+samples/**/*.blend filter=lfs diff=lfs merge=lfs -text

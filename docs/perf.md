@@ -2020,6 +2020,9 @@ frame is the time between frame starts; the median frame around it was 9-10 ms.
   517 on Level 2 and 518 on Level 3, before and after.
 - Left as it was: a regular kind's first spawn in wave 1 (the hitch noted above) is not
   prewarmed on Shaft Nine.
+- The prewarm's entities shift a run's simulation slightly (entity and body order). In the bot's
+  Foreman boss wave, that shift showed a bot bug at ladder 0, which is fixed in `bot_ladder`
+  (DESIGN, *As built (D2: the bosses' first coming)*).
 
 ```bash
 cargo test -p ackee_engine --release --test fogbound -- --test-threads 1 \

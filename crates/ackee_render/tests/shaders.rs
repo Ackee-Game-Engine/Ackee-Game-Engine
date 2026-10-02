@@ -259,7 +259,9 @@ fn the_meshlet_shaders_have_the_entry_points_the_renderer_asks_for() {
         "cs_instance_cull",
         "cs_meshlet_cull",
         "cs_meshlet_deferred",
-        "cs_meshlet_compact",
+        "cs_compact_count",
+        "cs_compact_scan",
+        "cs_compact_write",
     ] {
         assert!(cull.contains(&wanted.to_string()), "{wanted} in {cull:?}");
     }
@@ -273,6 +275,8 @@ fn the_meshlet_shaders_have_the_entry_points_the_renderer_asks_for() {
         "ms_meshlet_motion",
         "fs_meshlet_motion",
         "fs_meshlet_motion_masked",
+        "fs_meshlet_motion_faded",
+        "fs_meshlet_motion_masked_faded",
     ] {
         assert!(
             motion.contains(&wanted.to_string()),

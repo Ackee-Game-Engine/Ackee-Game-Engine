@@ -274,6 +274,7 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
              [--frame-generation | --no-frame-generation]   (the window only)
              [--frame-rate-limit FPS]                       (the window only)
+             [--window-mode MODE] [--monitor N]             (the window only)
              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
              [--capture dir [--capture-samples N]]
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
@@ -309,6 +310,10 @@ starts it held to that many rendered frames a second (1 to 1000; 0, the default,
 are only where the window starts: a game changes them while it runs with `vsync`, `vsync_mode` and
 `frame_rate_limit` by name ([V-Sync and the frame rate limit](../gameplay-api.md#v-sync-and-the-frame-rate-limit)),
 and neither changes a `--screenshot`, `--simulate` or `--capture` run.
+
+`--window-mode windowed|borderless_window|borderless_fullscreen|fullscreen` and `--monitor N`
+override `[window] mode` and `monitor` for one run (ABI 1.20). Alt+Enter in the windowed player
+goes between a window and the last fullscreen mode, whatever either says.
 
 `--backend auto|vulkan|dx12` overrides `[window] backend` for one run: the GPU backend the window
 renders with, falling back to the other and then to GL where its device will not come up. A

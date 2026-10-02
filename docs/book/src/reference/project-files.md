@@ -35,6 +35,12 @@ backend = "auto"           # or "vulkan" or "dx12" ("d3d12" too): the GPU backen
                            # choice elsewhere; a device that will not come up falls back to the
                            # other, then GL. A player's choice from the game's options (backend by
                            # name) overrides it from the next start; WGPU_BACKEND overrides both.
+mode = "windowed"          # or "borderless_window" (no borders, at width x height, centred),
+                           # "borderless_fullscreen" (over the monitor at the desktop's display
+                           # mode) or "fullscreen" (exclusive: starts at the desktop's display
+                           # mode, which the game's options change). The windowed player only;
+                           # a game changes it while it runs with set_window_mode (ABI 1.20)
+monitor = 0                # the monitor it opens on, from 0; left out, the platform's choice
 
 [engine]
 threads = 8                # engine worker threads; omitted, available parallelism minus one.
@@ -125,6 +131,8 @@ height = 720
 vsync = true
 frame_generation = true               # copied from ackee.toml, only while on
 backend = "dx12"                      # copied from ackee.toml, only where it is not auto
+mode = "borderless_fullscreen"        # copied from ackee.toml, only where it is not windowed
+monitor = 1                           # copied from ackee.toml, only where it names one
 
 [physics.layers]                      # copied from ackee.toml, when the project has layers
 names = ["ship", "rock"]

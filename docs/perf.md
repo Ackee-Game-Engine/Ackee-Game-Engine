@@ -1840,7 +1840,7 @@ it draws left on or left off.
 
 The fog's spot-light shafts without the cap of eight
 ([ADR 0061](adr/0061-a-shaft-for-every-spot-light.md)), measured 2026-09-29 on Windows 11 with a
-Ryzen 5 7600, an RTX 4070 (Vulkan) and release builds of the player: *before* is `925dbde`, which
+Ryzen 5 7600, an RTX 4070 (Vulkan) and release builds of the player: *before* is `6e434b5` (Fogbound: `OppositeMusical/Fogbound@db2d34e`), which
 drew the nearest eight shafts per pixel and the rest through the froxels, *after* is this change.
 The machine was not quiet (another agent's player was running), so each row is the median of three
 runs, before and after interleaved.
@@ -1880,7 +1880,7 @@ cargo test -p ackee_render --release --test fog      # what is drawn, and that i
 Fogbound's fourth map against its budget (`samples/fogbound_assets/DESIGN.md` §5, *Performance
 budget*: a 12 ms median at 1600×900 on the reference machine, the main thread within 6.5 ms),
 measured 2026-09-29 on Windows 11 with a Ryzen 5 7600, an RTX 4070 (Vulkan) and release builds.
-*Before* is `bc87783`, *after* is `9fdd7d7` with the transform propagation below on top. The
+*Before* is `9b562fd` (Fogbound: `OppositeMusical/Fogbound@bc47c1b`), *after* is `a9c3c0b` (Fogbound: `OppositeMusical/Fogbound@65dd328`) with the transform propagation below on top. The
 machine was **not** quiet: other agents' players, balance sweeps and builds ran the whole time
 (the GPU at 35–99 % before a run started), so a run's median moves by several milliseconds from
 one run to the next. Before and after ran one after the other for each view, twice where two
@@ -2033,7 +2033,7 @@ cargo test -p ackee_engine --release --test fogbound -- --test-threads 1 \
 
 What owning the `FramePacket` costs before there is a thread to send it to: the extraction copies
 what it used to borrow (a skinned model's pose above all) and takes the frame's settings. Measured
-2026-09-29 on the Ryzen 5 7600 and the RTX 4070 (Vulkan), release builds of `ff79cfe` (before) and
+2026-09-29 on the Ryzen 5 7600 and the RTX 4070 (Vulkan), release builds of `7b99e62` (Fogbound: `OppositeMusical/Fogbound@87a067b`) (before) and
 of the step 1 commits (after), on a machine shared with other agents' builds, so a frame's median
 moves by a millisecond from run to run and the extraction's own scope (`render extract`, which is
 now also where the settings are taken) is the number to read.
@@ -2254,7 +2254,7 @@ a 1600×900 window, 2400×1350 pixels at the display's 150 %, on the RTX 4070; D
 whatever the GPU still had queued. So the player
 now also says where the real frames came by when the GPU *finished* each image, from a timestamp
 written after the last commands that draw it (`ackee_render::present_timing`, the line `frame
-generation pacing on the GPU`). Timed that way, the design above, FSR 3 (the tip `efb3f2e7` with
+generation pacing on the GPU`). Timed that way, the design above, FSR 3 (the tip `1cb238b2` with
 only the timestamps added):
 
 | Scene, limit | By the present calls: real frame's share (median), within a tenth of half | On the GPU |
@@ -2277,7 +2277,7 @@ the frame's own work leaves none (the render thread lets each copy go between tw
 frame's command buffers, chosen from their timestamps so the two land half an interval apart); the
 render thread's own submits wait for a copy they would hold up on the queue.
 
-Before and after, the same machine and hour, run in turn (the tip `efb3f2e7` built beside this work),
+Before and after, the same machine and hour, run in turn (the tip `1cb238b2` built beside this work),
 a 1600×900 window (2400×1350 pixels: `--window-size` is in logical pixels, and the display is at
 150 %), V-Sync off (Mailbox), 1,200 frames with the first tenth left out, release builds, Vulkan.
 DLSS's runs with `ACKEE_DLSS=on ACKEE_GRAPHICS=anti_aliasing=4,upscaler_quality=1` (DLSS Quality)
@@ -2456,7 +2456,7 @@ What recording the frame in groups on the worker pool (the render graph's record
 the render thread. Measured 2026-09-30 on Windows 11 with a Ryzen 5 7600 (12 threads, the engine's
 pool at 11), an RTX 4070 on Vulkan, release builds, windowed with V-Sync off and the render thread
 on (the default), each run 1,500 frames with frames 400 to 1,400 timed from the profile. *Before*
-is `423a6ec` (RTX Mega Geometry and room culling in, one encoder a frame), *after* is `b9d82e9`;
+is `13176d5` (RTX Mega Geometry and room culling in, one encoder a frame), *after* is `2aa2065`;
 before and after alternated, three runs each, and the table gives the median of the three
 medians. Nothing else ran on the machine and the GPU was idle before each set. The scenes are the
 ones in *The render thread* above (the villa; Fogbound's Shaft Nine at wave 8 and Main Street at

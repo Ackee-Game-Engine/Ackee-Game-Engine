@@ -46,6 +46,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
+            "probe_rust.Screener",
             "probe_rust.Surveyor",
             "probe_rust.Thruster",
             "probe_rust.Weatherman"
@@ -401,6 +402,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
+            "probe_rust.Screener",
             "probe_rust.Surveyor",
             "probe_rust.Thruster",
             "probe_rust.Weatherman"

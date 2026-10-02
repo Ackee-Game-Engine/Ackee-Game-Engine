@@ -213,6 +213,8 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             dynamic_resolution: window.dynamic_resolution,
             pipelined_rendering: window.pipelined_rendering,
             backend: window.backend,
+            mode: window.mode,
+            monitor: window.monitor,
         },
         physics: LauncherPhysics {
             layers: project.manifest.physics.layers.clone(),

@@ -19,6 +19,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
 use crate::app::{App, AppExit};
+use crate::display::Displays;
 use crate::error::EngineError;
 use crate::frame_pacing::FramePacer;
 
@@ -72,6 +73,22 @@ fn refresh_rate(window: &Window) -> f32 {
         .map_or(0.0, |millihertz| millihertz as f32 / 1000.0)
 }
 
+/// Captures the mouse for the window, or releases it (ABI 1.12). Locked is the better mode where
+/// the platform has it; Windows only confines, which raw motion makes just as good.
+fn grab_mouse(window: &Window, captured: bool) {
+    use winit::window::CursorGrabMode;
+    let grabbed = match captured {
+        true => window
+            .set_cursor_grab(CursorGrabMode::Locked)
+            .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined)),
+        false => window.set_cursor_grab(CursorGrabMode::None),
+    };
+    if let Err(error) = grabbed {
+        ackee_core::log::warn!(%error, "could not change the mouse capture");
+    }
+    window.set_cursor_visible(!captured);
+}
+
 struct Runner {
     app: App,
     /// Set once the renderer exists and startup has run.
@@ -82,6 +99,8 @@ struct Runner {
     shown_status: String,
     /// The machine's gamepads, read at the start of every frame.
     pads: GamepadBackend,
+    /// The window's mode and the monitors (ABI 1.20).
+    displays: Displays,
 }
 
 pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
@@ -93,6 +112,7 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
         error: None,
         shown_status: String::new(),
         pads: GamepadBackend::new(),
+        displays: Displays::default(),
     };
     event_loop
         .run_app(&mut runner)
@@ -124,6 +144,14 @@ impl Runner {
             if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
                 renderer.set_display_refresh_rate(hz);
             }
+        }
+    }
+
+    /// Captures the mouse again where gameplay has it captured: a window that changed size,
+    /// place or mode keeps the old rectangle confined otherwise.
+    fn recapture(&self, window: &Window) {
+        if self.displays.captured {
+            grab_mouse(window, true);
         }
     }
 
@@ -184,10 +212,14 @@ impl ApplicationHandler for Runner {
             .with_title(config.title.clone())
             .with_inner_size(LogicalSize::new(config.width, config.height))
             .with_resizable(config.resizable);
+        // The mode and monitor `[window]` asks for (ABI 1.20).
+        let attributes = self.displays.attributes(event_loop, config, attributes);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(e) => return self.fail(event_loop, EngineError::Window(e)),
         };
+        self.displays.opened(&window);
+        self.displays.publish(&window, &mut self.app.world);
 
         // A touchpad scrolls in pixels, which the input turns into lines at this scale.
         if let Some(input) = self.app.world.resource_mut::<Input>() {
@@ -225,6 +257,17 @@ impl ApplicationHandler for Runner {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let replaying = replaying(&self.app.world);
+        // Alt+Enter between a window and fullscreen (ABI 1.20): the Enter is the window's, and
+        // the game does not see it.
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && let Some(window) = self.window.clone()
+            && self
+                .displays
+                .key(event_loop, &window, &self.app.window, key)
+        {
+            self.displays.publish(&window, &mut self.app.world);
+            return;
+        }
         if feeds_input(&event, replaying)
             && let Some(input) = self.app.world.resource_mut::<Input>()
         {
@@ -232,16 +275,45 @@ impl ApplicationHandler for Runner {
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Focused(focused) => self.pads.set_focused(focused),
+            WindowEvent::Focused(focused) => {
+                self.pads.set_focused(focused);
+                // Exclusive fullscreen is let go in the background and taken back with the
+                // focus; the monitors are read again, in case one was plugged in meanwhile.
+                if let Some(window) = self.window.clone() {
+                    self.displays
+                        .focused(event_loop, &window, &self.app.window, focused);
+                    if focused {
+                        self.recapture(&window);
+                    }
+                    self.displays.publish(&window, &mut self.app.world);
+                }
+            }
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
                     renderer.resize(size.width, size.height);
                 }
                 self.note_refresh_rate();
+                // A captured mouse is confined to the window's old rectangle until it is
+                // captured again.
+                if let Some(window) = self.window.clone() {
+                    self.recapture(&window);
+                    self.displays.publish(&window, &mut self.app.world);
+                }
             }
             // A window dragged or snapped to another display takes that display's refresh.
-            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            WindowEvent::Moved(_) => {
                 self.note_refresh_rate();
+                if let Some(window) = self.window.clone() {
+                    self.recapture(&window);
+                    self.displays.publish(&window, &mut self.app.world);
+                }
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.note_refresh_rate();
+                if let Some(window) = self.window.clone() {
+                    self.displays.read_monitors(event_loop);
+                    self.displays.publish(&window, &mut self.app.world);
+                }
             }
             WindowEvent::RedrawRequested => {
                 // Pads are read at the start of the frame, as the window's own events arrive
@@ -282,6 +354,16 @@ impl ApplicationHandler for Runner {
                 {
                     let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
                 }
+                // A window mode gameplay asked for this frame (ABI 1.20). Like a size, the
+                // surface follows the window's own resize event.
+                if let Some(request) = Displays::take_request(&mut self.app.world)
+                    && let Some(window) = self.window.clone()
+                {
+                    self.displays
+                        .apply(event_loop, &window, &self.app.window, request);
+                    self.recapture(&window);
+                    self.displays.publish(&window, &mut self.app.world);
+                }
                 // Capture or release the mouse (ABI 1.12). Locked is the better mode where the
                 // platform has it; Windows only confines, which raw motion makes just as good.
                 if let Some(captured) = self
@@ -291,17 +373,8 @@ impl ApplicationHandler for Runner {
                     .and_then(|pending| pending.0.take())
                     && let Some(window) = &self.window
                 {
-                    use winit::window::CursorGrabMode;
-                    let grabbed = match captured {
-                        true => window
-                            .set_cursor_grab(CursorGrabMode::Locked)
-                            .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined)),
-                        false => window.set_cursor_grab(CursorGrabMode::None),
-                    };
-                    if let Err(error) = grabbed {
-                        ackee_core::log::warn!(%error, "could not change the mouse capture");
-                    }
-                    window.set_cursor_visible(!captured);
+                    self.displays.captured = captured;
+                    grab_mouse(window, captured);
                 }
                 let limit_reached = self
                     .app

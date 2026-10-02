@@ -6,6 +6,7 @@
 mod actions;
 #[cfg(not(target_arch = "wasm32"))]
 mod backend;
+pub mod display;
 mod gamepad;
 
 use std::collections::HashSet;
@@ -17,6 +18,7 @@ pub use actions::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::GamepadBackend;
+pub use display::{DisplayInfo, DisplayMode, MonitorInfo, PendingWindowMode, WindowMode};
 pub use gamepad::{
     AxisDirection, InputDevice, MAX_PADS, PadAxis, PadButton, PadFamily, PadSettings, PadState,
     PadStick, Rumble, radial_deadzone, trigger_deadzone,
@@ -58,6 +60,13 @@ pub struct WindowConfig {
     /// it takes effect in the window alone, and headless runs, captures and the editor draw
     /// on the thread that simulates.
     pub pipelined_rendering: bool,
+    /// How the window covers the screen (`[window] mode`): windowed by default. In the
+    /// windowed modes `width` and `height` are its size; borderless fullscreen takes its
+    /// monitor's, and exclusive fullscreen starts at the desktop's display mode.
+    pub mode: WindowMode,
+    /// The monitor it opens on, as a place in the platform's list (`[window] monitor`); `None`
+    /// is wherever the platform puts a new window. A monitor that is not there is `None`.
+    pub monitor: Option<u32>,
 }
 
 /// The window's dynamic resolution: the GPU time a frame may take and the render scales
@@ -95,6 +104,8 @@ impl Default for WindowConfig {
             frame_generation: false,
             dynamic_resolution: None,
             pipelined_rendering: true,
+            mode: WindowMode::Windowed,
+            monitor: None,
         }
     }
 }

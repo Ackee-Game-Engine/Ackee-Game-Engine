@@ -20,6 +20,8 @@
 //! frame_generation = false   # true presents a generated frame between rendered ones
 //! pipelined_rendering = true # draw on a render thread (the windowed player only)
 //! backend = "auto"  # or "vulkan" or "dx12": the GPU backend the window renders with
+//! mode = "windowed" # or "borderless_window", "borderless_fullscreen" or "fullscreen"
+//! monitor = 1       # the monitor it opens on, from 0; leave it out for the platform's choice
 //! # Hold a GPU frame budget by moving the render scale (the windowed player only); `true`
 //! # takes the defaults shown, and `false` or leaving it out keeps the scale fixed.
 //! dynamic_resolution = { budget_ms = 16.6, min = 0.5, max = 1.0 }
@@ -403,6 +405,15 @@ pub struct WindowSection {
     /// next start, and `WGPU_BACKEND` overrides both. Headless runs, parity and the editor keep
     /// what `WGPU_BACKEND` gives them.
     pub backend: GraphicsBackend,
+    /// How the window covers the screen (ABI 1.20): `windowed` (the default), a
+    /// `borderless_window` at the size above, `borderless_fullscreen` over its monitor at the
+    /// desktop's display mode, or exclusive `fullscreen`, which starts at the desktop's display
+    /// mode and is changed by gameplay. Only the windowed player has a window to set; a game's
+    /// own display options change it while it runs.
+    pub mode: WindowModeSetting,
+    /// The monitor the window opens on, as a place in the platform's list from 0. Left out, or
+    /// a monitor that is not there, is wherever the platform puts a new window.
+    pub monitor: Option<u32>,
 }
 
 impl Default for WindowSection {
@@ -418,7 +429,42 @@ impl Default for WindowSection {
             dynamic_resolution: DynamicResolutionSetting::default(),
             pipelined_rendering: true,
             backend: GraphicsBackend::Auto,
+            mode: WindowModeSetting::Windowed,
+            monitor: None,
         }
+    }
+}
+
+/// `[window] mode` (ABI 1.20): how the window covers the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowModeSetting {
+    /// A window with a title bar and borders.
+    #[default]
+    Windowed,
+    /// No title bar or borders, at the window's size, centred on its monitor.
+    BorderlessWindow,
+    /// A borderless window over its whole monitor, at the desktop's display mode.
+    BorderlessFullscreen,
+    /// The monitor's display mode the game's to choose; `exclusive_fullscreen` reads as the
+    /// same.
+    #[serde(alias = "exclusive_fullscreen")]
+    Fullscreen,
+}
+
+impl WindowModeSetting {
+    /// The name the file and the player's `--window-mode` take.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Windowed => "windowed",
+            Self::BorderlessWindow => "borderless_window",
+            Self::BorderlessFullscreen => "borderless_fullscreen",
+            Self::Fullscreen => "fullscreen",
+        }
+    }
+
+    pub fn is_windowed(&self) -> bool {
+        *self == Self::Windowed
     }
 }
 
@@ -810,6 +856,17 @@ pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String
     if !window.backend.is_auto() || table.contains_key("backend") {
         table["backend"] = value(window.backend.name());
     }
+    // The window mode and its monitor likewise: written where they are not the defaults or
+    // were already written, and a monitor taken back out of the file where it is left out.
+    if !window.mode.is_windowed() || table.contains_key("mode") {
+        table["mode"] = value(window.mode.name());
+    }
+    match window.monitor {
+        Some(monitor) => table["monitor"] = value(i64::from(monitor)),
+        None => {
+            table.remove("monitor");
+        }
+    }
 
     fn section<'a>(document: &'a mut DocumentMut, name: &str) -> &'a mut Table {
         if !document.get(name).is_some_and(Item::is_table) {
@@ -1053,6 +1110,53 @@ width = 800
         assert_eq!(Manifest::parse(&saved).unwrap(), d3d12);
         let saved = update_settings(&saved, &manifest).unwrap();
         assert!(saved.contains("backend = \"auto\""), "{saved}");
+    }
+
+    /// `[window] mode` and `monitor` (ABI 1.20): windowed on no monitor in particular unless a
+    /// file says otherwise, `exclusive_fullscreen` read as `fullscreen`, anything else refused,
+    /// and written back only where it is not the default or was there.
+    #[test]
+    fn window_mode_parses_and_round_trips() {
+        let base = "[project]\nname = \"g\"\nlanguage = \"rust\"\n[window]\nwidth = 800\n";
+        let manifest = Manifest::parse(base).unwrap();
+        assert_eq!(manifest.window.mode, WindowModeSetting::Windowed);
+        assert_eq!(manifest.window.monitor, None);
+        let saved = update_settings(base, &manifest).unwrap();
+        assert!(
+            !saved.contains("mode") && !saved.contains("monitor"),
+            "{saved}"
+        );
+        for (text, mode) in [
+            ("windowed", WindowModeSetting::Windowed),
+            ("borderless_window", WindowModeSetting::BorderlessWindow),
+            (
+                "borderless_fullscreen",
+                WindowModeSetting::BorderlessFullscreen,
+            ),
+            ("fullscreen", WindowModeSetting::Fullscreen),
+            ("exclusive_fullscreen", WindowModeSetting::Fullscreen),
+        ] {
+            let file = format!("{base}mode = \"{text}\"\nmonitor = 1\n");
+            let parsed = Manifest::parse(&file).unwrap();
+            assert_eq!(parsed.window.mode, mode, "{text}");
+            assert_eq!(parsed.window.monitor, Some(1), "{text}");
+        }
+        assert!(Manifest::parse(&format!("{base}mode = \"borderless\"\n")).is_err());
+        assert!(Manifest::parse(&format!("{base}monitor = -1\n")).is_err());
+        let mut borderless = manifest.clone();
+        borderless.window.mode = WindowModeSetting::BorderlessFullscreen;
+        borderless.window.monitor = Some(2);
+        let saved = update_settings(base, &borderless).unwrap();
+        assert!(
+            saved.contains("mode = \"borderless_fullscreen\""),
+            "{saved}"
+        );
+        assert!(saved.contains("monitor = 2"), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), borderless);
+        let saved = update_settings(&saved, &manifest).unwrap();
+        assert!(saved.contains("mode = \"windowed\""), "{saved}");
+        assert!(!saved.contains("monitor"), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
     }
 
     /// `[project] dlss_project_id`: optional, GUID-like when present, and every id

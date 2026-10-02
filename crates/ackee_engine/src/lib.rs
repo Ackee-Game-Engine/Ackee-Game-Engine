@@ -23,6 +23,9 @@ pub mod character_api;
 pub mod characters;
 pub mod cloth;
 pub mod cook;
+mod display;
+#[cfg(windows)]
+mod display_windows;
 pub mod engine_components;
 mod error;
 pub mod faces;

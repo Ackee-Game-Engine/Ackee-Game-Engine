@@ -19,6 +19,8 @@
 //! frame_generation = true   # only while on
 //! pipelined_rendering = false   # only while off
 //! backend = "dx12"          # only where not "auto"
+//! mode = "borderless_fullscreen"   # only where not "windowed"
+//! monitor = 1               # only where the project names one
 //!
 //! [window.dynamic_resolution]   # only while on, or off with numbers of its own
 //! budget_ms = 16.6
@@ -135,12 +137,23 @@ pub struct LauncherWindow {
     pub dynamic_resolution: crate::DynamicResolutionSetting,
     /// Draw on a render thread (`[window] pipelined_rendering`, Phase 23); left out of the file
     /// while on, the default.
-    #[serde(default = "crate::launcher::on", skip_serializing_if = "crate::launcher::is_on")]
+    #[serde(
+        default = "crate::launcher::on",
+        skip_serializing_if = "crate::launcher::is_on"
+    )]
     pub pipelined_rendering: bool,
     /// The GPU backend the window renders with (`[window] backend`, Phase 28c); left out of the
     /// file while `auto`.
     #[serde(default, skip_serializing_if = "crate::GraphicsBackend::is_auto")]
     pub backend: crate::GraphicsBackend,
+    /// How the window covers the screen (`[window] mode`, ABI 1.20); left out of the file while
+    /// `windowed`.
+    #[serde(default, skip_serializing_if = "crate::WindowModeSetting::is_windowed")]
+    pub mode: crate::WindowModeSetting,
+    /// The monitor the window opens on (`[window] monitor`); left out of the file where the
+    /// project names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<u32>,
 }
 
 impl Default for LauncherWindow {
@@ -156,6 +169,8 @@ impl Default for LauncherWindow {
             dynamic_resolution: crate::DynamicResolutionSetting::default(),
             pipelined_rendering: true,
             backend: crate::GraphicsBackend::Auto,
+            mode: crate::WindowModeSetting::Windowed,
+            monitor: None,
         }
     }
 }
@@ -358,6 +373,17 @@ mod tests {
         let text = generating.to_toml();
         assert!(text.contains("frame_generation = true"), "{text}");
         assert_eq!(LauncherConfig::parse(&text).unwrap(), generating);
+
+        // The window mode and its monitor are left out while windowed on no monitor in
+        // particular, and read back where set (ABI 1.20).
+        assert!(!config.to_toml().contains("mode") && !config.to_toml().contains("monitor"));
+        let mut fullscreen = config.clone();
+        fullscreen.window.mode = crate::WindowModeSetting::BorderlessFullscreen;
+        fullscreen.window.monitor = Some(1);
+        let text = fullscreen.to_toml();
+        assert!(text.contains("mode = \"borderless_fullscreen\""), "{text}");
+        assert!(text.contains("monitor = 1"), "{text}");
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), fullscreen);
 
         // The render thread is left out while on, the default, and read back where off.
         assert!(config.window.pipelined_rendering);

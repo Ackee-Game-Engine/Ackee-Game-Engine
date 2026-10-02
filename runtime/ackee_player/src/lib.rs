@@ -9,6 +9,8 @@
 //!              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
 //!              [--frame-generation | --no-frame-generation]   (the window only)
 //!              [--backend auto|vulkan|dx12]   (the window only: its GPU backend)
+//!              [--window-mode windowed|borderless_window|borderless_fullscreen|fullscreen]
+//!              [--monitor N]          (the window only: how it covers the screen, and where)
 //!              [--frame-rate-limit FPS]   (the window only: rendered frames a second, 0 for none)
 //!              [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution]
 //!                                      (the window only, and not while replaying)
@@ -61,7 +63,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -112,6 +114,12 @@ struct Args {
     /// `--backend`; otherwise `game.toml`'s `[window] backend`, and `auto` without one. A
     /// player's choice saved from the game's options overrides either (Phase 28c).
     backend: Option<ackee_engine::render::backend::BackendChoice>,
+    /// `--window-mode`; otherwise `game.toml`'s `[window] mode`, and windowed without one
+    /// (ABI 1.20).
+    window_mode: Option<ackee_engine::platform::WindowMode>,
+    /// `--monitor`; otherwise `game.toml`'s `[window] monitor`, and the platform's choice
+    /// without one.
+    monitor: Option<u32>,
     close_on_escape: bool,
     profile: Option<PathBuf>,
     pack: Option<PathBuf>,
@@ -238,6 +246,23 @@ fn parse_args() -> Result<Args, String> {
                     )?,
                 );
             }
+            "--window-mode" => {
+                let text = value("--window-mode")?;
+                args.window_mode = Some(
+                    ackee_engine::platform::WindowMode::parse(&text).ok_or_else(|| {
+                        format!(
+                            "--window-mode expects windowed, borderless_window, \
+                             borderless_fullscreen or fullscreen, got `{text}`"
+                        )
+                    })?,
+                );
+            }
+            "--monitor" => {
+                let text = value("--monitor")?;
+                args.monitor = Some(text.parse().map_err(|_| {
+                    format!("--monitor expects a monitor's number from 0, got `{text}`")
+                })?);
+            }
             // A game with a pause menu of its own wants the key.
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
@@ -350,6 +375,12 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     if args.backend.is_none() {
         args.backend =
             ackee_engine::render::backend::BackendChoice::parse(config.window.backend.name());
+    }
+    if args.window_mode.is_none() {
+        args.window_mode = ackee_engine::platform::WindowMode::parse(config.window.mode.name());
+    }
+    if args.monitor.is_none() {
+        args.monitor = config.window.monitor;
     }
     let dynamic = config.window.dynamic_resolution;
     args.dynamic_resolution
@@ -526,6 +557,8 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         pipelined_rendering: args
             .pipelined_rendering
             .unwrap_or(defaults.pipelined_rendering),
+        mode: args.window_mode.unwrap_or(defaults.mode),
+        monitor: args.monitor,
         ..defaults
     }
 }

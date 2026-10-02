@@ -371,6 +371,13 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if !window.backend.is_auto() {
         command.args(["--backend", window.backend.name()]);
     }
+    // How the window covers the screen, and the monitor it opens on (ABI 1.20).
+    if !window.mode.is_windowed() {
+        command.args(["--window-mode", window.mode.name()]);
+    }
+    if let Some(monitor) = window.monitor {
+        command.args(["--monitor", &monitor.to_string()]);
+    }
     if project.manifest.physics.deterministic {
         command.arg("--require-deterministic");
     }

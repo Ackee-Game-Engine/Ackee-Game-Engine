@@ -25,7 +25,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Import gallery (asset import) | `samples/import_gallery_rust` | `samples/import_gallery_cpp` | A small gallery built from files other tools wrote and the import pipeline brought in: an FBX plinth in centimetres with Z up carrying a `UCX_` hull and a `_LOD1`, an OBJ with a PBR MTL, a meshopt-compressed glTF, and a Poly Haven texture set with a DirectX normal map made into a material; the sources and what the import wrote committed side by side |
 | Tower (navigation) | `samples/nav_tower_rust` | `samples/nav_tower_cpp` | Three kinds of agent chasing a target through a two-storey building: a walker that takes the stair and drops off the balcony, a brute too wide for the stair that rides a lift switched on while its car stands at a floor, a wisp that flies, a pond that costs more to wade, and a door that rebuilds the navigation when it opens |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
-| Fogbound (cel-shaded wave survival) | `samples/fogbound_rust` | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
+| Fogbound (cel-shaded wave survival) | [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound) (its own repository) | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
 
 ## Demo
 
@@ -698,9 +698,12 @@ Assets: `samples/breachline_assets`.
 
 ## Fogbound
 
-```bash
-target/debug/ackee run samples/fogbound_rust
-```
+Fogbound has its own repository, [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound). It moved there on
+2026-10-01, with its history: the game module (`samples/fogbound_rust`), its assets
+(`samples/fogbound_assets`, with `DESIGN.md`), the Blender scripts that make them
+(`tools/blender_art/fogbound`) and its integration tests. It depends on the engine through Cargo
+git dependencies pinned to one commit; its README covers building `ackee` and the player from
+that commit to run it.
 
 ![Fogbound](images/fogbound.png)
 
@@ -710,116 +713,11 @@ north-west coast in late autumn, and the Hollow come out of it: creatures of bar
 lantern-light. Hold out wave after wave, earn scrap, buy guns off walls, drink tonics for perks,
 spend sparks on an upgrade tree at the workbench, and watch the weather turn.
 
-WASD and the mouse, Space to jump, Shift to sprint, C to crouch, Mouse 1 (or Left Ctrl) to fire,
-Mouse 2 to aim (a wonder weapon's alt fire), R to reload, E to use, V for the axe, G to throw (hold to cook a frag), T for the
-next throwable, 1 2 3 and Q for weapons, F held to skip an intermission, Esc to pause. All but Esc
-are the player's to change.
-
-- **Three maps**, each a scene built in the editor through its MCP tools: Main Street (the town
-  square, the high street, the back alley and the gas station, at golden hour), Mill Yard (the
-  lumber mill on a misty river, on sculpted and painted terrain) and Lighthouse Point (a headland
-  at night under a turning beam). Each has three zones behind gates bought with scrap.
-- **Seven kinds of enemy** and a boss every fifth wave, each a rigged and animated Blender model
-  whose clip events time the hits; head hits follow the head bone. Enemies find their way on a
-  flow field over the map's walkable cells.
-- **Twelve guns, the fire axe and six throwables**, with first-person view models drawn in front
-  of the world (`view_model` materials), two upgrade marks each at the workbench. The view
-  model is the weapon alone: the hands and sleeves on it are the player's own survivor's, spawned
-  as its children (`prefabs/arms/<grip>_hands_<body>` in the face's skin, `fb_skin_color`, and
-  `<grip>_sleeve_<body>_<style>` in the outfit's cut and colour, `fb_outfit_color`; a bare-armed
-  outfit has no sleeve), so they follow every recoil, reload, swap and axe swing.
-- **Six wonder weapons**, ids 12 to 17 in the same weapon tables: the Tolling (a bronze bell
-  that tolls a shockwave and rings the Hollow), the Widowmaker (saw blades that ricochet off the
-  world and come back, and a grinder), the Keeper's Lens (a beam that burns hotter the longer it
-  holds and pushes the fog back, and a lance), the Stormcatcher (chain lightning, and a strike
-  called down in a thunderstorm), the Grovecaller (seeds that turn a Hollow on its own kind, and
-  a thorn thicket) and the Sugarbush (boiling sap that leaves pools the Hollow are encased in and
-  the player slides on). Each has one upgrade, **Attuned**, bought with sparks, which refills it
-  and gives it an awakened look (its own view model, glow and icon); three of them
-  then kill whatever they touch, all but the Old Growth, which loses exactly a tenth of its
-  health a shot (a quarter in its heart).
-- **Map quests** that earn the first three: three brass clappers for the gazebo's bell on Main
-  Street (one on the post office roof, up a fire escape), three breaker boxes held on for the
-  Mill Yard's saw, three fuel cans carried up to the lighthouse to relight its lamp, then the
-  fog bell. And the **Lost & Found crate**, a chained steamer trunk at one of each map's spots
-  that gives a weapon for 950 scrap (the other three wonder weapons among them) until the moths
-  carry it off somewhere else.
-- **Perks** from tonic machines and a free pick of three after each boss; an **upgrade tree** of
-  four branches; **four difficulties**; records per map and difficulty.
-- **Weather that moves with the waves**: each map walks a schedule of `*.weather.ron` presets
-  from dusk to drizzle, downpour, storm and snow, the clock turns towards night, every fourth
-  wave is a fog wave that raises the weather's `fog_density`, and lightning makes the Hollow
-  flinch.
-- **Your survivor**: a character creator over its own small scene (`wardrobe.ron`, a corner
-  of Main Street at golden hour lit by a shop window), where the player's survivor stands and
-  idles in the same painted, inked style as the town. Male or female, five heritages with two
-  face designs each, three hair styles per body, twenty-four outfits, and a palette each for
-  the hair and the cloth: the survivor is separate skinned pieces on one rig, spawned together
-  so their idles stay in step, and the two colours are global material parameters
-  (`fb_hair_color`, `fb_outfit_color`) that tint the light-grey hair and cloth without
-  respawning anything. Arrow keys or the mouse step each row; Q and E or a drag turn the
-  survivor, Z eases the camera to the face, Randomize rolls someone new. The first launch opens
-  the creator before the title (and a random survivor to start from); after that it is the
-  title's Character item. The choice is kept in the player settings (`chr_*`), not in saves, and
-  a run (a loaded save too) reads it when it begins: the survivor is seen in the game as their
-  own hands and sleeves on every weapon.
-- **Menus**: title, map and difficulty select, options with rebindable keys and graphics
-  (including toon shading and outlines on and off), records and a bestiary, pause, game over.
-- **Saved games**: five slots to save to from the pause menu between rounds (each says its map,
-  difficulty, waves cleared, scrap, sparks, tonics and time played, read with `save_peek`), an
-  autosave every fifth wave cleared, and Continue, Load Game and "Load last save" on the title,
-  pause and game-over screens. A save is the whole scene, so one made on another map loads that
-  map; the run itself is written into globals just before `save_game` and read back when the
-  loaded scene begins play (`saves.rs`).
-- **A developer console** for play-testing: the key left of 1 (\` or ~ on a US keyboard) or F1
-  opens it over the top half of the screen while the game goes on behind it, with every key
-  its own (Esc closes it rather than pausing). Built from key presses, as the engine has no text
-  input, with a caret, history on Up and Down and Tab completion. Any command that changes the
-  run marks it as cheated: a CHEATS tag on the HUD, no record kept, and the flag in its saves.
-  One switch, `DEV_CONSOLE` in `tuning.rs`, turns it off for a release.
-
-The console's commands:
-
-| Command | What it does |
-|---|---|
-| `give <weapon> [slot]`, `give all_wonder` | any weapon, full, in the slot in hand or 1–3; every slot a wonder weapon, the next ones each time |
-| `attune`, `unattune <weapon\|all>` | a wonder weapon Attuned or not |
-| `ammo`, `infammo`, `grenades` | everything full; a reserve that never runs down; every throwable |
-| `god`, `heal` | nothing hurts (no auto-aim); health, armour and stamina full |
-| `scrap`, `sparks <n\|+n\|-n>` | set, add or take |
-| `perk <name\|all>` | a tonic, or all ten |
-| `wave <n>`, `skip`, `killall` | jump to a wave and start it; end the break or kill the wave; kill what is out |
-| `spawn <enemy> [count]` | Hollow in front of you on walkable ground |
-| `weather <preset\|auto>`, `fog <0..1>` | hold a preset (a thunderstorm for the Stormcatcher's strike) or a fog; hand it back |
-| `quest complete\|step n\|reset` | this map's quest to its reward, to a step, or back |
-| `crate here\|moths\|give <weapon>` | the Lost & Found beside you; its next pull the moths, or the weapon named |
-| `timescale <0.1..4>`, `restart`, `map <name> [difficulty]` | the run slower or faster; start again; another map |
-| `help [command]`, `clear` | the list, one command's usage; an empty console |
-
-Names are the design's ids or short forms (`lens`, `storm`, `grove`, `sugar`, `widow`,
-`bell`, `boss`), case-insensitive. The key codes it needed (`Backquote`, `Minus`, `Equal`,
-`Period`, `F1`) were added to the engine for it.
-
-The whole game is one component, `Fogbound`, on the player; the stations the level designer
-places (`WallBuy`, `TonicMachine`, `GrenadeLocker`, `Workbench`, `AmmoCrate`, `Gate`,
-`EnemySpawn`) are data components whose properties are set in the editor. Every asset is made by
-the Blender scripts in `tools/blender_art/fogbound/` and brought in with the engine's importer;
-`samples/fogbound_assets/DESIGN.md` is the contract all of it is built to. A dev-mode playtest bot
-(`fb_dev_bot`) plays a run through the player's own actions, which is how the difficulties were
-balanced, and `crates/ackee_engine/tests/fogbound.rs` plays two waves on every map, saves,
-loads and continues through the menus, makes, keeps and cancels a survivor in the
-character creator, holds every view model's muzzle to its model's socket, and puts the wonder
-weapons, the quests and the crate through their rules, and types into the console a key at a
-time (a wonder weapon given, a wave jumped to, the keys kept from the game, the cheated flag
-through a save and no record kept). Its dev hooks (`fb_dev_quest`,
-`fb_dev_crate`, `fb_dev_attuned`, a waypoint walker `fb_dev_walk_*`) are how the maps' quest
-pieces were checked to be reachable on foot.
-
-It is in Rust only so far, so it is not yet in `samples/parity.toml`.
-
-Components: `Fogbound`, `EnemySpawn`, `WallBuy`, `TonicMachine`, `GrenadeLocker`, `Workbench`,
-`AmmoCrate`, `Gate`, `Enemy`, `LostFoundSpot`, `QuestPiece`, `QuestGoal`.
-Assets: `samples/fogbound_assets`.
+Much of the engine came from what it needed: the toon shading and ink outlines, first-person
+view-model materials, `load_scene`, navigation meshes, gamepads, bus reverb, spot-light shafts,
+the visibility switch, rooms and portals, the appearance override, scalability settings and
+whole-model levels of detail. The ADRs and `docs/perf.md` still cite its maps and source
+files by the paths they had here, which are the same paths in its repository.
 
 ## Watching a recorded run
 

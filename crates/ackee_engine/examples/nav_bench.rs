@@ -2,7 +2,7 @@
 //! rebaked, and path queries for sixty agents.
 //!
 //! ```text
-//! cargo run --release -p ackee_engine --example nav_bench -- samples/fogbound_assets/main_street.ron
+//! cargo run --release -p ackee_engine --example nav_bench -- samples/nav_tower_assets/level.ron
 //! ACKEE_THREADS=1 cargo run --release -p ackee_engine --example nav_bench -- <scene.ron>...
 //! ```
 //!
@@ -13,6 +13,9 @@
 //! millisecond: from seeded random points to points reachable from them, as an enemy's to the
 //! player, and between random points anywhere, many of them cut off (a partial path searches
 //! all it can reach, so that is the worst case). The file's size is the meshes' size on disk.
+//!
+//! `docs/perf.md`'s numbers are for Fogbound's three maps (`main_street.ron`, `mill_yard.ron`,
+//! `lighthouse_point.ron`), now in Fogbound's own repository (OppositeMusical/Fogbound).
 
 use std::path::Path;
 use std::time::Instant;

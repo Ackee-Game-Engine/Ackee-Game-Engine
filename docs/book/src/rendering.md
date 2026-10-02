@@ -107,7 +107,7 @@ adds it) and takes the entity's descendants with it: meshes, skinned and virtual
 hair, cloth, particles, local lights, terrains and their foliage — what an editor's hidden
 entities leave out. Physics, navigation and sound are untouched. It is not occlusion culling: a
 part switched off in view vanishes. Fogbound's Shaft Nine switches off the levels whose height
-band the eye is not in (`samples/fogbound_rust/src/sight.rs`); [ADR
+band the eye is not in (`samples/fogbound_rust/src/sight.rs` in [Fogbound's repository](https://github.com/OppositeMusical/Fogbound)); [ADR
 0062](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md)
 has the measurements behind it.
 

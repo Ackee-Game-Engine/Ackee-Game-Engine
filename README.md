@@ -28,7 +28,7 @@ A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gam
 
 ## Play the samples
 
-Each sample is the same game written twice, and CI checks that both versions play and render identically. The exceptions are Breachline, a work in progress, and Fogbound, both in Rust only so far.
+Each sample is the same game written twice, and CI checks that both versions play and render identically. The exception is Breachline, a work in progress, in Rust only so far.
 
 ![Ackee Blaster running in the editor](docs/book/src/images/blaster.png)
 
@@ -72,7 +72,7 @@ Still open: it is in Rust only, so it is not yet in `samples/parity.toml`; the s
 
 ![Breachline](docs/book/src/images/breachline.png)
 
-**Fogbound** (a whole game): [samples/fogbound_rust](samples/fogbound_rust/src/lib.rs), with [samples/fogbound_assets](samples/fogbound_assets/DESIGN.md). A cel-shaded first-person wave-survival game in a foggy mill town: three maps built in the editor, seven kinds of creature and a boss, twelve guns, an axe and six throwables, six wonder weapons (earned with a quest on each map or found in a Lost & Found crate, and Attuned with sparks), perks from tonic machines, a twenty-node upgrade tree, four difficulties, weather that turns from dusk to rain, storm, fog waves and snow as the waves go on, and a character creator for the player's own survivor (two bodies, five heritages with two faces each, three hair styles, twenty-four outfits, hair and cloth colours). Every model, texture, animation, icon and sound is made by the Blender scripts in [tools/blender_art/fogbound](tools/blender_art/fogbound/README.md). It is where the engine's toon shading and ink outlines, first-person view-model materials, `load_scene` (scripting API 1.16) and the editor's `scene.set_section` and `scene.make_prefab` tools came from.
+**Fogbound** (a whole game, now in its own repository, [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound), with the engine as a git dependency pinned to a commit). A cel-shaded first-person wave-survival game in a foggy mill town: three maps built in the editor, seven kinds of creature and a boss, twelve guns, an axe and six throwables, six wonder weapons (earned with a quest on each map or found in a Lost & Found crate, and Attuned with sparks), perks from tonic machines, a twenty-node upgrade tree, four difficulties, weather that turns from dusk to rain, storm, fog waves and snow as the waves go on, and a character creator for the player's own survivor (two bodies, five heritages with two faces each, three hair styles, twenty-four outfits, hair and cloth colours). Every model, texture, animation, icon and sound is made by its Blender scripts. It is where the engine's toon shading and ink outlines, first-person view-model materials, `load_scene` (scripting API 1.16) and the editor's `scene.set_section` and `scene.make_prefab` tools came from.
 
 ![Fogbound](docs/book/src/images/fogbound.png)
 
@@ -95,11 +95,8 @@ target/debug/ackee run samples/villa_rust
 ```bash
 target/debug/ackee run samples/breachline_rust
 ```
-```bash
-target/debug/ackee run samples/fogbound_rust
-```
 
-Blaster: **arrows/WASD** to fly, **Space** to fire, **R** to restart. Demo: **WASD** or arrows to move, **Space** to jump, **Q/E** to orbit the camera, **F5** quick save, **F9** quick load. **Esc** quits any of them but Breachline, where it pauses and the pause menu has the way out: **WASD** and the mouse, **Space** to jump, **Shift** to sprint, **Mouse 1** to fire, **R** to reload, **E** for door consoles, **1 2 3** and **Q** for weapons, all of which its options menu can rebind. Fogbound pauses on **Esc** too; its controls are in its options menu. [The samples](docs/book/src/samples.md) chapter of the book covers each one.
+Blaster: **arrows/WASD** to fly, **Space** to fire, **R** to restart. Demo: **WASD** or arrows to move, **Space** to jump, **Q/E** to orbit the camera, **F5** quick save, **F9** quick load. **Esc** quits any of them but Breachline, where it pauses and the pause menu has the way out: **WASD** and the mouse, **Space** to jump, **Shift** to sprint, **Mouse 1** to fire, **R** to reload, **E** for door consoles, **1 2 3** and **Q** for weapons, all of which its options menu can rebind. [The samples](docs/book/src/samples.md) chapter of the book covers each one.
 
 Watch a recorded run instead of playing:
 ```bash
@@ -209,7 +206,7 @@ The running game swaps in the new code. Properties you changed at runtime keep t
 | `sdk/cpp/` | C++20+ SDK (headers, optional `import ackee;` module, CMake package) |
 | `runtime/ackee_player/` | Standalone game player |
 | `runtime/ackee_server/` | Dedicated server for networked games |
-| `samples/` | Samples and demos, each in both Rust and C++ (Breachline, a work in progress, and Fogbound are in Rust only so far); `samples/parity.toml` lists the ones CI compares |
+| `samples/` | Samples and demos, each in both Rust and C++ (Breachline, a work in progress, is in Rust only so far; Fogbound has its own repository); `samples/parity.toml` lists the ones CI compares |
 | `scripts/` | Local CI (`ci-local.sh`), the C++ compiler matrix and the Downlevel tier run |
 | `docs/` | The Ackee book (`docs/book`), architecture, roadmap, performance measurements (`perf.md`) and decision records (`adr/`) |
 

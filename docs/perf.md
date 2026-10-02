@@ -2585,6 +2585,46 @@ gate 49.7 ms (43.4 without) and the ring 70.0 ms (58.9). The traced pass itself 
 the rest is the cascades, which take every caster while anything reads them from outside the
 view (the receiver culling below stands aside for the traced reflections).
 
+The table above was measured with Ultra's shadows at 4096 over 160 m. Those are now **Max**'s (the
+Shadows option): Ultra's are the scene's own 2048 over 120 m, next.
+
+### Ultra's shadows and Max
+
+The user asked for the scene's own shadow maps (2048 over 120 m, 4 cascades, the soft filter) to be
+Ultra's and for a new **Max** shadows level to keep Ultra's old 4096 over 160 m (Options → Graphics →
+Shadows, Auto to Max; Auto follows the preset). Measured 2026-10-01 the way the section above is
+(4K window, DLSS Quality, Ultra, V-Sync off; 720 frames, the first 360 left out, 1,500 and 900 for the
+wave), the machine quiet, **before** with the module as it was (Ultra at 4096 over 160 m), **after**
+with Ultra at 2048 over 120 m, and **Max** with the new module and `opt_shadows` 5. Each frame is the
+median time between frames (fps in brackets, then the 1 % low in fps); the GPU is the sum of its timed passes.
+
+| View | Ultra before (4096, 160 m) | Ultra after (2048, 120 m) | What it gave back | Max (4096, 160 m) |
+|---|---:|---:|---:|---:|
+| The ring under the giants | 60.5 ms (16.5 fps, 1 % low 10.1) | 46.1 ms (21.7 fps, 1 % low 19.5) | 14.4 ms, 24 % | 59.8 ms (16.7 fps, 1 % low 15.9) |
+| The Heartwood's arena from the balcony | 61.4 ms (16.3 fps, 1 % low 15.8) | 43.6 ms (22.9 fps, 1 % low 21.8) | 17.7 ms, 29 % | 59.3 ms (16.9 fps, 1 % low 15.9) |
+| A fog wave (wave 3, the gate) | 51.9 ms (19.3 fps, 1 % low 18.3) | 42.8 ms (23.4 fps, 1 % low 15.5) | 9.1 ms, 17 % | 52.2 ms (19.1 fps, 1 % low 18.3) |
+
+| View | GPU before | GPU after | GPU Max | Main thread before / after / Max | VRAM, the driver: before / after / Max |
+|---|---:|---:|---:|---:|---:|
+| The ring | 59.8 ms | 45.7 ms | 59.4 ms | 5.3 / 4.7 / 5.5 ms | 8.47 / 8.09 / 8.34 GB |
+| The balcony | 60.8 ms | 43.1 ms | 58.7 ms | 5.5 / 4.6 / 4.9 ms | 8.34 / 8.22 / 8.47 GB |
+| The fog wave | 51.3 ms | 42.2 ms | 51.7 ms | 5.1 / 5.3 / 5.1 ms | 8.47 / 8.22 / 8.47 GB |
+
+- **Max is the old Ultra** to within 1 ms (ring 59.8 against 60.5, balcony 59.3 against 61.4, fog wave
+  52.2 against 51.9), as it should be: the same four 4096² maps over 160 m. Ultra's cascades now
+  cost what the "scene's shadows" column of *Where Ultra's time goes* measured (44.4 and 41.2 ms
+  at the ring and the balcony with DLSS), within 2.5 ms.
+- **Video memory**: Max holds 0.25 GB more than Ultra at 4K by the driver's counter, in all three views (four 4096²
+  depth maps against four 2048² are 256 MiB against 64 MiB); the Shadows row says "about 0.25 GB"
+  under Max.
+- This session's numbers run 1-4 ms above the table above for the same Ultra (the ring 60.5 against
+  58.9, the balcony 61.4 against 57.1, the fog wave 51.9 against 49.3): a different run on the same
+  machine; before and after were taken minutes apart. The ring's 1 % low before (10.1 fps) is one
+  long frame in the 360 timed, which the run after and the Max run do not show; the fog wave's after
+  (15.5) is the same kind of single frame. One run each: the medians are what to read.
+- Ultra at 4K with DLSS Quality is still not 60 fps (43-46 ms at the three views): the other levers
+  of *Where Ultra's time goes* (the LOD bias, the hard filter) are the user's to decide.
+
 ### High, Medium and Low
 
 | View | High, 1440p TAA: frame (fps / 1 % low), GPU | Medium, 1080p TAA | Low, 1080p FSR Quality |
@@ -2665,8 +2705,9 @@ ms):
 - **The cascades** are the largest cost upscaled (9-30 ms): four 4096² maps, of which the three
   near ones are filled by the giant birches' masked canopy (the birches are about 60 % of the
   cascades' time; a cascade at 1024 still costs 11 ms of geometry at the ring, and 4096 adds
-  13 ms of fill). Ultra's 4096 and 160 m are the preset table's; the scene was authored at
-  2048 and 120 m.
+  13 ms of fill). Ultra's table was 4096 and 160 m when this was measured; the scene was
+  authored at 2048 and 120 m, which is now Ultra's, and 4096 over 160 m is **Max** (*Ultra's
+  shadows and Max*, above).
 - **The soft shadow** (PCSS) is about 11 ms of the forward pass at 4K native, 5 ms upscaled.
 - **The fog wave's ghosts** are transparent and lit: 17 Hollows close to the camera added 9 ms
   ("forward pass over the ink") at native 4K. A4's own prefabs could take E1's dithered opacity

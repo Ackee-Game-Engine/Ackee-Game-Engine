@@ -60,6 +60,12 @@ using ackee::Bus;
 using ackee::Reverb;
 using ackee::reverb_presets;
 
+// The window's mode and the monitors (ABI 1.20).
+using ackee::DisplayMode;
+using ackee::Monitor;
+using ackee::WindowMode;
+using ackee::WindowState;
+
 // Navigation (ABI 1.18).
 using ackee::NavAgent;
 using ackee::NavHit;

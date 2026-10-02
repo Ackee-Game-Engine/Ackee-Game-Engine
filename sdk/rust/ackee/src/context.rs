@@ -409,7 +409,9 @@ impl<'a> Context<'a> {
     ///
     /// `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion` and
     /// `tonemapping` read back 0 or 1; `reflection_resolution` is 0 half, 1 full; `bloom`,
-    /// `exposure` and `virtual_geometry_error` read their value.
+    /// `exposure` and `virtual_geometry_error` read their value. `motion_blur` is 0 off, or a
+    /// strength on the scene's motion blur up to 2 (its shutter times the strength, the default
+    /// shutter where the scene has none, a full shutter at most): 1 is the blur as set up.
     ///
     /// `anti_aliasing` is 0 off, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. On the Full tier FSR is the FSR 3.1
     /// port, and DLSS runs where it can (an NVIDIA GPU, the `ackee_ngx` shim beside the
@@ -476,7 +478,9 @@ impl<'a> Context<'a> {
 
     /// Asks the window for a size, in physical pixels. The request reaches the window at the
     /// end of the frame, so reading the resolution back in the same frame still gives the old
-    /// one. False without a window: a headless run, a server, or the editor's viewport.
+    /// one. False without a window: a headless run, a server, or the editor's viewport. A
+    /// fullscreen window keeps its monitor's size: [`Context::set_window_mode`] changes the
+    /// mode, and the size with it.
     pub fn set_resolution(&mut self, width: u32, height: u32) -> bool {
         // SAFETY: no pointers.
         unsafe { (self.api().resolution_set)(self.raw.host, width, height) }

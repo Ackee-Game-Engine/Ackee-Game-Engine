@@ -38,6 +38,7 @@
 mod audio;
 mod characters;
 mod context;
+mod display;
 mod functions;
 mod hierarchy;
 mod key;
@@ -58,6 +59,7 @@ pub use ackee_macros::{Component, Enum, Struct, functions};
 pub use audio::{Bus, Reverb};
 pub use characters::{AnimationEvent, AnimationParameter, IntoAnimationParameter};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
+pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use functions::OwnedValue;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use key::Key;
@@ -84,11 +86,12 @@ pub mod ffi {
 pub mod prelude {
     pub use crate::{
         AArray, AString, Align, AnimationParameter, AssetPath, Behaviour, Bus, CharacterMove,
-        Color, Component, Context, Entity, InputDevice, IntoAnimationParameter, JointAxis, Key,
-        LayerMask, LogLevel, Mat4, MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint,
-        NetMode, NetOwner, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat,
-        RagdollMode, RayHit, Rect, Reverb, Shape, ShapeHit, Sound, TerrainLayer, Transform, Value,
-        Vec2, Vec3, Vec4, Weather, WeatherEvent,
+        Color, Component, Context, DisplayMode, Entity, InputDevice, IntoAnimationParameter,
+        JointAxis, Key, LayerMask, LogLevel, Mat4, Monitor, MouseButton, NavAgent, NavHit,
+        NavLinkKind, NavPath, NavPoint, NetMode, NetOwner, Pad, PadAxis, PadButton, PadFamily,
+        PadStick, Precipitation, Quat, RagdollMode, RayHit, Rect, Reverb, Shape, ShapeHit, Sound,
+        TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, Weather, WeatherEvent, WindowMode,
+        WindowState,
     };
 }
 

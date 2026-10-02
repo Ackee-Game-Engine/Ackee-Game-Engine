@@ -1063,7 +1063,7 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
-        Actor, Weatherman, Gamer, Navigator, Mixer
+        Actor, Weatherman, Gamer, Navigator, Mixer, Screener
     ]
 );
 
@@ -1072,7 +1072,7 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
-        Weatherman, Gamer, Navigator, Mixer
+        Weatherman, Gamer, Navigator, Mixer, Screener
     ]
 );
 
@@ -1126,6 +1126,87 @@ impl Mixer {
         self.clear_ok = bus_of(bus).is_some_and(|bus| ctx.clear_bus_reverb(bus, seconds));
     }
 }
+
+/// Every ABI 1.20 window mode and monitor call from gameplay code. `CppScreener` in the C++
+/// probe does exactly the same, so the two read the same and ask for the same.
+#[derive(Component, Debug, Default)]
+pub struct Screener {
+    /// What `read` found: whether there is a window, its mode, monitor (-1 for none), size and
+    /// refresh, how many monitors and display modes the first has, and whether the first's
+    /// name and fastest mode are the ones expected.
+    #[property]
+    has_window: bool,
+    #[property]
+    mode: i32,
+    #[property]
+    monitor: i32,
+    #[property]
+    width: i32,
+    #[property]
+    height: i32,
+    #[property]
+    refresh: i32,
+    #[property]
+    monitors: i32,
+    #[property]
+    modes: i32,
+    #[property]
+    name_ok: bool,
+    #[property]
+    primary: bool,
+    #[property]
+    fastest: i32,
+    /// What the last request answered.
+    #[property]
+    set_ok: bool,
+}
+
+#[ackee::functions]
+impl Screener {
+    #[function]
+    fn read(&mut self, ctx: &mut Context<'_>, name: &str) {
+        let state = ctx.window_mode();
+        self.has_window = state.is_some();
+        if let Some(state) = state {
+            self.mode = state.mode as i32;
+            self.monitor = state.monitor.map_or(-1, |monitor| monitor as i32);
+            self.width = state.size.0 as i32;
+            self.height = state.size.1 as i32;
+            self.refresh = state.refresh_millihertz as i32;
+        }
+        let monitors = ctx.monitors();
+        self.monitors = monitors.len() as i32;
+        self.name_ok = monitors.first().is_some_and(|first| first.name == name);
+        self.primary = monitors.first().is_some_and(|first| first.primary && first.has_window);
+        let modes = ctx.display_modes(0);
+        self.modes = modes.len() as i32;
+        self.fastest = modes.iter().map(|m| m.refresh_millihertz as i32).max().unwrap_or(0);
+    }
+
+    #[function]
+    fn ask(&mut self, ctx: &mut Context<'_>, mode: i32, monitor: i32, width: i32, height: i32) {
+        let mode = ackee::WindowMode::ALL.get(mode as usize).copied();
+        let monitor = (monitor >= 0).then_some(monitor as u32);
+        let size = (width != 0 || height != 0).then_some((width as u32, height as u32));
+        self.set_ok = mode.is_some_and(|mode| ctx.set_window_mode(mode, monitor, size));
+    }
+
+    #[function]
+    fn fullscreen(
+        &mut self,
+        ctx: &mut Context<'_>,
+        monitor: i32,
+        width: i32,
+        height: i32,
+        refresh: i32,
+    ) {
+        let monitor = (monitor >= 0).then_some(monitor as u32);
+        let mode = ackee::DisplayMode::new(width as u32, height as u32, refresh as u32);
+        self.set_ok = ctx.set_fullscreen_mode(monitor, mode);
+    }
+}
+
+impl Behaviour for Screener {}
 
 /// The SDK's bus for a number, as a game that stores one would map it.
 fn bus_of(bus: i32) -> Option<ackee::Bus> {

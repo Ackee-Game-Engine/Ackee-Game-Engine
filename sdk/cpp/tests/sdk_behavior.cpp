@@ -1316,6 +1316,52 @@ AckeeStatus fake_sound_clear_reverb(void*, std::uint32_t bus, float seconds) {
     return ACKEE_OK;
 }
 
+// ABI 1.20: one monitor with two display modes, a window on it, and the last request heard.
+struct FakeDisplay {
+    AckeeWindowMode window{ACKEE_WINDOW_BORDERLESS_FULLSCREEN, 0, 2560, 1440, 144000};
+    AckeeWindowMode asked{99, 99, 99, 99, 99};
+    std::string name = "DELL U2720Q";
+    std::array<AckeeDisplayMode, 2> modes{AckeeDisplayMode{1920, 1080, 60000}, AckeeDisplayMode{2560, 1440, 144000}};
+} g_display;
+bool fake_window_mode_get(void*, AckeeWindowMode* out) {
+    *out = g_display.window;
+    return true;
+}
+bool fake_window_mode_set(void*, const AckeeWindowMode* mode) {
+    if (mode->mode > ACKEE_WINDOW_FULLSCREEN || (mode->monitor != ACKEE_MONITOR_CURRENT && mode->monitor > 0)) {
+        return false;
+    }
+    g_display.asked = *mode;
+    return true;
+}
+std::uint32_t fake_monitor_count(void*) { return 1; }
+bool fake_monitor_get(void*, std::uint32_t index, AckeeMonitor* out, char* name_out, std::size_t capacity,
+                      std::size_t* out_name_len) {
+    if (index != 0) {
+        return false;
+    }
+    if (out != nullptr) {
+        *out = AckeeMonitor{-2560, 0, 2560, 1440, 144000, 1.5f, ACKEE_MONITOR_PRIMARY | ACKEE_MONITOR_HAS_WINDOW};
+    }
+    if (name_out != nullptr) {
+        g_display.name.copy(name_out, std::min(capacity, g_display.name.size()));
+    }
+    if (out_name_len != nullptr) {
+        *out_name_len = g_display.name.size();
+    }
+    return true;
+}
+std::uint32_t fake_display_mode_count(void*, std::uint32_t monitor) {
+    return monitor == 0 ? static_cast<std::uint32_t>(g_display.modes.size()) : 0;
+}
+bool fake_display_mode_get(void*, std::uint32_t monitor, std::uint32_t index, AckeeDisplayMode* out) {
+    if (monitor != 0 || index >= g_display.modes.size()) {
+        return false;
+    }
+    *out = g_display.modes[index];
+    return true;
+}
+
 // A component of its own, unregistered: every engine call on `ackee::Component` is
 // protected, because only a component's own code has a context to make one with. A derived
 // class is how gameplay reaches them and so is how a test does.
@@ -1345,6 +1391,16 @@ struct FrontEndProbe : ackee::Component {
     using ackee::Component::set_resolution;
     using ackee::Component::set_setting;
     using ackee::Component::setting;
+};
+
+// ABI 1.20: the window mode and monitor wrappers.
+struct DisplayProbe : ackee::Component {
+    using ackee::Component::display_modes;
+    using ackee::Component::has_display_modes;
+    using ackee::Component::monitors;
+    using ackee::Component::set_fullscreen_mode;
+    using ackee::Component::set_window_mode;
+    using ackee::Component::window_mode;
 };
 
 // ABI 1.19: the bus reverb wrappers.
@@ -1609,6 +1665,12 @@ const AckeeApi g_api{
     fake_nav_path_stale,
     fake_sound_set_reverb,
     fake_sound_clear_reverb,
+    fake_window_mode_get,
+    fake_window_mode_set,
+    fake_monitor_count,
+    fake_monitor_get,
+    fake_display_mode_count,
+    fake_display_mode_get,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2337,6 +2399,55 @@ int main() {
         check(!probe.has_bus_reverb() && !probe.set_bus_reverb(ackee::Bus::Sfx, ackee::Reverb::tunnel()) &&
                   !probe.clear_bus_reverb(ackee::Bus::Sfx),
               "an older host has no bus reverb");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.20: the window's mode and the monitors, on this host and on one from before it.
+    {
+        DisplayProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_display_modes(), "the fake host is ABI 1.20 or newer");
+        const std::optional<ackee::WindowState> state = probe.window_mode();
+        check(state && state->mode == ackee::WindowMode::BorderlessFullscreen && state->monitor == 0u &&
+                  state->width == 2560 && state->height == 1440 && state->refresh_millihertz == 144000,
+              "the window's mode read back");
+        const std::vector<ackee::Monitor> monitors = probe.monitors();
+        check(monitors.size() == 1 && monitors[0].name == "DELL U2720Q" && monitors[0].x == -2560 &&
+                  monitors[0].width == 2560 && monitors[0].primary && monitors[0].has_window &&
+                  monitors[0].scale_factor == 1.5f,
+              "the monitors read back, names and all");
+        const std::vector<ackee::DisplayMode> modes = probe.display_modes(0);
+        check(modes.size() == 2 && modes[1] == ackee::DisplayMode{2560, 1440, 144000} &&
+                  modes[1].refresh_hz() == 144.0f && probe.display_modes(1).empty(),
+              "a monitor's display modes");
+        check(probe.set_window_mode(ackee::WindowMode::BorderlessWindow, std::nullopt, 1600, 900) &&
+                  g_display.asked.mode == ACKEE_WINDOW_BORDERLESS && g_display.asked.monitor == ACKEE_MONITOR_CURRENT &&
+                  g_display.asked.width == 1600 && g_display.asked.height == 900 &&
+                  g_display.asked.refresh_millihertz == 0,
+              "a borderless window asked for");
+        check(probe.set_fullscreen_mode(0u, ackee::DisplayMode{1920, 1080, 60000}) &&
+                  g_display.asked.mode == ACKEE_WINDOW_FULLSCREEN && g_display.asked.monitor == 0 &&
+                  g_display.asked.refresh_millihertz == 60000,
+              "exclusive fullscreen at a display mode");
+        check(!probe.set_window_mode(ackee::WindowMode::Windowed, std::nullopt, 1600, 0) &&
+                  !probe.set_window_mode(ackee::WindowMode::Windowed, 3u) &&
+                  !probe.set_fullscreen_mode(std::nullopt, ackee::DisplayMode{}),
+              "a size with a side of zero, or a monitor not there, is refused");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_DISPLAY_MINOR - 1;
+        old_api.window_mode_get = nullptr;
+        old_api.window_mode_set = nullptr;
+        old_api.monitor_count = nullptr;
+        old_api.monitor_get = nullptr;
+        old_api.display_mode_count = nullptr;
+        old_api.display_mode_get = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_display_modes() && !probe.window_mode() && probe.monitors().empty() &&
+                  probe.display_modes(0).empty() && !probe.set_window_mode(ackee::WindowMode::Windowed),
+              "an older host has no window modes");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

@@ -559,6 +559,63 @@ inline constexpr std::array<Reverb, 5> reverb_presets{Reverb::tunnel(), Reverb::
                                                       Reverb::stope(), Reverb::chapel(),
                                                       Reverb::cavern()};
 
+/// How the window covers the screen (ABI 1.20).
+enum class WindowMode : std::uint32_t {
+    /// A window with a title bar and borders, that can be moved and resized.
+    Windowed = ACKEE_WINDOW_WINDOWED,
+    /// A window with no title bar or borders, at a size, centred on its monitor.
+    BorderlessWindow = ACKEE_WINDOW_BORDERLESS,
+    /// A borderless window covering its monitor at the desktop's own display mode.
+    BorderlessFullscreen = ACKEE_WINDOW_BORDERLESS_FULLSCREEN,
+    /// The monitor switched to a display mode of the game's, the window covering it; borderless
+    /// fullscreen where the platform refuses the mode.
+    Fullscreen = ACKEE_WINDOW_FULLSCREEN,
+};
+
+/// One of a monitor's display modes (ABI 1.20).
+struct DisplayMode {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    /// Refreshes a second, times a thousand: 59,940 is 59.94 Hz.
+    std::uint32_t refresh_millihertz = 0;
+
+    [[nodiscard]] float refresh_hz() const { return static_cast<float>(refresh_millihertz) / 1000.0f; }
+    friend bool operator==(const DisplayMode&, const DisplayMode&) = default;
+};
+
+/// A monitor the window can be on (ABI 1.20).
+struct Monitor {
+    /// Its place in `monitors()`, which is how the other calls name it.
+    std::uint32_t index = 0;
+    /// The monitor's own name where the platform has it (`DELL U2720Q`), the display's
+    /// otherwise.
+    std::string name;
+    /// Its top-left corner on the desktop and its size, in physical pixels.
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    /// The desktop's refresh in millihertz; 0 where the platform does not say.
+    std::uint32_t refresh_millihertz = 0;
+    float scale_factor = 1.0f;
+    bool primary = false;
+    /// Whether the window is on it.
+    bool has_window = false;
+};
+
+/// How the window covers the screen now (ABI 1.20).
+struct WindowState {
+    WindowMode mode = WindowMode::Windowed;
+    /// The monitor it is on, as a place in `monitors()`; empty where the platform cannot say.
+    std::optional<std::uint32_t> monitor;
+    /// The window's inside, in physical pixels.
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    /// The refresh of the display mode in force on its monitor, in millihertz; 0 where not
+    /// known.
+    std::uint32_t refresh_millihertz = 0;
+};
+
 /// A named moment a clip passed over: the clip it belongs to and the moment's own name.
 ///
 /// A character file names where they are (`events: {"Walk": [(time: 0.15, name: "Footstep")]}`),
@@ -1270,6 +1327,104 @@ protected:
         }
         return api().sound_clear_reverb(context().host, static_cast<std::uint32_t>(bus), seconds) ==
                ACKEE_OK;
+    }
+
+    // ----- ABI 1.20: the window's mode and the monitors -----------------------------------------
+    //
+    // What a game's display options are made of. Only the windowed player has a window: in a
+    // headless run, a server or the editor's viewport, and on a host older than 1.20, the reads
+    // answer nothing and the requests false. A request reaches the window at the end of the
+    // frame, like `set_resolution`.
+
+    [[nodiscard]] bool has_display_modes() const { return api().abi_minor >= ACKEE_DISPLAY_MINOR; }
+    /// How the window covers the screen now; empty without a window.
+    [[nodiscard]] std::optional<WindowState> window_mode() const {
+        AckeeWindowMode out{};
+        if (!has_display_modes() || !api().window_mode_get(context().host, &out) ||
+            out.mode > ACKEE_WINDOW_FULLSCREEN) {
+            return std::nullopt;
+        }
+        WindowState state;
+        state.mode = static_cast<WindowMode>(out.mode);
+        if (out.monitor != ACKEE_MONITOR_CURRENT) {
+            state.monitor = out.monitor;
+        }
+        state.width = out.width;
+        state.height = out.height;
+        state.refresh_millihertz = out.refresh_millihertz;
+        return state;
+    }
+    /// Asks for a window mode on a monitor (empty: the one the window is on). The windowed modes
+    /// take `width` by `height` in physical pixels (0 by 0 keeps the window's size), no larger
+    /// than the monitor; borderless fullscreen covers the monitor at the desktop's display mode;
+    /// exclusive fullscreen switches to the display mode nearest the size (the desktop's at 0 by
+    /// 0). False without a window, for a monitor not in `monitors()` and a size with one side
+    /// zero.
+    bool set_window_mode(WindowMode mode, std::optional<std::uint32_t> monitor = std::nullopt,
+                         std::uint32_t width = 0, std::uint32_t height = 0) {
+        if (!has_display_modes() || ((width == 0) != (height == 0))) {
+            return false;
+        }
+        const AckeeWindowMode asked{static_cast<std::uint32_t>(mode), monitor.value_or(ACKEE_MONITOR_CURRENT),
+                                    width, height, 0};
+        return api().window_mode_set(context().host, &asked);
+    }
+    /// Asks for exclusive fullscreen at a display mode on a monitor (empty: the one the window
+    /// is on), or the nearest the monitor has; borderless fullscreen where the platform refuses
+    /// it.
+    bool set_fullscreen_mode(std::optional<std::uint32_t> monitor, DisplayMode mode) {
+        if (!has_display_modes() || mode.width == 0 || mode.height == 0) {
+            return false;
+        }
+        const AckeeWindowMode asked{ACKEE_WINDOW_FULLSCREEN, monitor.value_or(ACKEE_MONITOR_CURRENT),
+                                    mode.width, mode.height, mode.refresh_millihertz};
+        return api().window_mode_set(context().host, &asked);
+    }
+    /// The monitors the window can be on, in the platform's order; empty without a window.
+    [[nodiscard]] std::vector<Monitor> monitors() const {
+        std::vector<Monitor> out;
+        if (!has_display_modes()) {
+            return out;
+        }
+        const std::uint32_t count = api().monitor_count(context().host);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            AckeeMonitor raw{};
+            std::size_t length = 0;
+            if (!api().monitor_get(context().host, index, &raw, nullptr, 0, &length)) {
+                continue;
+            }
+            Monitor monitor;
+            monitor.index = index;
+            monitor.name.resize(length);
+            api().monitor_get(context().host, index, nullptr, monitor.name.data(), length, nullptr);
+            monitor.x = raw.x;
+            monitor.y = raw.y;
+            monitor.width = raw.width;
+            monitor.height = raw.height;
+            monitor.refresh_millihertz = raw.refresh_millihertz;
+            monitor.scale_factor = raw.scale_factor;
+            monitor.primary = (raw.flags & ACKEE_MONITOR_PRIMARY) != 0;
+            monitor.has_window = (raw.flags & ACKEE_MONITOR_HAS_WINDOW) != 0;
+            out.push_back(std::move(monitor));
+        }
+        return out;
+    }
+    /// The display modes exclusive fullscreen can switch a monitor to: each size and refresh
+    /// once, smallest first, each size's refresh rates slowest first. Empty for a monitor that is
+    /// not there, and without a window.
+    [[nodiscard]] std::vector<DisplayMode> display_modes(std::uint32_t monitor) const {
+        std::vector<DisplayMode> out;
+        if (!has_display_modes()) {
+            return out;
+        }
+        const std::uint32_t count = api().display_mode_count(context().host, monitor);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            AckeeDisplayMode raw{};
+            if (api().display_mode_get(context().host, monitor, index, &raw)) {
+                out.push_back(DisplayMode{raw.width, raw.height, raw.refresh_millihertz});
+            }
+        }
+        return out;
     }
 
     // ----- ABI 1.17: gamepads -----------------------------------------------------------------

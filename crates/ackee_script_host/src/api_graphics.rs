@@ -24,7 +24,7 @@ use crate::api_gameplay::text;
 
 /// The settings that are laid over the render-volume blend rather than written to the renderer
 /// (see [`GraphicsOverrides`]).
-const BLENDED: [&str; 14] = [
+const BLENDED: [&str; 15] = [
     "dynamic_gi",
     "reflections",
     "ray_traced_reflections",
@@ -39,7 +39,12 @@ const BLENDED: [&str; 14] = [
     "exposure",
     "toon",
     "outline",
+    "motion_blur",
 ];
+
+/// The largest `motion_blur` strength: twice the scene's shutter, which the blend then holds
+/// to a full one.
+const MOTION_BLUR_MAX: f32 = 2.0;
 
 /// Reads a setting: gameplay's own choice where it has made one, and otherwise what the live
 /// renderer is doing. Switches read back as 0 or 1.
@@ -83,6 +88,10 @@ fn get(world: &World, name: &str) -> f32 {
         "toon" => f32::from(renderer.toon().is_some()),
         "outline" => f32::from(renderer.outline().is_some()),
         "bloom" => post.bloom_intensity,
+        // The scene's motion blur as a strength: its shutter over the default one, 0 off.
+        "motion_blur" => post.motion_blur.map_or(0.0, |blur| {
+            blur.shutter / ackee_render::MotionBlur::default().shutter
+        }),
         "tonemapping" => f32::from(post.tonemapping),
         "anti_aliasing" => match post.anti_aliasing {
             ackee_render::AntiAliasing::None => 0.0,
@@ -291,6 +300,9 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // 0 Native, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance.
         "upscaler_quality" if !(0.0..5.0).contains(&value) => return false,
         "sharpness" if !(0.0..=1.0).contains(&value) => return false,
+        // 0 off, else a strength on the scene's shutter (the default one where the scene has
+        // none): 1 is as set up.
+        "motion_blur" if !(0.0..=MOTION_BLUR_MAX).contains(&value) => return false,
         // Read-only: what the machine can do is not a setting.
         "upscaler_available_fsr"
         | "upscaler_available_dlss"
@@ -735,6 +747,50 @@ mod tests {
 
     fn apply(world: &mut World) {
         ackee_engine::render_volumes::update_render_volumes(world);
+    }
+
+    /// `motion_blur`: 0 off, else a strength on the scene's shutter, the default one where the
+    /// scene has none; a full shutter at most, and handed back with NaN.
+    #[test]
+    fn motion_blur_is_a_strength_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "motion_blur"), 0.0, "the scene has none");
+        let shutter = |world: &World| {
+            world
+                .resource::<Renderer>()
+                .unwrap()
+                .post_settings()
+                .motion_blur
+                .map(|blur| blur.shutter)
+        };
+        assert!(set(&mut world, "motion_blur", 1.0));
+        apply(&mut world);
+        let default = ackee_render::MotionBlur::default().shutter;
+        assert_eq!(shutter(&world), Some(default), "the default shutter");
+        assert!(set(&mut world, "motion_blur", 0.5));
+        apply(&mut world);
+        assert_eq!(shutter(&world), Some(default * 0.5));
+        assert_eq!(get(&world, "motion_blur"), 0.5);
+        assert!(set(&mut world, "motion_blur", 2.0));
+        apply(&mut world);
+        assert_eq!(shutter(&world), Some((default * 2.0).min(1.0)));
+        assert!(!set(&mut world, "motion_blur", 2.5));
+        assert!(!set(&mut world, "motion_blur", -0.1));
+        assert_eq!(
+            get(&world, "motion_blur"),
+            2.0,
+            "a refused value changes nothing"
+        );
+        assert!(set(&mut world, "motion_blur", 0.0));
+        apply(&mut world);
+        assert_eq!(shutter(&world), None, "off");
+        // Handed back: the scene's own, which is none.
+        assert!(set(&mut world, "motion_blur", f32::NAN));
+        apply(&mut world);
+        assert_eq!(shutter(&world), None);
+        assert_eq!(get(&world, "motion_blur"), 0.0);
     }
 
     /// Phase 22's names: the two upscalers are more values of `anti_aliasing`, their quality and

@@ -589,6 +589,72 @@ private:
 };
 ACKEE_REGISTER(CppMixer);
 
+// Every ABI 1.20 window mode and monitor call, like `Screener` in the Rust probe.
+class CppScreener : public ackee::Component {
+    ACKEE_COMPONENT(CppScreener)
+public:
+    ACKEE_PROPERTY(bool, has_window) = false;
+    ACKEE_PROPERTY(std::int32_t, mode) = 0;
+    ACKEE_PROPERTY(std::int32_t, monitor) = 0;
+    ACKEE_PROPERTY(std::int32_t, width) = 0;
+    ACKEE_PROPERTY(std::int32_t, height) = 0;
+    ACKEE_PROPERTY(std::int32_t, refresh) = 0;
+    ACKEE_PROPERTY(std::int32_t, monitors) = 0;
+    ACKEE_PROPERTY(std::int32_t, modes) = 0;
+    ACKEE_PROPERTY(bool, name_ok) = false;
+    ACKEE_PROPERTY(bool, primary) = false;
+    ACKEE_PROPERTY(std::int32_t, fastest) = 0;
+    ACKEE_PROPERTY(bool, set_ok) = false;
+
+    void read(std::string_view name) {
+        const std::optional<ackee::WindowState> state = window_mode();
+        has_window = state.has_value();
+        if (state) {
+            mode = static_cast<std::int32_t>(state->mode);
+            monitor = state->monitor ? static_cast<std::int32_t>(*state->monitor) : -1;
+            width = static_cast<std::int32_t>(state->width);
+            height = static_cast<std::int32_t>(state->height);
+            refresh = static_cast<std::int32_t>(state->refresh_millihertz);
+        }
+        const std::vector<ackee::Monitor> found = monitors_list();
+        monitors = static_cast<std::int32_t>(found.size());
+        name_ok = !found.empty() && found[0].name == name;
+        primary = !found.empty() && found[0].primary && found[0].has_window;
+        const std::vector<ackee::DisplayMode> listed = display_modes(0);
+        modes = static_cast<std::int32_t>(listed.size());
+        std::int32_t best = 0;
+        for (const ackee::DisplayMode& m : listed) {
+            best = std::max(best, static_cast<std::int32_t>(m.refresh_millihertz));
+        }
+        fastest = best;
+    }
+
+    void ask(std::int32_t which, std::int32_t on, std::int32_t w, std::int32_t h) {
+        const std::optional<std::uint32_t> where =
+            on >= 0 ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(on)) : std::nullopt;
+        set_ok = which >= 0 && which <= 3 &&
+                 set_window_mode(static_cast<ackee::WindowMode>(which), where, static_cast<std::uint32_t>(w),
+                                 static_cast<std::uint32_t>(h));
+    }
+
+    void fullscreen(std::int32_t on, std::int32_t w, std::int32_t h, std::int32_t hz) {
+        const std::optional<std::uint32_t> where =
+            on >= 0 ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(on)) : std::nullopt;
+        set_ok = set_fullscreen_mode(where, ackee::DisplayMode{static_cast<std::uint32_t>(w),
+                                                               static_cast<std::uint32_t>(h),
+                                                               static_cast<std::uint32_t>(hz)});
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(read, ackee::params("name")),
+                    ACKEE_FUNCTION(ask, ackee::params("mode", "monitor", "width", "height")),
+                    ACKEE_FUNCTION(fullscreen, ackee::params("monitor", "width", "height", "refresh")))
+
+private:
+    // `monitors` is the property's name here, as it is the Rust probe's.
+    [[nodiscard]] std::vector<ackee::Monitor> monitors_list() const { return ackee::Component::monitors(); }
+};
+ACKEE_REGISTER(CppScreener);
+
 // A type whose ticks run on several threads at once (ABI 1.9), like `Parallel` in the Rust
 // probe. Must give the same report as it does, and the same on any thread count.
 class CppParallel : public ackee::Component {

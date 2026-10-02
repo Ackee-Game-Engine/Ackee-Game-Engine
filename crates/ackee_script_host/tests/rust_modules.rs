@@ -207,6 +207,18 @@ fn pads_from_gameplay_code() {
     host.unload_all(&mut world);
 }
 
+/// ABI 1.20: the window's mode and the monitors from Rust gameplay code. The C++ half is
+/// `cpp_display_modes_from_gameplay_code`, and both go through `common::check_display`.
+#[test]
+fn display_modes_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_display(&mut host, &mut world, "probe_rust.Screener");
+    host.unload_all(&mut world);
+}
+
 /// ABI 1.19: reverb on a bus from Rust gameplay code. The C++ half is
 /// `cpp_bus_reverb_from_gameplay_code`, and both go through `common::check_reverb`.
 #[test]

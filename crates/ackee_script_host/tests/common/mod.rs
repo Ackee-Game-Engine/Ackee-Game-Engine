@@ -1053,6 +1053,142 @@ pub fn check_navigation(
     world.remove_resource::<NavWorld>();
 }
 
+/// ABI 1.20: the window mode and monitor calls from a module (`Screener` in the Rust probe,
+/// `CppScreener` in the C++ one): nothing without a window, then the window and monitors as the
+/// runner left them, and each request left for the runner as asked, or refused.
+pub fn check_display(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_platform::display::{
+        DisplayInfo, DisplayMode, MonitorInfo, PendingWindowMode, WindowMode, WindowModeRequest,
+        WindowState,
+    };
+    use ackee_reflect::PropertyValue;
+    use ackee_scene::Transform;
+
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(world, entity, type_name).unwrap();
+    let call = |host: &mut ackee_script_host::ScriptHost,
+                world: &mut ackee_ecs::World,
+                name: &str,
+                args: Vec<PropertyValue>| {
+        host.call_function(world, entity, type_name, name, &args)
+            .unwrap_or_else(|error| panic!("{type_name}.{name}: {error}"));
+    };
+    let read = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, name: &str| {
+        host.get_property(world, entity, type_name, name)
+    };
+    let int = |value: Option<PropertyValue>| match value {
+        Some(PropertyValue::I32(value)) => value,
+        other => panic!("{type_name}: {other:?} is not a number"),
+    };
+    let flag = |value: Option<PropertyValue>| matches!(value, Some(PropertyValue::Bool(true)));
+    use PropertyValue::{I32, String as Text};
+    let pending = |world: &ackee_ecs::World| {
+        world
+            .resource::<PendingWindowMode>()
+            .and_then(|pending| pending.0)
+    };
+
+    // No window: nothing to read, and a request goes nowhere.
+    call(host, world, "read", vec![Text("DELL U2720Q".into())]);
+    assert!(!flag(read(host, world, "has_window")), "{type_name}");
+    assert_eq!(int(read(host, world, "monitors")), 0, "{type_name}");
+    call(host, world, "ask", vec![I32(2), I32(-1), I32(0), I32(0)]);
+    assert!(!flag(read(host, world, "set_ok")), "{type_name}");
+    assert_eq!(pending(world), None, "{type_name}");
+
+    world.insert_resource(DisplayInfo {
+        monitors: vec![MonitorInfo {
+            name: "DELL U2720Q".into(),
+            position: (0, 0),
+            size: (2560, 1440),
+            refresh_millihertz: 144_000,
+            scale_factor: 1.25,
+            primary: true,
+            modes: vec![
+                DisplayMode::new(1920, 1080, 60_000),
+                DisplayMode::new(2560, 1440, 60_000),
+                DisplayMode::new(2560, 1440, 144_000),
+            ],
+        }],
+        window: WindowState {
+            mode: WindowMode::BorderlessFullscreen,
+            monitor: Some(0),
+            size: (2560, 1440),
+            refresh_millihertz: 144_000,
+        },
+    });
+    call(host, world, "read", vec![Text("DELL U2720Q".into())]);
+    assert!(flag(read(host, world, "has_window")), "{type_name}");
+    assert_eq!(int(read(host, world, "mode")), 2, "{type_name}");
+    assert_eq!(int(read(host, world, "monitor")), 0, "{type_name}");
+    assert_eq!(
+        (
+            int(read(host, world, "width")),
+            int(read(host, world, "height")),
+            int(read(host, world, "refresh")),
+        ),
+        (2560, 1440, 144_000),
+        "{type_name}"
+    );
+    assert_eq!(int(read(host, world, "monitors")), 1, "{type_name}");
+    assert!(flag(read(host, world, "name_ok")), "{type_name}: the name");
+    assert!(flag(read(host, world, "primary")), "{type_name}: the flags");
+    assert_eq!(int(read(host, world, "modes")), 3, "{type_name}");
+    assert_eq!(int(read(host, world, "fastest")), 144_000, "{type_name}");
+
+    call(
+        host,
+        world,
+        "ask",
+        vec![I32(1), I32(-1), I32(1600), I32(900)],
+    );
+    assert!(flag(read(host, world, "set_ok")), "{type_name}");
+    assert_eq!(
+        pending(world),
+        Some(WindowModeRequest {
+            mode: WindowMode::BorderlessWindow,
+            monitor: None,
+            size: Some((1600, 900)),
+            refresh_millihertz: None,
+        }),
+        "{type_name}"
+    );
+    call(
+        host,
+        world,
+        "fullscreen",
+        vec![I32(0), I32(1920), I32(1080), I32(60_000)],
+    );
+    assert!(flag(read(host, world, "set_ok")), "{type_name}");
+    assert_eq!(
+        pending(world),
+        Some(WindowModeRequest {
+            mode: WindowMode::ExclusiveFullscreen,
+            monitor: Some(0),
+            size: Some((1920, 1080)),
+            refresh_millihertz: Some(60_000),
+        }),
+        "{type_name}"
+    );
+    call(host, world, "ask", vec![I32(0), I32(-1), I32(0), I32(0)]);
+    assert_eq!(
+        pending(world),
+        Some(WindowModeRequest::new(WindowMode::Windowed)),
+        "{type_name}"
+    );
+    // A monitor not there, and a size with a side of zero, are refused.
+    world.insert_resource(PendingWindowMode(None));
+    call(host, world, "ask", vec![I32(3), I32(4), I32(0), I32(0)]);
+    assert!(!flag(read(host, world, "set_ok")), "{type_name}: monitor 4");
+    call(host, world, "ask", vec![I32(0), I32(-1), I32(1600), I32(0)]);
+    assert!(!flag(read(host, world, "set_ok")), "{type_name}: 1600 by 0");
+    assert_eq!(pending(world), None, "{type_name}");
+}
+
 /// ABI 1.19: the bus reverb calls from a module (`Mixer` in the Rust probe, `CppMixer` in the
 /// C++ one): each posts the request the engine applies, the SDKs' presets are the engine's
 /// number for number, and a bus the SDK cannot name is refused before it reaches the host.

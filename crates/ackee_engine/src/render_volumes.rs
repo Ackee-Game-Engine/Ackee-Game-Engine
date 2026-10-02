@@ -323,6 +323,20 @@ fn apply_overrides(
                     on.then(|| settings.outline.or(base.outline).unwrap_or_default());
             }
             "bloom" => settings.bloom_intensity = value.max(0.0),
+            // A strength on the blend's own shutter, then the scene's, then the default one:
+            // 0 is off, 1 as set up, and a stronger one stops at a full shutter.
+            "motion_blur" => {
+                settings.motion_blur = on.then(|| {
+                    let blur = settings
+                        .motion_blur
+                        .or(base.motion_blur)
+                        .unwrap_or_default();
+                    ackee_scene::format::MotionBlurDesc {
+                        shutter: (blur.shutter * value).clamp(0.0, 1.0),
+                        ..blur
+                    }
+                });
+            }
             "tonemapping" => settings.tonemapping = on,
             "anti_aliasing" => {
                 settings.anti_aliasing = match value as i32 {

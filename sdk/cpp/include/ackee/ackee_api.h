@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 19
+#define ACKEE_API_VERSION_MINOR 20
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -34,6 +34,35 @@
 // [`AckeeApi::sound_clear_reverb`]). Modules check [`AckeeApi::abi_minor`] against it; the
 // SDKs do it for you.
 #define ACKEE_REVERB_MINOR 19
+
+// The first minor version with the window mode and monitor calls
+// ([`AckeeApi::window_mode_get`] to [`AckeeApi::display_mode_get`]). Modules check
+// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_DISPLAY_MINOR 20
+
+// [`AckeeWindowMode::mode`]: a window with a title bar and borders, that can be moved and
+// resized.
+#define ACKEE_WINDOW_WINDOWED 0
+
+// [`AckeeWindowMode::mode`]: a window with no title bar or borders, centred on its monitor.
+#define ACKEE_WINDOW_BORDERLESS 1
+
+// [`AckeeWindowMode::mode`]: a borderless window covering its monitor, at the desktop's
+// display mode.
+#define ACKEE_WINDOW_BORDERLESS_FULLSCREEN 2
+
+// [`AckeeWindowMode::mode`]: the monitor switched to a display mode of the game's, the window
+// covering it.
+#define ACKEE_WINDOW_FULLSCREEN 3
+
+// [`AckeeWindowMode::monitor`]: the monitor the window is on.
+#define ACKEE_MONITOR_CURRENT UINT32_MAX
+
+// [`AckeeMonitor::flags`]: the primary monitor.
+#define ACKEE_MONITOR_PRIMARY 1
+
+// [`AckeeMonitor::flags`]: the monitor the window is on.
+#define ACKEE_MONITOR_HAS_WINDOW 2
 
 // A mixer bus, for [`AckeeApi::sound_set_reverb`]: the master, which carries the other three.
 #define ACKEE_BUS_MASTER 0
@@ -737,6 +766,48 @@ typedef struct {
     float fraction;
 } AckeeNavHit;
 
+// How the window covers the screen (ABI 1.20): what [`AckeeApi::window_mode_get`] reads and
+// [`AckeeApi::window_mode_set`] asks for.
+typedef struct {
+    // One of the `ACKEE_WINDOW_*` constants.
+    uint32_t mode;
+    // A monitor's place in the list ([`AckeeApi::monitor_get`]), or [`ACKEE_MONITOR_CURRENT`].
+    uint32_t monitor;
+    // In physical pixels. Read: the window's inside. Asked for: the window's size in the two
+    // windowed modes, and the display mode's in exclusive fullscreen; zero keeps the window's
+    // size, or takes the desktop's display mode. Borderless fullscreen takes its monitor's.
+    uint32_t width;
+    uint32_t height;
+    // Refreshes a second, times a thousand. Read: the display mode in force on the window's
+    // monitor (0 where not known). Asked for, exclusive fullscreen only: zero is the desktop's
+    // where the size is the desktop's, and otherwise the fastest the size has.
+    uint32_t refresh_millihertz;
+} AckeeWindowMode;
+
+// A monitor (ABI 1.20), as [`AckeeApi::monitor_get`] reads it.
+typedef struct {
+    // Its top-left corner on the desktop, in physical pixels.
+    int32_t x;
+    int32_t y;
+    // Its size in physical pixels: the desktop's display mode.
+    uint32_t width;
+    uint32_t height;
+    // The desktop's refresh, in millihertz; 0 where the platform does not say.
+    uint32_t refresh_millihertz;
+    // Physical pixels to a logical one.
+    float scale_factor;
+    // [`ACKEE_MONITOR_PRIMARY`] and [`ACKEE_MONITOR_HAS_WINDOW`].
+    uint32_t flags;
+} AckeeMonitor;
+
+// One of a monitor's display modes (ABI 1.20), as [`AckeeApi::display_mode_get`] reads it.
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    // Refreshes a second, times a thousand: 59,940 is 59.94 Hz.
+    uint32_t refresh_millihertz;
+} AckeeDisplayMode;
+
 // Engine functions available to modules. Append-only; see the crate docs.
 //
 // Every function takes the `host` pointer from [`AckeeContext`]. Only `log` may be
@@ -1116,6 +1187,11 @@ typedef struct {
     // `dlss_model`, `dynamic_resolution`,
     // `dynamic_resolution_budget`, `dynamic_resolution_min` and `dynamic_resolution_max`; a switch
     // reads back 0 or 1.
+    //
+    // `motion_blur` is 0 off, or a strength on the scene's motion blur up to 2: its shutter
+    // times the strength, the default shutter (0.5) where the scene has none, and never more than
+    // a full one. 1 is the blur as set up. It is laid over the blend like `bloom`, so NaN hands
+    // it back to the scene.
     //
     // `anti_aliasing` is 0 off, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. On the Full tier FSR is the FSR 3.1
     // port, and DLSS runs where it can -- an NVIDIA GPU, the `ackee_ngx` shim beside the
@@ -1655,6 +1731,42 @@ typedef struct {
     // they give it (no reverb for the master and music buses, which the zones never drive).
     // [`ACKEE_ERROR`] for a bus that is not one.
     AckeeStatus (*sound_clear_reverb)(void *host, uint32_t bus, float seconds);
+    // How the window covers the screen now, in `out`: its mode, the monitor it is on, its
+    // inside in physical pixels and the refresh of the display mode in force there. False
+    // without a window, with `out` untouched.
+    bool (*window_mode_get)(void *host, AckeeWindowMode *out);
+    // Asks for a window mode. The request reaches the window at the end of the frame, like
+    // `resolution_set`; reading the mode back in the same frame still gives the old one.
+    //
+    // The windowed modes take `width` by `height` (zero keeps the window's size), no larger
+    // than the monitor, and move into the middle of the monitor when it or the mode changes.
+    // Borderless fullscreen covers the monitor at the desktop's display mode. Exclusive
+    // fullscreen switches the monitor to the display mode nearest the size and refresh asked
+    // for (the desktop's where they are zero); where the platform refuses it, the window is
+    // borderless fullscreen instead, which `window_mode_get` then says.
+    //
+    // False without a window, for a mode that is not one of `ACKEE_WINDOW_*`, a monitor that
+    // is not in the list (other than [`ACKEE_MONITOR_CURRENT`]), and a size with one side zero.
+    bool (*window_mode_set)(void *host, const AckeeWindowMode *mode);
+    // How many monitors there are; zero without a window.
+    uint32_t (*monitor_count)(void *host);
+    // The monitor at `index` in `out`, and up to `name_capacity` bytes of its UTF-8 name
+    // (the monitor's own where the platform has it, `DELL U2720Q`) in `name_out`, with the
+    // name's full length in `out_name_len`. `out`, `name_out` and `out_name_len` may each be
+    // null. False for an index past the last monitor, with nothing written.
+    bool (*monitor_get)(void *host,
+                        uint32_t index,
+                        AckeeMonitor *out,
+                        char *name_out,
+                        size_t name_capacity,
+                        size_t *out_name_len);
+    // How many display modes exclusive fullscreen can switch `monitor` to: each size and
+    // refresh once, whatever colour depths the platform lists. Zero for a monitor that is not
+    // there, and without a window.
+    uint32_t (*display_mode_count)(void *host, uint32_t monitor);
+    // One of them in `out`: smallest first, and each size's refresh rates slowest first.
+    // False for a monitor or index that is not there, with `out` untouched.
+    bool (*display_mode_get)(void *host, uint32_t monitor, uint32_t index, AckeeDisplayMode *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

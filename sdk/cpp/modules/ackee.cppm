@@ -64,6 +64,40 @@ using ackee::reverb_presets;
 using ackee::Consent;
 using ackee::Sharing;
 
+// Positional sounds, fonts and debug lines (ABI 1.22), and easing.
+using ackee::Ease;
+using ackee::Font;
+using ackee::Rolloff;
+using ackee::Spatial;
+namespace ease {
+using ackee::ease::all;
+using ackee::ease::apply;
+using ackee::ease::back_in;
+using ackee::ease::back_in_out;
+using ackee::ease::back_out;
+using ackee::ease::bounce_in;
+using ackee::ease::bounce_in_out;
+using ackee::ease::bounce_out;
+using ackee::ease::clamp01;
+using ackee::ease::cubic_in;
+using ackee::ease::cubic_in_out;
+using ackee::ease::cubic_out;
+using ackee::ease::fingerprint;
+using ackee::ease::fingerprint_value;
+using ackee::ease::lerp;
+using ackee::ease::quad_in;
+using ackee::ease::quad_in_out;
+using ackee::ease::quad_out;
+using ackee::ease::quart_in;
+using ackee::ease::quart_in_out;
+using ackee::ease::quart_out;
+using ackee::ease::quint_in;
+using ackee::ease::quint_in_out;
+using ackee::ease::quint_out;
+using ackee::ease::smootherstep;
+using ackee::ease::smoothstep;
+} // namespace ease
+
 // The window's mode and the monitors (ABI 1.20).
 using ackee::DisplayMode;
 using ackee::Monitor;

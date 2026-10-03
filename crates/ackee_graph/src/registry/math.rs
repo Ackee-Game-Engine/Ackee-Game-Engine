@@ -86,6 +86,9 @@ pub enum MathFn {
     Contains,
     ToString,
     IsValid,
+    /// An easing curve at a progress: `(Alpha: f32, Ease: Ease) -> f32`, the curves the SDKs
+    /// have (`ackee_core::ease`), byte for byte.
+    Ease,
 }
 
 /// A math operation on values of type `ty` (the first operand's type).
@@ -266,6 +269,18 @@ pub(super) fn generated() -> Vec<NodeDef> {
             g.math(Cross, ty, &["A", "B"], ty.clone());
         }
     }
+
+    g.custom(
+        "math.Ease",
+        Ease,
+        &TypeDesc::F32,
+        "Math|f32",
+        vec![
+            input("Alpha", TypeDesc::F32),
+            super::ease_pin(),
+            PinDef::output("Result", TypeDesc::F32),
+        ],
+    );
 
     let quat = TypeDesc::Quat;
     let quat_category = "Math|quat";

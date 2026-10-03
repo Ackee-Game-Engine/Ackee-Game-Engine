@@ -4,11 +4,13 @@
 #pragma once
 
 #include "config.hpp"
+#include "ease.hpp"
 #include "math.hpp"
 #include "reflect.hpp"
 #include "types.hpp"
 #include "version.hpp"
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstddef>
@@ -524,6 +526,152 @@ enum class Bus : std::uint32_t {
     /// The music.
     Music = ACKEE_BUS_MUSIC,
 };
+
+/// How a positional sound fades between its minimum and maximum distances (ABI 1.22).
+enum class Rolloff : std::uint32_t {
+    /// The inverse-distance law of a real point source, eased to reach silence at the maximum.
+    Inverse = ACKEE_ROLLOFF_INVERSE,
+    /// Full volume at the minimum, falling in a straight line to silence at the maximum.
+    Linear = ACKEE_ROLLOFF_LINEAR,
+};
+
+/// How a positional sound is heard (ABI 1.22): from the active camera, panned by which side of
+/// it the sound is on and quieter with distance. The defaults are a footstep's or a gunshot's.
+struct Spatial {
+    /// Metres within which it is at full volume.
+    float min_distance = 1.0f;
+    /// Metres beyond which it is silent.
+    float max_distance = 50.0f;
+    Rolloff rolloff = Rolloff::Inverse;
+    /// The bus it plays on, whose volume and reverb it takes.
+    Bus bus = Bus::Sfx;
+    /// Loop until stopped, rather than play once.
+    bool looping = false;
+
+    /// Heard from `min_distance` to `max_distance`, with the other settings the defaults.
+    [[nodiscard]] static Spatial range(float min_distance, float max_distance) {
+        Spatial spatial;
+        spatial.min_distance = min_distance;
+        spatial.max_distance = max_distance;
+        return spatial;
+    }
+    /// The same settings, looping.
+    [[nodiscard]] Spatial looped() const {
+        Spatial spatial = *this;
+        spatial.looping = true;
+        return spatial;
+    }
+
+    friend bool operator==(const Spatial&, const Spatial&) = default;
+};
+
+/// A font for `Component::ui_text_box` (ABI 1.22): from `Component::ui_font`, or the default
+/// (Hack, with the project's fallback fonts after it).
+struct Font {
+    std::uint32_t id = ACKEE_FONT_DEFAULT;
+
+    [[nodiscard]] static constexpr Font default_font() { return Font{}; }
+
+    friend bool operator==(const Font&, const Font&) = default;
+};
+
+namespace detail {
+
+/// Points on a unit circle, every 15 degrees: (cos, sin). The Rust SDK's table, literal for
+/// literal, so a debug circle is the same lines in both languages.
+inline constexpr std::array<std::array<float, 2>, 24> debug_circle{{
+    {1.0f, 0.0f},
+    {0.9659258f, 0.25881904f},
+    {0.8660254f, 0.5f},
+    {0.70710677f, 0.70710677f},
+    {0.5f, 0.8660254f},
+    {0.25881904f, 0.9659258f},
+    {0.0f, 1.0f},
+    {-0.25881904f, 0.9659258f},
+    {-0.5f, 0.8660254f},
+    {-0.70710677f, 0.70710677f},
+    {-0.8660254f, 0.5f},
+    {-0.9659258f, 0.25881904f},
+    {-1.0f, 0.0f},
+    {-0.9659258f, -0.25881904f},
+    {-0.8660254f, -0.5f},
+    {-0.70710677f, -0.70710677f},
+    {-0.5f, -0.8660254f},
+    {-0.25881904f, -0.9659258f},
+    {0.0f, -1.0f},
+    {0.25881904f, -0.9659258f},
+    {0.5f, -0.8660254f},
+    {0.70710677f, -0.70710677f},
+    {0.8660254f, -0.5f},
+    {0.9659258f, -0.25881904f},
+}};
+
+/// `a + b * s`, one operation at a time.
+[[nodiscard]] inline Vec3 debug_add_scaled(Vec3 a, Vec3 b, float s) noexcept {
+    ACKEE_EASE_NO_CONTRACT
+    const float x = b.x * s;
+    const float y = b.y * s;
+    const float z = b.z * s;
+    return Vec3{a.x + x, a.y + y, a.z + z};
+}
+
+[[nodiscard]] inline Vec3 debug_cross(Vec3 a, Vec3 b) noexcept {
+    ACKEE_EASE_NO_CONTRACT
+    const float x1 = a.y * b.z;
+    const float x2 = a.z * b.y;
+    const float y1 = a.z * b.x;
+    const float y2 = a.x * b.z;
+    const float z1 = a.x * b.y;
+    const float z2 = a.y * b.x;
+    return Vec3{x1 - x2, y1 - y2, z1 - z2};
+}
+
+/// `v` rotated by `q`, written out as the Rust SDK writes it: `v + 2w(q Ã— v) + 2 q Ã— (q Ã— v)`.
+[[nodiscard]] inline Vec3 debug_rotate(Quat q, Vec3 v) noexcept {
+    ACKEE_EASE_NO_CONTRACT
+    const Vec3 axis{q.x, q.y, q.z};
+    const Vec3 c = debug_cross(axis, v);
+    const Vec3 t{c.x * 2.0f, c.y * 2.0f, c.z * 2.0f};
+    const Vec3 u = debug_cross(axis, t);
+    const float wx = q.w * t.x;
+    const float wy = q.w * t.y;
+    const float wz = q.w * t.z;
+    return Vec3{v.x + wx + u.x, v.y + wy + u.y, v.z + wz + u.z};
+}
+
+/// `v` scaled to length 1, or nothing for a vector too short to have a direction.
+[[nodiscard]] inline std::optional<Vec3> debug_normalized(Vec3 v) noexcept {
+    ACKEE_EASE_NO_CONTRACT
+    const float xx = v.x * v.x;
+    const float yy = v.y * v.y;
+    const float zz = v.z * v.z;
+    const float length = std::sqrt(xx + yy + zz);
+    if (!(length > 1e-6f)) {
+        return std::nullopt;
+    }
+    return Vec3{v.x / length, v.y / length, v.z / length};
+}
+
+/// Two unit vectors at right angles to the unit vector `dir` and to each other.
+[[nodiscard]] inline std::array<Vec3, 2> debug_perpendiculars(Vec3 dir) noexcept {
+    const Vec3 helper = std::fabs(dir.x) < 0.9f ? Vec3{1.0f, 0.0f, 0.0f} : Vec3{0.0f, 1.0f, 0.0f};
+    const Vec3 u = debug_normalized(debug_cross(dir, helper)).value_or(Vec3{0.0f, 0.0f, 1.0f});
+    const Vec3 v = debug_cross(dir, u);
+    return {u, v};
+}
+
+/// A key's US name, as an engine older than ABI 1.22 has it: the letter or the digit.
+[[nodiscard]] inline std::string us_key_label(std::uint32_t key) {
+    if (key >= ACKEE_KEY_A && key <= ACKEE_KEY_Z) {
+        return std::string(1, static_cast<char>('A' + (key - ACKEE_KEY_A)));
+    }
+    if (key >= ACKEE_KEY_DIGIT_0 && key <= ACKEE_KEY_DIGIT_9) {
+        return std::string(1, static_cast<char>('0' + (key - ACKEE_KEY_DIGIT_0)));
+    }
+    return {};
+}
+
+} // namespace detail
 
 /// A bus's reverb (ABI 1.19): how much, how long it rings, how dull its tail is and how late it
 /// starts. The presets are the engine's own, number for number.
@@ -1474,6 +1622,245 @@ protected:
     /// How many crash reports earlier runs left unsent.
     [[nodiscard]] std::uint32_t crash_reports_pending() const {
         return has_consent() ? api().crash_reports_pending(context().host) : 0;
+    }
+
+    // ----- ABI 1.22: positional sounds ------------------------------------------------------
+    //
+    // A sound at a point, or on a moving entity, heard from the active camera. A looping one is
+    // changed and stopped with the loop calls. On a host older than 1.22 nothing plays and the
+    // handle is zero.
+
+    [[nodiscard]] bool has_spatial_sound() const { return api().abi_minor >= ACKEE_SPATIAL_SOUND_MINOR; }
+    /// Plays a sound at `position`, heard from the active camera, and returns its handle (zero
+    /// when it did not start). `path` is relative to the asset directory.
+    Sound play_sound_at(std::string_view path, Vec3 position, float volume = 1.0f, Spatial spatial = {}) {
+        if (!has_spatial_sound()) {
+            return Sound{};
+        }
+        const AckeeVec3 raw_position{position.x, position.y, position.z};
+        const AckeeSoundSpatial raw{spatial.min_distance, spatial.max_distance,
+                                    static_cast<std::uint32_t>(spatial.rolloff),
+                                    static_cast<std::uint32_t>(spatial.bus),
+                                    spatial.looping ? ACKEE_SOUND_LOOP : 0u};
+        return Sound{api().sound_play_at(context().host, path.data(), path.size(), &raw_position, volume, &raw)};
+    }
+    /// Makes a positional sound follow `e`: where the entity is at the end of every frame. False
+    /// for an entity that is not alive, a handle that is zero, or an older host.
+    bool attach_sound(Sound sound, Entity e) {
+        return has_spatial_sound() && api().sound_attach(context().host, sound.handle, e.raw()) == ACKEE_OK;
+    }
+
+    // ----- ABI 1.22: fonts, wrapping, measuring, the clip -------------------------------------
+    //
+    // Text in a font of the game's own, kerned, broken at `\n` and wrapped at a width, with the
+    // project's fallback fonts (`[ui] fonts`) and then Hack for what the font lacks; measured the
+    // same way it is drawn; and a clip rectangle for a scrolling list. On a host older than 1.22
+    // text draws in Hack unwrapped, measures as the monospace font and nothing is clipped.
+
+    [[nodiscard]] bool has_fonts() const { return api().abi_minor >= ACKEE_FONTS_MINOR; }
+    /// Loads a font file (TrueType or OpenType, relative to the asset directory); the same font
+    /// for the same path, and the default when it cannot be loaded.
+    Font ui_font(std::string_view path) {
+        if (!has_fonts()) {
+            return Font{};
+        }
+        return Font{api().ui_font(context().host, path.data(), path.size())};
+    }
+    /// Draws text this frame in `font`, broken at `\n` and wrapped at `max_width` UI units between
+    /// words (no wrapping at zero). `position` is the top of the first line at the aligned edge;
+    /// each line is aligned on its own and `size` apart.
+    void ui_text_box(Font font, Vec2 position, float size, float max_width, std::string_view text,
+                     Color color = Color::white(), Align align = Align::Left) {
+        if (!has_fonts()) {
+            ui_text(position, size, text, color, align);
+            return;
+        }
+        const AckeeColor raw = color.to_abi();
+        api().ui_text_box(context().host, font.id, position.x, position.y, size, max_width, &raw,
+                          static_cast<std::uint32_t>(align), text.data(), text.size());
+    }
+    /// How big `ui_text_box` would draw `text`: the widest line, and `size` times the lines, in
+    /// UI units.
+    [[nodiscard]] Vec2 ui_measure_text(Font font, float size, std::string_view text, float max_width = 0.0f) const {
+        if (!has_fonts()) {
+            return Vec2{text_width(text, size), size};
+        }
+        AckeeVec2 out{};
+        api().ui_measure_text(context().host, font.id, size, text.data(), text.size(), max_width, &out);
+        return Vec2{out.x, out.y};
+    }
+    /// Clips every UI draw after this one this frame to `rect`, or stops clipping without one.
+    void ui_set_clip(std::optional<Rect> rect) {
+        if (!has_fonts()) {
+            return;
+        }
+        if (rect) {
+            const AckeeRect raw = rect->to_abi();
+            api().ui_set_clip(context().host, &raw);
+        } else {
+            api().ui_set_clip(context().host, nullptr);
+        }
+    }
+
+    // ----- ABI 1.22: typed text and key labels ------------------------------------------------
+    //
+    // What the player typed this frame (from the keyboard and the IME), the IME turned on while a
+    // text field has focus, and a key named as the player's keyboard prints it. On a host older
+    // than 1.22 nothing is typed and keys have their US names.
+
+    [[nodiscard]] bool has_text_input() const { return api().abi_minor >= ACKEE_TEXT_INPUT_MINOR; }
+    /// The text the player typed this frame. Control characters are not in it: Backspace and
+    /// Enter are keys.
+    [[nodiscard]] std::string input_text() const {
+        if (!has_text_input()) {
+            return {};
+        }
+        std::string text(64, '\0');
+        std::size_t length = api().input_text(context().host, text.data(), text.size());
+        if (length > text.size()) {
+            text.resize(length);
+            length = std::min(length, api().input_text(context().host, text.data(), text.size()));
+        }
+        text.resize(length);
+        return text;
+    }
+    /// Turns the IME on while a text field has focus, and off again. It is off unless asked for,
+    /// because an active Japanese or Chinese IME takes the keys a game moves with.
+    void set_text_capture(bool on) {
+        if (has_text_input()) {
+            api().input_text_capture(context().host, on);
+        }
+    }
+    /// What the player's keyboard prints on `key`: `Z` for `Key::W` on an AZERTY keyboard.
+    [[nodiscard]] std::string key_label(Key key) const {
+        const auto raw = static_cast<std::uint32_t>(key);
+        if (!has_text_input()) {
+            return detail::us_key_label(raw);
+        }
+        std::string text(64, '\0');
+        std::size_t length = api().input_key_label(context().host, raw, text.data(), text.size());
+        if (length > text.size()) {
+            text.resize(length);
+            length = std::min(length, api().input_key_label(context().host, raw, text.data(), text.size()));
+        }
+        text.resize(length);
+        return text;
+    }
+
+    // ----- ABI 1.22: debug lines --------------------------------------------------------------
+    //
+    // A line in world space for this frame only, and the shapes built from it, with the Rust
+    // SDK's arithmetic: a shape drawn from either language is the same lines to the bit. A
+    // packaged game whose settings say `[debug] lines = false` drops them; a host older than 1.22
+    // draws nothing.
+
+    [[nodiscard]] bool has_debug_lines() const { return api().abi_minor >= ACKEE_DEBUG_LINE_MINOR; }
+    /// Draws a line this frame, in linear RGBA: hidden behind the scene, or over it with `on_top`.
+    void debug_line(Vec3 from, Vec3 to, Color color = Color::white(), bool on_top = false) {
+        if (!has_debug_lines()) {
+            return;
+        }
+        const AckeeVec3 raw_from{from.x, from.y, from.z};
+        const AckeeVec3 raw_to{to.x, to.y, to.z};
+        const AckeeColor raw_color = color.to_abi();
+        api().debug_line(context().host, &raw_from, &raw_to, &raw_color, on_top);
+    }
+    /// A box: its twelve edges, around `center`, `half_extents` from it along its own axes, turned
+    /// by `rotation`.
+    void debug_box(Vec3 center, Vec3 half_extents, Quat rotation, Color color = Color::white(),
+                   bool on_top = false) {
+        std::array<Vec3, 8> corners{};
+        for (std::size_t i = 0; i < 8; ++i) {
+            const Vec3 local{(i & 1) == 0 ? -half_extents.x : half_extents.x,
+                             (i & 2) == 0 ? -half_extents.y : half_extents.y,
+                             (i & 4) == 0 ? -half_extents.z : half_extents.z};
+            const Vec3 turned = detail::debug_rotate(rotation, local);
+            corners[i] = Vec3{center.x + turned.x, center.y + turned.y, center.z + turned.z};
+        }
+        // Corners that differ in one bit share an edge.
+        for (std::size_t i = 0; i < 8; ++i) {
+            for (const std::size_t bit : {std::size_t{1}, std::size_t{2}, std::size_t{4}}) {
+                if ((i & bit) == 0) {
+                    debug_line(corners[i], corners[i | bit], color, on_top);
+                }
+            }
+        }
+    }
+    /// A circle of 24 segments around `center` in the plane of the unit vectors `u` and `v`.
+    void debug_circle(Vec3 center, Vec3 u, Vec3 v, float radius, Color color = Color::white(),
+                      bool on_top = false) {
+        const auto point = [&](std::size_t k) {
+            const auto& [c, s] = detail::debug_circle[k % detail::debug_circle.size()];
+            return detail::debug_add_scaled(detail::debug_add_scaled(center, u, c * radius), v, s * radius);
+        };
+        for (std::size_t k = 0; k < detail::debug_circle.size(); ++k) {
+            debug_line(point(k), point(k + 1), color, on_top);
+        }
+    }
+    /// A sphere: three circles around `center`, one in each of the world's planes.
+    void debug_sphere(Vec3 center, float radius, Color color = Color::white(), bool on_top = false) {
+        const Vec3 x{1.0f, 0.0f, 0.0f};
+        const Vec3 y{0.0f, 1.0f, 0.0f};
+        const Vec3 z{0.0f, 0.0f, 1.0f};
+        debug_circle(center, x, y, radius, color, on_top);
+        debug_circle(center, y, z, radius, color, on_top);
+        debug_circle(center, z, x, radius, color, on_top);
+    }
+    /// A capsule from `a` to `b` (the centres of its two ends) of `radius`: a circle at each end,
+    /// four lines along its sides, and the half circles that round its ends.
+    void debug_capsule(Vec3 a, Vec3 b, float radius, Color color = Color::white(), bool on_top = false) {
+        const Vec3 axis{b.x - a.x, b.y - a.y, b.z - a.z};
+        const std::optional<Vec3> dir = detail::debug_normalized(axis);
+        if (!dir) {
+            debug_sphere(a, radius, color, on_top);
+            return;
+        }
+        const auto [u, v] = detail::debug_perpendiculars(*dir);
+        debug_circle(a, u, v, radius, color, on_top);
+        debug_circle(b, u, v, radius, color, on_top);
+        for (const Vec3 side : {u, v}) {
+            for (const float sign : {1.0f, -1.0f}) {
+                const float offset = sign * radius;
+                debug_line(detail::debug_add_scaled(a, side, offset), detail::debug_add_scaled(b, side, offset),
+                           color, on_top);
+            }
+        }
+        // The rounded ends: half circles away from the middle, in both planes.
+        const std::array<std::pair<Vec3, float>, 2> ends{{{b, 1.0f}, {a, -1.0f}}};
+        for (const auto& [end, out] : ends) {
+            for (const Vec3 side : {u, v}) {
+                const auto point = [&](std::size_t k) {
+                    const auto& [c, s] = detail::debug_circle[k];
+                    const float along = out * s * radius;
+                    return detail::debug_add_scaled(detail::debug_add_scaled(end, side, c * radius), *dir, along);
+                };
+                for (std::size_t k = 0; k < 12; ++k) {
+                    debug_line(point(k), point(k + 1), color, on_top);
+                }
+            }
+        }
+    }
+    /// An arrow from `from` to `to`: the line and a head of four strokes, a fifth of its length.
+    void debug_arrow(Vec3 from, Vec3 to, Color color = Color::white(), bool on_top = false) {
+        debug_line(from, to, color, on_top);
+        const Vec3 shaft{to.x - from.x, to.y - from.y, to.z - from.z};
+        const std::optional<Vec3> dir = detail::debug_normalized(shaft);
+        if (!dir) {
+            return;
+        }
+        const float xx = shaft.x * shaft.x;
+        const float yy = shaft.y * shaft.y;
+        const float zz = shaft.z * shaft.z;
+        const float length = std::sqrt(xx + yy + zz);
+        const float head = length * 0.2f;
+        const auto [u, v] = detail::debug_perpendiculars(*dir);
+        const Vec3 base = detail::debug_add_scaled(to, *dir, -head);
+        const float spread = head * 0.5f;
+        for (const Vec3 side : {u, v}) {
+            for (const float sign : {1.0f, -1.0f}) {
+                debug_line(to, detail::debug_add_scaled(base, side, sign * spread), color, on_top);
+            }
+        }
     }
 
     // ----- ABI 1.17: gamepads -----------------------------------------------------------------

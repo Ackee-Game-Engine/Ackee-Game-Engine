@@ -230,6 +230,9 @@ pub(super) fn math(func: MathFn, kind: PropertyType, args: &[Value]) -> Result<V
     Ok(match (func, args) {
         (MathFn::Equal, [a, b]) => Value::Bool(a == b),
         (MathFn::NotEqual, [a, b]) => Value::Bool(a != b),
+        (MathFn::Ease, [Value::F32(t), Value::Enum(curve) | Value::I32(curve)]) => {
+            Value::F32(ackee_core::ease::ease(i64::from(*curve), *t))
+        }
         (MathFn::Cross, [Value::Vec3(a), Value::Vec3(b)]) => {
             Value::Vec3(Vec3::from_array(*a).cross(Vec3::from_array(*b)).to_array())
         }

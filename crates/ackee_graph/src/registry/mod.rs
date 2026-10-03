@@ -50,6 +50,27 @@ pub use animation::{
     animation_nodes,
 };
 pub use builtins::{DEFAULT_MAX_ITERATIONS, MAX_BRANCHES, PHYSICS_COMPONENT};
+
+/// The `Ease` enum the `Tween` node's and the `Ease` node's pins take: the curves of
+/// `ackee_core::ease`, numbered as the SDKs number them.
+pub fn ease_enum() -> Arc<ackee_reflect::EnumDesc> {
+    static EASE: std::sync::OnceLock<Arc<ackee_reflect::EnumDesc>> = std::sync::OnceLock::new();
+    EASE.get_or_init(|| {
+        Arc::new(ackee_reflect::EnumDesc {
+            name: "Ease".to_owned(),
+            values: ackee_core::ease::Ease::ALL
+                .iter()
+                .map(|curve| (curve.name().to_owned(), *curve as i32))
+                .collect(),
+        })
+    })
+    .clone()
+}
+
+/// An `Ease` input, linear unless set.
+pub(crate) fn ease_pin() -> PinDef {
+    PinDef::input("Ease", TypeDesc::Enum(ease_enum())).with_default(PropertyValue::Enum(0))
+}
 pub use math::{MathFn, MathOp};
 
 /// Which way a pin faces.

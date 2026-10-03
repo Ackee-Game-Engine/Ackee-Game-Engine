@@ -38,12 +38,15 @@ fn align_raw(align: Align) -> u32 {
     }
 }
 
-/// The US name of a key, as an engine older than 1.22 has it.
+/// A key's US name, as an engine older than 1.22 has it: the letter or the digit (and nothing
+/// for another key), as the C++ SDK answers.
 fn us_label(key: Key) -> String {
-    let name = format!("{key:?}");
-    match name.strip_prefix("Digit") {
-        Some(digit) => digit.to_owned(),
-        None => name,
+    let raw = key as u32;
+    let letter = |first: u32, base: u8| char::from(base + (raw - first) as u8).to_string();
+    match raw {
+        ACKEE_KEY_A..=ACKEE_KEY_Z => letter(ACKEE_KEY_A, b'A'),
+        ACKEE_KEY_DIGIT_0..=ACKEE_KEY_DIGIT_9 => letter(ACKEE_KEY_DIGIT_0, b'0'),
+        _ => String::new(),
     }
 }
 

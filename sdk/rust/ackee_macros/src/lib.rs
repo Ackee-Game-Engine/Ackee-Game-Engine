@@ -815,3 +815,211 @@ pub fn __module_edition(_input: TokenStream) -> TokenStream {
         }
     }
 }
+
+// Every error an expander can give, called directly: the expanders take `proc_macro2` types,
+// so no compiler is needed, and the stable and minimum toolchains see the same messages.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_quote;
+
+    fn error_of(result: syn::Result<TokenStream2>) -> String {
+        result.expect_err("the expander refuses this").to_string()
+    }
+
+    fn component(input: DeriveInput) -> String {
+        error_of(expand_component(&input))
+    }
+
+    fn property(field: TokenStream2) -> String {
+        component(parse_quote! { struct Door { #field } })
+    }
+
+    fn enumeration(input: DeriveInput) -> String {
+        error_of(expand_enum(&input))
+    }
+
+    fn functions(item: ItemImpl) -> String {
+        error_of(expand_functions(item))
+    }
+
+    #[test]
+    fn a_component_and_a_struct_are_named_field_structs() {
+        assert_eq!(
+            component(parse_quote! { struct Door<T> { a: T } }),
+            "Ackee Components cannot be generic"
+        );
+        assert_eq!(
+            component(parse_quote! { enum Door { Open } }),
+            "`#[derive(Component)]` only supports structs"
+        );
+        assert_eq!(
+            component(parse_quote! { struct Door(f32); }),
+            "reflected fields need names"
+        );
+        assert_eq!(
+            error_of(expand_struct(&parse_quote! { struct Pair<T> { a: T } })),
+            "Ackee Structs cannot be generic"
+        );
+        assert_eq!(
+            error_of(expand_struct(&parse_quote! { union Pair { a: f32 } })),
+            "`#[derive(Struct)]` only supports structs"
+        );
+        assert!(expand_component(&parse_quote! { struct Marker; }).is_ok());
+    }
+
+    #[test]
+    fn property_options_are_checked() {
+        assert_eq!(
+            property(quote!(#[property(notify = 3)] health: f32)),
+            "`notify` names a function: `notify = on_health`"
+        );
+        assert_eq!(
+            property(quote!(#[property(tooltip = 3)] health: f32)),
+            "expected a string"
+        );
+        assert_eq!(
+            property(quote!(#[property(category = on)] health: f32)),
+            "expected a string"
+        );
+        assert_eq!(
+            property(quote!(#[property(range(0.0))] health: f32)),
+            "expected `range(min, max)`"
+        );
+        assert_eq!(
+            property(quote!(#[property(quantize(0.0, 1.0))] health: f32)),
+            "expected `quantize(min, max, bits)`"
+        );
+        assert!(
+            property(quote!(#[property(glowing)] health: f32))
+                .starts_with("unknown property option")
+        );
+        assert!(
+            property(quote!(#[property(replicated = true)] health: f32))
+                .starts_with("unknown property option")
+        );
+        assert!(
+            expand_component(&parse_quote! {
+                struct Door {
+                    #[property(replicated, notify = on_health, range(0.0, 1.0), step = 0.5,
+                               tooltip = "t", category = "c", quantize(0.0, 1.0, 8),
+                               save_game, transient, read_only, hidden)]
+                    health: f32,
+                }
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn events_are_declared_with_named_parameters() {
+        assert!(
+            expand_component(&parse_quote! {
+                #[event(opened)]
+                struct Door;
+            })
+            .is_err(),
+            "an event needs its parameter list"
+        );
+        assert!(
+            expand_component(&parse_quote! {
+                #[event(opened(f32))]
+                struct Door;
+            })
+            .is_err(),
+            "event parameters are named"
+        );
+        assert!(
+            expand_component(&parse_quote! {
+                #[event(opened(speed: f32), closed())]
+                struct Door;
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn an_enum_is_a_plain_repr_i32_enum() {
+        assert_eq!(
+            enumeration(parse_quote! { #[repr(i32)] struct State; }),
+            "`#[derive(Enum)]` only supports enums"
+        );
+        assert_eq!(
+            enumeration(parse_quote! { #[repr(i32)] enum State<T> { A(T) } }),
+            "Ackee enums cannot be generic"
+        );
+        assert_eq!(
+            enumeration(parse_quote! { enum State { A } }),
+            "Ackee enums need `#[repr(i32)]` (the engine stores them as i32)"
+        );
+        assert_eq!(
+            enumeration(parse_quote! { #[repr(u8)] enum State { A } }),
+            "Ackee enums need `#[repr(i32)]` (the engine stores them as i32)"
+        );
+        assert_eq!(
+            enumeration(parse_quote! { #[repr(i32)] enum State { A(f32) } }),
+            "Ackee enum variants can't have fields"
+        );
+        assert_eq!(
+            enumeration(parse_quote! { #[repr(i32)] enum State { A = 1 + 1 } }),
+            "use an integer literal discriminant"
+        );
+        assert_eq!(
+            enumeration(parse_quote! { #[repr(i32)] enum State { A = 3_000_000_000 } }),
+            "discriminant doesn't fit in i32"
+        );
+        assert_eq!(
+            enumeration(parse_quote! { #[repr(i32)] enum State { A = 2147483647, B } }),
+            "discriminant doesn't fit in i32"
+        );
+        assert_eq!(
+            enumeration(parse_quote! { #[repr(i32)] enum State {} }),
+            "Ackee enums need at least one variant"
+        );
+        assert!(expand_enum(&parse_quote! { #[repr(i32)] enum State { A = -1, B } }).is_ok());
+    }
+
+    #[test]
+    fn functions_go_on_inherent_impls_with_a_receiver_and_named_parameters() {
+        assert_eq!(
+            functions(parse_quote! { impl Clone for Door { fn clone(&self) -> Self { todo!() } } }),
+            "`#[ackee::functions]` goes on an inherent `impl` block"
+        );
+        assert_eq!(
+            functions(parse_quote! { impl Door { #[function] fn open() {} } }),
+            "functions take `&self` or `&mut self`"
+        );
+        assert_eq!(
+            functions(
+                parse_quote! { impl Door { #[function] fn open(&self, (a, b): (f32, f32)) {} } }
+            ),
+            "name function parameters"
+        );
+        assert!(
+            functions(parse_quote! { impl Door { #[function(fast)] fn open(&self) {} } })
+                .starts_with("unknown function option")
+        );
+        assert!(
+            functions(parse_quote! { impl Door { #[function(speed = 1)] fn open(&self) {} } })
+                .starts_with("unknown function option")
+        );
+        assert_eq!(
+            functions(parse_quote! { impl Door { #[function(rpc = everyone)] fn open(&self) {} } }),
+            "`rpc` is `server`, `client` or `multicast`"
+        );
+        assert_eq!(
+            functions(parse_quote! { impl Door { #[function(rpc = 1)] fn open(&self) {} } }),
+            "`rpc` is `server`, `client` or `multicast`"
+        );
+        assert!(
+            expand_functions(parse_quote! {
+                impl Door {
+                    #[function(pure, graph, rpc = server, reliable)]
+                    fn open(&mut self, ctx: &mut Context<'_>, speed: f32) -> bool { true }
+                    fn helper(&self) {}
+                }
+            })
+            .is_ok()
+        );
+    }
+}

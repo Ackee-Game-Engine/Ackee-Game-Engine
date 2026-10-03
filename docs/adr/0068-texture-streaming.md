@@ -108,10 +108,10 @@ tools and tests; `Renderer::texture_bytes` and `render.stats` report what textur
 sixteen 1024² textures on a floor seen in perspective, the plain draw, the portable pass, and
 `WriteSamplerFeedbackGrad` into `MIN_MIP` maps with their clears, resolves and copies, on an RTX
 4070 (tier 0.9). At 1920×1080 the portable pass cost 0.016 ms over the plain draw and sampler
-feedback 0.097 ms (0.041 in the draw, 0.056 after it); at 3840×2160 0.044 ms against 0.192 ms;
-writing every pixel, 0.052 against 0.138 ms. The CPU's side was 0.012 ms against 0.050 ms. The
-two agreed on the level 91% of the time at 1080p and 94% at 4K, the portable pass finer in most of
-the rest and, with its quarter-level margin, never coarser. The bar was 0.15 ms or 30% cheaper on
+feedback 0.097 ms (0.041 in the draw, 0.056 after it); at 3840×2160 0.044 ms against 0.190 ms;
+writing every pixel, 0.042 against 0.137 ms. The CPU's side was 0.012-0.016 ms against
+0.054-0.068 ms. The two agreed on the level 90% of the time at 1080p and 93% at 4K, the portable
+pass finer in nine of ten of the rest and, with its quarter-level margin, never coarser. The bar was 0.15 ms or 30% cheaper on
 the GPU, at most 0.1 ms more on the CPU and the same level 99% of the time; sampler feedback is
 slower, and the levels cannot agree to 99% because the hardware's anisotropic level is its own.
 The portable pass stays on every backend; the probe stays as the measurement.
@@ -124,9 +124,10 @@ The portable pass stays on every backend; the probe stays as the measurement.
 - With a budget, a texture's finest levels arrive two to four frames after a frame first samples
   it, so a cut to a close-up is soft for a moment. A texture seen only in a reflection, a probe or a
   shadow keeps its tail until the main view draws it.
-- The first texture to stream builds every pipeline again with the feedback (once a run: 4.7-9 s
+- The first texture to stream builds every pipeline again with the feedback (once a run: 6.4-7.2 s
   on Vulkan with the pipeline cache warm, 23 s on D3D12 with DXC's cache cold for the new shaders).
-- A swap is a texture made and its materials built again: 0.1-0.3 ms of the main thread a frame
-  while a camera flies through a scene, with frames up to about 1.2 ms.
+- Settled, the feedback costs the forward pass 0.01-0.03 ms of GPU at 1080p and 4K. A swap is a
+  texture made and its materials built again: 0.05-0.2 ms of the main thread a frame on average
+  while a camera flies through a scene, with frames up to about 1.1 ms (`docs/perf.md`).
 - Per mip level, not per tile: a terrain-sized texture seen at one corner keeps its whole level.
   Sparse residency waits for a wgpu that has it.

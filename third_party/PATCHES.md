@@ -158,7 +158,7 @@ moves to, and drops a change only when a release does the same thing. In either 
   thread and draws the same frames byte for byte; `tests/dxc_cache.rs` still writes one cache entry
   for every shader DXC compiled, with the pipelines built on the pool; `scripts/ci-local.sh d3d12` runs every D3D12
   test and parity sample that way. The villa's cold D3D12 start (`docs/perf.md`, *Startup
-  pipelines in parallel*) builds its renderer in 18.9 s on the pool against 72.8 s on one thread.
+  pipelines in parallel*) builds its renderer in 9.0 s on the pool against 15.1 s on one thread.
 - **Rebase notes:** the hooks are `CompilerContainer::compile`'s DXC arm, the two DXC
   constructors, and the in-memory cache lookup in `Device::load_shader`; if wgpu starts making a compiler per thread itself, or wraps its one in a lock,
   drop this. FXC (`D3DCompile`) is a function rather than an object and needs nothing.

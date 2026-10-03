@@ -2387,12 +2387,12 @@ INFO ackee_render::backend: D3D12 keeps DXC's output across runs dir=C:\Users\..
 **The pipelines are built on the worker pool.** Most of a renderer's start is its pipelines --
 on Vulkan the driver compiling them, on a first D3D12 start DXC -- and the renderer builds them on
 every core rather than one after another, collected in the order a single thread would build
-them, so the same pipelines draw the same frames whichever thread made which. The villa's
-renderer builds in about a quarter of the time it took on one thread on Vulkan, and its first
-D3D12 start in about a quarter too. The log says how long it took:
+them, so the same pipelines draw the same frames whichever thread made which. On an RTX 4070
+with a six-core CPU the villa's renderer builds in 1.4 s rather than 5.2 s on Vulkan, and on a
+first D3D12 start in 9 s rather than 15. The log says how long it took:
 
 ```
-INFO ackee_render::renderer: renderer built ms="2426.3" parallel=true threads=11
+INFO ackee_render::renderer: renderer built ms="1401.8" parallel=true threads=11
 ```
 
 `ACKEE_PARALLEL_PIPELINES=off` builds them on one thread, which is only for comparing the two.

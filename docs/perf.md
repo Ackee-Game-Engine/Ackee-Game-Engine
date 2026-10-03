@@ -3033,14 +3033,24 @@ do not depend on each other side by side; DXC gets a compiler for each compile r
 the "one thread" columns are. The renderer logs `renderer built ms=...`; the wall clock is the
 process's, the villa with `--frames 1` (the 28a measurement), 11 worker threads.
 
-| The villa, `--frames 1` | One thread: renderer built | On the pool: renderer built | One thread: process | On the pool: process |
+The machine was busy for the first table and quiet (6% CPU) for the second, which is the one to
+read; the two say the same thing.
+
+| The villa, `--frames 1`, **quiet machine** | One thread: renderer built | On the pool: renderer built | One thread: process | On the pool: process |
 |---|---:|---:|---:|---:|
-| Vulkan (three runs each) | 9,077–9,148 ms | **2,426–2,719 ms** | 10.6–10.7 s | **4.3–5.0 s** |
-| D3D12, DXC's cache empty | 72,793 ms | **18,948 ms** | 79.1 s | **24.3 s** |
-| D3D12, DXC's cache warm (two or three runs) | 1,316–1,662 ms | **853–896 ms** | 5.6–7.0 s | **4.9–5.8 s** |
+| Vulkan (three runs each) | 5,102–5,311 ms | **1,392–1,402 ms** | 5.9–6.3 s | **2.2–2.3 s** |
+| D3D12, DXC's cache empty | 15,097 ms | **9,031 ms** | 17.8 s | **12.5 s** |
+| D3D12, DXC's cache warm (two runs) | 791–808 ms | **472–478 ms** | 3.4–3.5 s | **3.1–3.2 s** |
+
+| The villa, `--frames 1`, busy machine | One thread: renderer built | On the pool: renderer built | One thread: process | On the pool: process |
+|---|---:|---:|---:|---:|
+| Vulkan (three runs each) | 9,077–9,148 ms | 2,426–2,719 ms | 10.6–10.7 s | 4.3–5.0 s |
+| D3D12, DXC's cache empty | 72,793 ms | 18,948 ms | 79.1 s | 24.3 s |
+| D3D12, DXC's cache warm (two or three runs) | 1,316–1,662 ms | 853–896 ms | 5.6–7.0 s | 4.9–5.8 s |
 
 - **The frames are the same**: the Vulkan screenshots built both ways are byte-identical, and so
-  are all four D3D12 ones (cold and warm, one thread and the pool). `tests/parallel_pipelines.rs`
+  are all the D3D12 ones (cold and warm, one thread and the pool). A cold D3D12 start writes the
+  same 215 entries into DXC's cache either way: two threads wanting one shader compile it once. `tests/parallel_pipelines.rs`
   holds a renderer built on the pool to the same pipelines and the same three frames as one built
   serially, on Vulkan and on D3D12.
 - **Where Vulkan's start went.** Before 33b the villa's renderer took 9.1 s on this machine,
@@ -3048,12 +3058,14 @@ process's, the villa with `--frames 1` (the 28a measurement), 11 worker threads.
   driver compile) and 0.85–1.05 s the foliage's; on the pool those are 1.0–1.6 s and 0.35–0.46 s. What remains of the
   2.4–2.7 s is a long tail of parts with a few pipelines each (the virtual rasterizer 0.4–0.6 s,
   the terrain 0.2–0.4 s, the probes, the traced reflections, the fog, the clouds' noise).
-- **D3D12's warm start was already short** (28e's DXC cache), and the pool takes it from 1.3–1.7 s
-  to 0.85–0.9 s. Its cold start, paid once a machine, game and DXC, is a quarter of what it was:
-  73 s to 19 s for the renderer.
-- The 1.1 s Vulkan start the roadmap quoted (28a) was the whole process on a quieter machine; on
-  this one the same build took 10.6 s, so the ratio is the figure to carry over. On the Veilwood
-  the renderer builds in 1.4–2.1 s on the pool.
+- **D3D12's warm start was already short** (28e's DXC cache), and the pool takes it from 0.8 s to
+  0.48 s. Its cold start, paid once a machine, game and DXC, is 15.1 s to 9.0 s on the quiet machine
+  and 73 s to 19 s on the busy one: DXC compiles on every core, and what is left is the shaders
+  only one pipeline uses, compiled in turn by whichever thread builds it.
+- The 1.1 s Vulkan start the roadmap quoted (28a) was the whole process with the driver's cache
+  warm on a quiet machine; this build's villa took 5.9–6.3 s on one thread here, so the ratio,
+  about 2.7× for the process and 3.7× for the renderer, is the figure to carry over. On the
+  Veilwood the renderer builds in 1.4–2.1 s on the pool.
 
 ```bash
 for parallel in off on; do
@@ -3065,6 +3077,15 @@ done
 # D3D12: WGPU_BACKEND=dx12 with ACKEE_DXC_DIR, ACKEE_AGILITY_DIR and ACKEE_DXC_CACHE_DIR set;
 # cold is an empty cache directory.
 ```
+
+### The image regression step (33c)
+
+`scripts/ci-local.sh regress` against a baseline made by the build before Phase 33 (the parity run
+with that build's binaries, copied into `target/regress-baseline/default`): **0 of 160 files
+differ**, 81 screenshots and 79 reports, every parity row in C++, Rust and graphs, dynamic,
+packaged and static. Standalone the step took 22 minutes (21.6), almost all of it the parity run it
+makes (its builds were warm); after the `parity` step in the same invocation it reuses that run's
+frames, and the comparison itself takes seconds.
 
 ### Shadow vertex fetch (33d)
 

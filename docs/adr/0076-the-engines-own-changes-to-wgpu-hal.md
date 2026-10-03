@@ -105,3 +105,12 @@ Variable-rate shading, the third of 28e's changes, is deferred with 28f.
   false hit could hand the driver DXIL from another compiler.
 - **A hash crate for SHA-256.** Windows' BCrypt is already there through the `windows` crate
   wgpu-hal uses, so nothing is added to the build.
+
+## A DXC compiler a thread (Phase 33b, 2026-10-03)
+Phase 33b builds the renderer's start-up pipelines on the worker pool, and wgpu compiles a D3D12
+pipeline's HLSL with DXC on whatever thread made it. DXC's objects are not thread-safe while wgpu
+30 keeps one `IDxcCompiler3` a device, so the vendored wgpu-hal's DXC compilers hold a pool of
+them: a compile takes an idle one or makes another, and gives it back (`third_party/PATCHES.md`,
+change 5). One thread compiling serially only ever uses the first, as before; the DXC output
+cache was already safe to share. With it the villa's cold D3D12 renderer builds in 18.9 s rather
+than 72.8 s (`docs/perf.md`, *Startup pipelines in parallel*).

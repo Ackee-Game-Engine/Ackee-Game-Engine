@@ -272,6 +272,11 @@ pub struct RenderStats {
     /// vertex pipeline, small ones through the compute rasterizer.
     pub vg_clusters_hardware: u32,
     pub vg_clusters_software: u32,
+    /// Whether the frame drew virtual geometry's clusters through mesh shaders rather than as
+    /// indirect draws through a vertex shader ([`crate::VirtualRasterPath`]); and whether a task
+    /// stage launched them. Both false for a frame without virtual geometry.
+    pub vg_raster_mesh: bool,
+    pub vg_raster_amplified: bool,
     /// Clusters drawn into the shadow cascades, summed over them. Coarser than the camera's
     /// cut, because a shadow edge is a few texels of blur wide.
     pub vg_shadow_clusters: u32,

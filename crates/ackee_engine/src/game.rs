@@ -26,7 +26,7 @@ use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
     AntiAliasingDesc, CharacterDesc, EntityDesc, EnvironmentDesc, ExposureModeDesc, MeshDesc,
     PropertyLiteral, RagdollDesc, RagdollModeDesc, ReflectionModeDesc, ReflectionResolutionDesc,
-    SceneFile, TransformDesc,
+    SceneFile, TransformDesc, VirtualRasterDesc,
 };
 use ackee_scene::texture_settings::TextureSettings;
 use ackee_scene::ui::{UiCanvas, UiCommand};
@@ -1489,6 +1489,12 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         let virtual_geometry = ackee_render::VirtualSettings {
             error: environment.virtual_geometry.error,
             software_raster: environment.virtual_geometry.software_raster,
+            raster: match environment.virtual_geometry.raster {
+                VirtualRasterDesc::Auto => ackee_render::VirtualRasterPath::Auto,
+                VirtualRasterDesc::Vertex => ackee_render::VirtualRasterPath::Vertex,
+                VirtualRasterDesc::Mesh => ackee_render::VirtualRasterPath::Mesh,
+                VirtualRasterDesc::MeshAmplified => ackee_render::VirtualRasterPath::MeshAmplified,
+            },
             streaming: ackee_render::StreamingSettings {
                 // The budget is written in mebibytes, which is how a person thinks about
                 // memory; the streamer counts pages, which is how it spends it.

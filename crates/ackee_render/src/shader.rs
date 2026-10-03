@@ -70,12 +70,20 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/virtual_geometry.wgsl"),
     ),
     (
+        "common/virtual_raster.wgsl",
+        include_str!("shaders/common/virtual_raster.wgsl"),
+    ),
+    (
         "virtual_cull.wgsl",
         include_str!("shaders/virtual_cull.wgsl"),
     ),
     (
         "virtual_raster.wgsl",
         include_str!("shaders/virtual_raster.wgsl"),
+    ),
+    (
+        "virtual_mesh.wgsl",
+        include_str!("shaders/virtual_mesh.wgsl"),
     ),
     (
         "virtual_software.wgsl",
@@ -487,6 +495,22 @@ impl State<'_> {
         }
         self.stack.pop();
         Ok(())
+    }
+}
+
+/// How every mesh stage is compiled: without zeroing its workgroup memory first.
+///
+/// wgpu zeroes a workgroup's memory before the entry point runs unless told not to, and naga's
+/// HLSL does it with the first lane alone (`if (local_invocation_index == 0) out = (T)0;`): a
+/// mesh shader's outputs live in workgroup memory until the end, so that is one lane storing
+/// every vertex and triangle slot, serially, in every workgroup. On D3D12 it made virtual
+/// geometry's mesh raster slower than the vertex shader it replaces (Phase 28g,
+/// `docs/perf.md`). Nothing is lost by skipping it: the engine's mesh shaders write every output
+/// below the counts they set, and the copy to the real outputs reads nothing else.
+pub(crate) fn mesh_stage_options<'a>() -> wgpu::PipelineCompilationOptions<'a> {
+    wgpu::PipelineCompilationOptions {
+        zero_initialize_workgroup_memory: false,
+        ..Default::default()
     }
 }
 

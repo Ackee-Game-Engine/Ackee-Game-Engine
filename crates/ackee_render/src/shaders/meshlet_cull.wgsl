@@ -47,8 +47,9 @@ struct MeshletCull {
     pyramid: vec4<f32>,
     // x: the bucket offset appends go through, so the deferred pass fills a block of its own
     // and the two draws never have to know how much the other kept. y: 1 to keep what the
-    // pyramid culled and drop what it did not, which is the Occlusion debug view. w: 1 in the
-    // camera's view, which leaves out the draws flagged `MESHLET_SUN_ONLY`.
+    // pyramid culled and drop what it did not, which is the Occlusion debug view. z: the widest
+    // row the mesh-shader path's grid is laid out in. w: 1 in the camera's view, which leaves
+    // out the draws flagged `MESHLET_SUN_ONLY`.
     flags: vec4<u32>,
     // Where this view's own blocks start, since every view culls the same draws into one set
     // of buffers. x: its surviving draws in the scratch buffer. y: its control words. z: where
@@ -68,6 +69,8 @@ struct MeshletCull {
     // count per chunk of `COMPACT_BITS` marks, made a prefix by the scan, then a base per
     // bucket), y the chunks, z the buckets, w the marks this view and phase have (its meshlets).
     compact: vec4<u32>,
+    // x: the words from one draw's `MeshletDrawInfo` to the next, yzw: unused
+    draw_info: vec4<u32>,
 };
 
 // `CascadeReceivers::reached_by` in shadows.rs, the same arithmetic.
@@ -133,10 +136,12 @@ const CONTROL_OCCLUDED: u32 = 8u;
 // Surviving draws first (`counts.z` of them at most), then the deferred meshlets.
 @group(0) @binding(6) var<storage, read_write> scratch: array<VisibleMeshlet>;
 @group(0) @binding(7) var<storage, read_write> control: array<atomic<u32>>;
-// One `(x, y, z)` per bucket and phase, for the mesh-shader path's draws: `x` is a workgroup
-// per meshlet kept, and `y` and `z` are the one the CPU wrote. Written here rather than copied
-// out of `draws` afterwards, because every view needs its own and a copy per bucket per view is
-// five hundred commands a frame.
+// The per-draw uniforms (`MeshletDrawInfo`), whose second vector is the mesh-shader path's
+// draw for each bucket and phase: a workgroup per meshlet kept, laid out in rows of at most
+// `cull.flags.z` because a bucket can keep more than one dimension of a dispatch may count, and
+// the count itself for the last row's tail. Written here rather than copied out of `draws`
+// afterwards, because every view needs its own and a copy per bucket per view is five hundred
+// commands a frame.
 @group(0) @binding(8) var<storage, read_write> tasks: array<atomic<u32>>;
 @group(0) @binding(9) var depth_pyramid: texture_2d<f32>;
 
@@ -376,8 +381,13 @@ fn cs_compact_scan(@builtin(local_invocation_index) lane: u32) {
             next = atomicLoad(&control[cull.compact.x + chunks + b + 1u]);
         }
         let entry = cull.flags.x + b;
-        atomicStore(&draws[entry].instance_count, next - base);
-        atomicStore(&tasks[entry * 3u], next - base);
+        let kept = next - base;
+        atomicStore(&draws[entry].instance_count, kept);
+        let grid = entry * cull.draw_info.x + 4u;
+        let width = max(min(kept, cull.flags.z), 1u);
+        atomicStore(&tasks[grid], min(kept, cull.flags.z));
+        atomicStore(&tasks[grid + 1u], max((kept + width - 1u) / width, 1u));
+        atomicStore(&tasks[grid + 3u], kept);
     }
 }
 

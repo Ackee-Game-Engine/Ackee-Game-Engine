@@ -108,8 +108,8 @@ struct CullUniform {
     /// x and y: the pyramid's top level in texels, z: its level count, w: unused.
     pyramid: [f32; 4],
     /// x: the bucket offset appends go through, y: 1 to draw what the pyramid culled instead
-    /// of what it kept (the Occlusion debug view), z: 1 when task and mesh shaders draw,
-    /// w: 1 in the camera's view, which leaves out the draws marked [`SUN_ONLY`].
+    /// of what it kept (the Occlusion debug view), z: the mesh grid's row width, w: 1 in the
+    /// camera's view, which leaves out the draws marked [`SUN_ONLY`].
     flags: [u32; 4],
     /// Where this view's own blocks start, since every view culls the same draws into one set
     /// of buffers. x: its surviving draws in the scratch buffer, y: its control words, z: the
@@ -124,6 +124,8 @@ struct CullUniform {
     /// The compaction's: where its words start in the control buffer, the chunks of
     /// [`COMPACT_BITS`] marks, the buckets, and the marks of this view and phase.
     compact: [u32; 4],
+    /// x: the words from one [`DrawInfo`] to the next (its uniform stride), yzw: unused.
+    draw_info: [u32; 4],
 }
 
 /// The marks one workgroup of the compaction takes (`COMPACT_BITS` in `meshlet_cull.wgsl`).
@@ -156,7 +158,19 @@ struct DrawInfo {
     /// x: the bucket's first entry in the visible list, y: its first surviving draw in the
     /// scratch buffer, zw: unused.
     base: [u32; 4],
+    /// The mesh-shader path's draw: x, y and z the workgroup grid `draw_mesh_tasks_indirect`
+    /// launches, w the meshlets the cull kept. The cull writes it, and the mesh shaders read it
+    /// back through this same uniform to find a workgroup's meshlet in the grid (Phase 28g):
+    /// a bucket can keep more meshlets than one dimension of a dispatch may count, so they are
+    /// laid out in rows, and the last row's tail has to know where the bucket ends.
+    tasks: [u32; 4],
 }
+
+/// Where a draw's grid sits in its [`DrawInfo`], in bytes.
+const DRAW_INFO_TASKS: u64 = 16;
+
+/// The widest row a bucket's mesh grid is laid out in, under the device's per-dimension limit.
+const MAX_GRID_WIDTH: u32 = 32768;
 
 /// A mesh's place in the arena, as the frame's builder is handed it.
 #[derive(Debug, Clone, Copy)]
@@ -295,8 +309,6 @@ pub(crate) struct MeshletRenderer {
     /// The same, for the mesh-shader path's draws: a triple per bucket and phase, whose `x`
     /// the cull counts up as it appends. An indirect draw's arguments and a mesh dispatch's are
     /// different shapes, so they cannot share `draws`.
-    tasks: wgpu::Buffer,
-    tasks_capacity: u32,
     /// A copy of the counters, mapped without blocking.
     readback: wgpu::Buffer,
     /// Whether a copy is in flight, and whether it arrived.
@@ -312,6 +324,9 @@ pub(crate) struct MeshletRenderer {
     draw_info: wgpu::Buffer,
     draw_info_stride: u64,
     draw_info_capacity: u32,
+    /// The widest row the mesh-shader path's grids are laid out in: the device's per-dimension
+    /// limit, or narrower for a test ([`MeshletRenderer::set_mesh_row_width`]).
+    mesh_row: u32,
 
     /// The depth pyramid the occlusion test reads, and the pipeline that builds it. `None`
     /// until a frame has a depth pre-pass to build one from.
@@ -579,8 +594,6 @@ impl MeshletRenderer {
             control_capacity: CONTROL_WORDS as u32 * 8,
             dispatch: dispatch_buffer(device, 8),
             dispatch_capacity: 8,
-            tasks: dispatch_buffer(device, 16),
-            tasks_capacity: 16,
             readback: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee meshlet counters"),
                 size: CONTROL_WORDS * 8 * 4,
@@ -593,9 +606,10 @@ impl MeshletRenderer {
             cull_uniform: uniform_buffer(device, "ackee meshlet cull", cull_stride * 16),
             cull_stride,
             cull_capacity: 16,
-            draw_info: uniform_buffer(device, "ackee meshlet draws", draw_info_stride * 32),
+            draw_info: draw_info_buffer(device, draw_info_stride * 32),
             draw_info_stride,
             draw_info_capacity: 32,
+            mesh_row: mesh_grid_width(device),
             empty_pyramid: empty.create_view(&Default::default()),
             cull_layout,
             draw_layout,
@@ -768,9 +782,11 @@ impl MeshletRenderer {
                 for bucket in 0..buckets as usize {
                     let entry = (index * 2 + phase) * buckets as usize + bucket;
                     let at = entry * self.draw_info_stride as usize;
+                    // The grid starts empty and one row deep; the cull counts it up.
                     info[at..at + size_of::<DrawInfo>()].copy_from_slice(bytemuck::bytes_of(
                         &DrawInfo {
                             base: [first_visible, survivors + first_draw[bucket], 0, 0],
+                            tasks: [0, 1, 1, 0],
                         },
                     ));
                     args.push(DrawArgs {
@@ -803,9 +819,6 @@ impl MeshletRenderer {
         // and `z` are one and stay one.
         let dispatch: Vec<u32> = (0..=views).flat_map(|_| [0, 1, 1]).collect();
         queue.write_buffer(&self.dispatch, 0, bytemuck::cast_slice(&dispatch));
-        // And one per bucket for the mesh-shader path's draws, whose `x` the cull counts up.
-        let tasks: Vec<u32> = (0..entries).flat_map(|_| [0, 1, 1]).collect();
-        queue.write_buffer(&self.tasks, 0, bytemuck::cast_slice(&tasks));
 
         // The camera view's first pass tests against the pyramid as the *previous* frame left
         // it, and only once a frame has left one; its deferred pass tests against the one this
@@ -840,7 +853,7 @@ impl MeshletRenderer {
             flags: [
                 bucket_offset,
                 u32::from(one.show_occluded),
-                0,
+                self.mesh_row,
                 u32::from(index == 0),
             ],
             offsets: [
@@ -865,6 +878,7 @@ impl MeshletRenderer {
                 buckets,
                 meshlets,
             ],
+            draw_info: [(self.draw_info_stride / 4) as u32, 0, 0, 0],
         };
         let mut uniforms = vec![0u8; view.len() * 2 * self.cull_stride as usize];
         for (index, one) in view.iter().enumerate() {
@@ -970,15 +984,10 @@ impl MeshletRenderer {
             self.dispatch_capacity = dispatches.next_power_of_two();
             self.dispatch = dispatch_buffer(device, self.dispatch_capacity);
         }
-        if draws > self.tasks_capacity {
-            self.tasks_capacity = draws.next_power_of_two();
-            self.tasks = dispatch_buffer(device, self.tasks_capacity);
-        }
         if draws > self.draw_info_capacity {
             self.draw_info_capacity = draws.next_power_of_two();
-            self.draw_info = uniform_buffer(
+            self.draw_info = draw_info_buffer(
                 device,
-                "ackee meshlet draws",
                 self.draw_info_stride * u64::from(self.draw_info_capacity),
             );
             moved = true;
@@ -1053,7 +1062,7 @@ impl MeshletRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 8,
-                    resource: entire(&self.tasks),
+                    resource: entire(&self.draw_info),
                 },
                 wgpu::BindGroupEntry {
                     binding: 9,
@@ -1334,6 +1343,12 @@ impl MeshletRenderer {
         self.draw_entry(pass, entry, tasks, &self.draw_group);
     }
 
+    /// Lays the mesh-shader path's grids out in rows of `width` workgroups rather than the
+    /// device's widest, so a test can make a bucket span rows; `None` puts the device's back.
+    pub fn set_mesh_row_width(&mut self, device: &wgpu::Device, width: Option<u32>) {
+        self.mesh_row = width.unwrap_or(u32::MAX).clamp(1, mesh_grid_width(device));
+    }
+
     /// The entry of one (view, phase, bucket), which is how the arguments and the per-draw
     /// uniforms are laid out.
     pub fn entry(frame: &MeshletFrame, view: u32, phase: u32, bucket: u32) -> u32 {
@@ -1354,7 +1369,10 @@ impl MeshletRenderer {
             .expect("the draw info buffer is small");
         pass.set_bind_group(3, group, &[offset]);
         if tasks {
-            pass.draw_mesh_tasks_indirect(&self.tasks, u64::from(entry) * DISPATCH_BYTES);
+            pass.draw_mesh_tasks_indirect(
+                &self.draw_info,
+                u64::from(entry) * self.draw_info_stride + DRAW_INFO_TASKS,
+            );
         } else {
             pass.draw_indirect(&self.draws, u64::from(entry) * DRAW_ARGS_BYTES);
         }
@@ -1444,6 +1462,29 @@ fn storage_buffer(device: &wgpu::Device, label: &'static str, size: u64) -> wgpu
         label: Some(label),
         size: size.max(16),
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// The widest a mesh grid's rows may be on `device`.
+fn mesh_grid_width(device: &wgpu::Device) -> u32 {
+    device
+        .limits()
+        .max_mesh_workgroups_per_dimension
+        .clamp(1, MAX_GRID_WIDTH)
+}
+
+/// The per-draw uniforms, which hold the mesh-shader path's draw arguments too: the cull
+/// writes those (storage), the draw launches from them (indirect) and the mesh shaders read
+/// them back (uniform). A pass that writes it is never one that draws from it.
+fn draw_info_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee meshlet draws"),
+        size: size.max(256),
+        usage: wgpu::BufferUsages::UNIFORM
+            | wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::INDIRECT
+            | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
@@ -1636,7 +1677,12 @@ mod tests {
         assert_eq!(size_of::<wgpu::util::DrawIndirectArgs>(), 16);
         // The cull uniform is std140-shaped: six planes, five vec4s, a matrix, then six
         // receiver planes, the sweep and the compaction's words.
-        assert_eq!(size_of::<CullUniform>(), 96 + 80 + 64 + 96 + 16 + 16);
+        assert_eq!(size_of::<CullUniform>(), 96 + 80 + 64 + 96 + 16 + 16 + 16);
+        assert_eq!(size_of::<DrawInfo>(), 32);
+        assert_eq!(
+            DRAW_INFO_TASKS as usize,
+            std::mem::offset_of!(DrawInfo, tasks)
+        );
         assert_eq!(
             MAX_TRIANGLES as usize,
             ackee_asset::meshlets::MESHLET_MAX_TRIANGLES,

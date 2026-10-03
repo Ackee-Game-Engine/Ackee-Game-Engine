@@ -137,8 +137,11 @@ impl RenderCaps {
 
     /// What an adapter must have for [`RenderCaps::mesh_shaders`]. Task and mesh shaders are
     /// one feature in wgpu; multiview and point output are separate ones the engine does not
-    /// use.
-    pub const MESH_SHADER_FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_MESH_SHADER;
+    /// use. `PRIMITIVE_INDEX` too: virtual geometry's mesh raster hands each triangle's id to
+    /// the fragment stage as its primitive index (`virtual_mesh.wgsl`). Every GPU with mesh
+    /// shaders has it — it is the geometry-shader feature on Vulkan, and always there on D3D12.
+    pub const MESH_SHADER_FEATURES: wgpu::Features =
+        wgpu::Features::EXPERIMENTAL_MESH_SHADER.union(wgpu::Features::PRIMITIVE_INDEX);
 
     /// What an adapter must have for [`RenderCaps::bindless_materials`]: an array of textures
     /// in a binding, indexed by a value that differs between the lanes of a wave, with holes

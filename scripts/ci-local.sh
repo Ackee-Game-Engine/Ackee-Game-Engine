@@ -257,7 +257,16 @@ step_d3d12() {
     if [[ -z "${ACKEE_AGILITY_DIR:-}" && -f "$dxc/D3D12/D3D12Core.dll" ]]; then
         export ACKEE_AGILITY_DIR="$dxc"
     fi
-    echo "DXC from '$dxc'; Agility SDK from '${ACKEE_AGILITY_DIR:-the system}'"
+    # DXC's output kept across runs (28e): the first parity run fills the cache and the second
+    # draws from it, so the byte-for-byte check below also holds cached DXIL to compiled.
+    if [[ -z "${ACKEE_DXC_CACHE_DIR:-}" ]]; then
+        local cache=${CARGO_TARGET_DIR:-target}/dxc-cache
+        mkdir -p "$cache"
+        ACKEE_DXC_CACHE_DIR=$(cygpath -w "$(cd "$cache" && pwd)")
+        export ACKEE_DXC_CACHE_DIR
+    fi
+    echo "DXC from '$dxc'; Agility SDK from '${ACKEE_AGILITY_DIR:-the system}'; DXC cache in" \
+        "'$ACKEE_DXC_CACHE_DIR'"
     cargo build -p ackee_cli -p ackee_player || return 1
 
     local status=0

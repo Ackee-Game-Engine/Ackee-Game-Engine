@@ -43,10 +43,21 @@
 //! than the system's fall back to the system runtime, which is what runs without one.
 //! `WGPU_DX12_AGILITY_SDK_PATH` and `_VERSION` still override it.
 //!
+//! **DXC's output kept across runs (28e).** wgpu compiles every pipeline's HLSL with DXC at
+//! every start, which was most of D3D12's 30–45 s cold start. The engine's patched wgpu-hal
+//! keeps what DXC produced on disk, keyed by the HLSL, every compile argument and DXC's own
+//! identity, and hands it back on the next run ([ADR 0076]). The directory is chosen here,
+//! before the D3D12 instance is created ([`dxc_cache_directory`]): `ACKEE_DXC_CACHE_DIR`, else
+//! the pipeline-cache directory's `dxc` folder (the editor's and each game's player have one
+//! under the user's cache directory), else none; [`set_dxc_cache_directory`] overrides both,
+//! and `ACKEE_DXC_CACHE=off` turns the cache off whatever else asks for it. The cache changes
+//! no frame: a hit is the bytes DXC wrote for the same input.
+//!
 //! [ADR 0066]: ../../../docs/adr/0066-direct3d-12-as-a-first-class-backend.md
+//! [ADR 0076]: ../../../docs/adr/0076-dxc-output-cached-in-the-patched-wgpu-hal.md
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// The shader compiler's two files, both of which must be in a directory for it to count.
 pub const DXC_FILES: [&str; 2] = ["dxcompiler.dll", "dxil.dll"];
@@ -331,12 +342,103 @@ fn preload_dxil(dir: &Path) {
     });
 }
 
+/// The DXC cache directory an application chose ([`set_dxc_cache_directory`]): `None` while it
+/// has chosen nothing, `Some(None)` when it turned the cache off.
+static DXC_CACHE_CHOICE: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
+
+/// Where D3D12 instances created from now on keep DXC's output across runs, overriding
+/// `ACKEE_DXC_CACHE_DIR` and the pipeline-cache directory; `None` keeps nothing.
+/// `ACKEE_DXC_CACHE=off` still turns the cache off.
+pub fn set_dxc_cache_directory(directory: Option<PathBuf>) {
+    *DXC_CACHE_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(directory);
+}
+
+/// Forgets [`set_dxc_cache_directory`]'s choice, so the environment and the pipeline-cache
+/// directory decide again.
+pub fn reset_dxc_cache_directory() {
+    *DXC_CACHE_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Whether `ACKEE_DXC_CACHE=off` (or `0`, `false`) turns the DXC cache off.
+pub fn dxc_cache_forced_off() -> bool {
+    std::env::var("ACKEE_DXC_CACHE")
+        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"))
+}
+
+/// The directory D3D12 instances created now keep DXC's output in (see the module
+/// documentation): none under `ACKEE_DXC_CACHE=off`, else the application's choice, else
+/// `ACKEE_DXC_CACHE_DIR`, else the pipeline-cache directory's `dxc` folder.
+pub fn dxc_cache_directory() -> Option<PathBuf> {
+    if dxc_cache_forced_off() {
+        return None;
+    }
+    if let Some(choice) = DXC_CACHE_CHOICE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return choice;
+    }
+    if let Some(dir) = std::env::var_os("ACKEE_DXC_CACHE_DIR").filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    crate::pipeline_cache::directory().map(|dir| dir.join("dxc"))
+}
+
+/// Mixes `salt` into the DXC identity of D3D12 instances created from now on, as another DXC
+/// would change it, so they find none of the entries written before. For tests.
+#[doc(hidden)]
+pub fn set_dxc_cache_identity_salt(salt: Option<String>) {
+    #[cfg(windows)]
+    wgpu::hal::dx12::set_dxc_cache_identity_salt(salt);
+    #[cfg(not(windows))]
+    let _ = salt;
+}
+
+/// What a D3D12 instance's DXC cache has done since the instance was created.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DxcCacheStats {
+    /// Shaders answered from the cache.
+    pub hits: u64,
+    /// Shaders DXC compiled because the cache had no entry.
+    pub misses: u64,
+    /// Entries refused as damaged (and compiled again).
+    pub rejected: u64,
+    /// Entries that could not be written.
+    pub write_failures: u64,
+}
+
+/// The DXC cache's counts for the instance `device` came from, or `None` off D3D12, with FXC,
+/// or with no cache directory.
+pub fn dxc_cache_stats(device: &wgpu::Device) -> Option<DxcCacheStats> {
+    #[cfg(windows)]
+    {
+        // SAFETY: the hal device is only read for its instance's counters.
+        let hal = unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }?;
+        let stats = hal.dxc_cache_stats()?;
+        Some(DxcCacheStats {
+            hits: stats.hits,
+            misses: stats.misses,
+            rejected: stats.rejected,
+            write_failures: stats.write_failures,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device;
+        None
+    }
+}
+
 /// Gives the D3D12 options of `descriptor` the compiler and runtime this process has (see the
-/// module documentation), leaving whatever the environment already chose.
+/// module documentation), leaving whatever the environment already chose, and tells the
+/// patched wgpu-hal where to keep DXC's output ([`dxc_cache_directory`]).
 pub fn equip_d3d12(descriptor: &mut wgpu::InstanceDescriptor) {
     if !cfg!(windows) || !descriptor.backends.contains(wgpu::Backends::DX12) {
         return;
     }
+    #[cfg(windows)]
+    wgpu::hal::dx12::set_dxc_cache_directory(dxc_cache_directory());
     let equipment = d3d12_equipment();
     let options = &mut descriptor.backend_options.dx12;
     if !equipment.compiler_from_environment {
@@ -403,6 +505,17 @@ pub(crate) fn report(backend: wgpu::Backend) {
                 reason = equipment.why_no_dxc().unwrap_or_default(),
                 "D3D12 has no DXC: ray tracing and mesh shaders are off (reflections take the \
                  screen-space path, meshlets the compute cull)"
+            ),
+        }
+        #[cfg(windows)]
+        match wgpu::hal::dx12::dxc_cache_directory() {
+            Some(dir) => tracing::info!(
+                dir = %dir.display(),
+                "D3D12 keeps DXC's output across runs"
+            ),
+            None => tracing::info!(
+                "D3D12 keeps no DXC output across runs (no cache directory, or \
+                 ACKEE_DXC_CACHE=off)"
             ),
         }
         if let Some(agility) = equipment

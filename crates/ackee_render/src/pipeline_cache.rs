@@ -16,7 +16,8 @@ pub fn set_pipeline_cache_directory(directory: Option<PathBuf>) {
     *DIRECTORY.lock().unwrap_or_else(|e| e.into_inner()) = directory;
 }
 
-fn directory() -> Option<PathBuf> {
+/// The directory [`set_pipeline_cache_directory`] chose.
+pub(crate) fn directory() -> Option<PathBuf> {
     DIRECTORY.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

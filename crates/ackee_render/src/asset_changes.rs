@@ -27,6 +27,15 @@ pub(crate) enum AssetChange {
     /// A mesh was freed ([`crate::Renderer::remove_mesh`]): what the frame built from it goes
     /// with it.
     MeshRemoved(Handle<GpuMesh>),
+    /// A masked mesh's opacity micromap was attached, or taken away
+    /// ([`crate::Renderer::set_opacity_micromap`]).
+    OpacityMicromap(
+        Handle<GpuMesh>,
+        Option<crate::opacity_micromap::AttachedMicromap>,
+    ),
+    /// A texture's pixels were replaced under its handle ([`crate::Renderer::replace_texture`]):
+    /// micromaps baked from its old alpha go.
+    TextureReplaced(Handle<crate::renderer::GpuTexture>),
     /// The environment was uploaded again, or taken away: the sky and the frame bind group
     /// bind the new cube maps.
     Environment(crate::environment::EnvironmentTextures),

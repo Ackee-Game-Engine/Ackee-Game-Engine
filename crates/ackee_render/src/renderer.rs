@@ -172,6 +172,15 @@ impl GpuTexture {
     pub(crate) fn view(&self) -> &wgpu::TextureView {
         &self.view
     }
+
+    /// Its size at level 0 and its number of levels, as uploaded.
+    pub(crate) fn extent(&self) -> (u32, u32, u32) {
+        (
+            self._texture.width(),
+            self._texture.height(),
+            self._texture.mip_level_count(),
+        )
+    }
 }
 
 /// How [`Renderer::upload_texture_with`] stores an image.
@@ -1764,6 +1773,9 @@ pub(crate) struct FrameSettings {
     /// Whether virtual models trace through their clusters where the device can
     /// ([`Renderer::set_mega_geometry`]).
     mega_geometry: bool,
+    /// Whether masked meshes trace through their opacity micromaps where the device can
+    /// ([`Renderer::set_opacity_micromaps`]).
+    opacity_micromaps: bool,
     /// Whether the forward pass tests against the pre-pass's depth ([`Renderer::set_depth_reuse`]).
     depth_reuse: bool,
     /// The scalability settings ([`Renderer::set_scalability`]): read by extraction (the level
@@ -3830,6 +3842,9 @@ pub(crate) struct RenderAssets {
     detected_caps: RenderCaps,
     /// How the renderer came to be on its backend ([`Renderer::backend_outcome`]).
     backend_outcome: crate::backend::BackendOutcome,
+    /// Why masked meshes trace without opacity micromaps here, where they do
+    /// ([`Renderer::why_no_opacity_micromaps`]).
+    why_no_opacity_micromaps: Option<String>,
     /// The layout every material's bind group is made against, which the frame half's
     /// pipelines bind: one layout, held by both.
     material_layout: wgpu::BindGroupLayout,
@@ -4023,6 +4038,9 @@ pub(crate) struct RenderFrame {
     /// Whether this frame may trace virtual models through their clusters
     /// ([`Renderer::set_mega_geometry`]).
     mega_geometry_on: bool,
+    /// Whether this frame may trace masked meshes through their opacity micromaps
+    /// ([`Renderer::set_opacity_micromaps`]).
+    opacity_micromaps_on: bool,
     /// Whether the forward pass may test against the pre-pass's depth
     /// ([`Renderer::set_depth_reuse`]).
     depth_reuse_on: bool,
@@ -4631,6 +4649,22 @@ impl Renderer {
                 .ok()
             });
         caps.mega_geometry = cluster_rays.is_some();
+        // Opacity micromaps where they were asked for and the device builds them (Phase 28h):
+        // the builder is made now and handed to the ray scene below.
+        let mut why_no_opacity_micromaps = RenderCaps::why_no_opacity_micromaps(&device, &caps);
+        let micromaps = match why_no_opacity_micromaps {
+            None => crate::opacity_micromap::Micromaps::new(&device)
+                .inspect_err(|error| why_no_opacity_micromaps = Some(error.clone()))
+                .ok(),
+            Some(_) => None,
+        };
+        caps.opacity_micromaps = micromaps.is_some();
+        if let Some(reason) = why_no_opacity_micromaps
+            .as_deref()
+            .filter(|_| crate::opacity_micromap::asked_for() && caps.ray_query)
+        {
+            tracing::info!(%reason, "masked meshes trace without opacity micromaps");
+        }
         // The hardware's own tiers, asked once of the device underneath (Phase 28d);
         // descriptive only.
         caps.native = crate::native_caps::query(&adapter, &device);
@@ -5070,13 +5104,15 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let ray_scene = traces.then(|| {
-            RayScene::new(
+            let mut scene = RayScene::new(
                 &device,
                 &shaders.ray_scene(),
                 &terrain.factory.layout,
                 cache,
                 caps.mega_geometry,
-            )
+            );
+            scene.set_micromap_builder(micromaps);
+            scene
         });
         // After the terrain renderer: the clipmap's ground pass reads height samples through
         // a terrain's own bind group.
@@ -5288,6 +5324,7 @@ impl Renderer {
             display_brightness: post.brightness,
             scene_lists_clustered: true,
             mega_geometry: true,
+            opacity_micromaps: true,
             depth_reuse: false,
             scalability: Default::default(),
         };
@@ -5299,6 +5336,7 @@ impl Renderer {
                 caps,
                 detected_caps: caps,
                 backend_outcome: crate::backend::BackendOutcome::told(adapter_backend),
+                why_no_opacity_micromaps,
                 environment_present: false,
                 light_probes_present: false,
                 diffusion_profiles: Default::default(),
@@ -5390,6 +5428,7 @@ impl Renderer {
                 scene_lists_clustered: true,
                 cluster_rays,
                 mega_geometry_on: true,
+                opacity_micromaps_on: true,
                 depth_reuse_on: false,
                 scalability: Default::default(),
                 shadow_light_layout,
@@ -5985,8 +6024,9 @@ impl RenderFrame {
                 AssetChange::MeshReplaced(handle) | AssetChange::MeshRemoved(handle) => {
                     if let Some(scene) = self.ray_scene.as_mut() {
                         // The BLAS built from the old range is now a BLAS of the wrong mesh,
-                        // or of none.
+                        // or of none; and a micromap baked over the old triangles goes too.
                         scene.invalidate_mesh(handle);
+                        scene.set_micromap(handle, None);
                     }
                     // The morph groups are keyed by handle and hold the *old* mesh's delta
                     // texture, which is now a texture of the wrong shapes -- and which they
@@ -5994,6 +6034,16 @@ impl RenderFrame {
                     self.morph_groups
                         .retain(|(mesh, _), _| *mesh != handle.to_bits());
                     self.screen_space.invalidate_morph_mesh(handle.to_bits());
+                }
+                AssetChange::OpacityMicromap(mesh, attached) => {
+                    if let Some(scene) = self.ray_scene.as_mut() {
+                        scene.set_micromap(mesh, attached);
+                    }
+                }
+                AssetChange::TextureReplaced(texture) => {
+                    if let Some(scene) = self.ray_scene.as_mut() {
+                        scene.forget_micromaps_of(texture);
+                    }
                 }
                 AssetChange::Environment(textures) => {
                     self.environment.replace(&self.device, textures);
@@ -9668,6 +9718,56 @@ impl Renderer {
         self.assets.settings.mega_geometry
     }
 
+    /// Traces masked meshes through the opacity micromaps attached to them
+    /// ([`Renderer::set_opacity_micromap`]) where the device can (`true`, the default), or
+    /// alpha tests every candidate hit as every other device does (`false`). The graphics
+    /// setting `opacity_micromaps`; nothing is rebuilt to switch, and a device without the
+    /// capability ([`RenderCaps::opacity_micromaps`]) alpha tests whatever this says.
+    pub fn set_opacity_micromaps(&mut self, on: bool) {
+        self.assets.settings.opacity_micromaps = on;
+    }
+
+    /// Whether opacity micromaps are asked for ([`Renderer::set_opacity_micromaps`]).
+    pub fn opacity_micromaps(&self) -> bool {
+        self.assets.settings.opacity_micromaps
+    }
+
+    /// Why masked meshes trace without opacity micromaps on this renderer, or `None` where they
+    /// trace with them ([`RenderCaps::opacity_micromaps`]).
+    pub fn why_no_opacity_micromaps(&self) -> Option<&str> {
+        self.assets.why_no_opacity_micromaps.as_deref()
+    }
+
+    /// Attaches a masked mesh's opacity micromap ([`ackee_geometry::micromap`]), baked from
+    /// `data` — the mesh as it was uploaded — and the material `binding` names; `None` takes it
+    /// away. The ray scene builds the mesh's BLAS over it for every instance drawn with that
+    /// material as it was baked, and the ordinary masked BLAS for any other
+    /// ([`crate::opacity_micromap::OpacityMicromapBinding::matches`]). A mesh replaced under its
+    /// handle loses its micromap, which is attached again with the new data.
+    pub fn set_opacity_micromap(
+        &mut self,
+        mesh: Handle<GpuMesh>,
+        data: &MeshData,
+        binding: Option<crate::opacity_micromap::OpacityMicromapBinding>,
+    ) {
+        if !self.assets.meshes.contains(mesh) {
+            return;
+        }
+        let attached = binding.map(|binding| crate::opacity_micromap::AttachedMicromap {
+            binding,
+            inputs: std::sync::Arc::new(crate::opacity_micromap::MicromapInputs {
+                positions: data.positions.clone(),
+                indices: data.indices.clone(),
+            }),
+        });
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::OpacityMicromap(
+                mesh, attached,
+            ));
+    }
+
     /// Whether the forward pass tests against the depth the pre-pass drew, rather than drawing
     /// the opaque scene's depth again (the graphics setting `depth_reuse`; off by default).
     ///
@@ -11456,6 +11556,11 @@ impl Renderer {
         }
         // The texture kept its slot, but the view behind it is a different texture now.
         self.assets.settings.material_table_stale = true;
+        // And a micromap baked from its old alpha says nothing about the new one.
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::TextureReplaced(handle));
         true
     }
 
@@ -11581,6 +11686,7 @@ impl RenderFrame {
             display_brightness,
             scene_lists_clustered,
             mega_geometry,
+            opacity_micromaps,
             depth_reuse,
             scalability,
         } = settings;
@@ -11648,6 +11754,7 @@ impl RenderFrame {
         self.apply_display_brightness(display_brightness);
         self.scene_lists_clustered = scene_lists_clustered;
         self.mega_geometry_on = mega_geometry;
+        self.opacity_micromaps_on = opacity_micromaps;
         self.depth_reuse_on = depth_reuse;
         self.scalability = scalability;
     }
@@ -15311,6 +15418,7 @@ impl RenderFrame {
             ray_skinned: 0,
             ray_terrain_tiles: 0,
             mega_geometry: Default::default(),
+            opacity_micromaps: Default::default(),
         };
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
         // Precipitation, before the particles: on the Downlevel tier its drops go down the
@@ -15629,6 +15737,7 @@ impl RenderFrame {
                         camera: camera.position,
                         frame: self.frame_number,
                         clusters: &ray_clusters,
+                        micromaps: self.opacity_micromaps_on,
                         raw_address: cluster_address
                             .as_ref()
                             .map(|address| address as &dyn Fn(&wgpu::Blas) -> u64),
@@ -15658,6 +15767,10 @@ impl RenderFrame {
             .cluster_rays
             .as_ref()
             .map_or_else(Default::default, crate::mega_geometry::ClusterRays::stats);
+        self.stats.opacity_micromaps = match (ray_build, self.ray_scene.as_ref()) {
+            (Some(_), Some(scene)) => scene.micromap_stats(),
+            _ => Default::default(),
+        };
         // A bindless array that grew is a new scene layout, and the pipelines that trace were
         // built against the old one: they follow it before anything below binds it.
         if ray_build.is_some_and(|build| build.layout_changed) {
@@ -16251,6 +16364,16 @@ impl RenderFrame {
                 &reads,
                 &[structures],
                 move |ctx| {
+                    // Opacity micromaps and the masked BLAS over them, in an encoder of their own
+                    // that goes to the GPU before the builds below (whose TLAS names them).
+                    match scene.record_micromaps(device) {
+                        Ok(Some(raw)) => ctx.splice(raw),
+                        Ok(None) => {}
+                        Err(error) => tracing::error!(
+                            %error,
+                            "the ray scene could not record its opacity micromap builds"
+                        ),
+                    }
                     scene.record(arena.expect("the ray scene has an arena"), ctx.encoder);
                     // RTX Mega Geometry: the CLAS, the cluster BLAS and the TLAS, in an encoder
                     // of their own (a wgpu 30 encoder is wgpu's or raw, never both) that goes to
@@ -17867,6 +17990,9 @@ impl RenderFrame {
         if let Some(rays) = self.cluster_rays.as_mut() {
             rays.submitted(&self.queue);
         }
+        if let Some(scene) = self.ray_scene.as_mut() {
+            scene.submitted(&self.queue);
+        }
         if let Some(timer) = self.dynamic.timer.as_mut() {
             timer.submitted();
         }
@@ -18633,10 +18759,28 @@ async fn request_device(
         experimental_features,
         ..Default::default()
     };
-    // RTX Mega Geometry's extensions (with NGX's beside them) where they were asked for and
-    // the adapter has them (crate::mega_geometry).
-    if let Some(device) = crate::mega_geometry::request_device(adapter, &descriptor) {
-        return Ok(device);
+    // RTX Mega Geometry's extensions and opacity micromaps' (with NGX's beside them) where they
+    // were asked for and the adapter has them (crate::vulkan_device).
+    #[cfg(windows)]
+    {
+        let mut wanted = crate::vulkan_device::Wanted::default();
+        let mut raised = descriptor.clone();
+        if let Some((partitioned, limits)) = crate::mega_geometry::wanted(adapter, &descriptor) {
+            wanted.clusters = true;
+            wanted.partitioned = partitioned;
+            raised.required_limits = limits;
+        }
+        wanted.micromaps = traced
+            && crate::opacity_micromap::asked_for()
+            && adapter.get_info().backend == wgpu::Backend::Vulkan
+            && crate::vulkan_device::offers_micromaps(adapter)
+                .inspect_err(|reason| {
+                    tracing::info!(%reason, "opacity micromaps were asked for; the device is made without them");
+                })
+                .is_ok();
+        if let Some(device) = crate::vulkan_device::request_device(adapter, &raised, wanted) {
+            return Ok(device);
+        }
     }
     // The same device with NGX's Vulkan extensions added, where DLSS can run on it; the plain
     // one everywhere else, and wherever that fails.

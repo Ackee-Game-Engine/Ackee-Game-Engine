@@ -684,6 +684,9 @@ struct PrivateCapabilities {
     casting_fully_typed_format_supported: bool,
     suballocation_supported: bool,
     shader_model: naga::back::hlsl::ShaderModel,
+    // Ackee: ray queries are declared to allow opacity micromaps (Shader Model 6.9 and raytracing
+    // tier 1.2). See third_party/PATCHES.md.
+    ray_query_opacity_micromaps: bool,
     max_sampler_descriptor_heap_size: u32,
     unrestricted_buffer_texture_copy_pitch_supported: bool,
 }
@@ -1444,6 +1447,28 @@ pub struct AccelerationStructure {
 }
 
 impl crate::DynAccelerationStructure for AccelerationStructure {}
+
+// Ackee: the engine's own change, no wgpu release has it. See third_party/PATCHES.md.
+impl AccelerationStructure {
+    /// Returns the `ID3D12Resource` the acceleration structure lives in; its GPU virtual address
+    /// is what a build names as its destination and a TLAS instance names a BLAS by.
+    ///
+    /// This allows recording acceleration-structure builds `wgpu-hal` doesn't support, such as a
+    /// BLAS over opacity micromaps (DXR 1.2). Pair it with
+    /// `CommandEncoder::mark_acceleration_structures_built` so that wgpu knows the structure has
+    /// been built.
+    ///
+    /// # Safety
+    ///
+    /// - The resource must not be released, or used after the acceleration structure is
+    ///   dropped.
+    /// - Any operation on it outside wgpu must be synchronized against wgpu's own reads and
+    ///   writes of it.
+    /// - A build recorded outside wgpu must not need more than the structure's allocated size.
+    pub unsafe fn raw_resource(&self) -> &Direct3D12::ID3D12Resource {
+        &self.resource
+    }
+}
 
 impl SwapChain {
     unsafe fn release_resources(mut self) -> Dxgi::IDXGISwapChain3 {

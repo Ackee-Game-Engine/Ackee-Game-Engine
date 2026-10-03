@@ -32,6 +32,7 @@ use ackee_ecs::Entity;
 use bytemuck::{Pod, Zeroable};
 
 use crate::geometry::{ARENA_VERTEX_STRIDE, ArenaRange, GeometryArena};
+use crate::opacity_micromap::{AttachedMicromap, MicromapBlas, MicromapStats, Micromaps};
 use crate::renderer::{GpuMesh, GpuTexture, Material, MaterialTexture};
 use crate::shared_pool::PoolSnapshot;
 
@@ -390,6 +391,10 @@ impl RayObject {
     /// index is its cluster's row in `ray_clusters`, `index_offset` is where the model's
     /// materials start in that table and `vertex_offset` how many there are.
     pub const CLUSTERS: u32 = 4;
+    /// A masked mesh traced through its opacity micromap (Phase 28h): only the micro-triangles
+    /// the bake left unknown reach the alpha test. Nothing in the shaders reads it; it is there
+    /// for the debug views and the tests.
+    pub const MICROMAP: u32 = 8;
 }
 
 /// A TLAS instance as Vulkan reads it (`VkAccelerationStructureInstanceKHR`), for the ray
@@ -552,9 +557,8 @@ enum BlasKind {
 /// on unless `ACKEE_RAY_OPAQUE_GEOMETRY=off`, which a test uses to show the frames are the
 /// same either way).
 fn opaque_geometry() -> bool {
-    !std::env::var("ACKEE_RAY_OPAQUE_GEOMETRY").is_ok_and(|value| {
-        matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false")
-    })
+    !std::env::var("ACKEE_RAY_OPAQUE_GEOMETRY")
+        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"))
 }
 
 /// A mesh's bottom-level acceleration structure, and the arena range it was built from.
@@ -673,6 +677,9 @@ pub(crate) struct RayFrame<'a> {
     pub frame: u64,
     /// Virtual models traced through their cluster BLAS (RTX Mega Geometry); empty otherwise.
     pub clusters: &'a [RayClusterInstance],
+    /// Whether masked meshes may trace through their opacity micromaps this frame
+    /// ([`crate::Renderer::set_opacity_micromaps`]); the device has to build them as well.
+    pub micromaps: bool,
     /// Where RTX Mega Geometry builds this frame's TLAS: an ordinary BLAS's address. The TLAS's
     /// instances are then laid out as raw instances ([`RayScene::take_raw_instances`]) rather
     /// than written into the `wgpu::Tlas`, and [`RayScene::record`] leaves the TLAS out.
@@ -687,6 +694,15 @@ pub(crate) struct RayScene {
     blas: HashMap<(Handle<GpuMesh>, BlasKind), MeshBlas>,
     /// Whether opaque materials' geometry is marked opaque ([`opaque_geometry`]).
     opaque_geometry: bool,
+    /// Where the device builds opacity micromaps ([`crate::RenderCaps::opacity_micromaps`]).
+    micromap_builder: Option<Micromaps>,
+    /// The micromaps attached to masked meshes ([`crate::Renderer::set_opacity_micromap`]).
+    micromaps: HashMap<Handle<GpuMesh>, AttachedMicromap>,
+    /// Meshes whose micromap could not be made on the device; they trace the masked BLAS, and
+    /// are not tried again until a micromap is attached anew.
+    micromap_failed: HashSet<Handle<GpuMesh>>,
+    /// Meshes whose micromap BLAS this frame builds, through the raw encoder.
+    pending_micromap: Vec<Handle<GpuMesh>>,
     skinned: HashMap<SkinnedKey, SkinnedInstance>,
     terrain: HashMap<(u64, u32, u32), TerrainBlas>,
     /// The index range every terrain tile's grid shares, written the first time one appears.
@@ -781,6 +797,10 @@ impl RayScene {
             materials,
             blas: HashMap::new(),
             opaque_geometry: opaque_geometry(),
+            micromap_builder: None,
+            micromaps: HashMap::new(),
+            micromap_failed: HashSet::new(),
+            pending_micromap: Vec::new(),
             skinned: HashMap::new(),
             terrain: HashMap::new(),
             terrain_indices: None,
@@ -936,6 +956,91 @@ impl RayScene {
         self.blas.retain(|(handle, _), _| *handle != mesh);
     }
 
+    /// The device's micromap builder, where it has one.
+    pub fn set_micromap_builder(&mut self, builder: Option<Micromaps>) {
+        self.micromap_builder = builder;
+    }
+
+    /// Attaches a masked mesh's micromap, or takes it away: the mesh's micromap BLAS is built
+    /// again over the new one the next time it is traced.
+    pub fn set_micromap(&mut self, mesh: Handle<GpuMesh>, attached: Option<AttachedMicromap>) {
+        self.blas.remove(&(mesh, BlasKind::Micromap));
+        self.micromap_failed.remove(&mesh);
+        if let Some(builder) = self.micromap_builder.as_mut() {
+            builder.forget(mesh);
+        }
+        match attached {
+            Some(attached) => self.micromaps.insert(mesh, attached),
+            None => self.micromaps.remove(&mesh),
+        };
+    }
+
+    /// Takes away every micromap baked from `texture`, whose pixels have changed.
+    pub fn forget_micromaps_of(&mut self, texture: Handle<GpuTexture>) {
+        let stale: Vec<Handle<GpuMesh>> = self
+            .micromaps
+            .iter()
+            .filter(|(_, attached)| attached.binding.texture == Some(texture))
+            .map(|(mesh, _)| *mesh)
+            .collect();
+        for mesh in stale {
+            self.set_micromap(mesh, None);
+        }
+    }
+
+    /// What the frame's micromaps came to.
+    pub fn micromap_stats(&self) -> MicromapStats {
+        self.micromap_builder
+            .as_ref()
+            .map_or_else(Default::default, Micromaps::stats)
+    }
+
+    /// After the frame's submission: the micromap builder lets go of what finished frames held.
+    pub fn submitted(&mut self, queue: &wgpu::Queue) {
+        if let Some(builder) = self.micromap_builder.as_mut() {
+            builder.submitted(queue);
+        }
+    }
+
+    /// This frame's micromap and micromap-BLAS builds, in a raw encoder of their own that goes
+    /// to the GPU before [`Self::record`]'s builds; `None` when there are none.
+    pub fn record_micromaps(
+        &self,
+        device: &wgpu::Device,
+    ) -> Result<Option<wgpu::CommandBuffer>, String> {
+        match self.micromap_builder.as_ref() {
+            Some(builder) if !self.pending_micromap.is_empty() => builder.record(device),
+            _ => Ok(None),
+        }
+    }
+
+    /// What a masked instance of `mesh` drawn with `material` traces: its micromap BLAS where
+    /// the frame may, the device builds micromaps, the mesh has one that was baked for this
+    /// material as it is, and the device takes its levels; the masked BLAS otherwise.
+    fn masked_kind(
+        &self,
+        frame: &RayFrame<'_>,
+        mesh: Handle<GpuMesh>,
+        material: Handle<Material>,
+    ) -> BlasKind {
+        let Some(builder) = self.micromap_builder.as_ref().filter(|_| frame.micromaps) else {
+            return BlasKind::Masked;
+        };
+        let usable = !self.micromap_failed.contains(&mesh)
+            && self.micromaps.get(&mesh).is_some_and(|attached| {
+                attached.binding.micromap.max_level() <= builder.max_level()
+                    && !self.materials.dropped().contains(&material)
+                    && frame
+                        .materials
+                        .get(material)
+                        .is_some_and(|m| attached.binding.matches(m, frame.textures))
+            });
+        match usable {
+            true => BlasKind::Micromap,
+            false => BlasKind::Masked,
+        }
+    }
+
     /// Lays out the frame's ray scene: the material table, a BLAS per mesh that hasn't one,
     /// the TLAS instances and the ray objects behind them. Returns what was set up.
     ///
@@ -963,6 +1068,7 @@ impl RayScene {
         }
         self.frame = frame.frame;
         self.pending.clear();
+        self.pending_micromap.clear();
         self.pending_skinned.clear();
         self.pending_terrain.clear();
         self.dispatches.clear();
@@ -985,12 +1091,12 @@ impl RayScene {
         let mut placements: Vec<Placement> =
             Vec::with_capacity(frame.instances.len() + frame.skinned.len() + frame.terrain.len());
         for instance in frame.instances {
-            let kind = match instance.masked || !self.opaque_geometry {
-                true => BlasKind::Masked,
-                false => BlasKind::Opaque,
+            let mut kind = match (instance.masked, self.opaque_geometry) {
+                (true, _) => self.masked_kind(frame, instance.mesh, instance.material),
+                (false, true) => BlasKind::Opaque,
+                (false, false) => BlasKind::Masked,
             };
-            let key = (instance.mesh, kind);
-            if let std::collections::hash_map::Entry::Vacant(slot) = self.blas.entry(key) {
+            if !self.blas.contains_key(&(instance.mesh, kind)) {
                 let range = match frame.meshes.contains(instance.mesh) {
                     true => arena.placement(instance.mesh).vertices,
                     false => None,
@@ -998,19 +1104,58 @@ impl RayScene {
                 let Some(range) = range else {
                     continue;
                 };
-                let opaque = kind == BlasKind::Opaque;
-                slot.insert(MeshBlas {
-                    blas: create_blas(device, &range, false, opaque),
-                    size: blas_size(&range, opaque),
-                    range,
-                    generation,
-                    built: false,
-                });
+                // A micromap BLAS is made large enough for the build over the micromap, which
+                // wgpu does not know to allow for; one that cannot be made traces masked.
+                let micromap_size = match kind {
+                    BlasKind::Micromap => {
+                        let attached = &self.micromaps[&instance.mesh];
+                        let builder = self
+                            .micromap_builder
+                            .as_mut()
+                            .expect("only chosen with a builder");
+                        match builder.prepare_mesh(device, instance.mesh, attached, &range) {
+                            Ok(size) => Some(size),
+                            Err(error) => {
+                                tracing::warn!(
+                                    %error,
+                                    "a masked mesh's opacity micromap could not be made; it is \
+                                     alpha tested at every candidate"
+                                );
+                                self.micromap_failed.insert(instance.mesh);
+                                kind = BlasKind::Masked;
+                                None
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                let key = (instance.mesh, kind);
+                if !self.blas.contains_key(&key) {
+                    let opaque = kind == BlasKind::Opaque;
+                    let blas = match &micromap_size {
+                        Some(size) => create_blas_sized(device, size.clone(), false),
+                        None => create_blas(device, &range, false, opaque),
+                    };
+                    self.blas.insert(
+                        key,
+                        MeshBlas {
+                            blas,
+                            size: micromap_size.unwrap_or_else(|| blas_size(&range, opaque)),
+                            range,
+                            generation,
+                            built: false,
+                        },
+                    );
+                }
             }
+            let key = (instance.mesh, kind);
             let mesh = self.blas.get_mut(&key).expect("inserted above");
             if !mesh.built {
                 mesh.built = true;
-                self.pending.push(key);
+                match kind {
+                    BlasKind::Micromap => self.pending_micromap.push(instance.mesh),
+                    _ => self.pending.push(key),
+                }
             }
             let mesh = &self.blas[&key];
             placements.push(Placement {
@@ -1024,7 +1169,24 @@ impl RayScene {
                 double_sided: instance.double_sided,
                 centre: centre_of(frame.meshes.get(instance.mesh), &instance.model),
                 clusters: false,
+                micromap: kind == BlasKind::Micromap,
             });
+        }
+        // The micromap BLAS this frame builds, for the raw encoder.
+        if let Some(builder) = self.micromap_builder.as_mut() {
+            let builds = self
+                .pending_micromap
+                .iter()
+                .map(|&mesh| {
+                    let entry = &self.blas[&(mesh, BlasKind::Micromap)];
+                    MicromapBlas {
+                        mesh,
+                        blas: entry.blas.clone(),
+                        range: entry.range,
+                    }
+                })
+                .collect();
+            builder.plan(builds);
         }
         // Virtual models traced through their clusters, where the proxies went before.
         for cluster in frame.clusters {
@@ -1039,6 +1201,7 @@ impl RayScene {
                 double_sided: cluster.double_sided,
                 centre: cluster.centre,
                 clusters: true,
+                micromap: false,
             });
         }
         for skinned in frame.skinned {
@@ -1070,6 +1233,7 @@ impl RayScene {
                     &skinned.instance.model,
                 ),
                 clusters: false,
+                micromap: false,
             });
         }
         let terrain_indices = self.terrain_indices;
@@ -1090,6 +1254,7 @@ impl RayScene {
                 centre: tile.origin
                     + Vec3::new(1.0, 0.0, 1.0) * (tile.cell * (TERRAIN_SAMPLES - 1) as f32 * 0.5),
                 clusters: false,
+                micromap: false,
             });
         }
 
@@ -1137,6 +1302,9 @@ impl RayScene {
             }
             if placement.clusters {
                 flags |= RayObject::CLUSTERS;
+            }
+            if placement.micromap {
+                flags |= RayObject::MICROMAP;
             }
             objects.push(RayObject {
                 vertex_offset: placement.vertex_offset,
@@ -1196,7 +1364,10 @@ impl RayScene {
         self.build = RayBuild {
             instances: count,
             blas_builds: u32::try_from(
-                self.pending.len() + self.pending_skinned.len() + self.pending_terrain.len(),
+                self.pending.len()
+                    + self.pending_micromap.len()
+                    + self.pending_skinned.len()
+                    + self.pending_terrain.len(),
             )
             .expect("one per mesh, character and tile"),
             skinned: u32::try_from(frame.skinned.len()).expect("clamped to the budget"),
@@ -1495,6 +1666,8 @@ struct Placement {
     centre: Vec3,
     /// A virtual model's cluster BLAS (RTX Mega Geometry).
     clusters: bool,
+    /// A masked mesh's BLAS over its opacity micromap.
+    micromap: bool,
 }
 
 /// The world-space centre of a mesh's bounds under `model`, or the model's origin where the
@@ -1660,7 +1833,10 @@ fn row_major_3x4(model: &Mat4) -> [f32; 12] {
 /// ([`BlasKind`]). Until Phase 28h every structure was built non-opaque, shared between the
 /// materials a mesh is drawn with, and the shader confirmed each candidate of an opaque
 /// material at once: the same hits, through the slow path.
-fn blas_size(range: &ArenaRange, opaque: bool) -> wgpu::BlasTriangleGeometrySizeDescriptor {
+pub(crate) fn blas_size(
+    range: &ArenaRange,
+    opaque: bool,
+) -> wgpu::BlasTriangleGeometrySizeDescriptor {
     wgpu::BlasTriangleGeometrySizeDescriptor {
         vertex_format: wgpu::VertexFormat::Float32x3,
         vertex_count: range.vertex_count,
@@ -1683,7 +1859,21 @@ fn create_blas(
     updating: bool,
     opaque: bool,
 ) -> wgpu::Blas {
-    let mut flags = wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE;
+    create_blas_sized(device, blas_size(range, opaque), updating)
+}
+
+/// The flags a static mesh's BLAS is made and built with.
+pub(crate) const BLAS_FLAGS: wgpu::AccelerationStructureFlags =
+    wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE;
+
+/// A structure made for `size`: a mesh's own, or one grown for its micromap
+/// ([`crate::opacity_micromap`]).
+fn create_blas_sized(
+    device: &wgpu::Device,
+    size: wgpu::BlasTriangleGeometrySizeDescriptor,
+    updating: bool,
+) -> wgpu::Blas {
+    let mut flags = BLAS_FLAGS;
     let update_mode = if updating {
         flags |= wgpu::AccelerationStructureFlags::ALLOW_UPDATE;
         wgpu::AccelerationStructureUpdateMode::PreferUpdate
@@ -1697,7 +1887,7 @@ fn create_blas(
             update_mode,
         },
         wgpu::BlasGeometrySizeDescriptors::Triangles {
-            descriptors: vec![blas_size(range, opaque)],
+            descriptors: vec![size],
         },
     )
 }

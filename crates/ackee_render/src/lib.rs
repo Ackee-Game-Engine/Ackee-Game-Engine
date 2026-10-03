@@ -49,6 +49,7 @@ pub mod mega_geometry;
 pub mod meshlets;
 mod morphs;
 pub mod native_caps;
+pub mod opacity_micromap;
 mod overlay;
 mod parameters;
 pub mod particles;
@@ -85,6 +86,10 @@ mod virtual_raster;
 mod virtual_software;
 pub mod visibility;
 pub mod voxel;
+#[cfg(windows)]
+mod vulkan_device;
+#[cfg(windows)]
+mod vulkan_raw;
 
 /// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).
 pub use ackee_upscale::Quality as UpscalerQuality;
@@ -136,6 +141,7 @@ pub use hair::{
 };
 pub use morphs::VERTEX_MORPH_SLOTS;
 pub use native_caps::NativeCaps;
+pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};
 pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
 pub use particles::{Particle, ParticleEmitter};
 pub use pipeline_cache::set_pipeline_cache_directory;

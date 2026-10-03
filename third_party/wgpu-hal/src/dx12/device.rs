@@ -462,6 +462,13 @@ impl super::Device {
         &self.present_queue
     }
 
+    /// Ackee: whether this device's shaders declare their ray queries with
+    /// `RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS` (Shader Model 6.9 and raytracing tier 1.2), which a
+    /// ray query needs to honour a BLAS's opacity micromaps. See third_party/PATCHES.md.
+    pub fn ray_query_allows_opacity_micromaps(&self) -> bool {
+        self.shared.private_caps.ray_query_opacity_micromaps
+    }
+
     /// Ackee: what this device's instance's DXC output cache has done since the instance was
     /// created, or `None` when it has none (no directory set, or FXC). See third_party/PATCHES.md.
     pub fn dxc_cache_stats(&self) -> Option<super::DxcCacheStats> {
@@ -1503,6 +1510,11 @@ impl crate::Device for super::Device {
                 }),
                 mesh_shader_primitive_indices_clamp: true,
                 ray_query_initialization_tracking: true,
+                // Ackee: see third_party/PATCHES.md.
+                ray_query_allow_opacity_micromaps: self
+                    .shared
+                    .private_caps
+                    .ray_query_opacity_micromaps,
             },
         })
     }

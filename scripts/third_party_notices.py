@@ -103,6 +103,9 @@ COMPONENTS = [
 ]
 
 # Which licence of a choice is taken, most preferred first: the shortest obligations first.
+# It is also the allowlist (Phase 30d): a crate shipped in a game whose licence, after the
+# choice, is not on it fails this script, so a GPL-only or unlicensed dependency cannot reach
+# a proprietary game unnoticed. Add a licence here only after reading what it asks of a game.
 PREFERENCE = [
     "MIT",
     "Apache-2.0",
@@ -503,9 +506,29 @@ def wrap(text: str, width: int = 78, indent: str = "  ") -> list[str]:
     return lines + [line]
 
 
+def refused(meta: dict) -> list[str]:
+    """The shipped crates whose licence, as chosen, is not one PREFERENCE allows."""
+    out = []
+    for spec in OUTPUTS.values():
+        for crate in shipped(meta, spec["roots"]):
+            taken = choose(crate.get("license") or "")
+            if not taken or any(licence not in PREFERENCE for licence in taken):
+                entry = f"{crate['name']} {crate['version']}: {crate.get('license') or 'no licence'}"
+                if entry not in out:
+                    out.append(entry)
+    return out
+
+
 def main() -> int:
     check = "--check" in sys.argv[1:]
     meta = metadata()
+    bad = refused(meta)
+    if bad:
+        print("licences not on the allowlist (PREFERENCE in scripts/third_party_notices.py):",
+              file=sys.stderr)
+        for entry in bad:
+            print(f"  {entry}", file=sys.stderr)
+        return 1
     stale = []
     for name, spec in OUTPUTS.items():
         text = render(meta, spec)

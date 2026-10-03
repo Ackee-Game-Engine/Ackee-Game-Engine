@@ -84,6 +84,8 @@ mod dcomp;
 mod descriptor;
 mod device;
 mod device_creation;
+// Ackee: the DXC output cache (third_party/PATCHES.md).
+mod dxc_cache;
 mod instance;
 mod pipeline_desc;
 mod sampler;
@@ -113,6 +115,10 @@ use windows::{
 };
 
 use self::dcomp::DCompLib;
+// Ackee: the DXC output cache (third_party/PATCHES.md).
+pub use self::dxc_cache::{
+    dxc_cache_directory, set_dxc_cache_directory, set_dxc_cache_identity_salt, DxcCacheStats,
+};
 use crate::auxil::{
     self,
     dxgi::{
@@ -1001,6 +1007,32 @@ pub struct CommandEncoder {
     end_of_pass_timer_query: Option<(Direct3D12::ID3D12QueryHeap, u32)>,
 
     counters: Arc<wgt::HalCounters>,
+}
+
+// Ackee: engine change (cf. closed gfx-rs/wgpu#9613; no wgpu release has it). See
+// third_party/PATCHES.md.
+impl CommandEncoder {
+    /// Returns the raw `ID3D12GraphicsCommandList` this encoder is recording into, or `None`
+    /// when it is not recording (before `begin_encoding` or after `end_encoding`).
+    ///
+    /// This is the D3D12 counterpart of the Vulkan encoder's `raw_handle`: it lets commands
+    /// `wgpu-hal` cannot record (an NVIDIA NGX evaluation, say) go into a list wgpu submits.
+    ///
+    /// # Safety
+    ///
+    /// - The command list must not be closed, reset, released or otherwise ended manually:
+    ///   `wgpu-hal` closes it in `end_encoding` and recycles it.
+    /// - The list must not be used after this encoder ends or discards its encoding.
+    /// - Commands recorded into it are invisible to wgpu's resource tracking: they must leave
+    ///   every resource in the state wgpu left it in, and must be synchronized against wgpu's
+    ///   own uses of those resources. wgpu-core forbids mixing raw and wgpu commands in one
+    ///   encoder, so in practice the encoder holds raw commands only.
+    /// - State the raw commands set on the list (descriptor heaps, root signatures, pipeline
+    ///   state) is not known to `wgpu-hal`, which records nothing more into the list after
+    ///   them only because the encoder is raw-only.
+    pub unsafe fn raw_command_list(&self) -> Option<&Direct3D12::ID3D12GraphicsCommandList> {
+        self.list.as_ref()
+    }
 }
 
 unsafe impl Send for CommandEncoder {}

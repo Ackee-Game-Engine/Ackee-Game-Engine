@@ -264,6 +264,24 @@ fn foreign_component_reregistration() {
     );
 }
 
+#[test]
+fn a_foreign_layout_that_is_not_padded_is_refused() {
+    let mut world = World::new();
+    // Five bytes aligned to four: row 1 would start at byte 5.
+    let unpadded = Layout::from_size_align(5, 4).unwrap();
+    // SAFETY: the descriptor is refused before any value of it exists.
+    let descriptor = unsafe { ComponentDescriptor::new_foreign("cpp::Odd", unpadded, None) };
+    assert_eq!(
+        world.register_component_descriptor(descriptor),
+        Err(EcsError::ComponentLayoutUnpadded("cpp::Odd".into()))
+    );
+    // Padded to eight, it is fine.
+    let padded = unpadded.pad_to_align();
+    // SAFETY: as above; nothing is stored.
+    let descriptor = unsafe { ComponentDescriptor::new_foreign("cpp::Odd", padded, None) };
+    assert!(world.register_component_descriptor(descriptor).is_ok());
+}
+
 // ----- Queries ------------------------------------------------------------------------
 
 #[test]

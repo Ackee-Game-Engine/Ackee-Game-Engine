@@ -296,7 +296,7 @@ impl App {
                     *into += srgb_to_linear(byte);
                 }
                 taken += 1.0;
-                if self.world.resource::<AppExit>().is_some() {
+                if self.should_stop() {
                     break;
                 }
             }
@@ -304,7 +304,8 @@ impl App {
                 *byte = linear_to_srgb(total / taken.max(1.0));
             }
             on_frame(frame, &finished)?;
-            if self.world.resource::<AppExit>().is_some() {
+            // A game that quits stops the capture too, as it stops the other loops.
+            if self.should_stop() {
                 break;
             }
         }
@@ -356,6 +357,15 @@ impl App {
         for system in std::mem::take(&mut self.startup) {
             system(&mut self.world);
         }
+    }
+
+    /// Whether gameplay asked to stop: `AppExit`, or a quit (ABI 1.12).
+    fn should_stop(&self) -> bool {
+        self.world.resource::<AppExit>().is_some()
+            || self
+                .world
+                .resource::<ackee_scene::QuitRequested>()
+                .is_some()
     }
 
     /// One frame: advance time, run the schedule, render, clear per-frame input.

@@ -282,6 +282,11 @@ impl World {
 
     /// Registers a Rust component type (idempotent) and returns its id.
     pub fn register_component<T: Component>(&mut self) -> ComponentId {
+        // Every insert comes here: look the type up before building a descriptor, which
+        // allocates its name.
+        if let Some(id) = self.components.id_of::<T>() {
+            return id;
+        }
         self.components
             .register(ComponentDescriptor::of::<T>())
             .unwrap_or_else(|e| panic!("failed to register {}: {e}", std::any::type_name::<T>()))

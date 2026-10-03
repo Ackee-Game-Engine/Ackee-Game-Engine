@@ -2163,50 +2163,56 @@ for bit (`the_mesh_raster_draws_what_the_vertex_raster_draws`, on Vulkan and D3D
 numbers below are the whole difference.
 
 Measured 2026-10-03 on Windows 11 with an RTX 4070, release builds, D3D12 with DXC 1.9 and the
-Agility SDK 1.619.6. **The machine was not quiet** — other agents were compiling the whole time
-— so the whole-frame columns (CPU plus GPU, waiting for the GPU every frame) swing by milliseconds
-from run to run; the GPU passes, from the profiler's GPU scopes, repeat to a few hundredths. Read
-the GPU columns. Every time is given as a frame time and as the rate it would run at alone.
+Agility SDK 1.619.6. **The machine was not quiet** — other agents were compiling and testing the
+whole time — so the whole-frame columns (CPU plus GPU, waiting for the GPU every frame) swing by
+milliseconds from run to run and by a factor of four on the gallery; the GPU passes, from the
+profiler's GPU scopes, repeat to a few hundredths. Read the GPU columns. Every time is given as a
+frame time and as the rate it would run at alone.
 
 ### A stress scene: `examples/virtual_raster_bench.rs`
 
 A 199,712-triangle sphere cooked into 6,515 clusters over 13 levels, placed 4,352 times — a
 16 × 16 grid near the camera and a 64 × 64 field from 150 m out — at 1920×1080 under a sun with
 four cascades: 52,111 clusters in the camera's cut and 24,726 in the cascades'. The camera stands
-still; 300 frames after warm-up, each raster measured twice round and the second round kept.
+still; 300 frames after warm-up, each raster measured twice round and the second round kept, under
+a validation error scope so that a pipeline that failed to build cannot time as a fast one.
 
 ```bash
 cargo run --release -p ackee_render --example virtual_raster_bench
 WGPU_BACKEND=dx12 ACKEE_DXC_DIR=<dxc> cargo run --release -p ackee_render --example virtual_raster_bench
 ```
 
-| Backend, raster | `virtual raster` | `shadow cascades` | Raster + cascades | GPU total |
-|---|---|---|---|---|
-| Vulkan, vertex | 0.876 ms (1,141 fps) | 0.429 ms (2,334 fps) | 1.305 ms (766 fps) | 1.629 ms (614 fps) |
-| Vulkan, mesh | **0.392 ms (2,553 fps)** | **0.173 ms (5,784 fps)** | **0.565 ms (1,771 fps)** | 0.889 ms (1,125 fps) |
-| Vulkan, mesh + task | 0.411 ms (2,435 fps) | 0.194 ms (5,153 fps) | 0.605 ms (1,653 fps) | 0.929 ms (1,076 fps) |
-| D3D12, vertex | 0.797 ms (1,255 fps) | 0.379 ms (2,637 fps) | 1.176 ms (850 fps) | 1.529 ms (654 fps) |
-| D3D12, mesh | **0.449 ms (2,226 fps)** | **0.171 ms (5,858 fps)** | **0.620 ms (1,613 fps)** | 0.981 ms (1,019 fps) |
-| D3D12, mesh + task | 0.465 ms (2,151 fps) | 0.176 ms (5,678 fps) | 0.641 ms (1,560 fps) | 1.024 ms (976 fps) |
+| Backend, raster | `virtual raster` | `shadow cascades` | Raster + cascades | GPU total | Frame (median) |
+|---|---|---|---|---|---|
+| Vulkan, vertex | 0.877 ms (1,141 fps) | 0.428 ms (2,339 fps) | 1.304 ms (767 fps) | 1.629 ms (614 fps) | 6.41 ms (156 fps) |
+| Vulkan, mesh | **0.392 ms (2,553 fps)** | **0.172 ms (5,809 fps)** | **0.564 ms (1,773 fps)** | 0.890 ms (1,124 fps) | 5.62 ms (178 fps) |
+| Vulkan, mesh + task | 0.451 ms (2,219 fps) | 0.201 ms (4,980 fps) | 0.651 ms (1,535 fps) | 0.977 ms (1,023 fps) | 5.86 ms (171 fps) |
+| D3D12, vertex | 0.816 ms (1,226 fps) | 0.389 ms (2,571 fps) | 1.205 ms (830 fps) | 1.560 ms (641 fps) | 6.86 ms (146 fps) |
+| D3D12, mesh | **0.444 ms (2,253 fps)** | **0.169 ms (5,922 fps)** | **0.613 ms (1,632 fps)** | 0.970 ms (1,031 fps) | 6.16 ms (162 fps) |
+| D3D12, mesh + task | 1.025 ms (975 fps) | 0.324 ms (3,089 fps) | 1.349 ms (741 fps) | 1.706 ms (586 fps) | 7.46 ms (134 fps) |
 
-- **The mesh path halves the raster on both backends**: 2.3× on Vulkan and 1.9× on D3D12 for the
-  camera and the cascades together, 0.56–0.74 ms of GPU time a frame on this scene. The cascades
-  gain the most (2.2–2.5×): a depth-only pass is all vertex work, and the vertex path does three
-  fetches and transforms a triangle where the mesh path does one a vertex.
-- **The task stage pays nothing back.** It is 7% slower than no task stage on Vulkan and 3% on
-  D3D12 here (a second D3D12 run had it 2.5% faster: noise), against the ADR's bar of 10% and
-  0.05 ms faster before `Auto` would take it. A first version that also handed each cluster's
-  view-model matrix through the payload, so the mesh lanes would not multiply it, was slower still
-  on Vulkan — 0.601 + 0.242 ms against the mesh path's 0.395 + 0.170 in the same run (49% slower)
-  — and does not build on D3D12 (ADR 0036).
-- **D3D12's mesh shaders were slower than its vertex path until the workgroup memory stopped
+A second run of all six gave raster + cascades within 0.06 ms of these (Vulkan 1.242, 0.515 and
+0.650 ms; D3D12 1.196, 0.609 and 1.342 ms).
+
+- **The mesh path halves the raster on both backends**: 2.3× on Vulkan and 2.0× on D3D12 for the
+  camera and the cascades together, 0.74 and 0.59 ms of GPU time a frame on this scene. The
+  cascades gain the most (2.3–2.5×): a depth-only pass is all vertex work, and the vertex path does
+  three fetches and transforms a triangle where the mesh path does one a vertex.
+- **The task stage pays nothing back.** It is 15% slower than no task stage on Vulkan, and on
+  D3D12 slower than the vertex path, because there it has to keep the workgroup zeroing below. A
+  first version that also handed each cluster's view-model matrix through the payload, so the mesh
+  lanes would not multiply it, was slower still on Vulkan — 0.601 + 0.242 ms against the mesh
+  path's 0.395 + 0.170 ms in the same run, 49% slower — and does not build on D3D12 (ADR 0036).
+- **D3D12's mesh shaders were slower than its vertex path until their workgroup memory stopped
   being zeroed**: 1.117 ms (896 fps) for the camera's raster against the vertex path's 0.811 ms
   (1,233 fps). naga's HLSL zeroes a mesh shader's workgroup memory — where its outputs wait for
-  the end of the shader — with the first lane alone: nearly a thousand serial stores a workgroup. The
-  engine's mesh and task stages now skip it (`shader::mesh_stage_options`; the meshlet path's too),
-  which took the same raster to 0.449–0.489 ms. Vulkan zeroes in the driver and was not affected.
-- The frame medians (CPU plus GPU) were 5.1–7.1 ms for every raster and both backends, ordered
-  differently on every run: this scene is CPU-bound, and the machine was busy.
+  the end of the shader — with the first lane alone: nearly a thousand serial stores a workgroup.
+  The engine's mesh stages now skip it (`shader::mesh_stage_options`, the meshlet path's too),
+  which took the same raster to 0.444 ms (2,253 fps). Vulkan zeroes in the driver and did not
+  change (0.382 against 0.392 ms). The task pipelines cannot skip it: wgpu 30 compiles a task stage
+  with its mesh stage's setting, and naga's HLSL for an unzeroed task stage does not compile.
+- The frame medians (CPU plus GPU) were 5.4–7.9 ms for every raster on both backends, in a
+  different order on each run: this scene is CPU-bound, and the machine was busy.
 
 ### The gallery, as the sample ships
 
@@ -2214,21 +2220,21 @@ The Phase 18 gallery at 1920×1080 (`--frames 400 --frame-times 200 --profile`, 
 *The gallery at 1080p* above), with `raster:` set in the scene's `virtual_geometry` and cooked
 again for each row. The pass times are means over the 200 timed frames.
 
-| Backend, raster | Frame mean | `virtual raster` | `shadow cascades` | GPU total |
+| Backend, raster | `virtual raster` | `shadow cascades` | GPU total | Frame mean |
 |---|---|---|---|---|
-| Vulkan, vertex | 5.04 ms (199 fps) | 0.062 ms (16,129 fps) | 0.152 ms (6,579 fps) | 1.485 ms (673 fps) |
-| Vulkan, mesh | 4.28 ms (234 fps) | 0.037 ms (27,027 fps) | 0.108 ms (9,259 fps) | 1.276 ms (784 fps) |
-| Vulkan, mesh + task | 3.66 ms (273 fps) | 0.040 ms (25,000 fps) | 0.108 ms (9,259 fps) | 1.278 ms (782 fps) |
-| D3D12, vertex | 8.24 ms (121 fps) | 0.063 ms (15,873 fps) | 0.154 ms (6,494 fps) | 1.684 ms (594 fps) |
-| D3D12, mesh | 6.99 ms (143 fps) | 0.068 ms (14,706 fps) | 0.110 ms (9,091 fps) | 1.583 ms (632 fps) |
-| D3D12, mesh + task | 7.25 ms (138 fps) | 0.082 ms (12,195 fps) | 0.113 ms (8,850 fps) | 1.605 ms (623 fps) |
+| Vulkan, vertex | 0.068 ms (14,706 fps) | 0.167 ms (5,988 fps) | 1.487 ms (672 fps) | 5.97 ms (167 fps) |
+| Vulkan, mesh | 0.041 ms (24,390 fps) | 0.123 ms (8,130 fps) | 1.450 ms (690 fps) | 22.70 ms (44 fps) |
+| Vulkan, mesh + task | 0.044 ms (22,727 fps) | 0.124 ms (8,065 fps) | 1.449 ms (690 fps) | 20.47 ms (49 fps) |
+| D3D12, vertex | 0.066 ms (15,152 fps) | 0.156 ms (6,410 fps) | 1.735 ms (576 fps) | 22.53 ms (44 fps) |
+| D3D12, mesh | 0.046 ms (21,739 fps) | 0.120 ms (8,333 fps) | 1.679 ms (596 fps) | 23.24 ms (43 fps) |
+| D3D12, mesh + task | 0.079 ms (12,658 fps) | 0.122 ms (8,197 fps) | 1.682 ms (595 fps) | 24.27 ms (41 fps) |
 
 The gallery is a few thousand clusters a view, so there is little raster to save: the mesh path
-takes 0.044 ms off the cascades on both backends and 0.025 ms off Vulkan's camera raster,
-and D3D12's camera raster is level (0.068 against 0.063 ms). The task stage is again no better
-than none — 2% slower on Vulkan, 10% on D3D12. The frame column is the busy machine's (the
-Vulkan vertex run's resolve and forward pass, which no raster touches, were 0.05 ms slower than
-the other two runs'), and the frame stays CPU-bound at 3.7–8.2 ms whatever draws the clusters.
+takes 0.03–0.04 ms off the cascades and 0.02–0.03 ms off the camera's raster, on both backends.
+The task stage is 2% slower than none on Vulkan and 21% on D3D12. **The frame column is the busy
+machine's, not the raster's**: the first run had the machine to itself for a moment and every
+other run did not; the gallery's frame is CPU-bound at about 3.5 ms when the machine is quiet
+(*The gallery at 1080p* above), and nothing a raster saves on the GPU moves it.
 
 **So `Auto` draws through the mesh path wherever the GPU has mesh shaders, and never through the
 task stage**; `MeshAmplified` stays a setting for measuring on other scenes and GPUs.

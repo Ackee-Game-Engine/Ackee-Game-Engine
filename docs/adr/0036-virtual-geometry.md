@@ -242,21 +242,25 @@ say which drew.
   way, the grid written into the per-draw uniform the mesh shaders already bind, so their storage
   bindings stay within the eight the Full tier promises. A test-only knob
   (`Renderer::set_mesh_row_width`) narrows the rows so both are tested on many rows.
-- **Workgroup memory is not zeroed for mesh and task stages** (`shader::mesh_stage_options`).
-  naga's HLSL zeroes it with the first lane alone, and a mesh shader's outputs live there until
-  the end: on D3D12 that serial store made the mesh raster slower than the vertex path it
-  replaces. Every engine mesh shader writes all the outputs below the counts it sets, which is all
-  the copy to the real outputs reads.
+- **Workgroup memory is not zeroed for mesh stages** (`shader::mesh_stage_options`, the meshlet
+  path's too). naga's HLSL zeroes it with the first lane alone, and a mesh shader's outputs live
+  there until the end: on D3D12 that serial store made the mesh raster slower than the vertex path
+  it replaces (1.117 against 0.811 ms; 0.444 ms without it). Every engine mesh shader writes all
+  the outputs below the counts it sets, which is all the copy to the real outputs reads. The
+  amplified pipelines keep the zeroing: wgpu 30 compiles a task stage with its mesh stage's
+  setting, and naga 30's HLSL for an unzeroed task stage passes its inner function a
+  `local_invocation_index` the wrapper never declared.
 
 **Amplification was measured and does not pay.** The task variant never decides visibility —
 the traversal has, for every view, and a task shader that culled on its own would starve the
 depth pyramid as Phase 17's did — so all it can do is expand: a task workgroup launches the mesh
 workgroups of 64 of the bin's clusters. On the stress scene (`examples/virtual_raster_bench.rs`:
 52,111 clusters in the camera's cut and 24,726 in four cascades, 1920×1080) the camera's raster
-and the cascades together took 0.565 ms (1,771 fps) on Vulkan with the mesh path, 0.605 ms
-(1,653 fps) with the task stage and 1.305 ms (766 fps) with the vertex path; on D3D12 0.620,
-0.641 and 1.176 ms (1,613, 1,560 and 850 fps). On the gallery the task stage was 2% slower on
-Vulkan and 10% on D3D12. The bar for `Auto` to take it was 10% and 0.05 ms *faster*; so `Auto`
+and the cascades together took 0.564 ms (1,773 fps) on Vulkan with the mesh path, 0.651 ms
+(1,535 fps) with the task stage and 1.304 ms (767 fps) with the vertex path; on D3D12 0.613,
+1.349 and 1.205 ms (1,632, 741 and 830 fps) — the task stage slower than no mesh shaders at all
+there, since it keeps the zeroing. On the gallery the task stage was 2% slower than none on
+Vulkan and 21% on D3D12. The bar for `Auto` to take it was 10% and 0.05 ms *faster*; so `Auto`
 never does, and `MeshAmplified` remains a setting for measuring. A richer payload — each
 cluster's view-model matrix, multiplied once in the task stage so the mesh lanes need not — was
 49% slower than the plain mesh path on Vulkan and does not build on D3D12 at all: naga 30's HLSL

@@ -6737,6 +6737,9 @@ impl RenderFrame {
 
     /// See [`Renderer::reload_shaders`].
     fn reload_shaders(&mut self) -> Result<(), String> {
+        // On this thread alone: the validation error scope below is this thread's (wgpu keeps
+        // them per thread), and a pipeline a worker built would fail outside it.
+        let _serial = SerialPipelines::begin();
         let shaders =
             BuiltShaders::build(&self.shader_sources, &self.caps).map_err(|e| e.to_string())?;
         // Built again from these sources, against this tier's frame layout, the next frame that
@@ -20778,10 +20781,34 @@ enum SceneJob {
 /// Whether pipelines built at start are built on the worker pool (Phase 33b): on unless
 /// `ACKEE_PARALLEL_PIPELINES=off`, which builds them one after another on the calling thread.
 pub(crate) fn parallel_pipelines() -> bool {
+    if SERIAL_HERE.with(std::cell::Cell::get) {
+        return false;
+    }
     match PARALLEL_PIPELINES.load(std::sync::atomic::Ordering::Relaxed) {
         1 => false,
         2 => true,
         _ => !std::env::var("ACKEE_PARALLEL_PIPELINES").is_ok_and(|value| value == "off"),
+    }
+}
+
+thread_local! {
+    /// Whether this thread builds its pipelines itself ([`SerialPipelines`]).
+    static SERIAL_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While alive, the pipelines this thread builds are built on it alone: for a rebuild inside a
+/// validation error scope (shader hot reload), which wgpu keeps per thread.
+struct SerialPipelines(bool);
+
+impl SerialPipelines {
+    fn begin() -> Self {
+        Self(SERIAL_HERE.with(|serial| serial.replace(true)))
+    }
+}
+
+impl Drop for SerialPipelines {
+    fn drop(&mut self) {
+        SERIAL_HERE.with(|serial| serial.set(self.0));
     }
 }
 

@@ -70,9 +70,8 @@ behind while its report goes. GlitchTip takes the events and attachments but doe
 minidumps.
 
 **Consent** is the player setting `privacy.crash_reports`: 1 agreed, 0 refused, not set not asked.
-Nothing is sent until it is 1. A game asks in its own first-launch screen or options and writes the
-setting by name (`setting_set`, ABI 1.13); the engine sees the change when the settings are saved.
-A refusal keeps the reports on the player's disk.
+Nothing is sent until it is 1, and a refusal keeps the reports on the player's disk. See
+[Asking for consent](#asking-for-consent).
 
 ## Telemetry
 With the player's agreement, and only then, a game can learn how it runs on players' machines.
@@ -96,6 +95,24 @@ and `time` (UTC), and one of:
 
 Nothing else is recorded: no names, no paths outside the game's assets, no input, nothing from
 the game's own state. The simulation never reads any of it.
+
+## Asking for consent
+Each of crash reports and telemetry is asked for separately, and only where the game names
+somewhere to send it. Two ways:
+
+- **The engine asks** (the default, `[privacy] prompt = "engine"`). On a player's first launch,
+  in a windowed run, a dialog over the game asks "Send crash reports?" and then "Share anonymous
+  statistics?", each with what is sent and a reminder that the answer can be changed in the
+  options. It is answered with the mouse, the arrows and Enter (or Y and N), or a pad (left and
+  right, A and B), and asked once.
+- **The game asks** (`[privacy] prompt = "game"`), in its own first-launch screen and options,
+  through the consent calls (ABI 1.21): `ctx.consent(Sharing::CrashReports)`,
+  `ctx.set_consent(Sharing::Telemetry, true)`, and `ctx.crash_reports_pending()` for a screen that
+  says the game closed unexpectedly last time. Both SDKs have them; see the
+  [gameplay API](gameplay-api.md).
+
+Either way the answers are the player settings `privacy.crash_reports` and `privacy.telemetry`, so
+an options screen that writes them by name works too.
 
 ## What to tell players
 A game that names a DSN or an endpoint should say so in its privacy policy and on its store page:

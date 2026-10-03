@@ -131,6 +131,17 @@ JSON batch. Sent on the next start, and only if the player agreed. See
 endpoint = "https://stats.example.com/ackee"
 ```
 
+### `[privacy]`
+
+Who asks the player for consent to crash reports and telemetry: `"engine"` (the default), a
+first-launch dialog, or `"game"`, the game's own screens through the consent calls. See
+[Asking for consent](../crash-reports.md#asking-for-consent).
+
+```toml
+[privacy]
+prompt = "game"
+```
+
 ## `game.toml`
 
 Written by `ackee package` next to the player. The player reads it when started without
@@ -147,6 +158,7 @@ input = "input.ron"
 dlss_project_id = "3b1f9a52-7c4e-4d0b-9e8a-5f2c6d1e0a47"  # the project's, when it has one
 crash_dsn = "https://<key>@o123456.ingest.sentry.io/7654321"  # the project's [crash] dsn
 telemetry_endpoint = "https://stats.example.com/ackee"  # the project's [telemetry] endpoint
+game_asks_consent = true              # [privacy] prompt = "game"; left out when the engine asks
 
 [window]
 title = "Ackee Blaster (Rust)"

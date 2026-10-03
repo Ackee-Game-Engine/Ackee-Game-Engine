@@ -1,7 +1,6 @@
 # ADR 0074: Crash reports and telemetry
 
-- **Status:** Accepted for the log files, panic reports, native crashes, sending and telemetry
-  (Phases 29a to 29d); the consent ABI and the engine's prompt (29e) are planned under it
+- **Status:** Accepted (Phase 29, ABI 1.21)
 - **Date:** 2026-10-03
 
 ## Context
@@ -84,6 +83,14 @@ The next start posts what earlier sessions queued as one batch and removes it on
 Withdrawing consent deletes the queue and the install id, so agreeing again starts a new one.
 The frame histogram is measured by the wall clock, not the engine's `Time`, whose delta is
 clamped and would hide the very hitches worth counting.
+
+### Consent is two player settings, with a typed ABI and an engine prompt over them
+`privacy.crash_reports` and `privacy.telemetry` (1, 0 or unset) are the whole of consent. ABI 1.21
+adds `consent_get`, `consent_set` and `crash_reports_pending` as typed calls over the same two
+settings, so a game's screens ask in their own style; `[privacy] prompt = "engine"`, the default,
+has the engine ask on first launch in a windowed run, with a dialog drawn in the UI layer and
+answered by mouse, keyboard or pad, one question at a time and only for what the game names a
+destination for.
 
 ### The user's decisions (2026-10-03)
 The **Sentry protocol** to an endpoint each game names, so sentry.io, a self-hosted Sentry and

@@ -2751,3 +2751,33 @@ ms):
   depth reuse like everything else (art).
 - **The main thread** stays within its 10 ms at every preset and view: 3-6 ms, 7-8 ms in the boss
   wave (the Pale Hart, its lanterns and 30 enemies), whose 99th percentile reaches 12-15 ms.
+
+## Builds: dependency debug information and rust-lld (Phase 30c)
+
+Two changes to how the engine builds, measured on the RTX 4070 machine (Ryzen, 12 threads,
+Windows 11) while other builds and GPU tests were running, so the numbers are a range rather
+than a figure.
+
+**Dependencies keep line tables only.** `[profile.dev.package."*"] debug = "line-tables-only"`
+in the workspace `Cargo.toml`: backtraces through a dependency still name the file and line,
+and the engine's own crates keep full debug information. Full information for every dependency
+had put about 32 GB of PDBs into a warm `target/debug`. Local CI already built this way
+(`CARGO_PROFILE_DEV_DEBUG=line-tables-only` in `scripts/ci-local.sh`), so CI's numbers do not
+move.
+
+**rust-lld, opt in.** `.cargo/config_fast_builds.toml` links with the LLVM linker rustup ships;
+pass it with `cargo --config .cargo/config_fast_builds.toml ...`. One line added to
+`crates/ackee_render/tests/graph.rs`, then `cargo test -p ackee_render --test graph --no-run`
+(one crate compiled, the 17 MB test binary linked), four runs each, each linker with a warm
+target directory of its own:
+
+| Linker | Runs (s) | Median |
+|---|---|---|
+| MSVC `link.exe` (default) | 9.3, 7.8, 6.7, 6.4 | 7.3 s |
+| `rust-lld` | 6.7, 5.9, 5.3, 5.3 | 5.6 s |
+
+About 1.7 s (a fifth) off every test binary's rebuild, and `ackee_ngx.dll`, which links
+NVIDIA's NGX library, links with it too. It stays opt-in rather than the default: changing the
+linker changes cargo's fingerprint for every crate, so the first build after switching either
+way rebuilds all 206 of them (about five minutes here), which would land on everyone the day it
+changed and on every worktree that toggles it.

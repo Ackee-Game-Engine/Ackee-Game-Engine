@@ -216,3 +216,7 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+# Phase 30c: dependencies keep line tables only (backtraces still name the line); the engine's
+# own crates keep full information. Full information for every dependency put about 32 GB
+# of PDBs in a warm target/debug.
+debug = "line-tables-only"

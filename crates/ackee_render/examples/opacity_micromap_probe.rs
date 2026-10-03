@@ -122,7 +122,10 @@ fn atlas(size: u32) -> ImageData {
     let mut rgba8 = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {
         for x in 0..size {
-            let (u, v) = ((x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
+            let (u, v) = (
+                (x as f32 + 0.5) / size as f32,
+                (y as f32 + 0.5) / size as f32,
+            );
             let mut alpha = 0.0f32;
             for &(cx, cy, radius, angle) in &leaves {
                 let (dx, dy) = (u - cx, v - cy);
@@ -225,10 +228,7 @@ fn scene(renderer: &mut Renderer, options: &Options, micromaps: bool) -> Scene {
         template: MaterialTemplate::Masked,
         alpha_cutoff: cutoff,
         base_color: [1.0, 1.0, 1.0, 1.0],
-        base_color_texture: Some(MaterialTexture {
-            texture,
-            uv_set: 0,
-        }),
+        base_color_texture: Some(MaterialTexture { texture, uv_set: 0 }),
         double_sided: true,
         roughness: 0.6,
         ..Default::default()
@@ -321,11 +321,7 @@ fn scene(renderer: &mut Renderer, options: &Options, micromaps: bool) -> Scene {
     let mut rays = Vec::new();
     for y in 0..64 {
         for x in 0..128 {
-            let target = Vec3::new(
-                x as f32 / 128.0 * 24.0 - 12.0,
-                y as f32 / 64.0 * 6.0,
-                -6.0,
-            );
+            let target = Vec3::new(x as f32 / 128.0 * 24.0 - 12.0, y as f32 / 64.0 * 6.0, -6.0);
             rays.push(Ray {
                 origin: eye.to_array(),
                 tmin: 0.0,
@@ -395,7 +391,9 @@ fn measure(mode: Mode, options: &Options) -> Option<Measured> {
         .push_error_scope(wgpu::ErrorFilter::Validation);
     let frame = |renderer: &mut Renderer| {
         let start = Instant::now();
-        renderer.render_world(&scene.world).expect("the frame renders");
+        renderer
+            .render_world(&scene.world)
+            .expect("the frame renders");
         renderer
             .device()
             .poll(wgpu::PollType::wait_indefinitely())
@@ -443,7 +441,9 @@ fn measure(mode: Mode, options: &Options) -> Option<Measured> {
             }
         }
     }
-    let traced = renderer.trace_rays(&scene.rays).expect("the renderer traces");
+    let traced = renderer
+        .trace_rays(&scene.rays)
+        .expect("the renderer traces");
     times.sort();
     Some(Measured {
         mode,
@@ -465,7 +465,11 @@ fn main() {
         options.trees,
         options.cards,
         options.texture,
-        if options.mips { "with mips" } else { "without mips" },
+        if options.mips {
+            "with mips"
+        } else {
+            "without mips"
+        },
         options.width,
         options.height
     );

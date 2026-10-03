@@ -4798,8 +4798,22 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
     let prefab_scale = merged.transform.scale;
     merged.transform = instance.transform;
     merged.transform.scale = std::array::from_fn(|i| instance.transform.scale[i] * prefab_scale[i]);
+    // The list below is also a pattern naming every field of `EntityDesc`, so a section added
+    // to the format and not to the list fails to compile rather than dropping every instance's
+    // override of it (seven sections once were dropped that way).
     macro_rules! take {
-        ($($field:ident),*) => { $( if instance.$field.is_some() { merged.$field.clone_from(&instance.$field); } )* };
+        ($($field:ident),*) => {
+            let EntityDesc {
+                id: _,
+                name: _,
+                prefab: _,
+                transform: _,
+                components: _,
+                children: _,
+                $($field),*
+            } = instance;
+            $( if $field.is_some() { merged.$field.clone_from($field); } )*
+        };
     }
     take!(
         mesh,

@@ -255,8 +255,9 @@ pub fn wants_reflections(project: &Project) -> bool {
 /// Copies `dxcompiler.dll` and `dxil.dll` into a package, so the game traces rays on D3D12
 /// rather than falling back to the screen-space reflections.
 ///
-/// They come from the Windows SDK (`scripts/fetch-dxc.ps1` puts them beside `ackee_player`),
-/// whose licence lists both by name as redistributable with a Classic Windows application.
+/// `scripts/fetch-dxc.ps1` puts them beside `ackee_player`: DXC 1.9 from Microsoft's
+/// redistributable NuGet package by default, or the Windows SDK's DXC 1.8, with the terms of
+/// whichever it took in [`DXC_NOTICE`].
 /// An installation without them packages a game without them: the player then says at startup
 /// why it is not tracing, and everything else is the same.
 fn dxc(out: &Path) -> Result<Vec<PathBuf>, String> {

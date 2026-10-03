@@ -4745,14 +4745,20 @@ impl Renderer {
             .unwrap_or(&frame_layout_downlevel);
         let parameters = crate::parameters::MaterialParameterTable::new(&device);
         let material_surface_maps = caps.tier == Tier::Full;
-        let material_entries = material_layout_entries(material_surface_maps);
+        // Texture streaming's feedback buffer is one more storage buffer in the fragment stage
+        // of every material pass, which the visibility resolve has eight of already: only where
+        // the device binds more than eight (every Full desktop GPU).
+        let texture_feedback = material_surface_maps
+            && device.limits().max_storage_buffers_per_shader_stage
+                > RenderCaps::FULL_STORAGE_BUFFERS;
+        let material_entries = material_layout_entries(material_surface_maps, texture_feedback);
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee material layout"),
             entries: &material_entries,
         });
         // Texture streaming's feedback words (Phase 28i), which every material of the layout
         // that has binding 13 binds, whether or not anything ever streams.
-        let feedback_ring = material_surface_maps.then(|| {
+        let feedback_ring = texture_feedback.then(|| {
             crate::texture_feedback::FeedbackRing::new(
                 &device,
                 crate::texture_streaming::MAX_STREAMED_TEXTURES,
@@ -18684,9 +18690,14 @@ async fn request_device(
     // to the downlevel default while the caps say Full is a validation error waiting for the
     // first frame that culls, which is what it was. An adapter that has only four (WebGL2, GL)
     // keeps four and is the Downlevel tier, which binds none of them.
+    //
+    // Sixteen where the adapter has them (every desktop GPU of the Full tier): texture
+    // streaming's feedback buffer is a ninth in the fragment stage of every material pass,
+    // beside the visibility resolve's eight (Phase 28i). An adapter with eight keeps eight and
+    // does not stream.
     limits.max_storage_buffers_per_shader_stage = limits
         .max_storage_buffers_per_shader_stage
-        .max(adapter.limits().max_storage_buffers_per_shader_stage.min(8));
+        .max(adapter.limits().max_storage_buffers_per_shader_stage.min(16));
     // Seven colour targets and 44 bytes of them a sample for the pre-pass that also writes
     // DLSS Ray Reconstruction's guides (`ray_reconstruction.rs`), where the downlevel defaults
     // are four and 32. Raised to what the adapter offers, up to eight and 64: an adapter with
@@ -21052,7 +21063,10 @@ fn view_proj_view(camera: &FrameCamera) -> Mat4 {
 /// thickness and anisotropy are its factors alone, so its glass is still glass and its brushed
 /// metal still stretches -- uniformly. Parallax and the detail normal go with it. That is the
 /// same trade the tier makes for decals, the aerial perspective and the fog's shadows.
-pub(crate) fn material_layout_entries(full: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
+pub(crate) fn material_layout_entries(
+    full: bool,
+    texture_feedback: bool,
+) -> Vec<wgpu::BindGroupLayoutEntry> {
     let uniform = |binding| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -21089,6 +21103,8 @@ pub(crate) fn material_layout_entries(full: bool) -> Vec<wgpu::BindGroupLayoutEn
             material_texture_entry(11),
             material_texture_entry(12),
         ]);
+    }
+    if full && texture_feedback {
         // Texture streaming's feedback (Phase 28i): one buffer every material binds, which
         // only shaders built with `TEXTURE_FEEDBACK` write.
         entries.push(wgpu::BindGroupLayoutEntry {

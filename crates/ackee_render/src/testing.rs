@@ -41,7 +41,7 @@ fn entries(group: Group) -> Vec<wgpu::BindGroupLayoutEntry> {
         // Ray queries and mesh shaders add to the Full tier only, and neither is a thing a
         // Downlevel device has, so the count below is the tier's floor either way.
         Group::Frame { full } => crate::clustered::gpu::frame_layout_entries(full, false, false),
-        Group::Material { full } => crate::renderer::material_layout_entries(full),
+        Group::Material { full } => crate::renderer::material_layout_entries(full, full),
         Group::Morph { full, skinned } => crate::morphs::morph_layout_entries(full, skinned),
     }
 }

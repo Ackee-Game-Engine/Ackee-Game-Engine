@@ -317,19 +317,24 @@ impl TextureStreamer {
             .any(|e| e.busy() || e.planned != e.resident)
     }
 
-    /// Whether every texture has what it wants -- or as much of it as the budget allows, with
-    /// nothing left to read, evict or swap.
+    /// Whether every texture the last feedback saw has what it wants -- or as much of it as
+    /// the budget allows, counting what it could take from textures seen less recently -- with
+    /// nothing left to read, evict or swap. A texture out of view is settled whatever it has:
+    /// nothing reads levels for what no frame is sampling.
     pub fn is_settled(&self) -> bool {
         if self.is_busy() {
             return false;
         }
         let committed = self.committed_bytes();
-        self.entries.values().all(|entry| {
+        let budget = self.settings.budget_bytes;
+        self.entries.iter().all(|(slot, entry)| {
             entry.failed
+                || entry.seen_bits & 1 == 0
                 || entry.resident <= entry.wanted
-                // Wants more, and the next level does not fit.
-                || committed + entry.info.level_bytes[entry.resident as usize - 1]
-                    > self.settings.budget_bytes
+                // Wants more, and not even the next level fits.
+                || committed.saturating_sub(self.evictable(entry.last_seen, *slot))
+                    + entry.info.level_bytes[entry.resident as usize - 1]
+                    > budget
         })
     }
 

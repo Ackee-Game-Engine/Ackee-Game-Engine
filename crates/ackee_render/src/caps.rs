@@ -133,7 +133,7 @@ pub struct RenderCaps {
 
 impl RenderCaps {
     /// Storage buffers per shader stage the Full tier relies on (WebGPU guarantees 8).
-    const FULL_STORAGE_BUFFERS: u32 = 8;
+    pub(crate) const FULL_STORAGE_BUFFERS: u32 = 8;
 
     /// What an adapter must have for [`RenderCaps::ray_query`]. The geometry arena keeps
     /// positions as `Float32x3`, which every ray-tracing adapter accepts as BLAS input, so

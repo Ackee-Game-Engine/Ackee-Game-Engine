@@ -627,7 +627,11 @@ impl Audio {
             .map(|finished| finished.try_iter().collect())
             .unwrap_or_default();
         for handle in done {
-            if self.spatial.get(&handle).is_some_and(|sound| !sound.looping) {
+            if self
+                .spatial
+                .get(&handle)
+                .is_some_and(|sound| !sound.looping)
+            {
                 self.spatial.remove(&handle);
             }
         }
@@ -1240,13 +1244,32 @@ mod tests {
     fn without_a_device_old_positional_one_shots_are_forgotten_first() {
         let mut audio = Audio::silent();
         let looped = audio.next_handle();
-        audio.play_at(looped, Bus::Sfx, "a.wav", Vec3::ZERO, 1.0, Spatial::default(), true);
+        audio.play_at(
+            looped,
+            Bus::Sfx,
+            "a.wav",
+            Vec3::ZERO,
+            1.0,
+            Spatial::default(),
+            true,
+        );
         for _ in 0..MAX_TRACKED_ONE_SHOTS + 10 {
             let handle = audio.next_handle();
-            audio.play_at(handle, Bus::Sfx, "b.wav", Vec3::ZERO, 1.0, Spatial::default(), false);
+            audio.play_at(
+                handle,
+                Bus::Sfx,
+                "b.wav",
+                Vec3::ZERO,
+                1.0,
+                Spatial::default(),
+                false,
+            );
         }
         assert_eq!(audio.spatial_handles().count(), MAX_TRACKED_ONE_SHOTS + 1);
-        assert!(audio.spatial_sound(looped).is_some(), "loops stay until stopped");
+        assert!(
+            audio.spatial_sound(looped).is_some(),
+            "loops stay until stopped"
+        );
         assert!(audio.spatial_sound(SoundHandle(2)).is_none());
     }
 

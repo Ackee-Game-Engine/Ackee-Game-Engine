@@ -684,10 +684,7 @@ mod tests {
                 ..Default::default()
             },
         ));
-        world.spawn_bundle((
-            Transform::from_xyz(x, 0.0, -1.0),
-            Name("Walker".to_owned()),
-        ))
+        world.spawn_bundle((Transform::from_xyz(x, 0.0, -1.0), Name("Walker".to_owned())))
     }
 
     /// Runs `frames` frames of a walker moving 0.5 m to the right a frame with a loop on it,
@@ -735,11 +732,7 @@ mod tests {
         let (lines, mixes) = walk(25);
         // From well to the left, through the middle, to the right: the pan follows the walker.
         assert!(mixes[0].left > mixes[0].right, "{:?}", mixes[0]);
-        assert!(
-            mixes[24].right > mixes[24].left,
-            "{:?}",
-            mixes[24]
-        );
+        assert!(mixes[24].right > mixes[24].left, "{:?}", mixes[24]);
         let mut world = world_with_requests();
         let walker = scene_with_walker(&mut world, 2.0);
         let handle = play_at(
@@ -754,8 +747,19 @@ mod tests {
         attach(&mut world, handle, walker);
         let requests = std::mem::take(world.resource_mut::<EngineRequests>().unwrap());
         apply_requests(&mut world, Path::new("assets"), requests.audio);
-        let at = |world: &World| world.resource::<Audio>().unwrap().spatial_sound(handle).unwrap().position;
-        assert_eq!(at(&world), Vec3::new(2.0, 0.0, -1.0), "placed on its entity at once");
+        let at = |world: &World| {
+            world
+                .resource::<Audio>()
+                .unwrap()
+                .spatial_sound(handle)
+                .unwrap()
+                .position
+        };
+        assert_eq!(
+            at(&world),
+            Vec3::new(2.0, 0.0, -1.0),
+            "placed on its entity at once"
+        );
         world.get_mut::<Transform>(walker).unwrap().translation = Vec3::new(5.0, 1.0, 3.0);
         update_spatial_audio(&mut world);
         assert_eq!(at(&world), Vec3::new(5.0, 1.0, 3.0), "and moved with it");
@@ -807,7 +811,10 @@ mod tests {
         let listener = world.resource::<Audio>().unwrap().listener();
         assert_eq!(listener.position, Vec3::new(1.0, 2.0, 3.0));
         // Turned round, its right is the world's left.
-        assert!((listener.right - Vec3::NEG_X).length() < 1e-6, "{listener:?}");
+        assert!(
+            (listener.right - Vec3::NEG_X).length() < 1e-6,
+            "{listener:?}"
+        );
     }
 
     #[test]

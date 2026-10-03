@@ -187,10 +187,7 @@ pub fn stereo_gains(gain: f32, pan: f32) -> [f32; 2] {
     }
     let mix = (pan + 1.0) * 0.5;
     let sqrt2 = std::f32::consts::SQRT_2;
-    [
-        gain * (1.0 - mix).sqrt() * sqrt2,
-        gain * mix.sqrt() * sqrt2,
-    ]
+    [gain * (1.0 - mix).sqrt() * sqrt2, gain * mix.sqrt() * sqrt2]
 }
 
 #[cfg(test)]
@@ -200,13 +197,28 @@ mod tests {
     #[test]
     fn a_sound_to_the_listener_s_left_is_louder_on_the_left() {
         let listener = Listener::default();
-        let left = mix(&listener, Vec3::new(-5.0, 0.0, 0.0), 1.0, &Spatial::default());
+        let left = mix(
+            &listener,
+            Vec3::new(-5.0, 0.0, 0.0),
+            1.0,
+            &Spatial::default(),
+        );
         assert!(left.pan < -0.99, "{left:?}");
         assert!(left.left > left.right, "{left:?}");
-        let right = mix(&listener, Vec3::new(5.0, 0.0, 0.0), 1.0, &Spatial::default());
+        let right = mix(
+            &listener,
+            Vec3::new(5.0, 0.0, 0.0),
+            1.0,
+            &Spatial::default(),
+        );
         assert!(right.right > right.left, "{right:?}");
         // Straight ahead is in the middle.
-        let ahead = mix(&listener, Vec3::new(0.0, 0.0, -5.0), 1.0, &Spatial::default());
+        let ahead = mix(
+            &listener,
+            Vec3::new(0.0, 0.0, -5.0),
+            1.0,
+            &Spatial::default(),
+        );
         assert_eq!(ahead.left, ahead.right);
         // Turned round, the same sound is on the other side.
         let turned = Listener {
@@ -227,7 +239,11 @@ mod tests {
         let listener = Listener::default();
         for distance in [20.0, 21.0, 1000.0, f32::INFINITY] {
             let far = mix(&listener, Vec3::new(0.0, 0.0, distance), 1.0, &spatial);
-            assert_eq!((far.gain, far.left, far.right), (0.0, 0.0, 0.0), "{distance}");
+            assert_eq!(
+                (far.gain, far.left, far.right),
+                (0.0, 0.0, 0.0),
+                "{distance}"
+            );
         }
         let near = mix(&listener, Vec3::new(0.0, 0.0, 1.5), 0.8, &spatial);
         assert_eq!(near.gain, 0.8);

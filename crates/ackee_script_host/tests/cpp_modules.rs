@@ -221,7 +221,8 @@ fn cpp_front_of_house_from_gameplay_code() {
     let rust = {
         let mut world = World::new();
         let mut host = ScriptHost::new();
-        host.load_module(&mut world, common::probe_rust("a")).unwrap();
+        host.load_module(&mut world, common::probe_rust("a"))
+            .unwrap();
         let run = common::check_front_of_house(&mut host, &mut world, "probe_rust.Concierge");
         host.unload_all(&mut world);
         run
@@ -242,7 +243,11 @@ fn cpp_front_of_house_from_gameplay_code() {
                 .map(|v| v.to_bits())
                 .collect()
         };
-        assert_eq!(bits(&cpp.lines), bits(&rust.lines), "{target}: debug lines to the bit");
+        assert_eq!(
+            bits(&cpp.lines),
+            bits(&rust.lines),
+            "{target}: debug lines to the bit"
+        );
         assert_eq!(cpp.lines, rust.lines, "{target}");
         assert_eq!(cpp.properties, rust.properties, "{target}");
         assert_eq!(cpp.capture, rust.capture, "{target}");

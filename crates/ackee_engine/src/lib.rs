@@ -26,8 +26,6 @@ pub mod cook;
 mod display;
 #[cfg(windows)]
 mod display_windows;
-#[cfg(windows)]
-mod key_labels_windows;
 pub mod engine_components;
 mod error;
 pub mod faces;
@@ -35,6 +33,8 @@ pub mod frame_pacing;
 pub mod game;
 pub mod hair;
 pub mod import_report;
+#[cfg(windows)]
+mod key_labels_windows;
 pub mod lightning;
 pub mod limits;
 pub mod navigation;

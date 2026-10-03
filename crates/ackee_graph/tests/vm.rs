@@ -322,7 +322,10 @@ fn an_eased_tween_follows_its_curve() {
     fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
     vm::tick(&program, &mut instance, &mut host, 0.5);
     let eased = 0.0f32 + (10.0 - 0.0) * ackee_core::ease::Ease::QuadIn.apply(0.5);
-    assert_eq!(instance.variable(&program, "level"), Some(&Value::F32(eased)));
+    assert_eq!(
+        instance.variable(&program, "level"),
+        Some(&Value::F32(eased))
+    );
     assert_eq!(instance.variable(&program, "level"), Some(&Value::F32(2.5)));
     assert_eq!(instance.variable(&program, "share"), Some(&Value::F32(0.5)));
 }

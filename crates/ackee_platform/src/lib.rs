@@ -17,7 +17,6 @@ pub use actions::{
     AnalogBinding, AxisBinding, Binding, INPUT_RECORDING_VERSION, InputMap, InputRecording,
     KeyEvent, MouseEvent, MouseInput, PadEvent, PadInput, TextEvent, WheelDirection,
 };
-pub use text_input::{KeyboardLayout, TextCapture};
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::GamepadBackend;
 pub use display::{DisplayInfo, DisplayMode, MonitorInfo, PendingWindowMode, WindowMode};
@@ -25,6 +24,7 @@ pub use gamepad::{
     AxisDirection, InputDevice, MAX_PADS, PadAxis, PadButton, PadFamily, PadSettings, PadState,
     PadStick, Rumble, radial_deadzone, trigger_deadzone,
 };
+pub use text_input::{KeyboardLayout, TextCapture};
 pub use winit::event::MouseButton;
 use winit::event::{ElementState, WindowEvent};
 pub use winit::keyboard::KeyCode;

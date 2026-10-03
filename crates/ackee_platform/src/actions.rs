@@ -1110,7 +1110,15 @@ mod tests {
         // control characters, which are keys and not text.
         let mut input = Input::default();
         let mut recording = InputRecording::default();
-        let typed = ["", "Ad", "", "\u{8}", "a l\u{e9}gende", "\u{65e5}\u{672c}\r", ""];
+        let typed = [
+            "",
+            "Ad",
+            "",
+            "\u{8}",
+            "a l\u{e9}gende",
+            "\u{65e5}\u{672c}\r",
+            "",
+        ];
         for (frame, text) in typed.iter().enumerate() {
             input.add_text(text);
             recording.record(frame as u64, &input);
@@ -1134,8 +1142,9 @@ mod tests {
             ]
         );
         // Saved, it says format 3; loaded and replayed, every frame reads what was typed.
-        let saved = ron::ser::to_string_pretty(&recording, ron::ser::PrettyConfig::new().depth_limit(2))
-            .unwrap();
+        let saved =
+            ron::ser::to_string_pretty(&recording, ron::ser::PrettyConfig::new().depth_limit(2))
+                .unwrap();
         assert!(saved.contains("version: 3"), "{saved}");
         let loaded: InputRecording = ron::from_str(&saved).unwrap();
         assert_eq!(loaded, recording);
@@ -1146,6 +1155,9 @@ mod tests {
             read.push(input.text().to_owned());
             input.end_frame();
         }
-        assert_eq!(read, ["", "Ad", "", "", "a l\u{e9}gende", "\u{65e5}\u{672c}", ""]);
+        assert_eq!(
+            read,
+            ["", "Ad", "", "", "a l\u{e9}gende", "\u{65e5}\u{672c}", ""]
+        );
     }
 }

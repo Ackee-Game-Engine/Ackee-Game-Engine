@@ -17683,7 +17683,14 @@ impl RenderFrame {
                     });
                     if let Some(canvas) = canvas {
                         ui.draw(
-                            device, queue, ctx.encoder, target, canvas, ui_fonts, ui_images, size,
+                            device,
+                            queue,
+                            ctx.encoder,
+                            target,
+                            canvas,
+                            ui_fonts,
+                            ui_images,
+                            size,
                         );
                     }
                 });
@@ -17728,7 +17735,13 @@ impl RenderFrame {
                     graph.add_pass("ui", &[], &[output], |ctx| {
                         let target = ctx.view(output);
                         ui.draw(
-                            device, queue, ctx.encoder, target, canvas, &ui_fonts, &ui_images,
+                            device,
+                            queue,
+                            ctx.encoder,
+                            target,
+                            canvas,
+                            &ui_fonts,
+                            &ui_images,
                             size,
                         );
                     });

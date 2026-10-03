@@ -830,7 +830,10 @@ mod tests {
                     cursor = (0, cursor.1 + row_height + 1);
                     row_height = 0;
                 }
-                assert!(cursor.1 + h + 1 <= ATLAS_SIZE, "the old atlas would have cleared");
+                assert!(
+                    cursor.1 + h < ATLAS_SIZE,
+                    "the old atlas would have cleared"
+                );
                 let (x0, y0) = cursor;
                 let size = ATLAS_SIZE as f32;
                 glyph.uv = [
@@ -896,10 +899,28 @@ mod tests {
         let lines: [(f32, f32, f32, TextAlign, &str); 8] = [
             (28.0, 20.0, 36.0, TextAlign::Left, "SCORE 01200"),
             (640.0, 380.0, 30.0, TextAlign::Center, "Final score 4350"),
-            (640.0, 430.0, 26.0, TextAlign::Center, "Press R to play again"),
+            (
+                640.0,
+                430.0,
+                26.0,
+                TextAlign::Center,
+                "Press R to play again",
+            ),
             (1260.0, 16.0, 18.0, TextAlign::Right, "FPS 59.9 | 16.70 ms"),
-            (20.0, 690.0, 15.0, TextAlign::Left, "Lives: 3   Wave 7/12   [E] Interact"),
-            (300.5, 211.25, 21.7, TextAlign::Left, "Mixed Case, punctuation!? (0-9) #&*@"),
+            (
+                20.0,
+                690.0,
+                15.0,
+                TextAlign::Left,
+                "Lives: 3   Wave 7/12   [E] Interact",
+            ),
+            (
+                300.5,
+                211.25,
+                21.7,
+                TextAlign::Left,
+                "Mixed Case, punctuation!? (0-9) #&*@",
+            ),
             (640.0, 100.0, 48.0, TextAlign::Center, "PAUSED"),
             (900.0, 600.0, 12.0, TextAlign::Right, "v0.1.0 ~ ackee"),
         ];

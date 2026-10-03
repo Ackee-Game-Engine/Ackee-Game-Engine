@@ -128,7 +128,10 @@ pub fn check_front_of_house(
         panic!("{type_name}: measurements are numbers");
     };
     assert!(width > 0.0 && width <= 120.0, "{type_name}: {width}");
-    assert!(height >= 40.0 && height % 20.0 == 0.0, "{type_name}: {height}");
+    assert!(
+        height >= 40.0 && height % 20.0 == 0.0,
+        "{type_name}: {height}"
+    );
     let fonts = world.resource::<UiFonts>().unwrap();
     assert_eq!(
         ackee_render::text::measure(fonts, 1, 20.0, "你好 world, the quick brown fox", 120.0),
@@ -160,7 +163,11 @@ pub fn check_front_of_house(
         PropertyValue::String("h\u{e9}llo".into()),
         "{type_name}"
     );
-    assert_eq!(get("label"), PropertyValue::String("Z".into()), "{type_name}");
+    assert_eq!(
+        get("label"),
+        PropertyValue::String("Z".into()),
+        "{type_name}"
+    );
     let capture = world.resource::<TextCapture>().is_some_and(|c| c.wanted);
     assert!(capture, "{type_name}");
 

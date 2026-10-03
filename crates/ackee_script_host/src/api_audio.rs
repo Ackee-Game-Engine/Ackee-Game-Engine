@@ -89,9 +89,9 @@ pub(crate) unsafe extern "C" fn sound_play_at(
     spatial: *const AckeeSoundSpatial,
 ) -> u32 {
     // SAFETY: the module passes a valid string, and null or readable values.
-    let (Some(path), Some(position)) = (unsafe { text(path, length) }, unsafe {
-        position.as_ref()
-    }) else {
+    let (Some(path), Some(position)) =
+        (unsafe { text(path, length) }, unsafe { position.as_ref() })
+    else {
         return 0;
     };
     // SAFETY: as above.

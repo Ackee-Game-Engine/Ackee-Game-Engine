@@ -221,11 +221,11 @@ pub(crate) unsafe extern "C" fn ui_measure_text(
 ) {
     // SAFETY: the module passes a valid string.
     let measured = match unsafe { text(value, length) } {
-        Some(value) => with_host_parallel_safe(host, [0.0, 0.0], |_, world| match world
-            .resource::<UiFonts>()
-        {
-            Some(fonts) => measure(fonts, font, size, value, max_width),
-            None => measure(&UiFonts::default(), font, size, value, max_width),
+        Some(value) => with_host_parallel_safe(host, [0.0, 0.0], |_, world| {
+            match world.resource::<UiFonts>() {
+                Some(fonts) => measure(fonts, font, size, value, max_width),
+                None => measure(&UiFonts::default(), font, size, value, max_width),
+            }
         }),
         None => [0.0, 0.0],
     };

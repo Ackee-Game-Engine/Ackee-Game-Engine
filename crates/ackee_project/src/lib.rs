@@ -1054,12 +1054,17 @@ mod tests {
             "[project]\nname = \"x\"\nlanguage = \"rust\"\n\n[ui]\nfonts = [\"fonts/NotoSansJP.otf\", \"fonts/NotoSansSC.otf\"]\n\n[debug]\nlines = false\noverlay_key = \"Backquote\"\n",
         )
         .unwrap();
-        assert_eq!(set.ui.fonts, ["fonts/NotoSansJP.otf", "fonts/NotoSansSC.otf"]);
+        assert_eq!(
+            set.ui.fonts,
+            ["fonts/NotoSansJP.otf", "fonts/NotoSansSC.otf"]
+        );
         assert!(!set.debug.lines);
         assert_eq!(set.debug.overlay_key, "Backquote");
         assert!(
-            Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n[debug]\nline = false\n")
-                .is_err(),
+            Manifest::parse(
+                "[project]\nname = \"x\"\nlanguage = \"rust\"\n[debug]\nline = false\n"
+            )
+            .is_err(),
             "a misspelt key is an error"
         );
     }

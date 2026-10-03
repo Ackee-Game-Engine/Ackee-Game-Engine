@@ -165,10 +165,14 @@ unsafe extern "C" fn on_tick(object: *mut c_void, context: *const Context, _: f3
         (api.set_transform)(context.host, context.entity, &transform);
         if this.table_holds_1_21 {
             let table = context.api.cast::<u8>();
-            let consent_get: unsafe extern "C" fn(*mut c_void, u32) -> i32 =
-                table.add(CONSENT_GET).cast::<unsafe extern "C" fn(*mut c_void, u32) -> i32>().read();
-            let pending: unsafe extern "C" fn(*mut c_void) -> u32 =
-                table.add(CRASH_REPORTS_PENDING).cast::<unsafe extern "C" fn(*mut c_void) -> u32>().read();
+            let consent_get: unsafe extern "C" fn(*mut c_void, u32) -> i32 = table
+                .add(CONSENT_GET)
+                .cast::<unsafe extern "C" fn(*mut c_void, u32) -> i32>()
+                .read();
+            let pending: unsafe extern "C" fn(*mut c_void) -> u32 = table
+                .add(CRASH_REPORTS_PENDING)
+                .cast::<unsafe extern "C" fn(*mut c_void) -> u32>()
+                .read();
             this.consent = consent_get(context.host, 0);
             this.pending = pending(context.host) as i32;
         }

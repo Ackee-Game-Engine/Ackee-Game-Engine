@@ -127,9 +127,21 @@ impl Context<'_> {
     ) {
         let corner = |i: usize| {
             let local = Vec3::new(
-                if i & 1 == 0 { -half_extents.x } else { half_extents.x },
-                if i & 2 == 0 { -half_extents.y } else { half_extents.y },
-                if i & 4 == 0 { -half_extents.z } else { half_extents.z },
+                if i & 1 == 0 {
+                    -half_extents.x
+                } else {
+                    half_extents.x
+                },
+                if i & 2 == 0 {
+                    -half_extents.y
+                } else {
+                    half_extents.y
+                },
+                if i & 4 == 0 {
+                    -half_extents.z
+                } else {
+                    half_extents.z
+                },
             );
             let turned = rotate(rotation, local);
             Vec3::new(

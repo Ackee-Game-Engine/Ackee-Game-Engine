@@ -77,7 +77,9 @@ impl UiFonts {
         // Parsed once a process: every frame without fonts of its own makes one of these.
         static HACK: std::sync::OnceLock<Arc<Face>> = std::sync::OnceLock::new();
         let hack = HACK.get_or_init(|| {
-            Arc::new(Face::from_bytes("Hack", DEFAULT_FONT_BYTES).expect("the bundled font is valid"))
+            Arc::new(
+                Face::from_bytes("Hack", DEFAULT_FONT_BYTES).expect("the bundled font is valid"),
+            )
         });
         Self {
             root: root.into(),
@@ -308,7 +310,11 @@ mod tests {
         let hack = &fonts.face(0).unwrap().font;
         for left in ' '..='~' {
             for right in ' '..='~' {
-                assert_eq!(hack.horizontal_kern(left, right, 24.0), None, "{left}{right}");
+                assert_eq!(
+                    hack.horizontal_kern(left, right, 24.0),
+                    None,
+                    "{left}{right}"
+                );
             }
         }
         // And every advance is the monospace one `text_width` assumes.

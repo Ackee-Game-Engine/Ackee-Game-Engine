@@ -3,6 +3,8 @@
 // rays and the shadow rays at their hits all go through it) and `ray_hit_surface` for what was
 // hit. `Renderer::trace_rays` runs it, for the tests and tools that ask what a ray meets.
 
+// Counts the candidate hits each ray gave the shader, into `candidates`.
+#define RAY_COUNT_CANDIDATES
 #include "common/lighting.wgsl"
 #include "common/ray_scene.wgsl"
 
@@ -21,7 +23,8 @@ struct TracedHit {
     primitive: u32,
     geometry: u32,
     position: vec3<f32>,
-    pad0: f32,
+    // The candidate hits the trace gave the shader (`ray_candidates`).
+    candidates: u32,
     normal: vec3<f32>,
     pad1: f32,
 };
@@ -35,6 +38,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let ray = trace_rays_in[id.x];
+    ray_candidates = 0u;
     let hit = ray_trace(ray.origin, ray.direction, ray.tmin, ray.tmax);
     var out: TracedHit;
     out.t = -1.0;
@@ -52,5 +56,6 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         out.position = surface.position;
         out.normal = surface.geometric_normal;
     }
+    out.candidates = ray_candidates;
     trace_hits[id.x] = out;
 }

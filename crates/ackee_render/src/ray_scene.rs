@@ -499,6 +499,8 @@ struct SkinnedInstance {
     vertices: ArenaRange,
     blas: wgpu::Blas,
     size: wgpu::BlasTriangleGeometrySizeDescriptor,
+    /// Whether its geometry is marked opaque: the character's material is not masked.
+    opaque: bool,
     /// Whether it has been built over `vertices`, after which builds are refits.
     built: bool,
     /// The last frame it was seen in, so a character that despawns gives its structure back.
@@ -528,6 +530,31 @@ struct Dispatch {
     /// Dynamic offsets for `group`.
     offsets: Vec<u32>,
     workgroups: (u32, u32),
+}
+
+/// What a mesh's BLAS is built as, which is the other half of its key: a mesh drawn with an
+/// opaque material and with a masked one has a structure for each (Phase 28h).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum BlasKind {
+    /// Every material it is traced with here is opaque, so its geometry is marked opaque and
+    /// a ray commits a hit on it without the shader seeing a candidate.
+    Opaque,
+    /// A masked material: not opaque, so every candidate goes through the alpha test in
+    /// `ray_scene.wgsl`.
+    Masked,
+    /// A masked material whose alpha is baked into an opacity micromap
+    /// ([`crate::opacity_micromap`]): only the micro-triangles the bake could not decide reach
+    /// the shader as candidates.
+    Micromap,
+}
+
+/// Whether the ray scene marks the geometry of opaque materials opaque (Phase 28h's step 0;
+/// on unless `ACKEE_RAY_OPAQUE_GEOMETRY=off`, which a test uses to show the frames are the
+/// same either way).
+fn opaque_geometry() -> bool {
+    !std::env::var("ACKEE_RAY_OPAQUE_GEOMETRY").is_ok_and(|value| {
+        matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false")
+    })
 }
 
 /// A mesh's bottom-level acceleration structure, and the arena range it was built from.
@@ -656,7 +683,10 @@ pub(crate) struct RayFrame<'a> {
 #[derive(Debug)]
 pub(crate) struct RayScene {
     materials: MaterialTable,
-    blas: HashMap<Handle<GpuMesh>, MeshBlas>,
+    /// A BLAS per mesh and what it is built as ([`BlasKind`]).
+    blas: HashMap<(Handle<GpuMesh>, BlasKind), MeshBlas>,
+    /// Whether opaque materials' geometry is marked opaque ([`opaque_geometry`]).
+    opaque_geometry: bool,
     skinned: HashMap<SkinnedKey, SkinnedInstance>,
     terrain: HashMap<(u64, u32, u32), TerrainBlas>,
     /// The index range every terrain tile's grid shares, written the first time one appears.
@@ -672,7 +702,7 @@ pub(crate) struct RayScene {
     /// instances.
     forced_instance_limit: Option<u32>,
     /// Meshes whose BLAS this frame's build pass has to build, in the order they were met.
-    pending: Vec<Handle<GpuMesh>>,
+    pending: Vec<(Handle<GpuMesh>, BlasKind)>,
     /// Skinned entities and terrain tiles whose structures this frame builds or refits, and
     /// the compute dispatches that fill their vertices first.
     pending_skinned: Vec<SkinnedKey>,
@@ -750,6 +780,7 @@ impl RayScene {
             }),
             materials,
             blas: HashMap::new(),
+            opaque_geometry: opaque_geometry(),
             skinned: HashMap::new(),
             terrain: HashMap::new(),
             terrain_indices: None,
@@ -902,7 +933,7 @@ impl RayScene {
     /// Forgets every BLAS, so the next frame builds them again. Called when the arena moves or
     /// a mesh is replaced under a handle that already has one.
     pub fn invalidate_mesh(&mut self, mesh: Handle<GpuMesh>) {
-        self.blas.remove(&mesh);
+        self.blas.retain(|(handle, _), _| *handle != mesh);
     }
 
     /// Lays out the frame's ray scene: the material table, a BLAS per mesh that hasn't one,
@@ -954,8 +985,12 @@ impl RayScene {
         let mut placements: Vec<Placement> =
             Vec::with_capacity(frame.instances.len() + frame.skinned.len() + frame.terrain.len());
         for instance in frame.instances {
-            if let std::collections::hash_map::Entry::Vacant(slot) = self.blas.entry(instance.mesh)
-            {
+            let kind = match instance.masked || !self.opaque_geometry {
+                true => BlasKind::Masked,
+                false => BlasKind::Opaque,
+            };
+            let key = (instance.mesh, kind);
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.blas.entry(key) {
                 let range = match frame.meshes.contains(instance.mesh) {
                     true => arena.placement(instance.mesh).vertices,
                     false => None,
@@ -963,20 +998,21 @@ impl RayScene {
                 let Some(range) = range else {
                     continue;
                 };
+                let opaque = kind == BlasKind::Opaque;
                 slot.insert(MeshBlas {
-                    blas: create_blas(device, &range, false),
-                    size: blas_size(&range),
+                    blas: create_blas(device, &range, false, opaque),
+                    size: blas_size(&range, opaque),
                     range,
                     generation,
                     built: false,
                 });
             }
-            let mesh = self.blas.get_mut(&instance.mesh).expect("inserted above");
+            let mesh = self.blas.get_mut(&key).expect("inserted above");
             if !mesh.built {
                 mesh.built = true;
-                self.pending.push(instance.mesh);
+                self.pending.push(key);
             }
-            let mesh = &self.blas[&instance.mesh];
+            let mesh = &self.blas[&key];
             placements.push(Placement {
                 blas: PlacementBlas::Wgpu(mesh.blas.clone()),
                 vertex_offset: mesh.range.vertex_offset,
@@ -1183,22 +1219,27 @@ impl RayScene {
         for skinned in frame.skinned {
             let key = (skinned.entity, skinned.part);
             let range = skinned.vertices;
+            let opaque = !skinned.instance.masked && self.opaque_geometry;
             // A copy that moved — the skinning pass alternating, or a mesh replaced under the
-            // same handle — is a structure built over vertices that are no longer its own.
+            // same handle — is a structure built over vertices that are no longer its own; and
+            // one whose material became masked, or stopped being, is built with the other
+            // geometry flag.
             let moved = self
                 .skinned
                 .get(&key)
-                .is_some_and(|posed| posed.vertices != range);
+                .is_some_and(|posed| posed.vertices != range || posed.opaque != opaque);
             if moved && let Some(posed) = self.skinned.get_mut(&key) {
                 posed.vertices = range;
-                posed.blas = create_blas(device, &range, true);
-                posed.size = blas_size(&range);
+                posed.blas = create_blas(device, &range, true, opaque);
+                posed.size = blas_size(&range, opaque);
+                posed.opaque = opaque;
                 posed.built = false;
             }
             let posed = self.skinned.entry(key).or_insert_with(|| SkinnedInstance {
                 vertices: range,
-                blas: create_blas(device, &range, true),
-                size: blas_size(&range),
+                blas: create_blas(device, &range, true, opaque),
+                size: blas_size(&range, opaque),
+                opaque,
                 built: false,
                 seen: frame.frame,
             });
@@ -1277,8 +1318,9 @@ impl RayScene {
                     tile.key,
                     TerrainBlas {
                         vertices: range,
-                        blas: create_blas(device, &range, false),
-                        size: blas_size(&range),
+                        // The ground is never masked.
+                        blas: create_blas(device, &range, false, self.opaque_geometry),
+                        size: blas_size(&range, self.opaque_geometry),
                         version: tile.version,
                         built: false,
                         seen: frame.frame,
@@ -1379,8 +1421,8 @@ impl RayScene {
             }
         }
         let mut entries: Vec<wgpu::BlasBuildEntry<'_>> = Vec::new();
-        for handle in &self.pending {
-            let mesh = &self.blas[handle];
+        for key in &self.pending {
+            let mesh = &self.blas[key];
             entries.push(Self::triangles(arena, &mesh.blas, &mesh.size, &mesh.range));
         }
         for key in &self.pending_skinned {
@@ -1610,18 +1652,24 @@ fn row_major_3x4(model: &Mat4) -> [f32; 12] {
     ]
 }
 
-fn blas_size(range: &ArenaRange) -> wgpu::BlasTriangleGeometrySizeDescriptor {
+/// The geometry of a structure over `range`. Masked materials are alpha tested at the
+/// candidate hit, so their geometry is not opaque: marking it so would let the driver commit
+/// the hit before the shader could refuse it. Every other material's is (`opaque`), so a ray
+/// commits a hit on it in the traversal and the shader's candidate loop never sees it — which
+/// is why a mesh's structure is keyed by what it is drawn with as well as by the mesh
+/// ([`BlasKind`]). Until Phase 28h every structure was built non-opaque, shared between the
+/// materials a mesh is drawn with, and the shader confirmed each candidate of an opaque
+/// material at once: the same hits, through the slow path.
+fn blas_size(range: &ArenaRange, opaque: bool) -> wgpu::BlasTriangleGeometrySizeDescriptor {
     wgpu::BlasTriangleGeometrySizeDescriptor {
         vertex_format: wgpu::VertexFormat::Float32x3,
         vertex_count: range.vertex_count,
         index_format: Some(wgpu::IndexFormat::Uint32),
         index_count: Some(range.index_count),
-        // Masked materials are alpha tested at the candidate hit, so their geometry is not
-        // opaque; but that is a material's business and a BLAS is shared between the materials
-        // a mesh is drawn with, so the flag stays off and `ray_scene.wgsl` does the test on
-        // every candidate. Marking the geometry opaque would let the driver commit the hit
-        // before the shader could refuse it.
-        flags: wgpu::AccelerationStructureGeometryFlags::empty(),
+        flags: match opaque {
+            true => wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+            false => wgpu::AccelerationStructureGeometryFlags::empty(),
+        },
     }
 }
 
@@ -1629,7 +1677,12 @@ fn blas_size(range: &ArenaRange) -> wgpu::BlasTriangleGeometrySizeDescriptor {
 /// skinned character -- whose structure is refitted rather than rebuilt: a refit keeps the tree
 /// the first build worked out and only moves its boxes, which is far cheaper and slowly worse
 /// as the pose drifts from the one it was built in. Static geometry takes the better tree.
-fn create_blas(device: &wgpu::Device, range: &ArenaRange, updating: bool) -> wgpu::Blas {
+fn create_blas(
+    device: &wgpu::Device,
+    range: &ArenaRange,
+    updating: bool,
+    opaque: bool,
+) -> wgpu::Blas {
     let mut flags = wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE;
     let update_mode = if updating {
         flags |= wgpu::AccelerationStructureFlags::ALLOW_UPDATE;
@@ -1644,7 +1697,7 @@ fn create_blas(device: &wgpu::Device, range: &ArenaRange, updating: bool) -> wgp
             update_mode,
         },
         wgpu::BlasGeometrySizeDescriptors::Triangles {
-            descriptors: vec![blas_size(range)],
+            descriptors: vec![blas_size(range, opaque)],
         },
     )
 }

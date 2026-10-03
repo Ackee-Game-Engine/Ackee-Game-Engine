@@ -340,7 +340,9 @@ pub struct TracedHit {
     pub primitive: u32,
     pub geometry: u32,
     pub position: [f32; 3],
-    pub pad0: f32,
+    /// The candidate hits the trace gave the shader's alpha test: hits on geometry that is not
+    /// marked opaque, less what an opacity micromap decided in the traversal (Phase 28h).
+    pub candidates: u32,
     pub normal: [f32; 3],
     pub pad1: f32,
 }

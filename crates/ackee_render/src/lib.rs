@@ -158,6 +158,8 @@ pub use presence::{insert_renderer, remove_renderer};
 pub use presentation::VsyncMode;
 pub use ray_reconstruction::RayReconstructionGuideImages;
 pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLECTION_PROBE_SIZE};
+#[doc(hidden)]
+pub use renderer::set_parallel_pipelines;
 pub use renderer::{
     DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,
     WIND_REFERENCE_SPEED, WindFrame,

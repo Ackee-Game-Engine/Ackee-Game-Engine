@@ -4687,6 +4687,8 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Self {
+        // How long the renderer takes to build, most of which is its pipelines (Phase 33b).
+        let started = std::time::Instant::now();
         let adapter_info = adapter.get_info();
         let adapter_backend = adapter_info.backend;
         let mut caps = RenderCaps::detect(&adapter);
@@ -4966,7 +4968,8 @@ impl Renderer {
         // The rasterizer's pipelines want the frame, material and object layouts, which is why
         // it is built here rather than beside the traversal: the Full tier's layouts have just
         // been made and nothing has bound them yet.
-        let virtual_rasterer = match (shaders.virtual_raster.as_ref(), frame_layout_full.as_ref()) {
+        let build_rasterer = || match (shaders.virtual_raster.as_ref(), frame_layout_full.as_ref())
+        {
             (Some(source), Some(frame_layout)) => {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("ackee virtual raster shader"),
@@ -5000,21 +5003,25 @@ impl Renderer {
         };
         // The compute rasterizer wants no scene layouts at all — it reads the pages and writes
         // a buffer — so it only needs the two formats its merge pass has to match.
-        let virtual_software = shaders.virtual_software.as_ref().map(|source| {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("ackee virtual software shader"),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
-            });
-            VirtualSoftware::new(
-                &device,
-                &SoftwareShaders {
-                    module: &module,
-                    visibility_format: crate::virtual_raster::VISIBILITY_FORMAT,
-                    depth_format: DEPTH_FORMAT,
-                },
-                cache,
-            )
-        });
+        let build_software = || {
+            shaders.virtual_software.as_ref().map(|source| {
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("ackee virtual software shader"),
+                    source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                });
+                VirtualSoftware::new(
+                    &device,
+                    &SoftwareShaders {
+                        module: &module,
+                        visibility_format: crate::virtual_raster::VISIBILITY_FORMAT,
+                        depth_format: DEPTH_FORMAT,
+                    },
+                    cache,
+                )
+            })
+        };
+        // Built side by side, as the scene's pipelines and the groups below are (Phase 33b).
+        let (virtual_rasterer, virtual_software) = build_both(build_rasterer, build_software);
         let meshlet_shaders = meshlet_modules(&device);
         // Virtual geometry needs compute, storage buffers and indirect draws, which is what
         // `gpu_driven` is. Built up front and left empty: a scene without a virtual model
@@ -5046,53 +5053,62 @@ impl Renderer {
                 cache,
             )
         });
-        let scene = create_scene_pipelines(
-            &device,
-            &SceneLayouts {
-                frame: frame_layout,
-                material: &material_layout,
-                object: object_layout,
-                shadow_light: &shadow_light_layout,
-                skin: &skin_layout,
-                morph: &morph_layouts,
-                meshlet: meshlets.as_ref().map(MeshletRenderer::draw_layout),
-                mesh_shaders: caps.mesh_shaders,
-                coloured_shadows: caps.tier == Tier::Full,
-            },
-            &shaders,
-            cache,
-        );
-        let overlay = Overlay::new(
-            &device,
-            crate::post::HDR_FORMAT,
-            DEPTH_FORMAT,
-            &shaders.overlay,
-            &shaders.lit_particles,
-            frame_layout,
-            cache,
-        );
-        let ui = crate::ui::UiRenderer::new(&device, color_format, &shaders.ui, cache);
-        let debug_lines = crate::debug_lines::DebugLinesGpu::new(
-            &device,
-            color_format,
-            DEPTH_FORMAT,
-            &shaders.debug_lines,
-            cache,
-        );
-        let particle_compute = caps
-            .compute_shaders
-            .then(|| ParticleCompute::new(&device, &shaders.particles, cache));
-        let precipitation = crate::precipitation::Precipitation::new(
-            &device,
-            &caps,
-            &crate::precipitation::PrecipitationShaders {
-                simulate: shaders.precipitation_sim.as_deref(),
-                draw: shaders.precipitation.as_deref(),
-                debug: &shaders.precipitation_debug,
-            },
-            frame_layout,
-            cache,
-        );
+        let build_scene = || {
+            create_scene_pipelines(
+                &device,
+                &SceneLayouts {
+                    frame: frame_layout,
+                    material: &material_layout,
+                    object: object_layout,
+                    shadow_light: &shadow_light_layout,
+                    skin: &skin_layout,
+                    morph: &morph_layouts,
+                    meshlet: meshlets.as_ref().map(MeshletRenderer::draw_layout),
+                    mesh_shaders: caps.mesh_shaders,
+                    coloured_shadows: caps.tier == Tier::Full,
+                },
+                &shaders,
+                cache,
+            )
+        };
+        // The scene's pipelines (themselves built on the worker pool) beside the overlay, the
+        // UI, the debug lines and the particles, each of which builds a few of its own.
+        let build_overlays = || {
+            let overlay = Overlay::new(
+                &device,
+                crate::post::HDR_FORMAT,
+                DEPTH_FORMAT,
+                &shaders.overlay,
+                &shaders.lit_particles,
+                frame_layout,
+                cache,
+            );
+            let ui = crate::ui::UiRenderer::new(&device, color_format, &shaders.ui, cache);
+            let debug_lines = crate::debug_lines::DebugLinesGpu::new(
+                &device,
+                color_format,
+                DEPTH_FORMAT,
+                &shaders.debug_lines,
+                cache,
+            );
+            let particle_compute = caps
+                .compute_shaders
+                .then(|| ParticleCompute::new(&device, &shaders.particles, cache));
+            let precipitation = crate::precipitation::Precipitation::new(
+                &device,
+                &caps,
+                &crate::precipitation::PrecipitationShaders {
+                    simulate: shaders.precipitation_sim.as_deref(),
+                    draw: shaders.precipitation.as_deref(),
+                    debug: &shaders.precipitation_debug,
+                },
+                frame_layout,
+                cache,
+            );
+            (overlay, ui, debug_lines, particle_compute, precipitation)
+        };
+        let (scene, (overlay, ui, debug_lines, particle_compute, precipitation)) =
+            build_both(build_scene, build_overlays);
         // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
         // and back doesn't have to rebuild it (or the mesh buffers it reads).
         let mesh_storage = caps.compute_shaders && caps.storage_buffers;
@@ -5198,7 +5214,7 @@ impl Renderer {
                 cache,
             )
         });
-        let probes =
+        let build_probes = || {
             voxels
                 .as_ref()
                 .zip(frame_layout_full.as_ref())
@@ -5212,53 +5228,75 @@ impl Renderer {
                         clipmap.frame_buffer(),
                         cache,
                     )
-                });
-        let ray_reflections = ray_scene.as_ref().map(|scene| {
-            crate::ray_reflections::RayReflections::new(
-                &device,
-                &queue,
-                &shaders.ray(),
-                frame_layout_full
-                    .as_ref()
-                    .expect("ray queries need the Full tier"),
-                scene.layout(),
-                shaders.packed_depth,
-                cache,
-            )
-        });
+                })
+        };
+        let build_reflections = || {
+            ray_scene.as_ref().map(|scene| {
+                crate::ray_reflections::RayReflections::new(
+                    &device,
+                    &queue,
+                    &shaders.ray(),
+                    frame_layout_full
+                        .as_ref()
+                        .expect("ray queries need the Full tier"),
+                    scene.layout(),
+                    shaders.packed_depth,
+                    cache,
+                )
+            })
+        };
         // The reflection probes trace the same clipmap, so they follow the same gate.
-        let reflection_probes = voxels.as_ref().filter(|_| probes.is_some()).map(|clipmap| {
-            ReflectionProbes::new(
+        let probes_built = voxels.is_some() && frame_layout_full.is_some();
+        let build_reflection_probes = || {
+            voxels.as_ref().filter(|_| probes_built).map(|clipmap| {
+                ReflectionProbes::new(
+                    &device,
+                    &shaders.reflection_probes(),
+                    clipmap.textures(),
+                    clipmap.frame_buffer(),
+                    cache,
+                )
+            })
+        };
+        let mut foliage = crate::foliage::FoliageGpu::new(&device, foliage_compute(&caps));
+        let build_terrain = || {
+            terrain.build_pipelines(
                 &device,
-                &shaders.reflection_probes(),
-                clipmap.textures(),
-                clipmap.frame_buffer(),
-                cache,
+                &terrain_inputs(
+                    &shaders,
+                    frame_layout,
+                    &shadow_light_layout,
+                    &screen_space,
+                    cache,
+                ),
             )
-        });
-        let terrain_pipelines = terrain.build_pipelines(
-            &device,
-            &terrain_inputs(
-                &shaders,
-                frame_layout,
-                &shadow_light_layout,
-                &screen_space,
-                cache,
-            ),
+        };
+        let build_foliage = || {
+            foliage.build_pipelines(
+                &device,
+                &foliage_inputs(
+                    &shaders,
+                    frame_layout,
+                    &material_layout,
+                    &shadow_light_layout,
+                    &screen_space,
+                    cache,
+                ),
+            )
+        };
+        // Side by side (Phase 33b): none of these reads another.
+        let (
+            (probes, (ray_reflections, reflection_probes)),
+            (terrain_pipelines, foliage_pipelines),
+        ) = build_both(
+            || {
+                build_both(build_probes, || {
+                    build_both(build_reflections, build_reflection_probes)
+                })
+            },
+            || build_both(build_terrain, build_foliage),
         );
         terrain.set_pipelines(terrain_pipelines);
-        let mut foliage = crate::foliage::FoliageGpu::new(&device, foliage_compute(&caps));
-        let foliage_pipelines = foliage.build_pipelines(
-            &device,
-            &foliage_inputs(
-                &shaders,
-                frame_layout,
-                &material_layout,
-                &shadow_light_layout,
-                &screen_space,
-                cache,
-            ),
-        );
         foliage.set_pipelines(foliage_pipelines);
         let frame_textures = FrameTextures::default();
         let frame_bind_group = clusters.frame_bind_group(
@@ -5337,6 +5375,12 @@ impl Renderer {
             },
         );
 
+        tracing::info!(
+            ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1e3),
+            parallel = parallel_pipelines(),
+            threads = ackee_core::tasks::thread_count(),
+            "renderer built"
+        );
         let dynamic = crate::dynamic_resolution::DynamicResolutionState::default();
         let frame_generation = crate::frame_generation::FrameGeneration::new();
         // The main thread's copy of every setting starts where the frame half does.
@@ -9249,6 +9293,32 @@ impl Renderer {
             overflow_bytes,
             mesh_buffer_bytes,
         }
+    }
+
+    /// The scene pipelines the renderer built at start, one line each and sorted (Phase 33b):
+    /// what a test compares between a build on the worker pool and one on a single thread.
+    #[doc(hidden)]
+    pub fn scene_pipeline_report(&self) -> Vec<String> {
+        let frame = self.frame.sync();
+        let scene = &frame.scene;
+        let mut lines = Vec::new();
+        for (kind, set) in [
+            ("forward", &scene.forward),
+            ("forward reuse", &scene.forward_reuse),
+            ("meshlet", &scene.meshlet),
+            ("meshlet reuse", &scene.meshlet_reuse),
+            ("mesh shader", &scene.meshlet_tasks),
+            ("mesh shader reuse", &scene.meshlet_tasks_reuse),
+        ] {
+            lines.extend(set.keys().map(|key| format!("{kind} {key:?}")));
+        }
+        lines.extend((0..scene.overdraw.len()).map(|i| format!("overdraw {i}")));
+        lines.extend(
+            (0..scene.shadows.len() * 2).map(|i| format!("shadow {} {}", i / 2, i % 2 == 1)),
+        );
+        lines.extend((0..scene.tints.len()).map(|i| format!("tint {i}")));
+        lines.sort();
+        lines
     }
 
     /// Lowers the geometry arena's ceiling to `bytes` a region, as a device at the WebGPU floor
@@ -20679,6 +20749,87 @@ fn forward_depth(write: bool, reuse: bool) -> wgpu::DepthStencilState {
     }
 }
 
+/// One pipeline of the scene's set ([`create_scene_pipelines`]): what it is, so the set can be
+/// built in any order and collected in its own.
+#[derive(Debug, Clone, Copy)]
+enum SceneJob {
+    /// A forward pipeline, and whether it is the depth-reuse permutation.
+    Forward(PipelineKey, bool),
+    Meshlet(PipelineKey, bool),
+    /// The mesh-shader one.
+    Task(PipelineKey, bool),
+    /// Whether skinned.
+    Overdraw(bool),
+    /// `Draw::shadow_mode`, and whether skinned.
+    Shadow(u8, bool),
+    Tint(bool),
+}
+
+/// Whether pipelines built at start are built on the worker pool (Phase 33b): on unless
+/// `ACKEE_PARALLEL_PIPELINES=off`, which builds them one after another on the calling thread.
+pub(crate) fn parallel_pipelines() -> bool {
+    match PARALLEL_PIPELINES.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => !std::env::var("ACKEE_PARALLEL_PIPELINES").is_ok_and(|value| value == "off"),
+    }
+}
+
+/// [`set_parallel_pipelines`]: 0 for the environment's say, 1 off, 2 on.
+static PARALLEL_PIPELINES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Builds the next renderers' pipelines on the worker pool (`Some(true)`), one after another
+/// (`Some(false)`), or as `ACKEE_PARALLEL_PIPELINES` says (`None`, the default): for a test
+/// that compares the two in one process, where setting the variable would be `unsafe`.
+#[doc(hidden)]
+pub fn set_parallel_pipelines(parallel: Option<bool>) {
+    let value = match parallel {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    PARALLEL_PIPELINES.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Builds one pipeline (or anything else) per job, on the worker pool with the calling thread
+/// taking its share, and hands them back in the jobs' order (Phase 33b): a start's pipelines are
+/// the same set whichever thread built which. Serial where [`parallel_pipelines`] says so.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn build_in_order<J: Copy + Sync, R: Send>(
+    jobs: &[J],
+    build: impl Fn(J) -> R + Send + Sync,
+) -> Vec<R> {
+    match parallel_pipelines() {
+        true => ackee_core::tasks::par_chunks_here(jobs, 1, |_, job| build(job[0])),
+        false => jobs.iter().map(|&job| build(job)).collect(),
+    }
+}
+
+/// Builds two things side by side on the worker pool (Phase 33b): two of the renderer's parts
+/// whose pipelines do not depend on each other. One after the other where
+/// [`parallel_pipelines`] says so.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn build_both<A: Send, B: Send>(
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    match parallel_pipelines() {
+        true => ackee_core::tasks::join(a, b),
+        false => (a(), b()),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn build_both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    (a(), b())
+}
+
+/// wasm32 has no pool, and WebGPU's objects are not `Send`: the jobs run here, in order.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn build_in_order<J: Copy, R>(jobs: &[J], build: impl Fn(J) -> R) -> Vec<R> {
+    jobs.iter().map(|&job| build(job)).collect()
+}
+
 fn create_scene_pipelines(
     device: &wgpu::Device,
     layouts: &SceneLayouts<'_>,
@@ -20801,59 +20952,44 @@ fn create_scene_pipelines(
             cache,
         })
     };
-    let forward = PipelineKey::all()
-        .map(|key| (key, forward_pipeline(key, false)))
-        .collect();
-    let forward_reuse = PipelineKey::all()
-        .filter(|key| key.reuse_key() == Some(*key))
-        .map(|key| (key, forward_pipeline(key, true)))
-        .collect();
 
     // The meshlet path draws the keys it can take and leaves the rest to the vertex path: a
     // skinned mesh is posed rather than fetched, and a transparent one has to be drawn back to
     // front, which a GPU that appends in whatever order its lanes finish cannot promise.
-    let meshlet_pipelines = |reuse: bool| match (meshlet_shader.as_ref(), meshlet_layout.as_ref()) {
-        (Some(shader), Some(layout)) => PipelineKey::all()
-            .filter(|key| key.takes_meshlets() && (!reuse || key.reuse_key() == Some(*key)))
-            .map(|key| {
-                let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("ackee meshlet pipeline"),
-                    layout: Some(layout),
-                    vertex: wgpu::VertexState {
-                        module: shader,
-                        entry_point: Some("vs_meshlet"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: wgpu::PrimitiveState {
-                        cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(forward_depth(true, reuse)),
-                    multisample: Default::default(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: shader,
-                        entry_point: Some(forward_entry(
-                            key.template,
-                            reuse && shaders.early_feedback,
-                        )),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: crate::post::HDR_FORMAT,
-                            blend: Some(wgpu::BlendState::REPLACE),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache,
-                });
-                (key, pipeline)
-            })
-            .collect(),
-        _ => std::collections::HashMap::new(),
+    let meshlet_pipeline = |key: PipelineKey, reuse: bool| {
+        let (Some(shader), Some(layout)) = (meshlet_shader.as_ref(), meshlet_layout.as_ref())
+        else {
+            unreachable!("only asked for where the meshlet path is");
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee meshlet pipeline"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_meshlet"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(forward_depth(true, reuse)),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(forward_entry(key.template, reuse && shaders.early_feedback)),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache,
+        })
     };
-    let meshlet = meshlet_pipelines(false);
-    let meshlet_reuse = meshlet_pipelines(true);
 
     // The same keys again through a mesh shader, where the adapter has one. The
     // fragment stages are the forward shader's either way, which is what makes the two paths
@@ -20864,11 +21000,11 @@ fn create_scene_pipelines(
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
         })
     });
-    let meshlet_task_pipelines = |reuse: bool| match (mesh_shader.as_ref(), layouts.meshlet) {
-        (Some(shader), Some(meshlet)) if layouts.mesh_shaders => {
-            // The same groups the vertex path binds: a mesh shader reads the same objects and
-            // the same tables, and the layouts say so, so one bind group serves both.
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    // The same groups the vertex path binds: a mesh shader reads the same objects and the same
+    // tables, and the layouts say so, so one bind group serves both.
+    let task_layout = match (mesh_shader.as_ref(), layouts.meshlet) {
+        (Some(_), Some(meshlet)) if layouts.mesh_shaders => Some(device.create_pipeline_layout(
+            &wgpu::PipelineLayoutDescriptor {
                 label: Some("ackee meshlet mesh layout"),
                 bind_group_layouts: &[
                     Some(layouts.frame),
@@ -20877,49 +21013,43 @@ fn create_scene_pipelines(
                     Some(meshlet),
                 ],
                 immediate_size: 0,
-            });
-            PipelineKey::all()
-                .filter(|key| key.takes_meshlets() && (!reuse || key.reuse_key() == Some(*key)))
-                .map(|key| {
-                    let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
-                        label: Some("ackee meshlet mesh pipeline"),
-                        layout: Some(&layout),
-                        task: None,
-                        mesh: wgpu::MeshState {
-                            module: shader,
-                            entry_point: Some("ms_meshlet"),
-                            compilation_options: crate::shader::mesh_stage_options(),
-                        },
-                        primitive: wgpu::PrimitiveState {
-                            cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
-                            ..Default::default()
-                        },
-                        depth_stencil: Some(forward_depth(true, reuse)),
-                        multisample: Default::default(),
-                        fragment: Some(wgpu::FragmentState {
-                            module: shader,
-                            entry_point: Some(forward_entry(
-                                key.template,
-                                reuse && shaders.early_feedback,
-                            )),
-                            compilation_options: Default::default(),
-                            targets: &[Some(wgpu::ColorTargetState {
-                                format: crate::post::HDR_FORMAT,
-                                blend: Some(wgpu::BlendState::REPLACE),
-                                write_mask: wgpu::ColorWrites::ALL,
-                            })],
-                        }),
-                        multiview: None,
-                        cache,
-                    });
-                    (key, pipeline)
-                })
-                .collect()
-        }
-        _ => std::collections::HashMap::new(),
+            },
+        )),
+        _ => None,
     };
-    let meshlet_tasks = meshlet_task_pipelines(false);
-    let meshlet_tasks_reuse = meshlet_task_pipelines(true);
+    let task_pipeline = |key: PipelineKey, reuse: bool| {
+        let (Some(shader), Some(layout)) = (mesh_shader.as_ref(), task_layout.as_ref()) else {
+            unreachable!("only asked for where mesh shaders are");
+        };
+        device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+            label: Some("ackee meshlet mesh pipeline"),
+            layout: Some(layout),
+            task: None,
+            mesh: wgpu::MeshState {
+                module: shader,
+                entry_point: Some("ms_meshlet"),
+                compilation_options: crate::shader::mesh_stage_options(),
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(forward_depth(true, reuse)),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(forward_entry(key.template, reuse && shaders.early_feedback)),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+            cache,
+        })
+    };
 
     // Opaque shadows only need positions; masked ones also read UVs and the material.
     let masked_attributes = [
@@ -21118,6 +21248,79 @@ fn create_scene_pipelines(
             cache,
         })
     };
+
+    // Every pipeline of the set, in the order they were once built one after another (Phase
+    // 33b): built on the worker pool, the calling thread taking its share, and collected in
+    // this order, so the set is the one a serial build makes. `ACKEE_PARALLEL_PIPELINES=off`
+    // builds them on this thread alone, which is how the two are compared.
+    let meshlets = meshlet_shader.is_some() && meshlet_layout.is_some();
+    let tasks = task_layout.is_some();
+    let meshlet_keys = |reuse: bool| {
+        PipelineKey::all()
+            .filter(move |key| key.takes_meshlets() && (!reuse || key.reuse_key() == Some(*key)))
+    };
+    let mut jobs: Vec<SceneJob> = Vec::new();
+    jobs.extend(PipelineKey::all().map(|key| SceneJob::Forward(key, false)));
+    jobs.extend(
+        PipelineKey::all()
+            .filter(|key| key.reuse_key() == Some(*key))
+            .map(|key| SceneJob::Forward(key, true)),
+    );
+    for reuse in [false, true] {
+        if meshlets {
+            jobs.extend(meshlet_keys(reuse).map(|key| SceneJob::Meshlet(key, reuse)));
+        }
+    }
+    for reuse in [false, true] {
+        if tasks {
+            jobs.extend(meshlet_keys(reuse).map(|key| SceneJob::Task(key, reuse)));
+        }
+    }
+    jobs.extend([false, true].map(SceneJob::Overdraw));
+    for mode in 0..3 {
+        jobs.extend([false, true].map(|skinned| SceneJob::Shadow(mode, skinned)));
+    }
+    if layouts.coloured_shadows {
+        jobs.extend([false, true].map(SceneJob::Tint));
+    }
+    let build = |job: SceneJob| match job {
+        SceneJob::Forward(key, reuse) => forward_pipeline(key, reuse),
+        SceneJob::Meshlet(key, reuse) => meshlet_pipeline(key, reuse),
+        SceneJob::Task(key, reuse) => task_pipeline(key, reuse),
+        SceneJob::Overdraw(skinned) => overdraw(skinned),
+        SceneJob::Shadow(mode, skinned) => shadow(mode, skinned),
+        SceneJob::Tint(skinned) => tint(skinned),
+    };
+    let built = build_in_order(&jobs, build);
+    let mut forward = std::collections::HashMap::new();
+    let mut forward_reuse = std::collections::HashMap::new();
+    let mut meshlet = std::collections::HashMap::new();
+    let mut meshlet_reuse = std::collections::HashMap::new();
+    let mut meshlet_tasks = std::collections::HashMap::new();
+    let mut meshlet_tasks_reuse = std::collections::HashMap::new();
+    let mut overdraw_pipelines = Vec::with_capacity(2);
+    let mut shadow_pipelines = Vec::with_capacity(6);
+    let mut tints = Vec::with_capacity(2);
+    for (job, pipeline) in jobs.into_iter().zip(built) {
+        match job {
+            SceneJob::Forward(key, false) => drop(forward.insert(key, pipeline)),
+            SceneJob::Forward(key, true) => drop(forward_reuse.insert(key, pipeline)),
+            SceneJob::Meshlet(key, false) => drop(meshlet.insert(key, pipeline)),
+            SceneJob::Meshlet(key, true) => drop(meshlet_reuse.insert(key, pipeline)),
+            SceneJob::Task(key, false) => drop(meshlet_tasks.insert(key, pipeline)),
+            SceneJob::Task(key, true) => drop(meshlet_tasks_reuse.insert(key, pipeline)),
+            SceneJob::Overdraw(_) => overdraw_pipelines.push(pipeline),
+            SceneJob::Shadow(..) => shadow_pipelines.push(pipeline),
+            SceneJob::Tint(_) => tints.push(pipeline),
+        }
+    }
+    let pair = |pipelines: &mut std::vec::IntoIter<wgpu::RenderPipeline>| {
+        [
+            pipelines.next().expect("built"),
+            pipelines.next().expect("built"),
+        ]
+    };
+    let mut shadow_pipelines = shadow_pipelines.into_iter();
     ScenePipelines {
         forward,
         meshlet,
@@ -21125,16 +21328,13 @@ fn create_scene_pipelines(
         forward_reuse,
         meshlet_reuse,
         meshlet_tasks_reuse,
-        overdraw: [overdraw(false), overdraw(true)],
+        overdraw: pair(&mut overdraw_pipelines.into_iter()),
         shadows: [
-            [shadow(0, false), shadow(0, true)],
-            [shadow(1, false), shadow(1, true)],
-            [shadow(2, false), shadow(2, true)],
+            pair(&mut shadow_pipelines),
+            pair(&mut shadow_pipelines),
+            pair(&mut shadow_pipelines),
         ],
-        tints: match layouts.coloured_shadows {
-            true => vec![tint(false), tint(true)],
-            false => Vec::new(),
-        },
+        tints,
         shadows_morphing: std::collections::HashMap::new(),
         overdraw_morphing: std::collections::HashMap::new(),
         morph_parts: MorphPipelineParts {

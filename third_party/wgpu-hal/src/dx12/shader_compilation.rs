@@ -24,7 +24,8 @@ pub(super) struct CompilerFxc {
 
 pub(super) struct CompilerDynamicDxc {
     max_shader_model: wgt::DxcShaderModel,
-    compiler: Dxc::IDxcCompiler3,
+    // Ackee: one compiler per compile running at once, not one shared (PATCHES.md).
+    compilers: CompilerPool,
     // Has to be held onto for the lifetime of the device otherwise shaders will fail to compile.
     // Only needed when using dynamic linking.
     _dxc: DxcLib,
@@ -34,9 +35,49 @@ pub(super) struct CompilerDynamicDxc {
 
 pub(super) struct CompilerStaticDxc {
     max_shader_model: wgt::DxcShaderModel,
-    compiler: Dxc::IDxcCompiler3,
+    // Ackee: as for the dynamic DXC.
+    compilers: CompilerPool,
     // Ackee: as for the dynamic DXC.
     cache: Option<DxcCache>,
+}
+
+/// Ackee (PATCHES.md): DXC's compiler objects are not thread-safe -- `DxcCreateInstance` is, the
+/// objects it makes are not, and two compiles on one object at once can crash -- while wgpu
+/// creates pipelines on whatever thread asks. A compile takes an idle compiler, or makes one
+/// when every one is busy, and gives it back after; one thread compiling serially only ever uses
+/// the first, as before.
+pub(super) struct CompilerPool {
+    idle: std::sync::Mutex<Vec<Dxc::IDxcCompiler3>>,
+}
+
+impl CompilerPool {
+    fn new(first: Dxc::IDxcCompiler3) -> Self {
+        Self {
+            idle: std::sync::Mutex::new(alloc::vec![first]),
+        }
+    }
+
+    fn with<R>(
+        &self,
+        make: impl FnOnce() -> Result<Dxc::IDxcCompiler3, crate::DeviceError>,
+        body: impl FnOnce(&Dxc::IDxcCompiler3) -> Result<R, crate::PipelineError>,
+    ) -> Result<R, crate::PipelineError> {
+        let idle = self
+            .idle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop();
+        let compiler = match idle {
+            Some(compiler) => compiler,
+            None => make()?,
+        };
+        let result = body(&compiler);
+        self.idle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(compiler);
+        result
+    }
 }
 
 #[derive(Debug, Error)]
@@ -84,7 +125,7 @@ impl CompilerContainer {
 
         Ok(Self::DynamicDxc(CompilerDynamicDxc {
             max_shader_model: wgt::DxcShaderModel::from_dxc_version(major, minor),
-            compiler,
+            compilers: CompilerPool::new(compiler),
             _dxc: dxc,
             cache,
         }))
@@ -105,7 +146,7 @@ impl CompilerContainer {
 
                 Ok(CompilerContainer::StaticDxc(CompilerStaticDxc {
                     max_shader_model: wgt::DxcShaderModel::V6_7,
-                    compiler,
+                    compilers: CompilerPool::new(compiler),
                     cache: DxcCache::new(DxcIdentity::static_dxc()),
                 }))
             }
@@ -148,10 +189,10 @@ impl CompilerContainer {
                 fxc,
             ),
             CompilerContainer::DynamicDxc(CompilerDynamicDxc {
-                compiler, cache, ..
+                compilers, cache, ..
             })
             | CompilerContainer::StaticDxc(CompilerStaticDxc {
-                compiler, cache, ..
+                compilers, cache, ..
             }) => {
                 let arguments = dxc_arguments(device, source_name, raw_ep, full_stage);
                 // Ackee: the DXC output cache. Only DXIL DXC produced without error is kept.
@@ -164,7 +205,11 @@ impl CompilerContainer {
                         return Ok(super::CompiledShader::Precompiled(dxil));
                     }
                 }
-                let compiled = compile_dxc(source, &arguments, stage_bit, compiler)?;
+                // Ackee: a compiler no other thread is using (PATCHES.md).
+                let compiled = compilers.with(
+                    || self.new_dxc_compiler(),
+                    |compiler| compile_dxc(source, &arguments, stage_bit, compiler),
+                )?;
                 if let (Some(cache), Some(key), super::CompiledShader::Dxc(blob)) =
                     (cache.as_ref(), key.as_ref(), &compiled)
                 {
@@ -179,6 +224,27 @@ impl CompilerContainer {
                 }
                 Ok(compiled)
             }
+        }
+    }
+
+    /// Ackee: another DXC compiler object, for a compile while every other one is busy
+    /// (PATCHES.md): `DxcCreateInstance` is thread-safe, the objects it makes are not.
+    fn new_dxc_compiler(&self) -> Result<Dxc::IDxcCompiler3, crate::DeviceError> {
+        match self {
+            CompilerContainer::DynamicDxc(CompilerDynamicDxc { _dxc, .. }) => {
+                _dxc.create_instance::<Dxc::IDxcCompiler3>()
+            }
+            #[cfg(static_dxc)]
+            CompilerContainer::StaticDxc(..) => unsafe {
+                dxc_create_instance::<Dxc::IDxcCompiler3>(|clsid, iid, ppv| {
+                    windows_core::HRESULT(mach_dxcompiler_rs::DxcCreateInstance(
+                        clsid.cast(),
+                        iid.cast(),
+                        ppv,
+                    ))
+                })
+            },
+            _ => Err(crate::DeviceError::Unexpected),
         }
     }
 

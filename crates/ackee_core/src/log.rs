@@ -6,10 +6,39 @@ use std::sync::{Arc, Mutex};
 
 pub use tracing::{debug, error, info, trace, warn};
 
-/// Installs the default console logger. Safe to call more than once; later
-/// calls (or an already-installed subscriber) are ignored.
+use tracing_subscriber::EnvFilter;
+
+/// The variables a log filter is read from, the first set one winning.
+const FILTER_VARIABLES: [&str; 2] = ["ACKEE_LOG", "RUST_LOG"];
+
+/// What is logged: `ACKEE_LOG`, else `RUST_LOG`, in `tracing`'s directive syntax
+/// (`warn,ackee_render=debug`), else `info`. A filter that does not parse is reported on
+/// stderr and the next one is tried, so a typo never silences the log.
+fn filter() -> EnvFilter {
+    filter_from(|name| std::env::var(name).ok())
+}
+
+fn filter_from(var: impl Fn(&str) -> Option<String>) -> EnvFilter {
+    for name in FILTER_VARIABLES {
+        let Some(directives) = var(name) else {
+            continue;
+        };
+        match EnvFilter::try_new(&directives) {
+            Ok(filter) => return filter,
+            // The logger is not installed yet, so stderr is the only place to say so.
+            Err(error) => eprintln!("ignoring {name}={directives:?}: {error}"),
+        }
+    }
+    EnvFilter::new("info")
+}
+
+/// Installs the default console logger, filtered as [`filter`] says. Safe to call more than
+/// once; later calls (or an already-installed subscriber) are ignored.
 pub fn init() {
-    let _ = tracing_subscriber::fmt().with_target(true).try_init();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter())
+        .with_target(true)
+        .try_init();
 }
 
 /// Installs a logger that prints to the console and also keeps the most recent lines in
@@ -29,6 +58,7 @@ fn capture(capacity: usize, stream: Stream) -> Option<LogBuffer> {
     let buffer = LogBuffer::new(capacity);
     let writer = buffer.clone();
     tracing_subscriber::fmt()
+        .with_env_filter(filter())
         .with_target(true)
         .with_ansi(false)
         .with_writer(move || TeeWriter {
@@ -119,6 +149,41 @@ impl Drop for TeeWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tracing_subscriber::filter::LevelFilter;
+
+    fn filter_with(vars: &[(&str, &str)]) -> EnvFilter {
+        filter_from(|name| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.to_string())
+        })
+    }
+
+    #[test]
+    fn the_filter_is_info_unless_a_variable_says_otherwise() {
+        assert_eq!(filter_with(&[]).max_level_hint(), Some(LevelFilter::INFO));
+        assert_eq!(
+            filter_with(&[("RUST_LOG", "debug")]).max_level_hint(),
+            Some(LevelFilter::DEBUG)
+        );
+        assert_eq!(
+            filter_with(&[("ACKEE_LOG", "warn"), ("RUST_LOG", "trace")]).max_level_hint(),
+            Some(LevelFilter::WARN)
+        );
+    }
+
+    #[test]
+    fn a_filter_that_does_not_parse_falls_through() {
+        assert_eq!(
+            filter_with(&[("ACKEE_LOG", "ackee_render=loud"), ("RUST_LOG", "error")])
+                .max_level_hint(),
+            Some(LevelFilter::ERROR)
+        );
+        assert_eq!(
+            filter_with(&[("ACKEE_LOG", "ackee_render=loud")]).max_level_hint(),
+            Some(LevelFilter::INFO)
+        );
+    }
 
     #[test]
     fn buffer_keeps_the_most_recent_lines() {

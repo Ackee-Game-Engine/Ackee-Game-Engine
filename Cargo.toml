@@ -177,7 +177,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.1"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["fmt"] }
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 wgpu = "30.0"
 # wgpu's shader compiler, so the built-in WGSL can be checked without a GPU.
 naga = { version = "30.0", features = ["wgsl-in"] }

@@ -24,7 +24,15 @@
 //! [`set_bus_reverb`] and [`clear_bus_reverb`] go through the queue too, and reach the scene's
 //! reverb zones ([`crate::reverb_zones`]) as well as the audio: a bus gameplay has set is one the
 //! zones leave alone until it is handed back.
+//!
+//! # Positional sounds
+//!
+//! A sound played at a point (ABI 1.22's `sound_play_at`) goes through the queue like a loop,
+//! and [`update_spatial_audio`], after the transforms every frame, puts the listener on the
+//! active camera and moves every sound attached to an entity ([`SoundAttachments`]) to where
+//! the entity is. A sound whose entity is gone stays where it last was.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The audio crate itself: [`Audio`], [`Bus`], [`SoundHandle`], `write_wav`. Re-exported here
@@ -32,8 +40,9 @@ use std::path::Path;
 pub use ackee_audio::*;
 
 use ackee_core::FixedTime;
-use ackee_ecs::World;
-use ackee_scene::{AudioRequest, EngineRequests};
+use ackee_core::math::Vec3;
+use ackee_ecs::{Entity, World};
+use ackee_scene::{AudioRequest, EngineRequests, GlobalTransform, Name, Transform};
 
 /// The speed of sound in dry air at 20 °C, in metres a second: what a strike's distance is
 /// turned into a delay with.
@@ -190,6 +199,110 @@ pub fn clear_bus_reverb(world: &mut World, bus: Bus, seconds: f32) {
     );
 }
 
+/// Plays a sound at `position`, heard from the active camera, and returns its handle (ABI
+/// 1.22's `sound_play_at`). `looping` makes it a loop, stopped with [`stop`].
+pub fn play_at(
+    world: &mut World,
+    bus: Bus,
+    path: &str,
+    position: Vec3,
+    volume: f32,
+    spatial: Spatial,
+    looping: bool,
+) -> SoundHandle {
+    let handle = allocate(world);
+    request(
+        world,
+        AudioRequest::PlayAt {
+            handle: handle.0,
+            bus: bus.index(),
+            path: path.to_owned(),
+            position: position.to_array(),
+            volume,
+            min_distance: spatial.min_distance,
+            max_distance: spatial.max_distance,
+            rolloff: spatial.rolloff.index(),
+            looping,
+        },
+    );
+    handle
+}
+
+/// Makes a positional sound follow `entity` from the end of this frame.
+pub fn attach(world: &mut World, handle: SoundHandle, entity: Entity) {
+    request(
+        world,
+        AudioRequest::Attach {
+            handle: handle.0,
+            entity,
+        },
+    );
+}
+
+/// The positional sounds that follow an entity, by handle.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SoundAttachments(pub BTreeMap<SoundHandle, Entity>);
+
+/// Where an entity is in the world.
+fn world_position(world: &World, entity: Entity) -> Option<Vec3> {
+    if let Some(global) = world.get::<GlobalTransform>(entity) {
+        return Some(global.0.translation);
+    }
+    world.get::<Transform>(entity).map(|t| t.translation)
+}
+
+/// How a report names an entity a sound follows: its name, or its index where it has none.
+fn entity_label(world: &World, entity: Entity) -> String {
+    world
+        .get::<Name>(entity)
+        .map_or_else(|| format!("#{}", entity.index()), |name| name.0.clone())
+}
+
+/// Puts the listener on the active camera and moves every attached sound to its entity; runs
+/// after the transforms every frame. Attachments whose sound has ended, or whose entity has
+/// gone, are dropped (the sound stays where it last was).
+pub fn update_spatial_audio(world: &mut World) {
+    if world.resource::<Audio>().is_none() {
+        return;
+    }
+    let camera = world
+        .query_ref::<(&Transform, Option<&GlobalTransform>, &ackee_render::Camera)>()
+        .find(|(.., camera)| camera.active)
+        .map(|(transform, global, _)| global.map_or(*transform, |g| g.0));
+    let attachments = world
+        .resource::<SoundAttachments>()
+        .map(|a| a.0.clone())
+        .unwrap_or_default();
+    let moves: Vec<(SoundHandle, Option<Vec3>)> = attachments
+        .iter()
+        .map(|(&handle, &entity)| (handle, world_position(world, entity)))
+        .collect();
+    let audio = world.resource_mut::<Audio>().expect("checked above");
+    audio.poll();
+    if let Some(camera) = camera {
+        audio.set_listener(Listener {
+            position: camera.translation,
+            right: (camera.rotation * Vec3::X).normalize_or(Vec3::X),
+        });
+    }
+    let mut gone = Vec::new();
+    for (handle, position) in moves {
+        match position {
+            Some(position) if audio.spatial_sound(handle).is_some() => {
+                audio.set_position(handle, position);
+            }
+            _ => gone.push(handle),
+        }
+    }
+    if !gone.is_empty()
+        && let Some(attachments) = world.resource_mut::<SoundAttachments>()
+    {
+        for handle in gone {
+            attachments.0.remove(&handle);
+        }
+    }
+}
+
 /// Applies a frame's audio requests, in order. Called by `process_requests` after the
 /// one-shots, so that a loop started in the same frame as a one-shot is recorded after it.
 pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest>) {
@@ -197,6 +310,33 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
         return;
     }
     for request in requests {
+        // An attachment needs the entity's place and name as well as the audio.
+        let request = match request {
+            AudioRequest::Attach { handle, entity } => {
+                let handle = SoundHandle(handle);
+                let position = world_position(world, entity);
+                let label = entity_label(world, entity);
+                let Some(audio) = world.resource_mut::<Audio>() else {
+                    return;
+                };
+                let Some(position) = position.filter(|_| audio.spatial_sound(handle).is_some())
+                else {
+                    continue;
+                };
+                audio.note_attached(handle, label);
+                audio.set_position(handle, position);
+                if world.resource::<SoundAttachments>().is_none() {
+                    world.insert_resource(SoundAttachments::default());
+                }
+                world
+                    .resource_mut::<SoundAttachments>()
+                    .expect("inserted above")
+                    .0
+                    .insert(handle, entity);
+                continue;
+            }
+            request => request,
+        };
         // The reverb requests reach the zones' state as well as the audio.
         let request = match request {
             AudioRequest::BusReverb {
@@ -253,7 +393,32 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
             AudioRequest::BusVolume { bus, volume } => {
                 audio.set_bus_volume(Bus::from_index(bus), volume);
             }
-            AudioRequest::BusReverb { .. } | AudioRequest::ClearBusReverb { .. } => {}
+            AudioRequest::PlayAt {
+                handle,
+                bus,
+                path,
+                position,
+                volume,
+                min_distance,
+                max_distance,
+                rolloff,
+                looping,
+            } => audio.play_at(
+                SoundHandle(handle),
+                Bus::from_index(bus),
+                root.join(path),
+                Vec3::from_array(position),
+                volume,
+                Spatial {
+                    min_distance,
+                    max_distance,
+                    rolloff: Rolloff::from_index(rolloff),
+                },
+                looping,
+            ),
+            AudioRequest::BusReverb { .. }
+            | AudioRequest::ClearBusReverb { .. }
+            | AudioRequest::Attach { .. } => {}
         }
     }
 }
@@ -508,6 +673,148 @@ mod tests {
         world.insert_resource(Audio::silent());
         world.insert_resource(FixedTime::default());
         world
+    }
+
+    /// A camera at the origin looking down -Z, and a walker at `x` that a loop is attached to.
+    fn scene_with_walker(world: &mut World, x: f32) -> Entity {
+        world.spawn_bundle((
+            Transform::default(),
+            ackee_render::Camera {
+                active: true,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((Transform::from_xyz(x, 0.0, -1.0), Name("Walker".to_owned())))
+    }
+
+    /// Runs `frames` frames of a walker moving 0.5 m to the right a frame with a loop on it,
+    /// and a shot played to the left; returns the report lines and the loop's mix each frame.
+    fn walk(frames: usize) -> (Vec<String>, Vec<SpatialMix>) {
+        let mut world = world_with_requests();
+        let walker = scene_with_walker(&mut world, -6.0);
+        let steps = play_at(
+            &mut world,
+            Bus::Sfx,
+            "sounds/steps.ogg",
+            Vec3::ZERO,
+            1.0,
+            Spatial::default(),
+            true,
+        );
+        attach(&mut world, steps, walker);
+        play_at(
+            &mut world,
+            Bus::Sfx,
+            "sounds/shot.wav",
+            Vec3::new(-3.0, 0.0, 0.0),
+            0.8,
+            Spatial::default(),
+            false,
+        );
+        let mut mixes = Vec::new();
+        for _ in 0..frames {
+            let requests = std::mem::take(world.resource_mut::<EngineRequests>().unwrap());
+            apply_requests(&mut world, Path::new("assets"), requests.audio);
+            update_spatial_audio(&mut world);
+            let audio = world.resource::<Audio>().unwrap();
+            mixes.push(audio.spatial_mix(steps).unwrap());
+            world.get_mut::<Transform>(walker).unwrap().translation.x += 0.5;
+        }
+        let lines = world
+            .resource::<Audio>()
+            .unwrap()
+            .event_lines(Path::new("assets"));
+        (lines, mixes)
+    }
+
+    #[test]
+    fn an_attached_sound_follows_its_entity() {
+        let (lines, mixes) = walk(25);
+        // From well to the left, through the middle, to the right: the pan follows the walker.
+        assert!(mixes[0].left > mixes[0].right, "{:?}", mixes[0]);
+        assert!(mixes[24].right > mixes[24].left, "{:?}", mixes[24]);
+        let mut world = world_with_requests();
+        let walker = scene_with_walker(&mut world, 2.0);
+        let handle = play_at(
+            &mut world,
+            Bus::Sfx,
+            "sounds/steps.ogg",
+            Vec3::ZERO,
+            1.0,
+            Spatial::default(),
+            true,
+        );
+        attach(&mut world, handle, walker);
+        let requests = std::mem::take(world.resource_mut::<EngineRequests>().unwrap());
+        apply_requests(&mut world, Path::new("assets"), requests.audio);
+        let at = |world: &World| {
+            world
+                .resource::<Audio>()
+                .unwrap()
+                .spatial_sound(handle)
+                .unwrap()
+                .position
+        };
+        assert_eq!(
+            at(&world),
+            Vec3::new(2.0, 0.0, -1.0),
+            "placed on its entity at once"
+        );
+        world.get_mut::<Transform>(walker).unwrap().translation = Vec3::new(5.0, 1.0, 3.0);
+        update_spatial_audio(&mut world);
+        assert_eq!(at(&world), Vec3::new(5.0, 1.0, 3.0), "and moved with it");
+        // Gone, the entity leaves its sound where it last was.
+        world.despawn(walker);
+        update_spatial_audio(&mut world);
+        assert_eq!(at(&world), Vec3::new(5.0, 1.0, 3.0));
+        assert!(world.resource::<SoundAttachments>().unwrap().0.is_empty());
+        // The report says where each sound started and what it follows, nothing per frame.
+        assert_eq!(
+            lines,
+            [
+                "spatial 1 loop sfx sounds/steps.ogg 1 at 0 0 0 range 1 50 inverse",
+                "spatial 1 attach Walker",
+                "spatial 2 once sfx sounds/shot.wav 0.8 at -3 0 0 range 1 50 inverse",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_replay_s_sound_lines_are_byte_identical() {
+        let (first, first_mixes) = walk(40);
+        let (second, second_mixes) = walk(40);
+        assert_eq!(first, second);
+        let bits = |mixes: &[SpatialMix]| -> Vec<[u32; 2]> {
+            mixes
+                .iter()
+                .map(|m| [m.left.to_bits(), m.right.to_bits()])
+                .collect()
+        };
+        assert_eq!(bits(&first_mixes), bits(&second_mixes));
+    }
+
+    #[test]
+    fn the_listener_is_the_active_camera() {
+        let mut world = world_with_requests();
+        world.spawn_bundle((
+            Transform {
+                translation: Vec3::new(1.0, 2.0, 3.0),
+                rotation: ackee_core::math::Quat::from_rotation_y(std::f32::consts::PI),
+                scale: Vec3::ONE,
+            },
+            ackee_render::Camera {
+                active: true,
+                ..Default::default()
+            },
+        ));
+        update_spatial_audio(&mut world);
+        let listener = world.resource::<Audio>().unwrap().listener();
+        assert_eq!(listener.position, Vec3::new(1.0, 2.0, 3.0));
+        // Turned round, its right is the world's left.
+        assert!(
+            (listener.right - Vec3::NEG_X).length() < 1e-6,
+            "{listener:?}"
+        );
     }
 
     #[test]

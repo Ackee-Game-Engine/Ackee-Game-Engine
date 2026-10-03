@@ -19,15 +19,19 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.20**). A module records the version it was built
+The API version is `major.minor` (currently **1.22**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
 - the engine's **minor** version must be at least the module's.
 
 Minor versions only ever *append* functions to the end of the table and never change existing
-ones, so modules built against earlier minors keep working with a newer engine. A test module
-written against the frozen 1.1 layouts (`test_modules/probe_abi_1_1`) checks this.
+ones, so modules built against earlier minors keep working with a newer engine. Two test modules
+written by hand against frozen layouts check this: `test_modules/probe_abi_1_1` (the 1.1
+description and the first entries of the table) and `test_modules/probe_abi_1_21` (a 1.21
+description with its extension pointer left null, a table it knows to be 1,448 bytes long, and
+the 1.21 consent calls read from where 1.21 put them). `ackee_script_api` asserts at compile
+time that 1.22's entries begin where 1.21's table ended (`ACKEE_API_1_21_SIZE`).
 
 Key codes (`ACKEE_KEY_*`) are appended the same way, without a minor of their own: an engine
 that does not know a code reports that key as never down or pressed. Codes 52 to 56 (`Backquote`,
@@ -75,6 +79,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.19 | Reverb on a mixer bus: `sound_set_reverb(bus, mix, feedback, damping, pre_delay, seconds)` takes an `ACKEE_BUS_*` bus from the scene's reverb zones and eases it to new settings, `sound_clear_reverb(bus, seconds)` hands it back; both queue at the end of the frame, are recorded in the game report and are refused in a parallel tick. The SDKs add `Bus`, `Reverb` and the engine's presets. See [Audio](../audio.md#reverb) and [ADR 0060](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0060-bus-reverb-and-dark-lights.md) |
 | 1.20 | The window's mode and the monitors: `window_mode_get` and `window_mode_set` (`AckeeWindowMode`: an `ACKEE_WINDOW_*` mode -- windowed, borderless window, borderless fullscreen, exclusive fullscreen -- a monitor or `ACKEE_MONITOR_CURRENT`, a size and a refresh), `monitor_count` and `monitor_get` (`AckeeMonitor` with `ACKEE_MONITOR_PRIMARY` and `ACKEE_MONITOR_HAS_WINDOW`, and the monitor's own name), `display_mode_count` and `display_mode_get` (`AckeeDisplayMode`, each size and refresh once). A request applies at the end of the frame; without a window every call answers false or zero; the request is refused in a parallel tick. The SDKs add `WindowMode`, `Monitor`, `DisplayMode` and `WindowState`. See [ADR 0073](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0073-window-modes-and-monitors.md) |
 | 1.21 | Consent: `consent_get(kind)` answers `ACKEE_CONSENT_GRANTED`, `ACKEE_CONSENT_REFUSED` or `ACKEE_CONSENT_UNSET` for `ACKEE_CONSENT_CRASH_REPORTS` or `ACKEE_CONSENT_TELEMETRY`; `consent_set(kind, granted)` records the player's answer in their settings (`privacy.crash_reports`, `privacy.telemetry`), acted on from the end of the frame and refused in a parallel tick; `crash_reports_pending()` counts the reports earlier runs left. The SDKs add `Sharing` and `Consent`. See [Logs, crash reports and telemetry](../crash-reports.md) and [ADR 0074](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0074-crash-reports-and-telemetry.md) |
+| 1.22 | What a shipped game needs from the engine for its players (Phase 31). Positional sounds: `sound_play_at(path, position, volume, spatial)` returns a handle and plays a sound heard from the active camera, panned by side and quieter with distance (`AckeeSoundSpatial`: a minimum and maximum distance, `ACKEE_ROLLOFF_INVERSE` or `ACKEE_ROLLOFF_LINEAR`, a bus, `ACKEE_SOUND_LOOP`); `sound_attach(handle, entity)` makes it follow an entity. Fonts and text: `ui_font(path)` loads a font file (`ACKEE_FONT_DEFAULT` is Hack with the project's `[ui] fonts` after it), `ui_text_box` draws kerned text broken at `\n` and wrapped at a width, `ui_measure_text` measures it the same way, and `ui_set_clip` clips what is drawn after it. Typed text: `input_text` (this frame's text from the keyboard and the IME, recorded in format 3), `input_text_capture(on)` (the IME, off unless a text field asks), `input_key_label(key)` (what the player's layout prints on a key). `debug_line(from, to, color, on_top)` draws a line this frame. The sounds, the clip and the lines are refused in a parallel tick. The SDKs add `Spatial`, `Rolloff`, `Font`, the debug shapes (`debug_box`, `debug_sphere`, `debug_capsule`, `debug_arrow`) and, without an ABI change, `ease`. See [Audio](../audio.md), [In-game UI](../ui.md), [Input](../input.md) and [Profiling](../profiling.md) |
 
 ### Engine events are polled, not delivered
 

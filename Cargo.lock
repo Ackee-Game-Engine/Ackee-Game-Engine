@@ -220,6 +220,7 @@ dependencies = [
 name = "ackee_graph"
 version = "0.1.0"
 dependencies = [
+ "ackee_core",
  "ackee_reflect",
  "ackee_scene",
  "ackee_vfs",
@@ -448,6 +449,7 @@ version = "0.1.0"
 dependencies = [
  "ackee",
  "ackee_asset",
+ "ackee_audio",
  "ackee_core",
  "ackee_ecs",
  "ackee_engine",
@@ -3855,6 +3857,10 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "probe_abi_1_1"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_21"
 version = "0.1.0"
 
 [[package]]

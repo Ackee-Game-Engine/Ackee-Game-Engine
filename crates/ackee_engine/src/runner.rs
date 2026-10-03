@@ -225,6 +225,19 @@ impl ApplicationHandler for Runner {
         if let Some(input) = self.app.world.resource_mut::<Input>() {
             input.set_scale_factor(window.scale_factor() as f32);
         }
+        // What the player's keyboard prints on its keys, for prompts (ABI 1.22); the IME stays
+        // off until a text field asks for it.
+        #[cfg(windows)]
+        if let Some(layout) = self
+            .app
+            .world
+            .resource_mut::<ackee_platform::KeyboardLayout>()
+        {
+            for (key, label) in crate::key_labels_windows::layout_labels() {
+                layout.set(key, label);
+            }
+        }
+        window.set_ime_allowed(false);
         let size = window.inner_size();
         let vsync = self.app.window.vsync;
         let hdr = self.app.window.hdr;
@@ -272,6 +285,19 @@ impl ApplicationHandler for Runner {
             && let Some(input) = self.app.world.resource_mut::<Input>()
         {
             input.handle_window_event(&event);
+        }
+        // A key pressed says what the layout prints on it, whether or not a replay is playing.
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && key.state == winit::event::ElementState::Pressed
+            && let winit::keyboard::PhysicalKey::Code(code) = key.physical_key
+            && let Some(layout) = self
+                .app
+                .world
+                .resource_mut::<ackee_platform::KeyboardLayout>()
+        {
+            use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+            layout.learn(code, &key.key_without_modifiers());
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -375,6 +401,16 @@ impl ApplicationHandler for Runner {
                 {
                     self.displays.captured = captured;
                     grab_mouse(window, captured);
+                }
+                // The IME on while a text field has it, off otherwise (ABI 1.22).
+                if let Some(on) = self
+                    .app
+                    .world
+                    .resource_mut::<ackee_platform::TextCapture>()
+                    .and_then(ackee_platform::TextCapture::take_change)
+                    && let Some(window) = &self.window
+                {
+                    window.set_ime_allowed(on);
                 }
                 let limit_reached = self
                     .app

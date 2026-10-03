@@ -17,6 +17,7 @@
 
 #include "config.hpp"
 #include "core.hpp"
+#include "ease.hpp"
 #include "macros.hpp"
 #include "math.hpp"
 #include "version.hpp"

@@ -246,6 +246,11 @@ pub mod labels {
     pub const TRANSFORMS: &str = "transforms";
     /// Post-update: queues the physics debug lines with the renderer, while they are on.
     pub const PHYSICS_DEBUG: &str = "physics debug";
+    /// Positional sounds: the listener on the camera and attached sounds on their entities,
+    /// after the transforms (Phase 31a).
+    pub const SPATIAL_AUDIO: &str = "spatial audio";
+    /// The performance overlay (Phase 31e), after everything gameplay drew.
+    pub const PERF_OVERLAY: &str = "performance overlay";
     /// Post-update: the engine's consent prompt, over whatever the game drew (Phase 29e).
     pub const PRIVACY_PROMPT: &str = "privacy prompt";
     /// Post-update, after [`NAVIGATION`]: queues the navigation mesh's debug lines.
@@ -290,13 +295,27 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         Stage::PostUpdate,
         system(|world: &mut World| {
             draw_physics_debug(world);
+            draw_gameplay_debug(world);
         })
         .label(PHYSICS_DEBUG)
         .resource_mut::<Renderer>(),
     );
     schedule.add_system(
         Stage::PostUpdate,
+        system(crate::audio::update_spatial_audio)
+            .label(SPATIAL_AUDIO)
+            .after(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
         system(crate::privacy_prompt::privacy_prompt_system).label(PRIVACY_PROMPT),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::perf_overlay::perf_overlay_system)
+            .label(PERF_OVERLAY)
+            .after(PRIVACY_PROMPT)
+            .resource_mut::<Renderer>(),
     );
     schedule
         .add_system(
@@ -782,6 +801,45 @@ pub fn draw_physics_debug(world: &mut World) -> usize {
     count
 }
 
+/// Takes the frame's gameplay debug lines (ABI 1.22's `debug_line`) out of their queue: all of
+/// them, or none where `[debug] lines` is off. The queue is empty afterwards either way, so a
+/// line lasts one frame.
+pub fn take_gameplay_debug_lines(world: &mut World) -> Vec<ackee_render::DebugLine> {
+    let enabled = world
+        .resource::<ackee_scene::DebugLineSettings>()
+        .is_none_or(|settings| settings.enabled);
+    let Some(queue) = world.resource_mut::<ackee_scene::DebugLines>() else {
+        return Vec::new();
+    };
+    let lines = std::mem::take(&mut queue.lines);
+    if !enabled {
+        return Vec::new();
+    }
+    lines
+        .into_iter()
+        .map(|line| ackee_render::DebugLine {
+            from: Vec3::from_array(line.from),
+            to: Vec3::from_array(line.to),
+            color: line.color,
+            on_top: line.on_top,
+        })
+        .collect()
+}
+
+/// Queues this frame's gameplay debug lines with the renderer, beside the physics ones. Unlike
+/// those they are drawn in a headless run too: gameplay asked for them, and a run in either
+/// language draws the same ones. Returns how many.
+pub fn draw_gameplay_debug(world: &mut World) -> usize {
+    let lines = take_gameplay_debug_lines(world);
+    let count = lines.len();
+    if count > 0
+        && let Some(renderer) = world.resource_mut::<Renderer>()
+    {
+        renderer.draw_debug_lines(lines);
+    }
+    count
+}
+
 /// The component name physics events are published under.
 pub const PHYSICS_EVENTS: &str = "physics";
 
@@ -903,6 +961,23 @@ impl GamePlugin {
         world.insert_resource(GameRandom(Rng::new(1)));
         world.insert_resource(UiCanvas::default());
         world.insert_resource(ackee_render::ui::UiTextures::default());
+        // Fonts gameplay loads are relative to the asset directory; the runner adds the
+        // project's fallback chain (`[ui] fonts`) after this.
+        if world.resource::<ackee_render::text::UiFonts>().is_none() {
+            world.insert_resource(ackee_render::text::UiFonts::new(self.assets.root.clone()));
+        } else if let Some(fonts) = world.resource_mut::<ackee_render::text::UiFonts>() {
+            fonts.set_root(self.assets.root.clone());
+        }
+        world.insert_resource(ackee_scene::DebugLines::default());
+        if world.resource::<ackee_scene::DebugLineSettings>().is_none() {
+            world.insert_resource(ackee_scene::DebugLineSettings::default());
+        }
+        if world.resource::<ackee_platform::KeyboardLayout>().is_none() {
+            world.insert_resource(ackee_platform::KeyboardLayout::default());
+        }
+        if world.resource::<ackee_platform::TextCapture>().is_none() {
+            world.insert_resource(ackee_platform::TextCapture::default());
+        }
         world.insert_resource(self.assets.clone());
         world.insert_resource(crate::engine_components::engine_components());
         let map = match &self.input_map {

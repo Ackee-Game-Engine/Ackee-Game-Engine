@@ -38,6 +38,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
         host.type_names(),
         [
             "probe_cpp20.CppActor",
+            "probe_cpp20.CppConcierge",
             "probe_cpp20.CppGamer",
             "probe_cpp20.CppInventory",
             "probe_cpp20.CppMixer",
@@ -53,6 +54,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppThruster",
             "probe_cpp20.CppWeather",
             "probe_cpp23.CppActor",
+            "probe_cpp23.CppConcierge",
             "probe_cpp23.CppGamer",
             "probe_cpp23.CppInventory",
             "probe_cpp23.CppMixer",
@@ -206,6 +208,49 @@ fn cpp_pads_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_pads(&mut host, &mut world, &format!("{target}.CppGamer"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.22 from C++ gameplay code, through the same check the Rust probe runs; and what the
+/// two did is the same, to the bit: the same sounds, the same text drawn, the same debug lines
+/// (boxes, spheres, capsules and arrows built by each SDK) and the same easing.
+#[test]
+fn cpp_front_of_house_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    let rust = {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, common::probe_rust("a"))
+            .unwrap();
+        let run = common::check_front_of_house(&mut host, &mut world, "probe_rust.Concierge");
+        host.unload_all(&mut world);
+        run
+    };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        let cpp =
+            common::check_front_of_house(&mut host, &mut world, &format!("{target}.CppConcierge"));
+        assert_eq!(cpp.audio, rust.audio, "{target}");
+        assert_eq!(cpp.canvas, rust.canvas, "{target}");
+        let bits = |lines: &[ackee_scene::DebugLineRequest]| -> Vec<u32> {
+            lines
+                .iter()
+                .flat_map(|line| line.from.iter().chain(&line.to).chain(&line.color))
+                .map(|v| v.to_bits())
+                .collect()
+        };
+        assert_eq!(
+            bits(&cpp.lines),
+            bits(&rust.lines),
+            "{target}: debug lines to the bit"
+        );
+        assert_eq!(cpp.lines, rust.lines, "{target}");
+        assert_eq!(cpp.properties, rust.properties, "{target}");
+        assert_eq!(cpp.capture, rust.capture, "{target}");
         host.unload_all(&mut world);
     }
 }

@@ -204,7 +204,7 @@ fn built_in_nodes_have_the_expected_pins() {
         ),
         (
             "latent.Tween",
-            "latent.Tween(exec, Duration: f32, From: wildcard 0 blendable, To: wildcard 0 blendable) -> (Update, Finished, Value: wildcard 0 blendable, Alpha: f32)",
+            "latent.Tween(exec, Duration: f32, From: wildcard 0 blendable, To: wildcard 0 blendable, Ease: Ease) -> (Update, Finished, Value: wildcard 0 blendable, Alpha: f32)",
         ),
     ] {
         assert_eq!(signature(&registry, &node(key)), expected);

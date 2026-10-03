@@ -144,6 +144,12 @@ carries: Xbox, PlayStation, Nintendo, or generic, from the device's vendor and n
 device (`Space`, `MouseLeft`, `MouseWheelUp`, `PadSouth`, `PadRightTrigger`, `PadLeftStickUp`,
 `PadLeftStick`) for a game to turn into its glyphs.
 
+A key prompt names the key as the player's keyboard prints it: `key_label(Key::W)` is `W` on a
+QWERTY keyboard and `Z` on an AZERTY one (ABI 1.22). Key codes name a key by its place on a US
+keyboard, which is what bindings should do, so the code is the same for everyone and only the
+label changes. The engine asks Windows for the active layout when the window opens, and learns
+from every key the player presses; a key it knows nothing about reads as its US name.
+
 ### Steam
 
 Through Steam, with **Steam Input** on (Steam's default for PlayStation, Switch and generic
@@ -159,6 +165,40 @@ engine.
 Pads are not read while the window is in the background (what they held is released, as keys
 are), nor while a recorded replay plays, so a pad on the desk cannot change a replay. In the
 editor a pad reaches the game while it plays and its view has focus, as the keyboard does.
+
+## Typed text
+
+A text field reads `input_text()`: what the player typed this frame, from the keyboard and the
+input method editor, as UTF-8 (ABI 1.22). Control characters are not in it — Backspace, Enter and
+the arrows are keys, read with `key_pressed` — so a field appends the text and handles the keys
+itself.
+
+```rust
+// Rust
+if self.focused {
+    self.name.push_str(&ctx.input_text());
+    if ctx.key_pressed(Key::Backspace) {
+        self.name.pop();
+    }
+}
+```
+
+```cpp
+// C++
+if (focused) {
+    name += input_text();
+    if (key_pressed(ackee::Key::Backspace) && !name.empty()) {
+        name.pop_back();
+    }
+}
+```
+
+`set_text_capture(true)` turns the IME on while the field has focus and `set_text_capture(false)`
+turns it off when it loses it. It is off until a game asks, and should be off during play: an
+active Japanese or Chinese IME takes the keys a game moves with, composing WASD into text instead
+of passing it on. The window applies the change at the end of the frame. What the IME composes
+appears once the player commits it; drawing the composition itself waits for a game to need it,
+as does the clipboard.
 
 ## Recording and replaying
 
@@ -208,8 +248,23 @@ A recording with a pad in it is format version 2:
 
 Pads are recorded by slot as they arrive and go, with each button press and release and each
 axis's raw value when it changes; the deadzones are applied as the recording plays, through the
-same code as live input. Triggers are recorded as axes. A file without `version` is version 1
-and has no pads; one from a newer engine is refused. Tests inject pads the same way, or through
+same code as live input. Triggers are recorded as axes.
+
+Typed text is format version 3: each frame's text, as `input_text` read it, so a replay types
+exactly what the player typed.
+
+```ron
+(
+    version: 3,
+    events: [(frame: 40, key: Enter, down: true), (frame: 41, key: Enter, down: false)],
+    text: [(frame: 12, text: "Ad"), (frame: 13, text: "a")],
+)
+```
+
+A file names its version only when it has what that version added, so a recording without text
+is written exactly as version 2 (with pads) or version 1 (without) wrote it. A file without
+`version` is version 1 and has no pads; every older version still replays, and one from a newer
+engine is refused. Tests inject pads the same way, or through
 `Input::connect_pad`, `set_pad_button` and `set_pad_axis`.
 
 A cursor position is in [UI units](ui.md) - 720 tall, (0, 0) at the top left - which is

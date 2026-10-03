@@ -7,7 +7,8 @@
 use std::ffi::{c_char, c_void};
 
 use ackee_platform::{
-    Input, InputDevice, InputMap, PadAxis, PadButton, PadSettings, PadState, PadStick,
+    Input, InputDevice, InputMap, KeyboardLayout, PadAxis, PadButton, PadSettings, PadState,
+    PadStick, TextCapture,
 };
 use ackee_script_api::*;
 
@@ -197,6 +198,61 @@ pub(crate) unsafe extern "C" fn input_binding_name(
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.cast::<u8>(), count) };
         }
         bytes.len()
+    })
+}
+
+/// Writes `value` into a module's buffer of `capacity` bytes, as much as fits, and returns its
+/// full length.
+fn write_out(value: &str, out: *mut c_char, capacity: usize) -> usize {
+    let bytes = value.as_bytes();
+    if !out.is_null() {
+        let count = bytes.len().min(capacity);
+        // SAFETY: the module guarantees `out` is writable for `capacity` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.cast::<u8>(), count) };
+    }
+    bytes.len()
+}
+
+// ----- ABI 1.22: typed text and key labels -------------------------------------------------
+
+pub(crate) unsafe extern "C" fn input_text(
+    host: *mut c_void,
+    out: *mut c_char,
+    capacity: usize,
+) -> usize {
+    with_host_parallel_safe(host, 0, |_, world| {
+        let text = world.resource::<Input>().map_or("", Input::text);
+        write_out(text, out, capacity)
+    })
+}
+
+pub(crate) unsafe extern "C" fn input_text_capture(host: *mut c_void, on: bool) {
+    with_host(host, (), |_, world| {
+        if world.resource::<TextCapture>().is_none() {
+            world.insert_resource(TextCapture::default());
+        }
+        world
+            .resource_mut::<TextCapture>()
+            .expect("inserted above")
+            .wanted = on;
+    });
+}
+
+pub(crate) unsafe extern "C" fn input_key_label(
+    host: *mut c_void,
+    key: u32,
+    out: *mut c_char,
+    capacity: usize,
+) -> usize {
+    let Some(key) = crate::api::key_code(key) else {
+        return 0;
+    };
+    with_host_parallel_safe(host, 0, |_, world| {
+        let label = match world.resource::<KeyboardLayout>() {
+            Some(layout) => layout.label(key),
+            None => ackee_platform::text_input::us_label(key),
+        };
+        write_out(&label, out, capacity)
     })
 }
 

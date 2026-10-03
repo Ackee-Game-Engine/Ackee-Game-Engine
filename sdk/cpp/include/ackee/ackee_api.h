@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 20
+#define ACKEE_API_VERSION_MINOR 22
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -39,6 +39,57 @@
 // ([`AckeeApi::window_mode_get`] to [`AckeeApi::display_mode_get`]). Modules check
 // [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 #define ACKEE_DISPLAY_MINOR 20
+
+// The first minor version with the consent calls ([`AckeeApi::consent_get`],
+// [`AckeeApi::consent_set`] and [`AckeeApi::crash_reports_pending`]). Modules check
+// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_CONSENT_MINOR 21
+
+// The first minor version with positional sounds ([`AckeeApi::sound_play_at`] and
+// [`AckeeApi::sound_attach`]). Modules check [`AckeeApi::abi_minor`] against it; the SDKs do
+// it for you.
+#define ACKEE_SPATIAL_SOUND_MINOR 22
+
+// The first minor version with fonts, wrapped and measured text and the clip rectangle
+// ([`AckeeApi::ui_font`] to [`AckeeApi::ui_set_clip`]).
+#define ACKEE_FONTS_MINOR 22
+
+// The first minor version with typed text and key labels ([`AckeeApi::input_text`],
+// [`AckeeApi::input_text_capture`] and [`AckeeApi::input_key_label`]).
+#define ACKEE_TEXT_INPUT_MINOR 22
+
+// The first minor version with [`AckeeApi::debug_line`].
+#define ACKEE_DEBUG_LINE_MINOR 22
+
+// [`AckeeSoundSpatial::rolloff`]: the inverse-distance law (how a real point source fades)
+// from the minimum distance, eased so that it reaches silence at the maximum.
+#define ACKEE_ROLLOFF_INVERSE 0
+
+// [`AckeeSoundSpatial::rolloff`]: full volume at the minimum distance, falling in a straight
+// line to silence at the maximum.
+#define ACKEE_ROLLOFF_LINEAR 1
+
+// [`AckeeSoundSpatial::flags`]: the sound loops until [`AckeeApi::sound_stop`] stops it.
+#define ACKEE_SOUND_LOOP 1
+
+// A font id for the text calls: the engine's default, Hack, with the project's fallback fonts
+// (`[ui] fonts`) after it.
+#define ACKEE_FONT_DEFAULT 0
+
+// [`AckeeApi::consent_get`]'s `kind`: crash reports, sent to the game's crash service.
+#define ACKEE_CONSENT_CRASH_REPORTS 0
+
+// [`AckeeApi::consent_get`]'s `kind`: telemetry, how the game runs on the player's machine.
+#define ACKEE_CONSENT_TELEMETRY 1
+
+// [`AckeeApi::consent_get`]'s answer: not asked yet (nothing is sent).
+#define ACKEE_CONSENT_UNSET -1
+
+// [`AckeeApi::consent_get`]'s answer: the player said no.
+#define ACKEE_CONSENT_REFUSED 0
+
+// [`AckeeApi::consent_get`]'s answer: the player agreed.
+#define ACKEE_CONSENT_GRANTED 1
 
 // [`AckeeWindowMode::mode`]: a window with a title bar and borders, that can be moved and
 // resized.
@@ -535,6 +586,10 @@
 // Size of an [`AckeeModuleDesc`] built against ABI 1.0–1.2 (everything before `ext`).
 #define ACKEE_MODULE_DESC_V1_SIZE 48
 
+// The size of [`AckeeApi`] as ABI 1.21 laid it out, which is where the 1.22 entries begin: a
+// module built against 1.21 reads nothing past it.
+#define ACKEE_API_1_21_SIZE 1448
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -807,6 +862,24 @@ typedef struct {
     // Refreshes a second, times a thousand: 59,940 is 59.94 Hz.
     uint32_t refresh_millihertz;
 } AckeeDisplayMode;
+
+// How a positional sound is heard (ABI 1.22, [`AckeeApi::sound_play_at`]): from the active
+// camera, panned between the speakers by which side of it the sound is on and quieter with
+// distance.
+typedef struct {
+    // Metres within which the sound is at its full volume; at least a centimetre.
+    float min_distance;
+    // Metres beyond which it is silent; at least the minimum distance.
+    float max_distance;
+    // How the volume falls between the two: [`ACKEE_ROLLOFF_INVERSE`] or
+    // [`ACKEE_ROLLOFF_LINEAR`].
+    uint32_t rolloff;
+    // The mixer bus it plays on (`ACKEE_BUS_*`), whose volume and reverb it takes:
+    // [`ACKEE_BUS_SFX`] for most sounds, [`ACKEE_BUS_AMBIENCE`] for a bed with a place.
+    uint32_t bus;
+    // [`ACKEE_SOUND_LOOP`], or zero for a one-shot.
+    uint32_t flags;
+} AckeeSoundSpatial;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -1767,6 +1840,98 @@ typedef struct {
     // One of them in `out`: smallest first, and each size's refresh rates slowest first.
     // False for a monitor or index that is not there, with `out` untouched.
     bool (*display_mode_get)(void *host, uint32_t monitor, uint32_t index, AckeeDisplayMode *out);
+    // What the player agreed to share (ABI 1.21). `kind` is [`ACKEE_CONSENT_CRASH_REPORTS`] or
+    // [`ACKEE_CONSENT_TELEMETRY`]; the answer is [`ACKEE_CONSENT_GRANTED`],
+    // [`ACKEE_CONSENT_REFUSED`] or [`ACKEE_CONSENT_UNSET`] (not asked yet, or not a kind). Kept
+    // in the player's settings as `privacy.crash_reports` and `privacy.telemetry`, so it lasts
+    // between runs and reads the same through `setting_get`.
+    int32_t (*consent_get)(void *host, uint32_t kind);
+    // Records the player's answer in their settings, written at the end of the frame: crash
+    // reports from earlier runs start being sent and telemetry recorded from then on, and
+    // refusing or withdrawing telemetry deletes what it had queued. False for a kind that is
+    // not one, or a run without player settings; refused in a parallel tick.
+    bool (*consent_set)(void *host, uint32_t kind, bool granted);
+    // How many crash reports earlier runs left unsent: for a prompt that says the game closed
+    // unexpectedly last time. Zero where crash reports are not set up.
+    uint32_t (*crash_reports_pending)(void *host);
+    // Plays a sound at a point in the world (ABI 1.22) and returns its handle, heard from the
+    // active camera: panned by which side of the camera it is on and quieter with distance, as
+    // `spatial` says (null for the defaults: 1 m to 50 m, inverse rolloff, the effects bus, a
+    // one-shot). `path` is UTF-8 (pointer and length) relative to the asset directory.
+    //
+    // It starts at the end of the frame with every other audio change and goes in the game
+    // report's sound lines with its position. The handle names it to [`AckeeApi::sound_attach`]
+    // and, for a loop, to [`AckeeApi::sound_set_volume`] and [`AckeeApi::sound_stop`]. Zero
+    // when it was not started: a path that is not UTF-8, a position that is not finite, a
+    // world with no audio, or a parallel tick.
+    uint32_t (*sound_play_at)(void *host,
+                              const char *path,
+                              size_t length,
+                              const AckeeVec3 *position,
+                              float volume,
+                              const AckeeSoundSpatial *spatial);
+    // Makes a positional sound follow an entity: it is where the entity is at the end of every
+    // frame from this one on. When the entity goes the sound stays where it last was.
+    // `ACKEE_ERROR` for an entity that is not alive or a handle that is zero; a handle that
+    // names no positional sound is otherwise ignored.
+    AckeeStatus (*sound_attach)(void *host, uint32_t handle, AckeeEntity entity);
+    // Loads a font file (TrueType or OpenType, UTF-8 path relative to the asset directory, from
+    // the disk or a pack) for the text calls, and returns its id: the same id for the same
+    // path. Characters it lacks are drawn from the project's fallback fonts (`[ui] fonts`) and
+    // then Hack. [`ACKEE_FONT_DEFAULT`] when the file cannot be read or is not a font, so text
+    // still draws.
+    uint32_t (*ui_font)(void *host, const char *path, size_t length);
+    // Draws text this frame in a font (an id from [`AckeeApi::ui_font`], or
+    // [`ACKEE_FONT_DEFAULT`]), kerned, broken at `\n` and wrapped at `max_width` UI units
+    // (zero or less for no wrapping) between words, a word longer than the width on a line of
+    // its own. `(x, y)` is the top of the first line at its left, center or right edge
+    // (`ACKEE_ALIGN_*`, each line aligned on its own); `size` is the line height. Wrapped the
+    // same way [`AckeeApi::ui_measure_text`] measures.
+    void (*ui_text_box)(void *host,
+                        uint32_t font,
+                        float x,
+                        float y,
+                        float size,
+                        float max_width,
+                        const AckeeColor *color,
+                        uint32_t align,
+                        const char *text,
+                        size_t length);
+    // The size in UI units that [`AckeeApi::ui_text_box`] would draw text at: the widest line,
+    // and the line height times the lines. Measured in UI units, so the answer does not depend
+    // on the window.
+    void (*ui_measure_text)(void *host,
+                            uint32_t font,
+                            float size,
+                            const char *text,
+                            size_t length,
+                            float max_width,
+                            AckeeVec2 *out);
+    // Clips every UI draw after it this frame (rectangles, text, images) to a rectangle in UI
+    // units, or stops clipping for null.
+    void (*ui_set_clip)(void *host, const AckeeRect *rect);
+    // The text the player typed this frame, from the keyboard and the IME, as UTF-8: writes up
+    // to `capacity` bytes to `out` (not NUL-terminated) and returns the full length. Control
+    // characters are left out (Backspace and Enter are keys). Recorded and replayed with the
+    // rest of the input.
+    size_t (*input_text)(void *host, char *out, size_t capacity);
+    // Turns the IME on while a text field has focus, and off again: off during play, because
+    // an active Japanese or Chinese IME takes the keys a game moves with. Off until asked for;
+    // the window applies it at the end of the frame.
+    void (*input_text_capture)(void *host, bool on);
+    // What the player's keyboard layout prints on a key (an `ACKEE_KEY_*`, which names the
+    // key's place on a US keyboard): `Z` for `ACKEE_KEY_W` on an AZERTY keyboard, for a prompt.
+    // Writes up to `capacity` bytes of UTF-8 to `out` and returns the full length; 0 for a key
+    // that is not one.
+    size_t (*input_key_label)(void *host, uint32_t key, char *out, size_t capacity);
+    // Draws a line in world space this frame only, in linear RGBA, hidden behind the scene or
+    // drawn over it (`on_top`). Drawn with the physics debug lines; a packaged game whose
+    // settings say `[debug] lines = false` draws none. Refused in a parallel tick.
+    void (*debug_line)(void *host,
+                       const AckeeVec3 *from,
+                       const AckeeVec3 *to,
+                       const AckeeColor *color,
+                       bool on_top);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

@@ -142,6 +142,29 @@ first-launch dialog, or `"game"`, the game's own screens through the consent cal
 prompt = "game"
 ```
 
+### `[ui]`
+
+The in-game UI's fallback fonts: files relative to the asset directory that text falls back to,
+in order, for characters the font it asked for lacks, before Hack. See
+[Fonts, wrapping and measuring](../ui.md#fonts-wrapping-and-measuring).
+
+```toml
+[ui]
+fonts = ["fonts/NotoSansJP-Regular.otf", "fonts/NotoSansSC-Regular.otf"]
+```
+
+### `[debug]`
+
+Gameplay's debug lines (drawn unless `lines = false`) and the key that opens the player's
+performance overlay (`F10` unless named, `"none"` for no overlay). See
+[Profiling](../profiling.md#the-performance-overlay).
+
+```toml
+[debug]
+lines = false
+overlay_key = "Backquote"
+```
+
 ## `game.toml`
 
 Written by `ackee package` next to the player. The player reads it when started without
@@ -177,6 +200,13 @@ ignore = [["rock", "rock"]]
 [net]                                 # copied from ackee.toml, when it isn't the defaults
 tick_rate = 30
 snapshot_rate = 15
+
+[ui]                                  # copied from ackee.toml, when it lists fonts
+fonts = ["fonts/NotoSansJP-Regular.otf"]
+
+[debug]                               # copied from ackee.toml, when it isn't the defaults
+lines = false
+overlay_key = "none"
 
 [[game.graphs]]                       # the project's graph modules, copied beside the pack
 name = "vault"

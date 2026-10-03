@@ -3,12 +3,15 @@
 #![allow(dead_code)]
 
 mod characters;
+mod front_of_house;
 mod inventory;
 mod pads;
 mod weather;
 
 #[allow(unused_imports)]
 pub use characters::check_character;
+#[allow(unused_imports)]
+pub use front_of_house::{FrontOfHouse, check_front_of_house};
 #[allow(unused_imports)]
 pub use inventory::inventory_transcript;
 #[allow(unused_imports)]
@@ -81,6 +84,28 @@ pub fn probe_abi_1_1() -> PathBuf {
         target_dir
             .join("debug")
             .join(library_file_name("probe_abi_1_1"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.21 probe module and returns its path.
+pub fn probe_abi_1_21() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_21");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_21", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_21 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_21"))
     })
     .clone()
 }

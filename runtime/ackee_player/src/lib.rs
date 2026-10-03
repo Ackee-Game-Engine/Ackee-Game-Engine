@@ -159,6 +159,11 @@ struct Args {
     connect: Option<String>,
     /// Host a listen server here.
     listen: Option<std::net::SocketAddr>,
+    /// The project's `[ui]` (from `--project`, or `game.toml`'s): its fallback fonts.
+    ui: Option<ackee_project::UiSection>,
+    /// The project's `[debug]` (from `--project`, or `game.toml`'s): gameplay's debug lines and
+    /// the performance overlay's key.
+    debug: Option<ackee_project::DebugSection>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -302,6 +307,8 @@ fn parse_args() -> Result<Args, String> {
                 if args.threads.is_none() {
                     args.threads = manifest.engine.threads;
                 }
+                args.ui = Some(manifest.ui);
+                args.debug = Some(manifest.debug);
             }
             "--connect" => args.connect = Some(value("--connect")?),
             "--listen" => {
@@ -364,6 +371,12 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
             .clone_from(&config.game.telemetry_endpoint);
     }
     args.game_asks_consent |= config.game.game_asks_consent;
+    if args.ui.is_none() {
+        args.ui = Some(config.ui.clone());
+    }
+    if args.debug.is_none() {
+        args.debug = Some(config.debug.clone());
+    }
     args.linked.clone_from(&config.game.linked);
     if args.physics_layers.is_empty() {
         args.physics_layers = config.physics.layers.clone();
@@ -965,6 +978,29 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     physics_layers,
                     net: args.net.clone(),
                 });
+            // The project's fallback fonts, relative to the asset directory (or names in the
+            // pack), and whether gameplay's debug lines are drawn (Phase 31).
+            let ui = args.ui.clone().unwrap_or_default();
+            if !ui.fonts.is_empty()
+                && let Some(fonts) = app
+                    .world_mut()
+                    .resource_mut::<ackee_engine::render::text::UiFonts>()
+            {
+                fonts.set_fallbacks(&ui.fonts);
+            }
+            let debug = args.debug.clone().unwrap_or_default();
+            app.world_mut()
+                .insert_resource(ackee_engine::scene::DebugLineSettings {
+                    enabled: debug.lines,
+                });
+            // The performance overlay, in a player's window only: never in a screenshot, a
+            // simulation or a capture.
+            if !headless {
+                let key = ackee_engine::perf_overlay::parse_key(&debug.overlay_key)
+                    .map_err(|e| format!("[debug] overlay_key: {e}"))?;
+                app.world_mut()
+                    .insert_resource(ackee_engine::perf_overlay::PerfOverlay::new(key));
+            }
             // The engine asks for consent on first launch, in a player's window, unless the game
             // asks itself (Phase 29e).
             if !headless && args.replay.is_none() && !args.game_asks_consent {

@@ -75,6 +75,7 @@ mod subsurface;
 pub mod surface_state;
 pub mod terrain;
 pub mod testing;
+pub mod text;
 pub mod toon;
 pub mod ui;
 mod upscaling;

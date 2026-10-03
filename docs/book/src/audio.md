@@ -34,6 +34,41 @@ The handle comes back straight away, before the engine has started the sound, so
 after the one that starts a loop can already fade it. Handles are a counter starting at 1, so
 the third loop of a run is handle 3 on every machine and a replay compares.
 
+## Sounds in the world
+
+A sound can have a place (ABI 1.22): `play_sound_at(path, position, volume, spatial)` plays it at
+a point, heard from the active camera — panned between the speakers by which side of the camera
+it is on, and quieter with distance — and returns its handle. `attach_sound(handle, entity)`
+makes it follow an entity: it is where the entity is at the end of every frame, and stays where
+it last was when the entity goes.
+
+```rust
+// Rust
+let engine = ctx.play_sound_at("sounds/engine.ogg", position, 0.9, Spatial::range(2.0, 40.0).looping());
+ctx.attach_sound(engine, truck);
+ctx.play_sound_at("sounds/shot.wav", muzzle, 1.0, Spatial::default());
+```
+
+```cpp
+// C++
+const ackee::Sound engine = play_sound_at("sounds/engine.ogg", position, 0.9f, ackee::Spatial::range(2.0f, 40.0f).looped());
+attach_sound(engine, truck);
+play_sound_at("sounds/shot.wav", muzzle, 1.0f);
+```
+
+`Spatial` says how it is heard: full volume within `min_distance` (1 m by default), silent
+beyond `max_distance` (50 m), and between them either the **inverse** law of a real point source
+(`min / distance`, eased so that it reaches silence at the maximum rather than jumping there; the
+default) or a **linear** fall. Close to the camera, inside the minimum distance, a sound is
+pulled towards the middle, so walking through one does not snap it from ear to ear. It plays on
+a bus (`sfx` by default, `ambience` for a bed with a place), so the bus's volume and reverb
+apply to it. A looping one is changed and stopped like any other loop.
+
+The loudness and the pan are worked out in `ackee_audio::spatial` without a device (the pan law
+is kira's own), so tests read what reaches the speakers. A positional sound's start and what it
+follows are report lines — `spatial 3 loop sfx sounds/engine.ogg 0.9 at 4 0 -2 range 2 40
+inverse` and `spatial 3 attach Truck` — but not its movements, which happen every frame.
+
 ## Buses
 
 Everything plays on one of four mixer buses — `master`, `ambience`, `sfx` and `music` — and

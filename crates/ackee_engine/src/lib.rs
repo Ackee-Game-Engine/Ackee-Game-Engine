@@ -33,10 +33,13 @@ pub mod frame_pacing;
 pub mod game;
 pub mod hair;
 pub mod import_report;
+#[cfg(windows)]
+mod key_labels_windows;
 pub mod lightning;
 pub mod limits;
 pub mod navigation;
 pub mod netplay;
+pub mod perf_overlay;
 pub mod privacy_prompt;
 pub mod probe_keyframes;
 pub mod render_volumes;

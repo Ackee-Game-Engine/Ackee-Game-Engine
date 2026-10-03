@@ -1378,6 +1378,75 @@ bool fake_consent_set(void*, std::uint32_t kind, bool granted) {
 }
 std::uint32_t fake_crash_reports_pending(void*) { return 2; }
 
+// ABI 1.22: what the positional sound, font, text and debug-line wrappers handed the host.
+struct FakeFrontOfHouse {
+    std::string sound_path;
+    AckeeVec3 sound_position{};
+    float sound_volume = 0.0f;
+    AckeeSoundSpatial spatial{};
+    std::uint32_t attached = 0;
+    std::string font_path;
+    std::uint32_t text_font = 99;
+    float text_width = 0.0f;
+    std::string text;
+    int clips = 0;
+    bool clip_cleared = false;
+    bool capture = false;
+    std::vector<std::array<float, 6>> lines;
+} g_house;
+std::uint32_t fake_sound_play_at(void*, const char* path, std::size_t length, const AckeeVec3* position,
+                                 float volume, const AckeeSoundSpatial* spatial) {
+    g_house.sound_path.assign(path, length);
+    g_house.sound_position = *position;
+    g_house.sound_volume = volume;
+    g_house.spatial = *spatial;
+    return 7;
+}
+AckeeStatus fake_sound_attach(void*, std::uint32_t handle, AckeeEntity entity) {
+    g_house.attached = handle;
+    return entity.generation != 0 ? ACKEE_OK : ACKEE_ERROR;
+}
+std::uint32_t fake_ui_font(void*, const char* path, std::size_t length) {
+    g_house.font_path.assign(path, length);
+    return 3;
+}
+void fake_ui_text_box(void*, std::uint32_t font, float, float, float, float max_width, const AckeeColor*,
+                      std::uint32_t, const char* text, std::size_t length) {
+    g_house.text_font = font;
+    g_house.text_width = max_width;
+    g_house.text.assign(text, length);
+}
+void fake_ui_measure_text(void*, std::uint32_t, float size, const char*, std::size_t length, float max_width,
+                          AckeeVec2* out) {
+    // A line per twenty characters' worth of max width, ten units a character.
+    const float width = static_cast<float>(length) * 10.0f;
+    const float lines = max_width > 0.0f ? std::ceil(width / max_width) : 1.0f;
+    *out = AckeeVec2{max_width > 0.0f ? std::min(width, max_width) : width, size * lines};
+}
+void fake_ui_set_clip(void*, const AckeeRect* rect) {
+    ++g_house.clips;
+    g_house.clip_cleared = rect == nullptr;
+}
+std::size_t fake_input_text(void*, char* out, std::size_t capacity) {
+    // Longer than the SDK's first buffer, so that it asks again.
+    static const std::string typed = std::string(70, 'x') + "\xc3\xa9";
+    if (out != nullptr) {
+        std::memcpy(out, typed.data(), std::min(capacity, typed.size()));
+    }
+    return typed.size();
+}
+void fake_input_text_capture(void*, bool on) { g_house.capture = on; }
+std::size_t fake_input_key_label(void*, std::uint32_t key, char* out, std::size_t capacity) {
+    const std::string_view label = key == ACKEE_KEY_W ? "Z" : "?";
+    if (out != nullptr) {
+        std::memcpy(out, label.data(), std::min(capacity, label.size()));
+    }
+    return label.size();
+}
+void fake_debug_line(void*, const AckeeVec3* from, const AckeeVec3* to, const AckeeColor*, bool) {
+    g_house.lines.push_back({from->x, from->y, from->z, to->x, to->y, to->z});
+}
+
 // A component of its own, unregistered: every engine call on `ackee::Component` is
 // protected, because only a component's own code has a context to make one with. A derived
 // class is how gameplay reaches them and so is how a test does.
@@ -1407,6 +1476,28 @@ struct FrontEndProbe : ackee::Component {
     using ackee::Component::set_resolution;
     using ackee::Component::set_setting;
     using ackee::Component::setting;
+};
+
+// ABI 1.22: positional sounds, fonts, typed text and debug lines.
+struct FrontOfHouseProbe : ackee::Component {
+    using ackee::Component::attach_sound;
+    using ackee::Component::debug_arrow;
+    using ackee::Component::debug_box;
+    using ackee::Component::debug_capsule;
+    using ackee::Component::debug_line;
+    using ackee::Component::debug_sphere;
+    using ackee::Component::has_debug_lines;
+    using ackee::Component::has_fonts;
+    using ackee::Component::has_spatial_sound;
+    using ackee::Component::has_text_input;
+    using ackee::Component::input_text;
+    using ackee::Component::key_label;
+    using ackee::Component::play_sound_at;
+    using ackee::Component::set_text_capture;
+    using ackee::Component::ui_font;
+    using ackee::Component::ui_measure_text;
+    using ackee::Component::ui_set_clip;
+    using ackee::Component::ui_text_box;
 };
 
 // ABI 1.21: the consent wrappers.
@@ -1698,6 +1789,16 @@ const AckeeApi g_api{
     fake_consent_get,
     fake_consent_set,
     fake_crash_reports_pending,
+    fake_sound_play_at,
+    fake_sound_attach,
+    fake_ui_font,
+    fake_ui_text_box,
+    fake_ui_measure_text,
+    fake_ui_set_clip,
+    fake_input_text,
+    fake_input_text_capture,
+    fake_input_key_label,
+    fake_debug_line,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2504,6 +2605,93 @@ int main() {
                   !probe.set_consent(ackee::Sharing::Telemetry, true) && probe.crash_reports_pending() == 0,
               "an older host has no consent calls");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.22: positional sounds, fonts, the clip, typed text, key labels and debug lines, on
+    // this host and on one from before them.
+    {
+        FrontOfHouseProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_spatial_sound() && probe.has_fonts() && probe.has_text_input() && probe.has_debug_lines(),
+              "the fake host is ABI 1.22 or newer");
+        const ackee::Sound shot = probe.play_sound_at("sounds/shot.wav", {1.0f, 2.0f, 3.0f}, 0.5f,
+                                                      ackee::Spatial::range(2.0f, 30.0f).looped());
+        check(shot.handle == 7 && g_house.sound_path == "sounds/shot.wav" && g_house.sound_position.y == 2.0f &&
+                  g_house.sound_volume == 0.5f && g_house.spatial.min_distance == 2.0f &&
+                  g_house.spatial.max_distance == 30.0f && g_house.spatial.rolloff == ACKEE_ROLLOFF_INVERSE &&
+                  g_house.spatial.bus == ACKEE_BUS_SFX && g_house.spatial.flags == ACKEE_SOUND_LOOP,
+              "a positional sound and its settings");
+        check(probe.attach_sound(shot, ackee::Entity{AckeeEntity{4, 1}}) && g_house.attached == 7,
+              "a sound attached");
+        const ackee::Font font = probe.ui_font("fonts/Noto.otf");
+        check(font.id == 3 && g_house.font_path == "fonts/Noto.otf", "a font loaded");
+        probe.ui_text_box(font, {10.0f, 20.0f}, 18.0f, 200.0f, "Hello there");
+        check(g_house.text_font == 3 && g_house.text_width == 200.0f && g_house.text == "Hello there",
+              "text in a font, wrapped");
+        const ackee::Vec2 measured = probe.ui_measure_text(font, 18.0f, "abcdefghijklmnopqrstuvwxy", 100.0f);
+        check(measured.x == 100.0f && measured.y == 54.0f, "text measured by the host");
+        probe.ui_set_clip(ackee::Rect{0.0f, 0.0f, 100.0f, 50.0f});
+        check(g_house.clips == 1 && !g_house.clip_cleared, "a clip set");
+        probe.ui_set_clip(std::nullopt);
+        check(g_house.clips == 2 && g_house.clip_cleared, "the clip cleared");
+        check(probe.input_text() == std::string(70, 'x') + "\xc3\xa9", "typed text, read in two goes");
+        probe.set_text_capture(true);
+        check(g_house.capture, "the IME captured");
+        check(probe.key_label(ackee::Key::W) == "Z" && probe.key_label(ackee::Key::A) == "?",
+              "a key label from the host's layout");
+        g_house.lines.clear();
+        probe.debug_line({0, 0, 0}, {1, 2, 3}, ackee::Color::white(), true);
+        check(g_house.lines.size() == 1 && g_house.lines[0][5] == 3.0f, "a debug line");
+        g_house.lines.clear();
+        probe.debug_box({0, 0, 0}, {1, 2, 3}, ackee::Quat::identity());
+        check(g_house.lines.size() == 12, "a box is twelve edges");
+        g_house.lines.clear();
+        probe.debug_sphere({0, 0, 0}, 2.0f);
+        check(g_house.lines.size() == 72, "a sphere is three circles");
+        g_house.lines.clear();
+        probe.debug_capsule({0, 0, 0}, {0, 2, 0}, 0.5f);
+        check(g_house.lines.size() == 24 + 24 + 4 + 48, "a capsule: two circles, four sides, four arcs");
+        g_house.lines.clear();
+        probe.debug_arrow({0, 0, 0}, {0, 0, 5});
+        check(g_house.lines.size() == 5 && g_house.lines[1][2] == 5.0f, "an arrow: a shaft and four strokes");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SPATIAL_SOUND_MINOR - 1;
+        old_api.sound_play_at = nullptr;
+        old_api.sound_attach = nullptr;
+        old_api.ui_font = nullptr;
+        old_api.ui_text_box = nullptr;
+        old_api.ui_measure_text = nullptr;
+        old_api.ui_set_clip = nullptr;
+        old_api.input_text = nullptr;
+        old_api.input_text_capture = nullptr;
+        old_api.input_key_label = nullptr;
+        old_api.debug_line = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        g_house.lines.clear();
+        probe.debug_sphere({0, 0, 0}, 1.0f);
+        probe.ui_set_clip(std::nullopt);
+        probe.set_text_capture(false);
+        check(!probe.has_spatial_sound() && !probe.play_sound_at("a.wav", {}).is_valid() &&
+                  !probe.attach_sound(ackee::Sound{7}, ackee::Entity{AckeeEntity{4, 1}}) &&
+                  probe.ui_font("a.otf") == ackee::Font{} && probe.input_text().empty() &&
+                  probe.key_label(ackee::Key::W) == "W" && probe.key_label(ackee::Key::Space).empty() &&
+                  probe.ui_measure_text(ackee::Font{}, 10.0f, "ab").x == ackee::text_width("ab", 10.0f) &&
+                  g_house.lines.empty() && g_house.clips == 2 && g_house.capture,
+              "an older host has none of the 1.22 calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // Easing (Phase 31f): the curves are the Rust SDK's, bit for bit.
+    {
+        check(ackee::ease::fingerprint() == ackee::ease::fingerprint_value, "the easing fingerprint is pinned");
+        check(ackee::ease::quad_in(0.5f) == 0.25f && ackee::ease::cubic_out(0.5f) == 0.875f &&
+                  ackee::ease::apply(ackee::Ease::BounceOut, 1.0f) == 1.0f && ackee::ease::smoothstep(-2.0f) == 0.0f,
+              "easing curves");
+        check(ackee::ease::back_in(0.2f) < 0.0f && ackee::ease::lerp(10.0f, 20.0f, 0.5f) == 15.0f,
+              "back overshoots, lerp");
     }
 
     ackee::log_info("{} + {} = {}", 1, 2, 3);

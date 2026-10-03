@@ -83,6 +83,12 @@ pub struct Manifest {
     pub telemetry: TelemetrySection,
     #[serde(default)]
     pub privacy: PrivacySection,
+    /// `[ui]`: the in-game UI's fallback fonts (Phase 31b).
+    #[serde(default)]
+    pub ui: UiSection,
+    /// `[debug]`: gameplay's debug lines and the player's performance overlay (Phase 31).
+    #[serde(default)]
+    pub debug: DebugSection,
     /// `[[graphs]]`: directories of graph assets loaded as modules after the project's
     /// module, in order.
     #[serde(default)]
@@ -302,6 +308,60 @@ pub struct TelemetrySection {
     /// An HTTPS URL that takes a POSTed JSON batch of events (the schema is in the book's
     /// "Logs and crash reports"). Sent on the next start, and only with the player's consent.
     pub endpoint: Option<String>,
+}
+
+/// `[ui]`: the in-game UI (Phase 31b).
+///
+/// ```toml
+/// [ui]
+/// fonts = ["fonts/NotoSansJP-Regular.otf", "fonts/NotoSansSC-Regular.otf"]
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiSection {
+    /// Font files, relative to the asset directory, that text falls back to in order for the
+    /// characters the font it asked for lacks (after it, before Hack). Text never depends on
+    /// the fonts installed on the machine.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<String>,
+}
+
+impl UiSection {
+    pub fn is_empty(&self) -> bool {
+        self.fonts.is_empty()
+    }
+}
+
+/// `[debug]`: what a game shows for debugging (Phase 31).
+///
+/// ```toml
+/// [debug]
+/// lines = false          # gameplay's debug lines dropped (they are drawn by default)
+/// overlay_key = "F10"    # the performance overlay's key, or "none"
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DebugSection {
+    /// Draw the debug lines gameplay asks for (ABI 1.22's `debug_line`).
+    pub lines: bool,
+    /// The key that opens the player's performance overlay: a key code's name (`F10`, `KeyP`,
+    /// `Backquote`), or `none`.
+    pub overlay_key: String,
+}
+
+impl Default for DebugSection {
+    fn default() -> Self {
+        Self {
+            lines: true,
+            overlay_key: "F10".to_owned(),
+        }
+    }
+}
+
+impl DebugSection {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// `[privacy]`: who asks the player for consent to crash reports and telemetry (Phase 29e).
@@ -978,6 +1038,34 @@ mod tests {
         assert!(
             Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n[window]\nwidth = 0\n")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn ui_and_debug_sections_parse() {
+        let minimal = Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n").unwrap();
+        assert!(minimal.ui.fonts.is_empty());
+        assert!(
+            minimal.debug.lines,
+            "gameplay's debug lines are drawn unless switched off"
+        );
+        assert_eq!(minimal.debug.overlay_key, "F10");
+        let set = Manifest::parse(
+            "[project]\nname = \"x\"\nlanguage = \"rust\"\n\n[ui]\nfonts = [\"fonts/NotoSansJP.otf\", \"fonts/NotoSansSC.otf\"]\n\n[debug]\nlines = false\noverlay_key = \"Backquote\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            set.ui.fonts,
+            ["fonts/NotoSansJP.otf", "fonts/NotoSansSC.otf"]
+        );
+        assert!(!set.debug.lines);
+        assert_eq!(set.debug.overlay_key, "Backquote");
+        assert!(
+            Manifest::parse(
+                "[project]\nname = \"x\"\nlanguage = \"rust\"\n[debug]\nline = false\n"
+            )
+            .is_err(),
+            "a misspelt key is an error"
         );
     }
 

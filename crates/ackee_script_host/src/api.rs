@@ -199,6 +199,16 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     consent_get: crate::api_privacy::consent_get,
     consent_set: crate::api_privacy::consent_set,
     crash_reports_pending: crate::api_privacy::crash_reports_pending,
+    sound_play_at: crate::api_audio::sound_play_at,
+    sound_attach: crate::api_audio::sound_attach,
+    ui_font: crate::api_media::ui_font,
+    ui_text_box: crate::api_media::ui_text_box,
+    ui_measure_text: crate::api_media::ui_measure_text,
+    ui_set_clip: crate::api_media::ui_set_clip,
+    input_text: crate::api_input::input_text,
+    input_text_capture: crate::api_input::input_text_capture,
+    input_key_label: crate::api_input::input_key_label,
+    debug_line: crate::api_debug::debug_line,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.
@@ -610,7 +620,7 @@ pub(crate) fn from_abi_transform(t: &AckeeTransform) -> Transform {
     }
 }
 
-fn key_code(key: u32) -> Option<KeyCode> {
+pub(crate) fn key_code(key: u32) -> Option<KeyCode> {
     use KeyCode::*;
     const LETTERS: [KeyCode; 26] = [
         KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO,

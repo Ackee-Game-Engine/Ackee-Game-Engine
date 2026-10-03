@@ -132,6 +132,7 @@ A node's key says what it is and where it comes from:
 | `string.Append`, `string.Length`, `string.Contains`, `string.From.<type>` | Text |
 | `convert.<from>.<to>` | Number conversions: `convert.i32.f32` |
 | `latent.Delay`, `latent.NextTick`, `latent.Tween` | Actions that wait (event graphs only) |
+| `math.Ease` | An easing curve at a progress (`Alpha`, `Ease`), the SDKs' curves to the bit |
 | `event.BeginPlay`, `event.Tick`, `event.FixedTick`, `event.EndPlay` | Lifecycle events |
 | `event.CollisionBegin`, `event.CollisionEnd`, `event.TriggerEnter`, `event.TriggerExit`, `event.ContactForce`, `event.JointBroken` | Physics events on this entity |
 | `event.InputPressed`, `event.InputReleased` | An input action, named by the `action` setting |
@@ -263,6 +264,10 @@ and pin where it is.
   where Gate, DoOnce and FlipFlop remember their state. Functions start fresh on every call.
 - **Latent nodes** (Delay, NextTick, Tween) pause the event and pick it up later. They can't be
   used in functions, which always run to the end.
+- **Tween** blends `From` to `To` over `Duration` along its `Ease` pin's curve (the SDKs'
+  `Ease`: `QuadIn` to `QuintInOut`, `Smoothstep`, `Smootherstep`, `Back*` and `Bounce*`), linear
+  unless set; `Alpha` stays the share of the time gone. A linear Tween compiles to the code it
+  always did, so graphs written before the pin are unchanged.
 - **While loops** stop with an error after `max_iterations` iterations (100,000 unless set).
 - **Macros** are copied in where they are used, so a change to a macro changes every use.
 - **Speed:** a graph component's events cost about 9× the same component written in Rust (see `docs/perf.md`), mostly in the VM. Graph code suits gameplay logic; heavy per-frame

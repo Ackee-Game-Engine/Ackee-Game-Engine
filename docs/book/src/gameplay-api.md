@@ -329,11 +329,23 @@ either way each is offered exactly once. See [Clip events](animation-graphs.md#c
 | `ctx.play_sprite(e, "Run")`, `set_sprite_frame`, `set_sprite_color`, `set_sprite_flip` | same names |
 | `ctx.burst_particles(e, count)`, `set_particles_emitting(e, on)` | same names |
 | `ctx.play_animation(e, "Walk", blend_seconds, looping)`, `set_animation_speed`, `animation_time` | same names |
+| `ctx.play_sound_at(path, position, volume, Spatial::default())`, `attach_sound(sound, e)` (ABI 1.22) | `play_sound_at(path, position, volume, ackee::Spatial{})`, `attach_sound(sound, e)` |
 | `ctx.ui_text(...)`, `ui_rect(...)`, `ui_image(...)`, `ui_screen_size()` | same names |
+| `ctx.ui_font(path)`, `ui_text_box(font, position, size, max_width, text, color, align)`, `ui_measure_text(font, size, text, max_width)`, `ui_set_clip(Some(rect))` (ABI 1.22) | same names; `ui_set_clip(std::nullopt)` ends a clip |
+| `ctx.input_text()`, `set_text_capture(on)`, `key_label(Key::W)` (ABI 1.22) | same names |
+| `ctx.debug_line(from, to, color, on_top)`, `debug_box`, `debug_circle`, `debug_sphere`, `debug_capsule`, `debug_arrow` (ABI 1.22) | same names |
+| `ackee::ease::cubic_out(t)`, `Ease::BounceOut.apply(t)`, `ease::lerp(a, b, t)` | `ackee::ease::cubic_out(t)`, `ackee::ease::apply(ackee::Ease::BounceOut, t)`, `ackee::ease::lerp(a, b, t)` |
 | `let _scope = ctx.profile("name");` | `const auto scope = profile("name");` |
 
+The easing curves are the polynomial and piecewise ones — quadratic to quintic, smoothstep and
+smootherstep, back and bounce — written with the same operations in both SDKs, so an eased value
+is the same bits in Rust and C++ (sine, exponential and elastic curves would depend on each
+language's maths library and are left out). The graph's `Tween` node has an `Ease` pin with the
+same curves, linear by default.
+
 See [Audio](audio.md), [2D games and sprites](sprites.md), [Particles](particles.md),
-[Skeletal animation](animation.md), [In-game UI](ui.md) and [Profiling](profiling.md).
+[Skeletal animation](animation.md), [In-game UI](ui.md), [Input](input.md) and
+[Profiling](profiling.md).
 
 ## Logging
 

@@ -1240,6 +1240,31 @@ pub(crate) fn natives() -> Vec<Native> {
                 Ok(Some(PropertyValue::Bool(value)))
             },
         ),
+        // A debug line this frame (ABI 1.22): the graph's way to `debug_line`.
+        context(
+            "debug_line",
+            impure,
+            &[
+                ("from", TypeDesc::Vec3),
+                ("to", TypeDesc::Vec3),
+                ("color", TypeDesc::Color),
+                ("on_top", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let point = |value: &PropertyValue| {
+                    let [x, y, z, _] = vec(value);
+                    AckeeVec3 { x, y, z }
+                };
+                let (from, to) = (point(&args[0]), point(&args[1]));
+                let [r, g, b, a] = vec(&args[2]);
+                let color = AckeeColor { r, g, b, a };
+                let on_top = matches!(args[3], PropertyValue::Bool(true));
+                // SAFETY: context function contract; the three values are readable.
+                unsafe { (HOST_API.debug_line)(host, &from, &to, &color, on_top) };
+                Ok(None)
+            },
+        ),
         context("elapsed", pure, &[], Some(TypeDesc::F64), |host, _, _| {
             // SAFETY: context function contract.
             let value = unsafe { (HOST_API.time_elapsed)(host) };

@@ -763,6 +763,56 @@ public:
 };
 ACKEE_REGISTER(CppConcierge);
 
+// Every ABI 1.23 call from gameplay code, like `Timekeeper` in the Rust probe: the same clock
+// and the same preloads left behind, the same answers.
+class CppTimekeeper : public ackee::Component {
+    ACKEE_COMPONENT(CppTimekeeper)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, paused_ok) = false;
+    ACKEE_PROPERTY(bool, was_paused) = false;
+    ACKEE_PROPERTY(bool, unpaused_ok) = false;
+    ACKEE_PROPERTY(bool, half_ok) = false;
+    ACKEE_PROPERTY(bool, negative_ok) = false;
+    ACKEE_PROPERTY(float, scale) = 0.0f;
+    ACKEE_PROPERTY(float, real_dt) = 0.0f;
+    ACKEE_PROPERTY(std::uint32_t, taken) = 0;
+    ACKEE_PROPERTY(std::uint32_t, states) = 0;
+    ACKEE_PROPERTY(float, progress) = 0.0f;
+    ACKEE_PROPERTY(bool, refused) = false;
+
+    static constexpr std::array<std::string_view, 3> asked{"prefabs/boss.ron", "models/boss.glb", ""};
+    static constexpr std::array<std::string_view, 4> listed{"done.ron", "broken.ron", "prefabs/boss.ron",
+                                                            "nobody.ron"};
+
+    void clock() {
+        has = has_time_control() && has_preload();
+        paused_ok = set_paused(true);
+        was_paused = paused();
+        unpaused_ok = set_paused(false);
+        half_ok = set_time_scale(0.5f);
+        negative_ok = set_time_scale(-1.0f);
+        scale = time_scale();
+        real_dt = ackee::Component::real_dt();
+        set_paused(true);
+    }
+
+    void loading() {
+        taken = preload(asked);
+        std::uint32_t packed = 0;
+        for (std::size_t i = 0; i < listed.size(); ++i) {
+            packed += static_cast<std::uint32_t>(asset_state(listed[i])) << (4 * i);
+        }
+        states = packed;
+        progress = preload_progress(listed);
+    }
+
+    void networked() { refused = !set_paused(false) && !set_time_scale(1.0f); }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(clock), ACKEE_FUNCTION(loading), ACKEE_FUNCTION(networked))
+};
+ACKEE_REGISTER(CppTimekeeper);
+
 // A type whose ticks run on several threads at once (ABI 1.9), like `Parallel` in the Rust
 // probe. Must give the same report as it does, and the same on any thread count.
 class CppParallel : public ackee::Component {

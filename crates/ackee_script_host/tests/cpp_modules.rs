@@ -52,6 +52,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppSteward",
             "probe_cpp20.CppSurveyor",
             "probe_cpp20.CppThruster",
+            "probe_cpp20.CppTimekeeper",
             "probe_cpp20.CppWeather",
             "probe_cpp23.CppActor",
             "probe_cpp23.CppConcierge",
@@ -68,6 +69,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppSteward",
             "probe_cpp23.CppSurveyor",
             "probe_cpp23.CppThruster",
+            "probe_cpp23.CppTimekeeper",
             "probe_cpp23.CppWeather"
         ]
     );
@@ -251,6 +253,42 @@ fn cpp_front_of_house_from_gameplay_code() {
         assert_eq!(cpp.lines, rust.lines, "{target}");
         assert_eq!(cpp.properties, rust.properties, "{target}");
         assert_eq!(cpp.capture, rust.capture, "{target}");
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.23 from C++ gameplay code, through the same check the Rust probe runs; and what the two
+/// did is the same, to the bit: the same answers, the same clock left behind and the same
+/// preloads asked for, in the same order.
+#[test]
+fn cpp_timekeeping_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    let rust = {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, common::probe_rust("a")).unwrap();
+        let run = common::check_timekeeper(&mut host, &mut world, "probe_rust.Timekeeper");
+        host.unload_all(&mut world);
+        run
+    };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        let cpp =
+            common::check_timekeeper(&mut host, &mut world, &format!("{target}.CppTimekeeper"));
+        assert_eq!(cpp.paused, rust.paused, "{target}");
+        assert_eq!(cpp.scale.to_bits(), rust.scale.to_bits(), "{target}");
+        assert_eq!(cpp.requests, rust.requests, "{target}");
+        for ((name, a), (_, b)) in cpp.properties.iter().zip(&rust.properties) {
+            match (a, b) {
+                (PropertyValue::F32(a), PropertyValue::F32(b)) => {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{target}.{name}")
+                }
+                _ => assert_eq!(a, b, "{target}.{name}"),
+            }
+        }
         host.unload_all(&mut world);
     }
 }

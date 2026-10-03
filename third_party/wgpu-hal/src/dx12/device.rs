@@ -437,7 +437,7 @@ impl super::Device {
             }
         };
 
-        // Ackee (third_party/PATCHES.md, change 5): pipelines are made on several threads at
+        // Ackee: (third_party/PATCHES.md, change 5) pipelines are made on several threads at
         // once, and two of them often want the same shader. The first compiles it; the others
         // wait for it here and take it from the cache, as a second pipeline made after the first
         // always did.

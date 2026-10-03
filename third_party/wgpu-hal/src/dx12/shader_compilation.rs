@@ -41,7 +41,7 @@ pub(super) struct CompilerStaticDxc {
     cache: Option<DxcCache>,
 }
 
-/// Ackee (PATCHES.md): DXC's compiler objects are not thread-safe -- `DxcCreateInstance` is, the
+/// Ackee: (third_party/PATCHES.md, change 5) DXC's compiler objects are not thread-safe -- `DxcCreateInstance` is, the
 /// objects it makes are not, and two compiles on one object at once can crash -- while wgpu
 /// creates pipelines on whatever thread asks. A compile takes an idle compiler, or makes one
 /// when every one is busy, and gives it back after; one thread compiling serially only ever uses

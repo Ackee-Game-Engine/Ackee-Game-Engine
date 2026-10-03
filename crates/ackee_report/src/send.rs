@@ -178,9 +178,10 @@ pub fn sending_configured() -> bool {
 pub fn pending_reports() -> u32 {
     let since = {
         let sending = sending();
-        match sending.since {
-            SystemTime::UNIX_EPOCH => SystemTime::now(),
-            since => since,
+        if sending.since == SystemTime::UNIX_EPOCH {
+            SystemTime::now()
+        } else {
+            sending.since
         }
     };
     let Some(root) = crate::hook::settings().map(|settings| settings.dir.clone()) else {

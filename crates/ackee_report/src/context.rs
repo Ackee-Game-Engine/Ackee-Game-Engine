@@ -140,7 +140,7 @@ pub fn set_gpu(gpu: GpuInfo) {
 /// The frame the game is on. The native monitor hears it once a second or so.
 pub fn set_frame(frame: u64) {
     FRAME.store(frame, Ordering::Relaxed);
-    if frame % FRAME_EVERY == 0 {
+    if frame.is_multiple_of(FRAME_EVERY) {
         crate::native::frame_changed(frame, uptime_secs());
     }
 }

@@ -1586,3 +1586,5 @@ impl Steward {
         self.set_ok = ctx.set_consent(kind, granted);
     }
 }
+
+impl Behaviour for Steward {}

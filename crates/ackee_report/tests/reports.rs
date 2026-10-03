@@ -35,11 +35,13 @@ fn caught_panics_are_counted_and_a_panic_that_ends_the_run_is_reported() {
     assert!(ackee_report::install(Settings {
         dir: dir.clone(),
         log: Some(log),
+        log_file: None,
     }));
     assert!(
         !ackee_report::install(Settings {
             dir: dir.join("elsewhere"),
             log: None,
+            log_file: None,
         }),
         "installed once"
     );

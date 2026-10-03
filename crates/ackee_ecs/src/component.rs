@@ -109,7 +109,7 @@ impl Components {
         // alignment would misalign every row after the first. A Rust type's always is; a
         // layout a module describes may not be.
         let layout = descriptor.layout;
-        if layout.size() % layout.align() != 0 {
+        if !layout.size().is_multiple_of(layout.align()) {
             return Err(EcsError::ComponentLayoutUnpadded(descriptor.name));
         }
         if let Some(&id) = self.by_name.get(&descriptor.name) {

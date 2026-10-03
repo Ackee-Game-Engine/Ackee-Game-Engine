@@ -26,6 +26,7 @@ pub fn crash_for_test(kind: &str) -> Result<std::convert::Infallible, String> {
 /// Recurses until the stack runs out, each call keeping a buffer alive so it cannot be
 /// turned into a loop.
 #[inline(never)]
+#[allow(unconditional_recursion, reason = "running out of stack is the point")]
 fn overflow(depth: u64) -> u64 {
     let frame = std::hint::black_box([depth; 64]);
     overflow(depth + 1) + frame[7]

@@ -19706,7 +19706,7 @@ fn create_meshlet_view_pipelines(
                 mesh: wgpu::MeshState {
                     module: &shadow_shader,
                     entry_point: Some("ms_meshlet_shadow"),
-                    compilation_options: Default::default(),
+                    compilation_options: crate::shader::mesh_stage_options(),
                 },
                 primitive: wgpu::PrimitiveState {
                     cull_mode: None,
@@ -19806,7 +19806,7 @@ fn meshlet_motion_pipelines(
                 mesh: wgpu::MeshState {
                     module: motion_shader,
                     entry_point: Some("ms_meshlet_motion"),
-                    compilation_options: Default::default(),
+                    compilation_options: crate::shader::mesh_stage_options(),
                 },
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -20440,7 +20440,7 @@ fn create_scene_pipelines(
                         mesh: wgpu::MeshState {
                             module: shader,
                             entry_point: Some("ms_meshlet"),
-                            compilation_options: Default::default(),
+                            compilation_options: crate::shader::mesh_stage_options(),
                         },
                         primitive: wgpu::PrimitiveState {
                             cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),

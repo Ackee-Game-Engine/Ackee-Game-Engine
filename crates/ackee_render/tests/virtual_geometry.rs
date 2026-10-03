@@ -1086,7 +1086,7 @@ fn lit_world(
     (world, statue)
 }
 
-/// The mesh raster writes the visibility buffer the vertex raster writes.
+/// The mesh raster writes the visibility buffer the vertex raster writes, bit for bit.
 ///
 /// Both fetch a vertex with the same `vg_vertex` and place it with the same product of the same
 /// matrices, emit the same triangles in the same winding, and write the same ids — so the
@@ -1148,17 +1148,15 @@ fn the_mesh_raster_draws_what_the_vertex_raster_draws() {
              and not the other, frames {error:.4} levels apart",
             same * 100.0
         );
+        // Bit for bit, measured so on Vulkan and on D3D12 (RTX 4070): the plan allowed 99.9% of
+        // the ids and 0.05 levels, and the rasters came out identical, so that is what is held.
         assert!(
-            same >= 0.999,
-            "{raster:?}: only {:.3}% of the visibility buffer matches the vertex raster's",
+            ids == vertex_ids,
+            "{raster:?}: only {:.3}% of the visibility buffer matches the vertex raster's              ({coverage} pixels drawn by one raster and empty in the other)",
             same * 100.0
         );
         assert!(
-            coverage * 10_000 <= ids.len(),
-            "{raster:?}: {coverage} pixels are drawn by one raster and empty in the other"
-        );
-        assert!(
-            error < 0.05,
+            frame.rgba8 == vertex_frame.rgba8,
             "{raster:?}: the frame is {error:.4} levels from the vertex raster's"
         );
     }
@@ -1213,7 +1211,7 @@ fn a_bin_wider_than_one_dispatch_row_is_drawn_whole() {
             same * 100.0
         );
         assert!(
-            coverage * 10_000 <= rows.len() && same >= 0.999,
+            rows == whole,
             "{raster:?} in rows of three drew a different statue: {:.3}% identical, {coverage} \
              pixels covered by one alone",
             same * 100.0
@@ -1295,7 +1293,7 @@ fn a_dithered_virtual_model_looks_the_same_on_both_rasters() {
             same * 100.0
         );
         assert!(
-            same >= 0.999 && error < 0.05,
+            ids == vertex_ids && frame.rgba8 == vertex_frame.rgba8,
             "dithered {raster:?}: {:.3}% of ids identical, frames {error:.4} levels apart",
             same * 100.0
         );

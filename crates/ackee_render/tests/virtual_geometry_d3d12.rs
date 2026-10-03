@@ -326,7 +326,7 @@ fn the_virtual_mesh_raster_builds_and_draws_on_d3d12_with_dxc() {
             same * 100.0
         );
         assert!(
-            same >= 0.999 && error < 0.05,
+            drawn.ids == vertex.ids && drawn.frame.rgba8 == vertex.frame.rgba8,
             "D3D12 {raster:?} drew a different visibility buffer from the vertex raster: \
              {:.3}% identical, {error:.4} levels",
             same * 100.0

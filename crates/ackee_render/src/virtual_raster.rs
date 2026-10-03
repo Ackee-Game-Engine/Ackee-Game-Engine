@@ -1347,12 +1347,12 @@ impl MeshRecipe {
             task: task.map(|entry| wgpu::TaskState {
                 module: &self.module,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                compilation_options: crate::shader::mesh_stage_options(),
             }),
             mesh: wgpu::MeshState {
                 module: &self.module,
                 entry_point: Some(mesh),
-                compilation_options: Default::default(),
+                compilation_options: crate::shader::mesh_stage_options(),
             },
             // Back faces dropped, as the vertex raster drops them.
             primitive: wgpu::PrimitiveState {
@@ -1392,12 +1392,12 @@ impl MeshRecipe {
             task: task.map(|entry| wgpu::TaskState {
                 module: &self.module,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                compilation_options: crate::shader::mesh_stage_options(),
             }),
             mesh: wgpu::MeshState {
                 module: &self.module,
                 entry_point: Some(mesh),
-                compilation_options: Default::default(),
+                compilation_options: crate::shader::mesh_stage_options(),
             },
             primitive: wgpu::PrimitiveState {
                 cull_mode: None,

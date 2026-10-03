@@ -101,3 +101,33 @@ moves to, and drops a change only when a release does the same thing. In either 
   `FORMAT_DIR` together whenever the key or the entry layout changes.
 - **Drop when:** a wgpu release caches D3D12 shader compilation across runs itself (a pipeline
   cache or a DXIL cache), measured to give the same warm start.
+
+### 4. Early depth tests on D3D12 (the engine's own, 28i)
+
+- **Files:** `src/dx12/adapter.rs` (`SHADER_EARLY_DEPTH_TEST` among the features every D3D12
+  adapter reports); `src/dx12/device.rs` (`load_shader`: a fragment entry point whose
+  `early_depth_test` is `Force` has `[earlydepthstencil]` put in front of its definition in
+  naga's HLSL, by `force_early_depth`).
+- **Reason:** texture streaming's feedback (Phase 28i, [ADR 0068](../docs/adr/0068-texture-streaming.md))
+  writes a storage buffer from the forward pass's fragment shaders. A pixel shader with a UAV
+  write has its depth test moved after it unless it says otherwise, so the forward pass drawn
+  over the pre-pass's depth (`depth_reuse`) would shade every fragment the pre-pass hid and
+  write feedback for them: +52% on the frame of a scene with six layers of overdraw, and the
+  textures of hidden surfaces read in. WGSL's `@early_depth_test(force)` says otherwise; Vulkan
+  has it (`EarlyFragmentTests`, wgpu's `SHADER_EARLY_DEPTH_TEST`), and wgpu 30's D3D12 back end
+  neither reports the feature nor carries the attribute into HLSL (naga's HLSL writer drops
+  it). Every D3D12 pixel shader may carry `[earlydepthstencil]`, so the adapter reports the
+  feature and the device writes the attribute. A conservative-depth hint
+  (`@early_depth_test(less_equal)` and the like) is accepted and ignored, which a hint may be.
+- **Test:** `crates/ackee_render/tests/texture_streaming.rs`
+  (`a_settled_scene_draws_the_fully_resident_frame`, its lit pass over the pre-pass's depth: the
+  forced entry points draw byte for byte what the plain ones draw) on D3D12, and
+  `examples/texture_streaming_bench.rs --layers 6`: with the attribute the streamed textures the
+  six stacked layers ask for are the top layer's alone (74.6 MiB, as on Vulkan, against 80.6
+  without it) and the forward pass costs what it does without feedback.
+- **Rebase notes:** the hook is after `hlsl::Writer::write` in `load_shader`, keyed on the naga
+  module's entry point and on the name the writer reported (`entry_point_names`); it looks for
+  the first top-level line containing ` <name>(`. If naga's HLSL writer starts emitting
+  `[earlydepthstencil]` itself, drop the device half; if wgpu's D3D12 adapter starts reporting
+  the feature, drop the adapter half.
+- **Drop when:** a wgpu release supports `SHADER_EARLY_DEPTH_TEST` on D3D12.

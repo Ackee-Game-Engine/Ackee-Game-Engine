@@ -17,7 +17,13 @@
 //!
 //! ```text
 //! cargo run --release -p ackee_render --example texture_streaming_bench -- [--tiles 128]
-//!     [--size 1024] [--budget 96] [--width 1920] [--height 1080] [--frames 300]
+//!     [--size 1024] [--budget 96] [--width 1920] [--height 1080] [--frames 300] [--layers 1]
+//! ```
+//!
+//! `--layers` stacks copies of the field under the first, which hides them: the overdraw a
+//! forest has, which the pre-pass's depth keeps out of the forward pass.
+//!
+//! ```text
 //! ```
 //!
 //! `WGPU_BACKEND` picks the backend (`vulkan`, `dx12`).
@@ -35,6 +41,7 @@ use ackee_scene::Transform;
 
 struct Options {
     tiles: u32,
+    layers: u32,
     size: u32,
     budget: u32,
     width: u32,
@@ -45,6 +52,7 @@ struct Options {
 fn options() -> Options {
     let mut options = Options {
         tiles: 128,
+        layers: 1,
         size: 1024,
         budget: 96,
         width: 1920,
@@ -60,6 +68,7 @@ fn options() -> Options {
         };
         match arg.as_str() {
             "--tiles" => options.tiles = number(),
+            "--layers" => options.layers = number().max(1),
             "--size" => options.size = number().next_power_of_two(),
             "--budget" => options.budget = number(),
             "--width" => options.width = number(),
@@ -164,17 +173,17 @@ fn field(renderer: &mut Renderer, options: &Options) -> Field {
             ..Default::default()
         });
         let (x, z) = ((i % side) as f32, (i / side) as f32);
-        world.spawn_bundle((
-            Transform::from_xyz(
-                (x - side as f32 / 2.0) * 4.0,
-                0.0,
-                -z * 4.0,
-            ),
-            MeshRenderer {
-                mesh: tile,
-                material,
-            },
-        ));
+        // Further layers under the first, which it hides: overdraw the pre-pass's depth keeps
+        // the forward pass from shading, as long as nothing stops early depth testing.
+        for layer in 0..options.layers {
+            world.spawn_bundle((
+                Transform::from_xyz((x - side as f32 / 2.0) * 4.0, -0.25 * layer as f32, -z * 4.0),
+                MeshRenderer {
+                    mesh: tile,
+                    material,
+                },
+            ));
+        }
     }
     Field { world, camera }
 }
@@ -205,26 +214,115 @@ fn renderer(options: &Options, budget: u32) -> Renderer {
     renderer
 }
 
+/// The profiler's frame number, which the GPU's pass timings are filed under.
+static FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 fn frame(renderer: &mut Renderer, world: &World) -> Duration {
+    let index = FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ackee_core::profile::begin_frame(index);
     let start = Instant::now();
     renderer.render_world(world).expect("frame renders");
     renderer
         .device()
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("the GPU finishes the frame");
-    start.elapsed()
+    let elapsed = start.elapsed();
+    ackee_core::profile::end_frame();
+    elapsed
 }
 
-fn report(label: &str, times: &mut [Duration]) {
-    times.sort();
-    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-    let median = ms(times[times.len() / 2]);
-    let p99 = ms(times[((times.len() - 1) as f64 * 0.99).round() as usize]);
+/// The frames from here on, for a [`Block`].
+fn mark() -> u64 {
+    FRAME.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A run of measured frames: their wall-clock times, and the profiler frames they were.
+struct Block {
+    label: &'static str,
+    times: Vec<Duration>,
+    frames: std::ops::Range<u64>,
+}
+
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values.get(values.len() / 2).copied().unwrap_or(0.0)
+}
+
+fn percentile(values: &mut [f64], p: f64) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values
+        .get(((values.len().max(1) - 1) as f64 * p).round() as usize)
+        .copied()
+        .unwrap_or(0.0)
+}
+
+/// What a block took: the frame on the wall clock (waiting for the GPU every frame), and the
+/// GPU's own timed passes -- all of them, and the forward pass -- from the profiler, which a
+/// busy machine's CPU does not move.
+fn report(block: &Block) {
+    let mut wall: Vec<f64> = block.times.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
+    let records = ackee_core::profile::frames();
+    let mut gpu = Vec::new();
+    let mut forward = Vec::new();
+    let mut streaming = Vec::new();
+    for record in records.iter().filter(|r| block.frames.contains(&r.index)) {
+        let scopes = record
+            .scopes
+            .iter()
+            .filter(|scope| scope.thread == ackee_core::profile::GPU_THREAD);
+        streaming.push(
+            record
+                .scopes
+                .iter()
+                .filter(|scope| scope.name == "texture streaming")
+                .map(|scope| scope.duration.as_secs_f64() * 1000.0)
+                .sum::<f64>(),
+        );
+        let mut total = 0.0;
+        let mut forward_ms = 0.0;
+        let mut any = false;
+        for scope in scopes {
+            any = true;
+            let ms = scope.duration.as_secs_f64() * 1000.0;
+            total += ms;
+            if scope.name.contains("forward pass") {
+                forward_ms += ms;
+            }
+        }
+        if any {
+            gpu.push(total);
+            forward.push(forward_ms);
+        }
+    }
+    let (wall_median, wall_p99) = (median(&mut wall), percentile(&mut wall, 0.99));
+    let (gpu_median, gpu_p99) = (median(&mut gpu), percentile(&mut gpu, 0.99));
+    let forward_median = median(&mut forward);
+    let (streaming_median, streaming_p99) =
+        (median(&mut streaming), percentile(&mut streaming, 0.99));
     println!(
-        "  {label}: median {median:.2} ms ({:.0} fps), 99th percentile {p99:.2} ms ({:.0} fps)",
-        1000.0 / median,
-        1000.0 / p99
+        "  {}: frame median {wall_median:.2} ms ({:.0} fps), 99th percentile {wall_p99:.2} ms ({:.0} fps); \
+         GPU median {gpu_median:.2} ms ({:.0} fps), 99th percentile {gpu_p99:.2} ms; forward pass {forward_median:.2} ms ({} frames timed); the CPU's streaming update median {streaming_median:.3} ms, 99th percentile {streaming_p99:.3} ms",
+        block.label,
+        1000.0 / wall_median,
+        1000.0 / wall_p99,
+        1000.0 / gpu_median.max(1e-6),
+        gpu.len(),
     );
+}
+
+/// Runs `count` frames through `step` and keeps them as a block.
+fn measure(
+    label: &'static str,
+    count: usize,
+    mut step: impl FnMut(usize) -> Duration,
+) -> Block {
+    let first = mark();
+    let times = (0..count).map(&mut step).collect();
+    Block {
+        label,
+        times,
+        frames: first..mark(),
+    }
 }
 
 fn mib(bytes: u64) -> f64 {
@@ -233,6 +331,9 @@ fn mib(bytes: u64) -> f64 {
 
 fn main() {
     let options = options();
+    ackee_core::profile::set_capacity(options.frames * 6 + 2000);
+    ackee_core::profile::set_enabled(true);
+    let mut blocks = Vec::new();
 
     // Whole: every level resident, no feedback.
     let mut whole = renderer(&options, 0);
@@ -240,29 +341,38 @@ fn main() {
     let info = whole.info();
     println!("{} ({})", info.adapter_name, info.backend);
     println!(
-        "{} tiles x 3 maps of {}² (BC7 colour, BC5 normal, BC7 metallic-roughness), {}x{}, TAA, AO, depth reuse",
-        options.tiles, options.size, options.width, options.height
+        "{} tiles x 3 maps of {}² (BC7 colour, BC5 normal, BC7 metallic-roughness), {} layers, {}x{}, TAA, AO, depth reuse",
+        options.tiles, options.size, options.layers, options.width, options.height
     );
     place(&mut scene, 0.0);
     for _ in 0..60 {
         frame(&mut whole, &scene.world);
     }
-    let mut still: Vec<Duration> = (0..options.frames).map(|_| frame(&mut whole, &scene.world)).collect();
+    blocks.push(measure("whole, camera still", options.frames, |_| {
+        frame(&mut whole, &scene.world)
+    }));
     println!("whole (texture_budget_mb 0): textures {:.1} MiB on the GPU", mib(whole.texture_bytes()));
-    report("camera still", &mut still);
-    let mut moving: Vec<Duration> = (0..options.frames)
-        .map(|i| {
-            place(&mut scene, i as f32 / options.frames as f32);
-            frame(&mut whole, &scene.world)
-        })
-        .collect();
-    report("camera moving", &mut moving);
+    blocks.push(measure("whole, camera moving", options.frames, |i| {
+        place(&mut scene, i as f32 / options.frames as f32);
+        frame(&mut whole, &scene.world)
+    }));
+    for _ in 0..4 {
+        frame(&mut whole, &scene.world);
+    }
     drop(whole);
 
     // Streamed.
     let mut streamed = renderer(&options, options.budget);
     let mut scene = field(&mut streamed, &options);
     place(&mut scene, 0.0);
+    // The first frame that streams builds every pipeline again with the feedback in the
+    // material shaders: once, when the first texture streams.
+    let first = frame(&mut streamed, &scene.world);
+    frame(&mut streamed, &scene.world);
+    println!(
+        "streamed: the first frames, which build the shaders with feedback: {:.0} ms",
+        first.as_secs_f64() * 1000.0
+    );
     let started = Instant::now();
     let mut settled_after = None;
     for i in 0..400 {
@@ -289,19 +399,18 @@ fn main() {
     for _ in 0..60 {
         frame(&mut streamed, &scene.world);
     }
-    let mut still: Vec<Duration> = (0..options.frames)
-        .map(|_| frame(&mut streamed, &scene.world))
-        .collect();
-    report("camera still, settled", &mut still);
+    blocks.push(measure("streamed, camera still, settled", options.frames, |_| {
+        frame(&mut streamed, &scene.world)
+    }));
     let before = streamed.texture_streaming_stats();
-    let mut moving: Vec<Duration> = (0..options.frames)
-        .map(|i| {
-            place(&mut scene, i as f32 / options.frames as f32);
-            frame(&mut streamed, &scene.world)
-        })
-        .collect();
+    blocks.push(measure("streamed, camera moving", options.frames, |i| {
+        place(&mut scene, i as f32 / options.frames as f32);
+        frame(&mut streamed, &scene.world)
+    }));
     let after = streamed.texture_streaming_stats();
-    report("camera moving", &mut moving);
+    for _ in 0..4 {
+        frame(&mut streamed, &scene.world);
+    }
     println!(
         "  while moving: {} reads, {:.1} MiB read, {} swaps, {} levels evicted; resident {:.1} MiB at the end",
         after.reads_started - before.reads_started,
@@ -310,4 +419,34 @@ fn main() {
         after.evictions - before.evictions,
         mib(after.resident_bytes),
     );
+    println!("times:");
+    for block in &blocks {
+        report(block);
+        scopes(block);
+    }
+}
+
+/// With `BENCH_SCOPES` set: the CPU scopes that took the most time over a block, per frame.
+fn scopes(block: &Block) {
+    if std::env::var_os("BENCH_SCOPES").is_none() {
+        return;
+    }
+    let mut totals: std::collections::BTreeMap<String, f64> = Default::default();
+    let records = ackee_core::profile::frames();
+    let mut frames = 0;
+    for record in records.iter().filter(|r| block.frames.contains(&r.index)) {
+        frames += 1;
+        for scope in &record.scopes {
+            if scope.thread != ackee_core::profile::GPU_THREAD {
+                *totals.entry(scope.name.to_string()).or_default() +=
+                    scope.duration.as_secs_f64() * 1000.0;
+            }
+        }
+    }
+    let mut totals: Vec<(String, f64)> = totals.into_iter().collect();
+    totals.sort_by(|a, b| b.1.total_cmp(&a.1));
+    println!("    {} CPU scopes, ms a frame:", block.label);
+    for (name, total) in totals.iter().take(12) {
+        println!("      {name}: {:.3}", total / frames.max(1) as f64);
+    }
 }

@@ -143,6 +143,17 @@ struct Scene {
 }
 
 fn scene(renderer: &mut Renderer, textures: &[StreamedTexture], quads: &[Quad], height: f32) -> Scene {
+    scene_of(renderer, textures, quads, height, MaterialTemplate::Unlit)
+}
+
+/// [`scene`] with the quads' material template.
+fn scene_of(
+    renderer: &mut Renderer,
+    textures: &[StreamedTexture],
+    quads: &[Quad],
+    height: f32,
+    template: MaterialTemplate,
+) -> Scene {
     let mut world = World::new();
     let camera = world.spawn_bundle((
         Transform::from_xyz(0.0, height, 0.0).looking_at(Vec3::ZERO, -Vec3::Z),
@@ -166,7 +177,7 @@ fn scene(renderer: &mut Renderer, textures: &[StreamedTexture], quads: &[Quad], 
         handles.push(handle);
         let mesh = renderer.upload_mesh(&MeshData::plane(quad.side, quad.repeat));
         let material = renderer.create_material(MaterialDesc {
-            template: MaterialTemplate::Unlit,
+            template,
             base_color_texture: Some(handle.into()),
             ..Default::default()
         });
@@ -416,10 +427,34 @@ fn sixty_four_large_textures_settle_under_a_small_budget() {
 
 /// A scene with more texture data than its budget, every texture far enough away to want
 /// only some of it: once streaming settles, the frame is the frame the fully resident scene
-/// draws, byte for byte.
+/// draws, byte for byte. Unlit, and lit with the forward pass drawn over the pre-pass's depth
+/// (ambient occlusion makes the pre-pass, `depth_reuse` the rest), which takes the entry points
+/// that force the depth test before the feedback (`fs_*_early`).
 #[test]
 fn a_settled_scene_draws_the_fully_resident_frame() {
     let _guard = gpu_lock();
+    for over_the_pre_pass in [false, true] {
+        settled_scene_draws_the_fully_resident_frame(over_the_pre_pass);
+    }
+}
+
+fn settled_scene_draws_the_fully_resident_frame(over_the_pre_pass: bool) {
+    let configure = |renderer: &mut Renderer| {
+        if over_the_pre_pass {
+            renderer.set_post_settings(PostSettings {
+                bloom_intensity: 0.0,
+                tonemapping: false,
+                exposure: Exposure::Manual(1.0),
+                ambient_occlusion: Some(ackee_render::AmbientOcclusion::default()),
+                ..Default::default()
+            });
+            renderer.set_depth_reuse(true);
+        }
+    };
+    let template = match over_the_pre_pass {
+        true => MaterialTemplate::Lit,
+        false => MaterialTemplate::Unlit,
+    };
     let textures: Vec<StreamedTexture> = (0..64).map(|seed| texture(1024, seed)).collect();
     let quads: Vec<Quad> = (0..64)
         .map(|i| {
@@ -434,7 +469,8 @@ fn a_settled_scene_draws_the_fully_resident_frame() {
     let Some(mut whole) = headless(256, Tier::Full) else {
         return;
     };
-    let resident = scene(&mut whole, &textures, &quads, 8.0);
+    configure(&mut whole);
+    let resident = scene_of(&mut whole, &textures, &quads, 8.0, template);
     let mut expected = render(&mut whole, &resident.world);
     for _ in 0..3 {
         expected = render(&mut whole, &resident.world);
@@ -444,11 +480,16 @@ fn a_settled_scene_draws_the_fully_resident_frame() {
     let Some(mut renderer) = headless(256, Tier::Full) else {
         return;
     };
+    configure(&mut renderer);
     budget(&mut renderer, 24);
-    let streamed = scene(&mut renderer, &textures, &quads, 8.0);
+    let streamed = scene_of(&mut renderer, &textures, &quads, 8.0, template);
     let (image, frames) = settle(&mut renderer, &streamed.world, 80);
-    save(&expected, "texture_streaming_resident.png");
-    save(&image, "texture_streaming_settled.png");
+    let name = |what: &str| format!("texture_streaming_{what}_{over_the_pre_pass}.png");
+    save(&expected, &name("resident"));
+    save(&image, &name("settled"));
+    if over_the_pre_pass && renderer.caps().early_depth_test {
+        assert!(renderer.stats().depth_reused, "the forward pass drew over the pre-pass");
+    }
     let stats = renderer.texture_streaming_stats();
     assert!(
         full_bytes > stats.budget_bytes * 3,
@@ -458,7 +499,7 @@ fn a_settled_scene_draws_the_fully_resident_frame() {
     assert_eq!(
         different_pixels(&image, &expected),
         0,
-        "settled after {frames} frames: {stats:?}"
+        "over the pre-pass {over_the_pre_pass}: settled after {frames} frames: {stats:?}"
     );
 }
 

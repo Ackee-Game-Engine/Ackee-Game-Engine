@@ -394,6 +394,7 @@ impl Renderer {
     /// the reads are waited for, so a fixed-step run streams the same levels on the same
     /// frames every time.
     pub(super) fn update_texture_streaming(&mut self) {
+        ackee_core::profile_scope!("texture streaming");
         let streaming = &mut self.assets.streaming;
         streaming.frame += 1;
         if streaming.streamer.len() == 0 {

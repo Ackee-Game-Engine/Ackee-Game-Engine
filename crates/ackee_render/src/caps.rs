@@ -124,6 +124,13 @@ pub struct RenderCaps {
     /// first texture streams, on the Full tier, and every pipeline is built again; a renderer
     /// that streams nothing never builds it.
     pub texture_feedback: bool,
+    /// Fragment shaders can force the depth test before they run (`@early_depth_test(force)`,
+    /// wgpu's `SHADER_EARLY_DEPTH_TEST`): Vulkan's own, and D3D12's through the vendored
+    /// wgpu-hal (`[earlydepthstencil]`). Texture streaming's feedback writes a storage buffer
+    /// from the forward pass, which would otherwise make a GPU run the depth test after the
+    /// shader and shade every hidden fragment of a pass drawn over the pre-pass's depth; with
+    /// this the test still runs first there (Phase 28i).
+    pub early_depth_test: bool,
     /// What the driver reports underneath wgpu: D3D12's feature level, shader model and
     /// raytracing, variable-rate shading, mesh shader and sampler feedback tiers, or Vulkan's
     /// equivalents (Phase 28d). Asked once when a renderer's device is made; **descriptive
@@ -517,6 +524,7 @@ impl RenderCaps {
             ray_reconstruction: false,
             mega_geometry: false,
             texture_feedback: false,
+            early_depth_test: full && features.contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST),
             // Asked of the device, not the adapter, by the renderer that makes one.
             native: crate::native_caps::NativeCaps::default(),
         }

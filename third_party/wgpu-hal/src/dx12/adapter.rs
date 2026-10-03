@@ -484,7 +484,12 @@ impl super::Adapter {
             | wgt::Features::TEXTURE_ATOMIC
             | wgt::Features::PASSTHROUGH_SHADERS
             | wgt::Features::EXTERNAL_TEXTURE
-            | wgt::Features::MEMORY_DECORATION_COHERENT;
+            | wgt::Features::MEMORY_DECORATION_COHERENT
+            // Ackee: `@early_depth_test(force)` becomes `[earlydepthstencil]`, which every
+            // D3D12 pixel shader may carry (`device.rs`, `load_shader`; third_party/PATCHES.md
+            // entry 4). A conservative-depth hint is accepted and ignored, which is what a
+            // hint may be.
+            | wgt::Features::SHADER_EARLY_DEPTH_TEST;
 
         //TODO: in order to expose this, we need to run a compute shader
         // that extract the necessary statistics out of the D3D12 result.

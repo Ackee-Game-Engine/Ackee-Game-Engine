@@ -18637,6 +18637,9 @@ async fn request_device(
     adapter: &wgpu::Adapter,
 ) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     let wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
+        // Texture streaming's feedback keeps the forward pass's early depth test with it
+        // (`RenderCaps::early_depth_test`).
+        | wgpu::Features::SHADER_EARLY_DEPTH_TEST
         | wgpu::Features::INDIRECT_FIRST_INSTANCE
         | wgpu::Features::TIMESTAMP_QUERY
         | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
@@ -19292,6 +19295,9 @@ struct BuiltShaders {
     virtual_software: Option<String>,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
+    /// Whether the forward shaders have the entry points that force the depth test first
+    /// (`EARLY_FEEDBACK`), which the pipelines drawing over the pre-pass's depth then use.
+    early_feedback: bool,
 }
 
 /// A define list with more added: the atmosphere builds one shader four ways, and each way is
@@ -19329,8 +19335,28 @@ fn shader_defines(caps: &RenderCaps) -> Vec<&'static str> {
     // streams: a renderer that streams nothing builds the shaders it always did.
     if caps.texture_feedback && caps.tier == Tier::Full {
         define_list.push("TEXTURE_FEEDBACK");
+        // And the forward pass's entry points that force the depth test first, for the
+        // pipelines that draw over the pre-pass's depth (`BuiltShaders::early_feedback`).
+        if caps.early_depth_test {
+            define_list.push("EARLY_FEEDBACK");
+        }
     }
     define_list
+}
+
+/// The forward pass's fragment entry point for a material template: with `early`, the one that
+/// forces the depth test before it runs (`EARLY_FEEDBACK`, for a pipeline drawing over the
+/// pre-pass's depth while texture streaming's feedback is built in).
+fn forward_entry(template: MaterialTemplate, early: bool) -> &'static str {
+    match (template, early) {
+        (MaterialTemplate::Unlit, false) => "fs_unlit",
+        (MaterialTemplate::Unlit, true) => "fs_unlit_early",
+        (MaterialTemplate::Masked, false) => "fs_masked",
+        (MaterialTemplate::Masked, true) => "fs_masked_early",
+        (MaterialTemplate::Transparent, _) => "fs_transparent",
+        (_, false) => "fs_main",
+        (_, true) => "fs_main_early",
+    }
 }
 
 /// What [`Renderer::rebuild_ray_scene_pipelines`] rebuilds and builds from.
@@ -19491,6 +19517,7 @@ impl BuiltShaders {
                 .then(|| sources.build("virtual_software.wgsl", defines))
                 .transpose()?,
             packed_depth,
+            early_feedback: define_list.contains(&"EARLY_FEEDBACK"),
         })
     }
 
@@ -19648,6 +19675,7 @@ fn foliage_inputs<'a>(
         normal_format: crate::screen_space::NORMAL_FORMAT,
         scatter_format: crate::screen_space::SCATTER_FORMAT,
         depth_copy_format: screen_space.depth_copy_format(),
+        early_feedback: shaders.early_feedback,
         cache,
     }
 }
@@ -20483,12 +20511,9 @@ fn create_scene_pipelines(
         // and a skin or eye material reaches the renderer as `Lit` or `Transparent` with a
         // `SurfaceKind` in its uniform. The arm is written the way the pre-pass and shadow
         // pipelines below write theirs.
-        let fragment_entry = match key.template {
-            MaterialTemplate::Unlit => "fs_unlit",
-            MaterialTemplate::Masked => "fs_masked",
-            MaterialTemplate::Transparent => "fs_transparent",
-            _ => "fs_main",
-        };
+        // Over the pre-pass's depth, with texture streaming's feedback built in, the entry
+        // points that keep the depth test before the shader (`forward_entry`).
+        let fragment_entry = forward_entry(key.template, reuse && shaders.early_feedback);
         let (layout, vertex_entry, buffers): (_, _, &[Option<wgpu::VertexBufferLayout<'_>>]) =
             if key.skinned {
                 (
@@ -20567,11 +20592,10 @@ fn create_scene_pipelines(
                     multisample: Default::default(),
                     fragment: Some(wgpu::FragmentState {
                         module: shader,
-                        entry_point: Some(match key.template {
-                            MaterialTemplate::Unlit => "fs_unlit",
-                            MaterialTemplate::Masked => "fs_masked",
-                            _ => "fs_main",
-                        }),
+                        entry_point: Some(forward_entry(
+                            key.template,
+                            reuse && shaders.early_feedback,
+                        )),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
                             format: crate::post::HDR_FORMAT,
@@ -20633,11 +20657,10 @@ fn create_scene_pipelines(
                         multisample: Default::default(),
                         fragment: Some(wgpu::FragmentState {
                             module: shader,
-                            entry_point: Some(match key.template {
-                                MaterialTemplate::Unlit => "fs_unlit",
-                                MaterialTemplate::Masked => "fs_masked",
-                                _ => "fs_main",
-                            }),
+                            entry_point: Some(forward_entry(
+                                key.template,
+                                reuse && shaders.early_feedback,
+                            )),
                             compilation_options: Default::default(),
                             targets: &[Some(wgpu::ColorTargetState {
                                 format: crate::post::HDR_FORMAT,

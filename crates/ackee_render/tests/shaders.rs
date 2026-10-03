@@ -51,7 +51,7 @@ const NEEDS_FULL: &[&str] = &[
 
 /// Shaders the renderer only builds where the adapter has task and mesh shaders: they ask for
 /// `enable wgpu_mesh_shader;`, which a device without the feature refuses to compile.
-const NEEDS_MESH_SHADERS: &[&str] = &["meshlet_mesh.wgsl"];
+const NEEDS_MESH_SHADERS: &[&str] = &["meshlet_mesh.wgsl", "virtual_mesh.wgsl"];
 
 fn compiles(source: &str) -> Result<naga::Module, String> {
     validated(source).map(|(module, _)| module)

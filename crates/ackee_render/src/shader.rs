@@ -70,12 +70,20 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/virtual_geometry.wgsl"),
     ),
     (
+        "common/virtual_raster.wgsl",
+        include_str!("shaders/common/virtual_raster.wgsl"),
+    ),
+    (
         "virtual_cull.wgsl",
         include_str!("shaders/virtual_cull.wgsl"),
     ),
     (
         "virtual_raster.wgsl",
         include_str!("shaders/virtual_raster.wgsl"),
+    ),
+    (
+        "virtual_mesh.wgsl",
+        include_str!("shaders/virtual_mesh.wgsl"),
     ),
     (
         "virtual_software.wgsl",

@@ -1207,6 +1207,7 @@ pub fn process_requests(world: &mut World) {
                     }
                     Err(error) => ackee_core::log::error!(%error, "reload failed"),
                 }
+                free_unused_render_assets(world);
                 if let Some(globals) = world.resource_mut::<Globals>() {
                     globals.0.extend(carried);
                 }
@@ -1231,6 +1232,7 @@ pub fn process_requests(world: &mut World) {
                 } else {
                     ackee_core::log::info!(path = %path.display(), "game loaded");
                 }
+                free_unused_render_assets(world);
             }
             Err(error) => ackee_core::log::error!(%error, "load failed"),
         }
@@ -2057,8 +2059,7 @@ pub const SCALABILITY_PREFIX: &str = "scalability.";
 /// renderer's now ([`ackee_render::Scalability`], ADR 0071), so the scene about to load uploads
 /// its textures at the new size and its models from the levels the new setting keeps.
 ///
-/// Textures nothing uses any more are freed; meshes are only forgotten, as the cache never
-/// frees a mesh (they stay resident until the game restarts). Called as a scene starts loading,
+/// Textures and meshes nothing uses any more are freed. Called as a scene starts loading,
 /// which is when a game's graphics preset is promised to take hold.
 fn refit_render_cache(world: &mut World) {
     let Some(quality) = world.resource::<Renderer>().map(|renderer| {
@@ -2082,14 +2083,17 @@ fn refit_render_cache(world: &mut World) {
         evicted.extend(cache.model_textures.drain().map(|(_, handle)| handle));
         cache.content_textures.clear();
     }
+    let mut evicted_meshes: Vec<Handle<GpuMesh>> = Vec::new();
     if before.1 != quality.1 {
-        cache.meshes.clear();
-        cache.model_meshes.clear();
-        cache.primitive_meshes.clear();
+        evicted_meshes.extend(cache.meshes.drain().map(|(_, handle)| handle));
+        evicted_meshes.extend(cache.model_meshes.drain().map(|(_, handle)| handle));
+        evicted_meshes.extend(cache.primitive_meshes.drain().flat_map(|(_, parts)| parts));
     }
-    if evicted.is_empty() {
+    if evicted.is_empty() && evicted_meshes.is_empty() {
         return;
     }
+    let renderer = world.resource::<Renderer>().expect("read above");
+    let meshes_in_use = renderer.meshes_in_use(world);
     let renderer = world.resource_mut::<Renderer>().expect("read above");
     let in_use = renderer.textures_in_use();
     evicted.sort_unstable_by_key(|handle| handle.to_bits());
@@ -2099,6 +2103,101 @@ fn refit_render_cache(world: &mut World) {
             renderer.remove_texture(texture);
         }
     }
+    evicted_meshes.sort_unstable_by_key(|handle| handle.to_bits());
+    evicted_meshes.dedup();
+    for mesh in evicted_meshes {
+        if !meshes_in_use.contains(&mesh) {
+            renderer.remove_mesh(mesh);
+        }
+    }
+}
+
+/// Frees what the cache holds that nothing in the world draws any more: meshes no entity or
+/// foliage set uses, and material textures no live material names.
+///
+/// Called once a scene has replaced another -- a mission loaded, a save loaded, the scene hot
+/// reloaded -- after the new scene has spawned, so what both scenes use stays loaded and what
+/// only the old one used goes. Without it every mission a campaign played stayed in GPU
+/// memory until the game quit. Sprite and UI images, skeletons, virtual meshes and parsed
+/// files stay cached.
+pub fn free_unused_render_assets(world: &mut World) {
+    let Some(renderer) = world.resource::<Renderer>() else {
+        return;
+    };
+    if world.resource::<RenderAssetCache>().is_none() {
+        return;
+    }
+    let mut keep = renderer.meshes_in_use(world);
+    let textures_in_use = renderer.textures_in_use();
+    let cache = world
+        .resource_mut::<RenderAssetCache>()
+        .expect("checked above");
+    // A model's primitives stay or go together: one still drawn keeps the file's list, and
+    // with it every handle in the list, whichever other map names them too.
+    let kept_parts: Vec<Handle<GpuMesh>> = cache
+        .primitive_meshes
+        .values()
+        .filter(|parts| parts.iter().any(|mesh| keep.contains(mesh)))
+        .flatten()
+        .copied()
+        .collect();
+    keep.extend(kept_parts);
+    let mut meshes = Vec::new();
+    cache.primitive_meshes.retain(|_, parts| {
+        if parts.iter().any(|mesh| keep.contains(mesh)) {
+            return true;
+        }
+        meshes.extend(parts.iter().copied());
+        false
+    });
+    let mut unused_mesh = |mesh: &Handle<GpuMesh>| {
+        let unused = !keep.contains(mesh);
+        if unused {
+            meshes.push(*mesh);
+        }
+        unused
+    };
+    cache.meshes.retain(|_, mesh| !unused_mesh(mesh));
+    cache.model_meshes.retain(|_, mesh| !unused_mesh(mesh));
+    let mut textures = Vec::new();
+    let mut unused_texture = |texture: &Handle<GpuTexture>| {
+        let unused = !textures_in_use.contains(texture);
+        if unused {
+            textures.push(*texture);
+        }
+        unused
+    };
+    cache
+        .material_textures
+        .retain(|_, texture| !unused_texture(texture));
+    cache
+        .model_textures
+        .retain(|_, texture| !unused_texture(texture));
+    cache.content_textures.retain(|_, uploads| {
+        uploads.retain(|(_, texture)| textures_in_use.contains(texture));
+        !uploads.is_empty()
+    });
+    meshes.sort_unstable_by_key(|handle| handle.to_bits());
+    meshes.dedup();
+    textures.sort_unstable_by_key(|handle| handle.to_bits());
+    textures.dedup();
+    if meshes.is_empty() && textures.is_empty() {
+        return;
+    }
+    let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    let freed_meshes = meshes
+        .into_iter()
+        .filter(|&mesh| renderer.remove_mesh(mesh))
+        .count();
+    let freed_textures = textures
+        .into_iter()
+        .filter(|&texture| renderer.remove_texture(texture))
+        .count();
+    ackee_core::log::info!(
+        meshes = freed_meshes,
+        textures = freed_textures,
+        "freed what the last scene alone used"
+    );
 }
 
 /// The level of detail a model is loaded from under the renderer's `mesh_quality`, where that
@@ -3292,6 +3391,7 @@ pub fn reload_changed_scene(world: &mut World) -> bool {
         Ok(_) => ackee_core::log::info!(scene = %assets.scene.display(), "hot reloaded scene"),
         Err(error) => ackee_core::log::error!(%error, "scene reload failed"),
     }
+    free_unused_render_assets(world);
     true
 }
 

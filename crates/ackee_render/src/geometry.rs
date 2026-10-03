@@ -84,6 +84,8 @@ pub(crate) enum ArenaCommand {
         from: Handle<GpuMesh>,
         to: Handle<GpuMesh>,
     },
+    /// A mesh freed ([`crate::Renderer::remove_mesh`]): its ranges go back to the free lists.
+    Remove(Handle<GpuMesh>),
 }
 
 /// Where a mesh sits in the arena: what its BLAS is built from, what a hit reads its normals,
@@ -683,6 +685,16 @@ impl GeometryArena {
                     }
                     if let Some(new) = self.placements.remove(&from) {
                         self.placements.insert(to, new);
+                    }
+                }
+                ArenaCommand::Remove(mesh) => {
+                    if let Some(old) = self.placements.remove(&mesh) {
+                        if let Some(range) = old.vertices {
+                            self.remove(range);
+                        }
+                        if let Some(range) = old.meshlets {
+                            self.remove_meshlets(range);
+                        }
                     }
                 }
             }

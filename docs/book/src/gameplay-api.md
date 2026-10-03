@@ -120,6 +120,11 @@ parse is found out at the end of the frame, when it is read: the engine logs it 
 the scene as it was. A save holds its scene whole, so loading one brings back the level it
 was made in without any of this.
 
+Whichever of the three replaced the scene, the meshes and material textures that only the
+old scene used are freed once the new one has spawned; what both use stays loaded and is not
+uploaded again. A campaign's GPU memory is then what the level being played needs, not every
+level played since the game started.
+
 A graphics setting is not written to the renderer. The renderer's settings belong to the blend
 of the scene's `environment` and the [render volumes](rendering.md) the camera is inside, which
 is worked out every frame; what `set_graphics` sets is that blend's last layer, so the player's

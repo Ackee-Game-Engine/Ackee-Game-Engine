@@ -4567,6 +4567,7 @@ impl Renderer {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(
         adapter: wgpu::Adapter,
         device: wgpu::Device,
@@ -5948,9 +5949,10 @@ impl RenderFrame {
         let mut rebind = false;
         for change in changes {
             match change {
-                AssetChange::MeshReplaced(handle) => {
+                AssetChange::MeshReplaced(handle) | AssetChange::MeshRemoved(handle) => {
                     if let Some(scene) = self.ray_scene.as_mut() {
-                        // The BLAS built from the old range is now a BLAS of the wrong mesh.
+                        // The BLAS built from the old range is now a BLAS of the wrong mesh,
+                        // or of none.
                         scene.invalidate_mesh(handle);
                     }
                     // The morph groups are keyed by handle and hold the *old* mesh's delta
@@ -9227,6 +9229,56 @@ impl Renderer {
             let size = texture._texture.size();
             (size.width, size.height)
         })
+    }
+
+    /// Frees a mesh: its buffers, its Downlevel sections, its place in the geometry arena and
+    /// what the frame built from it (its BLAS, its morph groups). An entity still naming it
+    /// draws nothing, so an engine frees only what nothing it spawned uses any more
+    /// ([`Renderer::meshes_in_use`]). A frame already reading the mesh keeps it until that
+    /// frame is drawn: its pool snapshot holds the mesh, and the arena gives the ranges back
+    /// when the frame applies the removal, before anything reads them.
+    pub fn remove_mesh(&mut self, handle: Handle<GpuMesh>) -> bool {
+        let Some(mesh) = self.assets.meshes.remove(handle) else {
+            return false;
+        };
+        for section in &mesh.downlevel {
+            self.assets.meshes.remove(section.mesh);
+        }
+        if self.assets.arena {
+            self.assets
+                .pending
+                .arena
+                .push(crate::geometry::ArenaCommand::Remove(handle));
+        }
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::MeshRemoved(handle));
+        true
+    }
+
+    /// Every mesh something draws: the meshes, skinned meshes, further primitives and levels
+    /// of detail of `world`'s entities, and the levels of this renderer's foliage sets.
+    pub fn meshes_in_use(&self, world: &World) -> std::collections::HashSet<Handle<GpuMesh>> {
+        let mut used = std::collections::HashSet::new();
+        used.extend(world.query_ref::<&MeshRenderer>().map(|r| r.mesh));
+        used.extend(world.query_ref::<&SkinnedMeshRenderer>().map(|r| r.mesh));
+        for parts in world.query_ref::<&MeshParts>() {
+            used.extend(parts.parts.iter().map(|part| part.mesh));
+        }
+        for lods in world.query_ref::<&crate::components::MeshLods>() {
+            used.extend(lods.levels.iter().map(|level| level.mesh));
+            used.extend(lods.level_parts.iter().flatten().map(|part| part.mesh));
+        }
+        for (_, set) in self.assets.foliage_sets.iter() {
+            used.extend(
+                set.desc()
+                    .layers
+                    .iter()
+                    .flat_map(|layer| layer.lods.iter().map(|lod| lod.mesh)),
+            );
+        }
+        used
     }
 
     /// Every texture a live material names.

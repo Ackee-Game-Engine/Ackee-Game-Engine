@@ -24,6 +24,9 @@ pub(crate) enum AssetChange {
     /// whatever the frame built from the old data -- the ray scene's BLAS, the morph groups
     /// holding its delta texture -- is stale.
     MeshReplaced(Handle<GpuMesh>),
+    /// A mesh was freed ([`crate::Renderer::remove_mesh`]): what the frame built from it goes
+    /// with it.
+    MeshRemoved(Handle<GpuMesh>),
     /// The environment was uploaded again, or taken away: the sky and the frame bind group
     /// bind the new cube maps.
     Environment(crate::environment::EnvironmentTextures),

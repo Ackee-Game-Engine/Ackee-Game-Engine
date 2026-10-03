@@ -653,7 +653,6 @@ fn shadow_falls(
     plain: &ackee_asset::ImageData,
     stats: &ackee_render::RenderStats,
 ) {
-
     // Pixels in the bottom third of the frame are floor: the statue itself is above them, so
     // anything that darkened there is its shadow and not the statue covering the floor.
     let width = shadowed.width as usize;
@@ -1309,9 +1308,21 @@ fn a_dithered_virtual_model_looks_the_same_on_both_rasters() {
 fn the_raster_path_follows_the_caps() {
     use ackee_render::RasterPath;
     for (asked, with, without) in [
-        (VirtualRasterPath::Auto, RasterPath::Mesh, RasterPath::Vertex),
-        (VirtualRasterPath::Vertex, RasterPath::Vertex, RasterPath::Vertex),
-        (VirtualRasterPath::Mesh, RasterPath::Mesh, RasterPath::Vertex),
+        (
+            VirtualRasterPath::Auto,
+            RasterPath::Mesh,
+            RasterPath::Vertex,
+        ),
+        (
+            VirtualRasterPath::Vertex,
+            RasterPath::Vertex,
+            RasterPath::Vertex,
+        ),
+        (
+            VirtualRasterPath::Mesh,
+            RasterPath::Mesh,
+            RasterPath::Vertex,
+        ),
         (
             VirtualRasterPath::MeshAmplified,
             RasterPath::MeshAmplified,

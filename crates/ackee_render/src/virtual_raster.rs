@@ -549,12 +549,8 @@ impl VirtualRasterer {
     /// clusters. `None` puts the device's back.
     pub fn set_mesh_row_width(&mut self, device: &wgpu::Device, width: Option<u32>) {
         if let Some(mesh) = self.mesh.as_mut() {
-            mesh.width = width
-                .unwrap_or(u32::MAX)
-                .clamp(1, mesh_grid_width(device));
-            mesh.task_width = width
-                .unwrap_or(u32::MAX)
-                .clamp(1, task_grid_width(device));
+            mesh.width = width.unwrap_or(u32::MAX).clamp(1, mesh_grid_width(device));
+            mesh.task_width = width.unwrap_or(u32::MAX).clamp(1, task_grid_width(device));
         }
     }
 
@@ -684,7 +680,11 @@ impl VirtualRasterer {
         queue.write_buffer(&self.draw_args, 0, bytemuck::cast_slice(&args));
         // The mesh path's grids are the GPU's to write; what it writes them by is laid out
         // here. Only on the mesh paths, so a vertex frame does what it did before they existed.
-        if let Some(mesh) = self.mesh.as_mut().filter(|_| self.path != RasterPath::Vertex) {
+        if let Some(mesh) = self
+            .mesh
+            .as_mut()
+            .filter(|_| self.path != RasterPath::Vertex)
+        {
             mesh.prepare(device, queue, draws_needed, bins[0].1);
         }
         RasterFrame {
@@ -1133,9 +1133,7 @@ impl VirtualRasterer {
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("the GPU finishes the readback");
-        let bytes = slice
-            .get_mapped_range()
-            .expect("the readback maps");
+        let bytes = slice.get_mapped_range().expect("the readback maps");
         let mut ids = Vec::with_capacity((width * height) as usize);
         for y in 0..height as usize {
             let start = y * padded as usize;

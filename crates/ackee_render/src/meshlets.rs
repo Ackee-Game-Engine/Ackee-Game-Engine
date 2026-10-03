@@ -986,8 +986,10 @@ impl MeshletRenderer {
         }
         if draws > self.draw_info_capacity {
             self.draw_info_capacity = draws.next_power_of_two();
-            self.draw_info =
-                draw_info_buffer(device, self.draw_info_stride * u64::from(self.draw_info_capacity));
+            self.draw_info = draw_info_buffer(
+                device,
+                self.draw_info_stride * u64::from(self.draw_info_capacity),
+            );
             moved = true;
         }
         if moved {
@@ -1344,9 +1346,7 @@ impl MeshletRenderer {
     /// Lays the mesh-shader path's grids out in rows of `width` workgroups rather than the
     /// device's widest, so a test can make a bucket span rows; `None` puts the device's back.
     pub fn set_mesh_row_width(&mut self, device: &wgpu::Device, width: Option<u32>) {
-        self.mesh_row = width
-            .unwrap_or(u32::MAX)
-            .clamp(1, mesh_grid_width(device));
+        self.mesh_row = width.unwrap_or(u32::MAX).clamp(1, mesh_grid_width(device));
     }
 
     /// The entry of one (view, phase, bucket), which is how the arguments and the per-draw
@@ -1679,7 +1679,10 @@ mod tests {
         // receiver planes, the sweep and the compaction's words.
         assert_eq!(size_of::<CullUniform>(), 96 + 80 + 64 + 96 + 16 + 16 + 16);
         assert_eq!(size_of::<DrawInfo>(), 32);
-        assert_eq!(DRAW_INFO_TASKS as usize, std::mem::offset_of!(DrawInfo, tasks));
+        assert_eq!(
+            DRAW_INFO_TASKS as usize,
+            std::mem::offset_of!(DrawInfo, tasks)
+        );
         assert_eq!(
             MAX_TRIANGLES as usize,
             ackee_asset::meshlets::MESHLET_MAX_TRIANGLES,

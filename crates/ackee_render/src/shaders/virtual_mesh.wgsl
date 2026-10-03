@@ -12,21 +12,28 @@
 // It writes the same visibility buffer, and means to write the same bits: a vertex is fetched by
 // the same `vg_vertex` out of the same page and placed by the same product of the same matrices,
 // so the rasterizer is handed the same positions in the same winding and resolves the same ties.
-// The ids are the vertex path's too, carried per primitive rather than per vertex, because they
-// name a triangle.
+//
+// The ids are the vertex path's too. The packed cluster and triangle names a triangle, so it
+// rides as the triangle's `primitive_index`, which a mesh shader writes and the fragment stage
+// reads back as it was written; the instance and the appearance coverage are the whole
+// cluster's, so they ride on its vertices, flat. Not as `@per_primitive` locations: naga 30
+// writes those for HLSL as `LOCn : primitive`, which DXC reads as a second semantic named
+// `primitive` and refuses as soon as there are two ("Semantic 'primitive' overlap at 0").
+// A builtin has no such trouble on either backend.
 //
 // The grid is two-dimensional. A bin can hold far more clusters than one dimension of a mesh
 // dispatch may count (65,535 on D3D12, and wgpu's floor is 1,024), so `cs_vg_mesh_args` lays a
 // bin's count out as rows of `width` workgroups and the last row's tail emits nothing.
 //
 // The task (amplification) variant is measured rather than assumed: a task workgroup takes 64 of
-// the bin's clusters, multiplies each one's model matrix by the view's once, and hands the
-// pairs and products to the mesh workgroups it launches. It never decides visibility — the
+// the bin's clusters and launches a mesh workgroup for each. It never decides visibility — the
 // traversal has done that, for every view, and a task shader that culled on its own would starve
-// the depth pyramid the traversal's occlusion test reads, which is what Phase 17's did. ADR 0036
-// records what it measured.
+// the depth pyramid the traversal's occlusion test reads, which is what Phase 17's did. It
+// measures slower than no task stage, which is why `Auto` never takes it; ADR 0036 records the
+// numbers.
 
 enable wgpu_mesh_shader;
+enable primitive_index;
 
 #include "common/material.wgsl"
 #include "common/lighting.wgsl"
@@ -56,17 +63,18 @@ fn vg_mesh_count() -> u32 {
 
 // ----- the camera's raster ---------------------------------------------------------------------
 
+// What `RasterOut` carries in the vertex path: the instance and the appearance coverage with
+// the frame's dither phase, flat on every vertex of the cluster ...
 struct VgMeshVertex {
     @builtin(position) clip_position: vec4<f32>,
+    @location(0) @interpolate(flat) instance: u32,
+    @location(1) @interpolate(flat) coverage: vec2<f32>,
 };
 
-// What `RasterOut` carries in the vertex path, per triangle instead of per vertex: the packed
-// cluster and triangle, the instance, and the appearance coverage with the frame's dither phase.
+// ... and the packed cluster and triangle on the triangle.
 struct VgMeshPrimitive {
     @builtin(triangle_indices) indices: vec3<u32>,
-    @location(0) @per_primitive @interpolate(flat) id: u32,
-    @location(1) @per_primitive @interpolate(flat) instance: u32,
-    @location(2) @per_primitive @interpolate(flat) coverage: vec2<f32>,
+    @builtin(primitive_index) id: u32,
 };
 
 struct VgMeshOutput {
@@ -92,12 +100,12 @@ fn vg_mesh_emit(pair: VirtualPair, clip: mat4x4<f32>, coverage: vec2<f32>, live:
     if lane < vertices {
         let v = vg_vertex(base, cluster, lane);
         vg_mesh_out.vertices[lane].clip_position = clip * vec4<f32>(v.position, 1.0);
+        vg_mesh_out.vertices[lane].instance = pair.x;
+        vg_mesh_out.vertices[lane].coverage = coverage;
     }
     for (var t = lane; t < triangles; t += VG_MESH_LANES) {
         vg_mesh_out.primitives[t].indices = vg_triangle(base, cluster, t);
         vg_mesh_out.primitives[t].id = vg_pack_id(pair.y, t);
-        vg_mesh_out.primitives[t].instance = pair.x;
-        vg_mesh_out.primitives[t].coverage = coverage;
     }
 }
 
@@ -127,9 +135,9 @@ fn ms_vg_raster(
 // What the fragment stage reads of a triangle: no interpolated anything, as in the vertex path.
 struct VgMeshFragment {
     @builtin(position) clip_position: vec4<f32>,
-    @location(0) @per_primitive @interpolate(flat) id: u32,
-    @location(1) @per_primitive @interpolate(flat) instance: u32,
-    @location(2) @per_primitive @interpolate(flat) coverage: vec2<f32>,
+    @builtin(primitive_index) id: u32,
+    @location(0) @interpolate(flat) instance: u32,
+    @location(1) @interpolate(flat) coverage: vec2<f32>,
 };
 
 @fragment
@@ -153,13 +161,17 @@ fn fs_vg_mesh_raster_dithered(in: VgMeshFragment) -> @location(0) vec2<u32> {
 // Depth only: the cascade's pipelines have no fragment stage unless they dither, and no frame
 // uniform (the cascade's matrix is `vg_raster.view_proj`, as in `vs_vg_shadow`).
 
+struct VgShadowVertex {
+    @builtin(position) clip_position: vec4<f32>,
+};
+
 struct VgShadowPrimitive {
     @builtin(triangle_indices) indices: vec3<u32>,
 };
 
 struct VgShadowOutput {
     @builtin(vertex_count) vertex_count: u32,
-    @builtin(vertices) vertices: array<VgMeshVertex, 64>,
+    @builtin(vertices) vertices: array<VgShadowVertex, 64>,
     @builtin(primitive_count) primitive_count: u32,
     @builtin(primitives) primitives: array<VgShadowPrimitive, 124>,
 };
@@ -195,17 +207,18 @@ fn ms_vg_shadow(
 }
 
 // The cascade of a frame with a virtual model under an appearance override's opacity: the
-// coverage rides per triangle to a fragment stage that keeps the override's share of texels.
-struct VgShadowDitheredPrimitive {
-    @builtin(triangle_indices) indices: vec3<u32>,
-    @location(0) @per_primitive @interpolate(flat) coverage: vec2<f32>,
+// coverage rides flat on the vertices to a fragment stage that keeps the override's share of
+// texels.
+struct VgShadowDitheredVertex {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) @interpolate(flat) coverage: vec2<f32>,
 };
 
 struct VgShadowDitheredOutput {
     @builtin(vertex_count) vertex_count: u32,
-    @builtin(vertices) vertices: array<VgMeshVertex, 64>,
+    @builtin(vertices) vertices: array<VgShadowDitheredVertex, 64>,
     @builtin(primitive_count) primitive_count: u32,
-    @builtin(primitives) primitives: array<VgShadowDitheredPrimitive, 124>,
+    @builtin(primitives) primitives: array<VgShadowPrimitive, 124>,
 };
 
 var<workgroup> vg_shadow_dithered_out: VgShadowDitheredOutput;
@@ -230,17 +243,16 @@ fn ms_vg_shadow_dithered(
         let v = vg_vertex(base, cluster, lane);
         vg_shadow_dithered_out.vertices[lane].clip_position =
             vg_raster.view_proj * object.model * vec4<f32>(v.position, 1.0);
+        vg_shadow_dithered_out.vertices[lane].coverage = vg_object_coverage(object);
     }
-    let coverage = vg_object_coverage(object);
     for (var t = lane; t < triangles; t += VG_MESH_LANES) {
         vg_shadow_dithered_out.primitives[t].indices = vg_triangle(base, cluster, t);
-        vg_shadow_dithered_out.primitives[t].coverage = coverage;
     }
 }
 
 struct VgShadowFragment {
     @builtin(position) clip_position: vec4<f32>,
-    @location(0) @per_primitive @interpolate(flat) coverage: vec2<f32>,
+    @location(0) @interpolate(flat) coverage: vec2<f32>,
 };
 
 @fragment
@@ -253,45 +265,35 @@ fn fs_vg_mesh_shadow_dithered(in: VgShadowFragment) {
 
 // ----- the task (amplification) variant --------------------------------------------------------
 
-// Clusters a task workgroup hands on: one a lane.
+// Clusters a task workgroup launches mesh workgroups for.
 const VG_TASK_BATCH: u32 = 64u;
 
-// What a task workgroup hands the mesh workgroups it launches: each cluster's bin entry, and the
-// matrix its vertices are placed with, multiplied once here rather than in every mesh lane.
+// What a task workgroup hands the mesh workgroups it launches: where its batch starts in the bin.
+//
+// Nothing more, though the first version handed on each cluster's bin entry and its view-model
+// matrix, multiplied once in the task stage rather than in every mesh lane. It measured slower
+// than no task stage at all on Vulkan (`docs/perf.md`), and it does not build on D3D12: naga 30's
+// HLSL copies the payload into the mesh entry point's inner function by value, and DXC cannot
+// lower the copy of an array ("External function 'llvm.memcpy' is not a DXIL function"). A
+// payload of scalars it can.
 struct VgTaskPayload {
-    pairs: array<vec2<u32>, 64>,
-    clip: array<mat4x4<f32>, 64>,
+    first: u32,
 };
 
 var<task_payload> vg_payload: VgTaskPayload;
 
-// Fills a lane's entry of the payload and says how many mesh workgroups the batch launches.
-// `camera` picks the frame's matrix over the cascade's.
-fn vg_task(group: vec3<u32>, lane: u32, camera: bool) -> vec3<u32> {
+// Says how many mesh workgroups a batch launches, and where it starts.
+fn vg_task(group: vec3<u32>) -> vec3<u32> {
     let args = vg_mesh_args[vg_raster.bin.z * 2u + 1u];
     let first = (group.y * args.x + group.x) * VG_TASK_BATCH;
-    let count = args.w;
-    let slot = first + lane;
-    if slot < count {
-        let pair = vg_lists[vg_raster.bin.x + slot];
-        let model = vg_objects[vg_instances[pair.x].data.x].model;
-        vg_payload.pairs[lane] = pair;
-        if camera {
-            vg_payload.clip[lane] = frame.view_proj * model;
-        } else {
-            vg_payload.clip[lane] = vg_raster.view_proj * model;
-        }
-    }
-    let launched = select(0u, min(count - first, VG_TASK_BATCH), first < count);
+    vg_payload.first = first;
+    let launched = select(0u, min(args.w - first, VG_TASK_BATCH), first < args.w);
     return vec3<u32>(launched, 1u, 1u);
 }
 
-@task @payload(vg_payload) @workgroup_size(64)
-fn ts_vg_raster(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_id) local_id: vec3<u32>,
-) -> @builtin(mesh_task_size) vec3<u32> {
-    return vg_task(group, local_id.x, true);
+@task @payload(vg_payload) @workgroup_size(1)
+fn ts_vg_raster(@builtin(workgroup_id) group: vec3<u32>) -> @builtin(mesh_task_size) vec3<u32> {
+    return vg_task(group);
 }
 
 @mesh(vg_mesh_out) @payload(vg_payload) @workgroup_size(64)
@@ -299,23 +301,22 @@ fn ms_vg_raster_amplified(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(local_invocation_id) local_id: vec3<u32>,
 ) {
-    // Launched only for the batch's live clusters, so every workgroup has one. The frame's
-    // dither phase rides along for the same fragment stage; an amplified frame never dithers.
+    // Launched only for the batch's live clusters, so every workgroup has one. An amplified
+    // frame never dithers, so the coverage is the frame's phase alone.
+    let pair = vg_lists[vg_raster.bin.x + vg_payload.first + group.x];
+    let object = vg_objects[vg_instances[pair.x].data.x];
     vg_mesh_emit(
-        vg_payload.pairs[group.x],
-        vg_payload.clip[group.x],
-        vec2<f32>(0.0),
+        pair,
+        frame.view_proj * object.model,
+        vec2<f32>(0.0, f32(frame.debug.y)),
         true,
         local_id.x,
     );
 }
 
-@task @payload(vg_payload) @workgroup_size(64)
-fn ts_vg_shadow(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_id) local_id: vec3<u32>,
-) -> @builtin(mesh_task_size) vec3<u32> {
-    return vg_task(group, local_id.x, false);
+@task @payload(vg_payload) @workgroup_size(1)
+fn ts_vg_shadow(@builtin(workgroup_id) group: vec3<u32>) -> @builtin(mesh_task_size) vec3<u32> {
+    return vg_task(group);
 }
 
 @mesh(vg_shadow_out) @payload(vg_payload) @workgroup_size(64)
@@ -323,7 +324,9 @@ fn ms_vg_shadow_amplified(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(local_invocation_id) local_id: vec3<u32>,
 ) {
-    vg_shadow_emit(vg_payload.pairs[group.x], vg_payload.clip[group.x], true, local_id.x);
+    let pair = vg_lists[vg_raster.bin.x + vg_payload.first + group.x];
+    let object = vg_objects[vg_instances[pair.x].data.x];
+    vg_shadow_emit(pair, vg_raster.view_proj * object.model, true, local_id.x);
 }
 
 // ----- the arguments ---------------------------------------------------------------------------

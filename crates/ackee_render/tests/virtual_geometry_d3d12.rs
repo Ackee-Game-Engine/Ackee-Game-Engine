@@ -184,12 +184,7 @@ struct Drawn {
 }
 
 /// Draws the hall with `raster` inside a validation error scope.
-fn draw(
-    renderer: &mut Renderer,
-    world: &World,
-    raster: VirtualRasterPath,
-    what: &str,
-) -> Drawn {
+fn draw(renderer: &mut Renderer, world: &World, raster: VirtualRasterPath, what: &str) -> Drawn {
     renderer.set_virtual_geometry(VirtualSettings {
         raster,
         ..renderer.virtual_geometry_settings()
@@ -203,7 +198,10 @@ fn draw(
         panic!("{what} {raster:?}: the frame raised a validation error: {error}");
     }
     let stats = renderer.stats();
-    assert!(stats.vg_clusters > 0, "{what} {raster:?}: nothing was drawn");
+    assert!(
+        stats.vg_clusters > 0,
+        "{what} {raster:?}: nothing was drawn"
+    );
     assert_eq!(
         stats.vg_raster_mesh,
         raster != VirtualRasterPath::Vertex,

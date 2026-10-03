@@ -29,7 +29,8 @@
 #   d3d12         Windows only (Phase 28a): the renderer and upscaler tests on Direct3D 12, every
 #                 parity sample on it twice (byte-identical run to run), and its frames against
 #                 Vulkan's within a tolerance (SSIM and mean error; reports byte for byte), with
-#                 DXC named by path (ACKEE_DXC_DIR, beside the binaries or the Windows SDK)
+#                 DXC named by path (ACKEE_DXC_DIR, beside the binaries or the Windows SDK); and
+#                 virtual geometry's tests again with ACKEE_MESH_SHADERS=off (Phase 28g)
 #
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
@@ -106,7 +107,13 @@ step_clippy_msrv() {
 # build it first: a player left over from an older build would load modules of another ABI.
 step_test() {
     cargo build -p ackee_player -p ackee_cli || return 1
-    ACKEE_TEST_OUTPUT="$out" cargo test --workspace --no-fail-fast
+    local status=0
+    ACKEE_TEST_OUTPUT="$out" cargo test --workspace --no-fail-fast || status=1
+    # Phase 28g: virtual geometry draws through mesh shaders wherever the GPU has them, so the
+    # run above holds the mesh raster to the suite (and the vertex raster beside it). Again with
+    # the mesh shaders taken away, as a GPU without them runs it: the vertex raster alone.
+    ACKEE_MESH_SHADERS=off cargo test -p ackee_render --test virtual_geometry || status=1
+    return $status
 }
 
 step_test_msrv() {
@@ -262,8 +269,13 @@ step_d3d12() {
 
     local status=0
     mkdir -p "$out/d3d12-tests"
+    # Among them `meshlets_d3d12` and `virtual_geometry_d3d12` (Phase 28g), which name DXC
+    # themselves and hold the mesh shaders' frames to Vulkan's.
     WGPU_BACKEND=dx12 ACKEE_TEST_OUTPUT="$out/d3d12-tests" \
         cargo test -p ackee_render -p ackee_upscale --no-fail-fast || status=1
+    # Virtual geometry's vertex raster on D3D12, as a GPU without mesh shaders draws it.
+    WGPU_BACKEND=dx12 ACKEE_MESH_SHADERS=off \
+        cargo test -p ackee_render --test virtual_geometry || status=1
 
     local d3d12="$out/d3d12" again="$out/d3d12-again" vulkan="$out/d3d12-vulkan"
     rm -rf "$d3d12" "$again" "$vulkan"

@@ -160,6 +160,22 @@ simulate_frames = 1200
 package = true
 
 [[sample]]
+# Texture streaming (Phase 28i, ADR 0068): the portrait's frame with a 16 MiB texture budget,
+# which is less than Ada's maps take (a 2048² head, 1024² eyes, skin and normals). Her textures
+# stream: the tail of each is resident from the first frame and the levels above it are read as
+# the frames ask for them, under the budget. A fixed-step run waits for each frame's feedback and
+# for the reads it starts, so C++ and Rust, dynamic and packaged -- the dynamic runs stream their
+# PNGs from memory, the packaged ones their cooked side entries from the pack -- and one thread and
+# many all draw the same bytes. No `simulate_frames`: the headless engine has no renderer to
+# stream for.
+name = "texture_streaming"
+sample = "portrait"
+frames = 500
+replay = "portrait_assets/replays/portrait.ron"
+package = true
+graphics = { texture_budget_mb = 16 }
+
+[[sample]]
 # The seasons island. The day runs at sixty times and the forecast walks through clear, rain,
 # storm, clearing and snow, so which frame is compared is the whole question. At 405 -- six and
 # three quarter seconds in, a quarter to one in the afternoon -- the storm is three quarters of a

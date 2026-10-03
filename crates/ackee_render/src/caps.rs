@@ -118,6 +118,19 @@ pub struct RenderCaps {
     /// `ACKEE_MEGA_GEOMETRY=on`). The adapter cannot answer it; the renderer sets it from its
     /// device. [`crate::Renderer::set_mega_geometry`] turns its use off and on.
     pub mega_geometry: bool,
+    /// Not a capability but a build choice the caps carry to the shader builder, as
+    /// [`RenderCaps::float_render_targets`] is: whether the material shaders write texture
+    /// streaming's feedback (Phase 28i, `TEXTURE_FEEDBACK`). The renderer turns it on when its
+    /// first texture streams, on the Full tier, and every pipeline is built again; a renderer
+    /// that streams nothing never builds it.
+    pub texture_feedback: bool,
+    /// Fragment shaders can force the depth test before they run (`@early_depth_test(force)`,
+    /// wgpu's `SHADER_EARLY_DEPTH_TEST`): Vulkan's own, and D3D12's through the vendored
+    /// wgpu-hal (`[earlydepthstencil]`). Texture streaming's feedback writes a storage buffer
+    /// from the forward pass, which would otherwise make a GPU run the depth test after the
+    /// shader and shade every hidden fragment of a pass drawn over the pre-pass's depth; with
+    /// this the test still runs first there (Phase 28i).
+    pub early_depth_test: bool,
     /// What the driver reports underneath wgpu: D3D12's feature level, shader model and
     /// raytracing, variable-rate shading, mesh shader and sampler feedback tiers, or Vulkan's
     /// equivalents (Phase 28d). Asked once when a renderer's device is made; **descriptive
@@ -127,7 +140,7 @@ pub struct RenderCaps {
 
 impl RenderCaps {
     /// Storage buffers per shader stage the Full tier relies on (WebGPU guarantees 8).
-    const FULL_STORAGE_BUFFERS: u32 = 8;
+    pub(crate) const FULL_STORAGE_BUFFERS: u32 = 8;
 
     /// What an adapter must have for [`RenderCaps::ray_query`]. The geometry arena keeps
     /// positions as `Float32x3`, which every ray-tracing adapter accepts as BLAS input, so
@@ -513,6 +526,8 @@ impl RenderCaps {
             dlss: false,
             ray_reconstruction: false,
             mega_geometry: false,
+            texture_feedback: false,
+            early_depth_test: full && features.contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST),
             // Asked of the device, not the adapter, by the renderer that makes one.
             native: crate::native_caps::NativeCaps::default(),
         }

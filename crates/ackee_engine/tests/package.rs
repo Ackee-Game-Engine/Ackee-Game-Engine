@@ -151,6 +151,7 @@ fn packaged_demo_uses_cooked_models_and_textures() {
         };
         let cooked_encoding = |model: &ModelData| match &model.images[0] {
             TextureData::Cooked(texture) => texture.encoding,
+            TextureData::Streamed(texture) => texture.encoding,
             TextureData::Image(_) => panic!("the model's texture is cooked"),
         };
         // The robot's 4x1 palette isn't a whole number of blocks, so it stays RGBA8.
@@ -165,11 +166,20 @@ fn packaged_demo_uses_cooked_models_and_textures() {
             "cooked model differs from the glTF"
         );
 
-        // The floor texture is a cooked texture under its own name.
-        let grid = vfs::read_packed(packed.join("textures/grid.png"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(cooked::decode_texture(&grid).unwrap().encoding, encoding);
+        // The floor texture is a cooked texture under its own name. At 256² its top level
+        // streams (Phase 28i): a side entry beside it, which a renderer without a texture
+        // budget reads as the texture loads.
+        let grid_name = packed.join("textures/grid.png");
+        let grid = vfs::read_packed(&grid_name).unwrap().unwrap();
+        let TextureData::Streamed(grid) =
+            cooked::decode_texture_data(&grid, &grid_name.to_string_lossy()).unwrap()
+        else {
+            panic!("a 256² material texture streams");
+        };
+        assert_eq!(grid.encoding, encoding);
+        assert_eq!(grid.streamed(), 1);
+        assert!(vfs::is_packed(packed.join("textures/grid.png.m0")));
+        assert_eq!(grid.to_cooked().unwrap().levels.len(), 9);
 
         let from_disk = support::simulate(&module, &loose, replay.clone(), 900, &scratch.join("a"));
         let from_pack =

@@ -37,6 +37,23 @@ use crate::{
 // this has to match Naga's HLSL backend, and also needs to be null-terminated
 const NAGA_LOCATION_SEMANTIC: &[u8] = c"LOC".to_bytes();
 
+/// Ackee: puts `[earlydepthstencil]` on the line before the definition of the pixel shader
+/// `entry_point` in `source`, naga's HLSL (third_party/PATCHES.md entry 4): the first top-level
+/// line that names the function and opens its parameter list.
+fn force_early_depth(source: String, entry_point: &str) -> String {
+    let opening = format!(" {entry_point}(");
+    let mut out = String::with_capacity(source.len() + 24);
+    let mut done = false;
+    for line in source.split_inclusive('\n') {
+        if !done && !line.starts_with([' ', '\t']) && line.contains(&opening) {
+            out.push_str("[earlydepthstencil]\n");
+            done = true;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 impl super::Device {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
@@ -382,6 +399,18 @@ impl super::Device {
                         .map_err(|e| crate::PipelineError::Linkage(stage_bit, format!("{e}")))?;
 
                     (source, entry_point)
+                };
+                // Ackee: naga's HLSL back end drops `@early_depth_test(force)`; the pixel
+                // shader gets `[earlydepthstencil]` in front of its entry point here
+                // (third_party/PATCHES.md entry 4).
+                let source = match naga_stage == naga::ShaderStage::Fragment
+                    && module.entry_points.iter().any(|ep| {
+                        ep.stage == naga::ShaderStage::Fragment
+                            && ep.name == stage.entry_point
+                            && ep.early_depth_test == Some(naga::EarlyDepthTest::Force)
+                    }) {
+                    true => force_early_depth(source, &entry_point),
+                    false => source,
                 };
                 log::debug!(
                     "Naga generated shader for {entry_point:?} at {naga_stage:?}:\n{source}"

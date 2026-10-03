@@ -81,6 +81,19 @@ pub(crate) struct AssetChanges {
 #[derive(Default)]
 pub(crate) struct GpuWrites {
     textures: Vec<TextureWrite>,
+    copies: Vec<TextureCopy>,
+}
+
+/// One queued copy of a texture's level into another texture (Phase 28i): a streamed texture
+/// made again at a new residency takes the levels it keeps from the texture it replaces. The
+/// source is never written after it is made, but the copy still waits for the frame, which is
+/// what keeps every command the assets half asks for out of a frame being recorded.
+struct TextureCopy {
+    from: wgpu::Texture,
+    from_level: u32,
+    to: wgpu::Texture,
+    to_level: u32,
+    size: wgpu::Extent3d,
 }
 
 /// One queued `write_texture`, with the texture held so it outlives the call.
@@ -114,14 +127,58 @@ impl GpuWrites {
         });
     }
 
-    /// How many writes are waiting.
-    pub fn len(&self) -> usize {
-        self.textures.len()
+    /// Queues a copy of level `from_level` of `from` into level `to_level` of `to`, `size`
+    /// texels (whole blocks for a block-compressed format).
+    pub fn copy_texture(
+        &mut self,
+        from: &wgpu::Texture,
+        from_level: u32,
+        to: &wgpu::Texture,
+        to_level: u32,
+        size: wgpu::Extent3d,
+    ) {
+        self.copies.push(TextureCopy {
+            from: from.clone(),
+            from_level,
+            to: to.clone(),
+            to_level,
+            size,
+        });
     }
 
-    /// Makes the writes, in the order they were queued. The frame calls this at the start of
-    /// the draw of the packet that carried them, before it records anything.
-    pub fn apply(self, queue: &wgpu::Queue) {
+    /// How many writes and copies are waiting.
+    pub fn len(&self) -> usize {
+        self.textures.len() + self.copies.len()
+    }
+
+    /// Makes the copies, in one command buffer submitted at once (the uploads' own writes into
+    /// the textures they copy into are flushed before it), then the writes, in the order they
+    /// were queued. The frame calls this at the start of the draw of the packet that carried
+    /// them, before it records anything.
+    pub fn apply(self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !self.copies.is_empty() {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee texture residency copies"),
+            });
+            for copy in &self.copies {
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &copy.from,
+                        mip_level: copy.from_level,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &copy.to,
+                        mip_level: copy.to_level,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    copy.size,
+                );
+            }
+            queue.submit([encoder.finish()]);
+        }
         for write in self.textures {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {

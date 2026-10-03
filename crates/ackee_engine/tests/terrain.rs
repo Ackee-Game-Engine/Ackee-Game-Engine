@@ -308,6 +308,9 @@ fn terrain_layer_textures_cook_compressed_and_must_share_a_size() {
             ackee_asset::TextureData::Cooked(cooked) => {
                 assert_eq!(cooked.encoding, encoding, "{name}")
             }
+            ackee_asset::TextureData::Streamed(streamed) => {
+                assert_eq!(streamed.encoding, encoding, "{name}")
+            }
             other => panic!("`{name}` is not cooked: {other:?}"),
         }
     }

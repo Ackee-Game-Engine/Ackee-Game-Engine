@@ -2868,3 +2868,101 @@ NVIDIA's NGX library, links with it too. It stays opt-in rather than the default
 linker changes cargo's fingerprint for every crate, so the first build after switching either
 way rebuilds all 206 of them (about five minutes here), which would land on everyone the day it
 changed and on every worktree that toggles it.
+
+## Texture streaming (Phase 28i)
+
+What a texture budget saves and costs ([ADR 0068](adr/0068-texture-streaming.md)). Measured
+2026-10-03 on the reference machine (Ryzen 5 7600, RTX 4070 12 GB), the workspace's `dev` profile
+(optimised, with debug info), on **a busy machine**: other agents' builds and GPU test suites ran
+throughout, and a run's wall clock swung by milliseconds. Read the GPU's own pass times
+(timestamps, the profiler's GPU track) and the main thread's streaming scope; the wall clock (the
+frame, waiting for the GPU after each) is given beside them.
+
+**Not Fogbound.** Fogbound is a private repository whose module builds against the engine at a
+path of its own; measuring it would have meant building it there, which this milestone did not
+do. The scene is the engine's own `examples/texture_streaming_bench.rs`: a field of 128 lit tiles,
+each with its own base colour (BC7), normal (BC5) and metallic-roughness (BC7) map of 1024² — 384
+textures, **512 MiB** with their chains — seen from a low camera looking across it, with TAA,
+ambient occlusion and the forward pass over the pre-pass's depth, as Fogbound draws. *Still* is the
+camera at rest after streaming settled; *moving* is 300 frames flying across the field, the
+streamer reading and evicting as it goes. `--layers 6` stacks five more copies under the first,
+which hides them: a forest's overdraw.
+
+```bash
+cargo run -p ackee_render --example texture_streaming_bench -- --tiles 128 --size 1024 \
+    --budget 96 [--layers 6] [--width 3840 --height 2160] [--frames 300]
+# D3D12: WGPU_BACKEND=dx12, DXC 1.9 and the Agility SDK 1.619.6 on the PATH, ACKEE_DXC_CACHE_DIR set
+cargo run -p ackee_render --example sampler_feedback_probe -- --frames 240 [--every-pixel] \
+    [--width 3840 --height 2160]
+```
+
+### Memory
+
+| Run | Textures on the GPU | Settled after | Moving: reads, swaps, levels evicted |
+|---|---:|---:|---|
+| No budget (`texture_budget_mb` 0) | 512.0 MiB | | |
+| 96 MiB, 1080p | **74.6 MiB** (what the view wants: the budget does not bind) | 14 frames, 189 reads of 66.6 MiB | 396 reads (145.7 MiB), 648 swaps, 399 evicted; 95.6 MiB at the end |
+| 48 MiB, 1080p | **48.0 MiB** (binds) | 10 frames, 35 reads of 39.9 MiB | 311 reads (103.8 MiB), 462 swaps, 334 evicted |
+| 96 MiB, 4K | **96.0 MiB** (binds: 4K wants finer levels) | 10 frames, 67 reads of 87.9 MiB | 141 reads (185.1 MiB), 282 swaps, 423 evicted |
+| 512 MiB, 1080p, six layers | **74.6 MiB**: the top layer's textures alone, the hidden five ask for nothing | 14 frames | 384 reads, 384 swaps; 218.0 MiB at the end |
+
+The six-layer row is the forced early depth test at work (the pipelines over the pre-pass's depth
+test before the feedback, `third_party/PATCHES.md` entry 4): without it the same view settled at
+80.6 MiB, hidden layers' textures read in.
+
+### Time
+
+GPU median over 300 frames (the 99th percentile in brackets where it matters), the forward pass
+alone, the main thread's streaming update, and the frame on the wall clock; ms and frames a second.
+
+| Run (Vulkan) | GPU | Forward pass | Streaming update, main thread | Frame (wall clock) |
+|---|---:|---:|---:|---:|
+| 1080p, no budget, still | 1.11 ms (904 fps) | 0.25 ms | | 2.69 ms (372 fps) |
+| 1080p, 96 MiB, still | 1.12 ms (890 fps) | 0.26 ms | 0.040 ms (99th 0.061) | 2.79 ms (358 fps) |
+| 1080p, no budget, moving | 1.43 ms (699 fps) | 0.40 ms | | 3.00 ms (334 fps; 99th 3.52, 284 fps) |
+| 1080p, 96 MiB, moving | 1.46 ms (683 fps) | 0.44 ms | 0.211 ms (99th 0.798) | 3.31 ms (302 fps; 99th 4.52, 221 fps) |
+| 1080p, 48 MiB, still | 1.07 ms (938 fps) | 0.24 ms | 0.045 ms | 2.72 ms (367 fps) |
+| 1080p, 48 MiB, moving | 1.43 ms (701 fps) | 0.42 ms | 0.055 ms (99th 0.982) | 3.04 ms (329 fps; 99th 4.58, 218 fps) |
+| 4K, no budget, still | 3.11 ms (321 fps) | 0.76 ms | | 4.46 ms (224 fps) |
+| 4K, 96 MiB, still | 3.04 ms (329 fps) | 0.76 ms | 0.056 ms | 4.64 ms (215 fps) |
+| 4K, 96 MiB, moving | 4.33 ms (231 fps) | 1.40 ms | 0.063 ms (99th 1.015) | 6.26 ms (160 fps; 99th 7.66, 131 fps) |
+| 1080p, six layers, no budget, still | 1.62 ms (618 fps) | 0.34 ms | | 3.50 ms (286 fps) |
+| 1080p, six layers, 512 MiB, still | 1.64 ms (609 fps) | 0.37 ms | 0.041 ms | 3.76 ms (266 fps) |
+| 1080p, six layers, 512 MiB, moving | 1.80 ms (556 fps) | 0.45 ms | 0.089 ms (99th 0.759) | 4.09 ms (245 fps; 99th 5.33, 188 fps) |
+
+| Run (D3D12) | GPU | Forward pass | Streaming update | Frame (wall clock) |
+|---|---:|---:|---:|---:|
+| 1080p, six layers, no budget, still | 1.71 ms (584 fps) | 0.37 ms | | 3.73 ms (268 fps) |
+| 1080p, six layers, 512 MiB, still | 1.70 ms (589 fps) | 0.39 ms | 0.025 ms | 3.66 ms (273 fps) |
+| 1080p, six layers, no budget, moving | 1.83 ms (548 fps) | 0.41 ms | | 3.89 ms (257 fps) |
+| 1080p, six layers, 512 MiB, moving | 1.88 ms (533 fps) | 0.47 ms | 0.076 ms (99th 1.114) | 4.03 ms (248 fps; 99th 5.36, 187 fps) |
+
+- **The feedback costs the forward pass 0.01–0.03 ms** settled (1080p and 4K, both backends) —
+  in the noise of the GPU total, which a budget that binds even lowers a little (fewer texels).
+- **Moving costs 0.04–0.1 ms of GPU** (the copies of kept levels, the swaps' new textures) and
+  **0.05–0.2 ms of the main thread on average, with frames up to about 0.8–1.1 ms** where a dozen
+  swaps land at once (each a texture made and its materials built again). The 4K row "no budget,
+  moving" is left out: the GPU was shared with another suite during it (its 99th percentile 12.8 ms).
+- **Turning streaming on** builds every pipeline again with the feedback, once a run, when the first
+  texture streams: 6.4–7.2 s on Vulkan here (the pipeline cache warm), 23.4 s on D3D12 the first
+  time (DXC's cache cold for the new shaders) and what a warm cache gives after.
+
+### Sampler feedback against the portable pass
+
+`examples/sampler_feedback_probe.rs` on raw D3D12 (wgpu has no feedback textures): sixteen 1024²
+textures on a floor seen in perspective, one pixel in sixteen writing feedback as the engine's
+pass does (or every pixel), 240 frames a mode interleaved, the middle half of each mode's GPU
+timestamps averaged. The probe's portable pass writes twice (with and without the quarter-level
+margin), so its cost is an upper bound. RTX 4070, sampler feedback tier 0.9.
+
+| | Portable pass, over the plain draw | Sampler feedback (draw + clears, resolves, copies) | CPU: portable / sampler feedback | Same level |
+|---|---:|---:|---:|---:|
+| 1920×1080 | 0.016 ms | 0.097 ms (0.041 + 0.056) | 0.012 / 0.054 ms | 90.3% |
+| 1920×1080, every pixel | 0.042 ms | 0.137 ms (0.086 + 0.052) | 0.014 / 0.060 ms | 90.3% |
+| 3840×2160 | 0.044 ms | 0.190 ms (0.136 + 0.054) | 0.016 / 0.068 ms | 93.3% |
+
+The plain draw: 0.053 ms (18,880 fps) at 1080p and 0.122 ms (8,206 fps) at 4K. Where the two
+disagree on the level the portable pass is finer in nine cases of ten, and with its quarter-level
+margin never coarser than the sampler. The bar (GPU 0.15 ms or 30% cheaper, CPU at most 0.1 ms
+more, the same level 99% of the time) is missed on the GPU and on agreement: **sampler feedback is
+dropped**, and the portable pass stays on every backend.

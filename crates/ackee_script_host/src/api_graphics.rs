@@ -187,6 +187,15 @@ fn get(world: &World, name: &str) -> f32 {
         "light_budget" => renderer.light_budget() as f32,
         "fog_beams" => renderer.scalability().fog_beams as f32,
         "shadow_filter" => renderer.scalability().shadow_filter as f32,
+        // Texture streaming (Phase 28i, ADR 0068): the budget streamed material textures are
+        // held to, in MiB (0: off, every level loaded), as set; and read-only, what they take
+        // on the GPU now, in MiB, and whether textures uploaded now stream (a budget set, on
+        // the Full tier).
+        "texture_budget_mb" => renderer.scalability().texture_budget_mb as f32,
+        "texture_resident_mb" => {
+            renderer.texture_streaming_stats().resident_bytes as f32 / (1u64 << 20) as f32
+        }
+        "texture_streaming_active" => f32::from(renderer.texture_streaming_active()),
         // Read-only: the GPU's own memory in GiB, which a preset picks its texture size by
         // (DESIGN: 512 under 5 GB). 0 where the driver was not asked (not Windows, or GL).
         "vram_gb" => renderer.caps().native.video_memory as f32 / (1u64 << 30) as f32,
@@ -321,7 +330,9 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "backend_fell_back"
         | "backend_available_vulkan"
         | "backend_available_dx12"
-        | "vram_gb" => return false,
+        | "vram_gb"
+        | "texture_resident_mb"
+        | "texture_streaming_active" => return false,
         _ if name.starts_with("present_mode_available_") => return false,
         // Written straight to the renderer, like frame generation: a window's surface takes
         // the present mode at once (ADR 0058), and any other renderer stores it.
@@ -434,7 +445,7 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // so a menu learns it asked for something that is not there.
         "texture_quality" | "mesh_quality" | "lod_bias" | "foliage_density"
         | "foliage_distance" | "shadow_resolution" | "shadow_distance" | "shadow_cascades"
-        | "light_budget" | "fog_beams" | "shadow_filter" => {
+        | "light_budget" | "fog_beams" | "shadow_filter" | "texture_budget_mb" => {
             let Some(scalability) = scalability_with(renderer.scalability(), name, value) else {
                 return false;
             };
@@ -503,6 +514,10 @@ fn scalability_with(
         "light_budget" => out.light_budget = whole(0.0, budget)?,
         "fog_beams" => out.fog_beams = whole(0.0, budget)?,
         "shadow_filter" => out.shadow_filter = whole(0.0, 2.0)?,
+        "texture_budget_mb" => {
+            out.texture_budget_mb =
+                whole(0.0, ackee_render::scalability::MAX_TEXTURE_BUDGET_MB as f32)?;
+        }
         _ => return None,
     }
     Some(out)
@@ -894,6 +909,9 @@ mod tests {
             ("light_budget", tier_budget),
             ("fog_beams", 4096.0),
             ("shadow_filter", 0.0),
+            ("texture_budget_mb", 0.0),
+            ("texture_resident_mb", 0.0),
+            ("texture_streaming_active", 0.0),
         ] {
             assert_eq!(get(&world, name), default, "{name}'s default");
         }
@@ -910,6 +928,7 @@ mod tests {
             ("light_budget", 48.0),
             ("fog_beams", 1.0),
             ("shadow_filter", 2.0),
+            ("texture_budget_mb", 3000.0),
         ] {
             assert!(set(&mut world, name, value), "{name} takes {value}");
             assert_eq!(get(&world, name), value, "{name} reads back");
@@ -928,6 +947,10 @@ mod tests {
             ("light_budget", -1.0),
             ("fog_beams", 0.5),
             ("shadow_filter", 3.0),
+            ("texture_budget_mb", -1.0),
+            ("texture_budget_mb", 12.5),
+            ("texture_resident_mb", 100.0),
+            ("texture_streaming_active", 1.0),
         ] {
             assert!(!set(&mut world, name, value), "{name} refuses {value}");
         }
@@ -944,6 +967,8 @@ mod tests {
             assert!(vram > 0.5, "a GPU with its own memory: {vram} GiB");
         }
         assert!(!set(&mut world, "vram_gb", 4.0));
+        // A budget streams the textures uploaded from now on, on the Full tier.
+        assert_eq!(get(&world, "texture_streaming_active"), f32::from(full));
         // The scene's shadows stand under the overrides, and come back when they are lifted.
         let renderer = world.resource_mut::<Renderer>().unwrap();
         renderer.set_shadow_settings(ackee_render::shadows::ShadowSettings {

@@ -37,9 +37,11 @@ const float bias = graphics("lod_bias");
 | `shadow_cascades` | 0 | how many cascades, 1 to 4; 0 keeps the scene's | at once |
 | `light_budget` | the tier's | the most local lights a view lists, nearest first (4,096 on the Full tier, 170 on Downlevel at most) | next frame |
 | `fog_beams` | 4096 | the most spot lights given a shaft through the fog, the camera's own lamp first | next frame |
+| `texture_budget_mb` | 0 | the video memory streamed material textures may take, in MiB; 0 streams nothing ([Texture streaming](texture-streaming.md)) | on or off: next scene load; a new budget: next frame |
 
 `vram_gb` is read-only: the GPU's own memory in GiB (0 where the engine could not ask the driver),
-for a game that picks its preset, or its texture size, by the card.
+for a game that picks its preset, or its texture size, by the card. So are `texture_resident_mb`
+(what streamed textures take now) and `texture_streaming_active`.
 
 Every default is what the renderer did before the settings existed, so a game that never sets
 them draws exactly what it drew. A value a setting cannot take is refused — `set_graphics`

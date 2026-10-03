@@ -320,6 +320,10 @@ pub(crate) struct FoliagePipelineInputs<'a> {
     pub normal_format: wgpu::TextureFormat,
     /// The pre-pass scatter target's format: the fourth thing the pre-pass writes.
     pub scatter_format: wgpu::TextureFormat,
+    /// Whether the forward shader has the entry points that force the depth test first
+    /// (texture streaming's feedback, Phase 28i), which the pipelines over the pre-pass's
+    /// depth use.
+    pub early_feedback: bool,
     pub cache: Option<&'a wgpu::PipelineCache>,
 }
 
@@ -476,7 +480,12 @@ impl FoliageGpu {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &forward_shader,
-                    entry_point: Some(if masked { "fs_masked" } else { "fs_main" }),
+                    entry_point: Some(match (masked, reuse && inputs.early_feedback) {
+                        (true, false) => "fs_masked",
+                        (true, true) => "fs_masked_early",
+                        (false, false) => "fs_main",
+                        (false, true) => "fs_main_early",
+                    }),
                     compilation_options: Default::default(),
                     targets: &[target(inputs.hdr_format)],
                 }),

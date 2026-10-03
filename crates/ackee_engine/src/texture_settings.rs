@@ -120,6 +120,17 @@ pub fn load_material_texture(
         (TextureData::Cooked(texture), Some(limit)) if downlevel => {
             TextureData::Cooked(texture.limited_to(limit).into_owned())
         }
+        // The Downlevel tier does not stream (Phase 28i): every level is read, and the top
+        // ones the limit leaves out dropped.
+        (TextureData::Streamed(texture), Some(limit)) if downlevel => {
+            let texture = texture
+                .to_cooked()
+                .map_err(|reason| AssetError::Unsupported {
+                    path: path.to_owned(),
+                    reason,
+                })?;
+            TextureData::Cooked(texture.limited_to(limit).into_owned())
+        }
         (data, _) => data,
     };
     Ok(LoadedTexture {

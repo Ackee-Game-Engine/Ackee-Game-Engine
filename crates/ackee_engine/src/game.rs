@@ -2181,8 +2181,19 @@ fn restore_scalability(world: &mut World) {
             "light_budget" => scalability.light_budget = value as u32,
             "fog_beams" => scalability.fog_beams = value as u32,
             "shadow_filter" => scalability.shadow_filter = value as u32,
+            "texture_budget_mb" => scalability.texture_budget_mb = value as u32,
             _ => {}
         }
+    }
+    // A texture budget handed to the run by name (`ACKEE_GRAPHICS`, a parity row's `graphics`)
+    // decides what the first scene uploads, so it is in force before that scene loads, as a
+    // player's own is (Phase 28i).
+    if let Some(&(_, value)) = crate::render_volumes::startup_graphics()
+        .iter()
+        .find(|(name, _)| name == "texture_budget_mb")
+    {
+        scalability.texture_budget_mb = value.max(0.0) as u32;
+        any = true;
     }
     if any {
         renderer.set_scalability(scalability);
@@ -2201,7 +2212,14 @@ pub const SCALABILITY_PREFIX: &str = "scalability.";
 fn refit_render_cache(world: &mut World) {
     let Some(quality) = world.resource::<Renderer>().map(|renderer| {
         let scalability = renderer.scalability();
-        (scalability.texture_quality, scalability.mesh_quality)
+        (
+            scalability.texture_quality,
+            scalability.mesh_quality,
+            // Whether textures stream (`texture_budget_mb`, Phase 28i): one uploaded whole
+            // stays whole and one that streams keeps streaming, so turning the budget on or
+            // off reloads them, as a new `texture_quality` does.
+            renderer.texture_streaming_active(),
+        )
     }) else {
         return;
     };
@@ -2215,7 +2233,7 @@ fn refit_render_cache(world: &mut World) {
         return;
     };
     let mut evicted: Vec<Handle<GpuTexture>> = Vec::new();
-    if before.0 != quality.0 {
+    if before.0 != quality.0 || before.2 != quality.2 {
         evicted.extend(cache.material_textures.drain().map(|(_, handle)| handle));
         evicted.extend(cache.model_textures.drain().map(|(_, handle)| handle));
         cache.content_textures.clear();
@@ -3277,7 +3295,7 @@ struct RenderAssetCache {
     /// The renderer's `texture_quality` and `mesh_quality` when what is cached here was
     /// loaded ([`ackee_render::Scalability`], ADR 0071). A scene loaded under others has what
     /// they decide evicted first ([`refit_render_cache`]).
-    loaded_quality: Option<(u32, u32)>,
+    loaded_quality: Option<(u32, u32, bool)>,
     /// GPU materials shared by the entities that use them, by [`material_key`].
     materials: HashMap<String, SharedMaterial>,
     /// Loaded `*.material.ron` files.
@@ -3908,7 +3926,10 @@ fn attach_terrain_renderer(
             std::array::from_fn(|kind| {
                 let path = asset_root.join(files[kind]?);
                 crate::texture_settings::load_material_texture(&path, spaces[kind], false)
-                    .map(|texture| texture.data)
+                    .map_err(|error| error.to_string())
+                    // A layer is one slice of an array every layer shares, all of it resident:
+                    // a streamed texture's levels are read now (Phase 28i).
+                    .and_then(|texture| texture.data.resolved().map(|data| data.into_owned()))
                     .inspect_err(|error| {
                         ackee_core::log::warn!(%error, "cannot load a terrain layer texture");
                     })
@@ -5462,6 +5483,20 @@ fn texture_fingerprint(texture: &ackee_asset::TextureData) -> u64 {
             fold(&cooked.height.to_le_bytes());
             fold(format!("{:?}", cooked.encoding).as_bytes());
             for level in &cooked.levels {
+                fold(level);
+            }
+        }
+        // By what the cook recorded of its streamed levels, which are not read to compare
+        // them, and by its tail (Phase 28i).
+        ackee_asset::TextureData::Streamed(streamed) => {
+            fold(&streamed.width.to_le_bytes());
+            fold(&streamed.height.to_le_bytes());
+            fold(format!("{:?} streamed", streamed.encoding).as_bytes());
+            for (hash, size) in &streamed.streamed_levels {
+                fold(&hash.to_le_bytes());
+                fold(&size.to_le_bytes());
+            }
+            for level in &streamed.tail {
                 fold(level);
             }
         }

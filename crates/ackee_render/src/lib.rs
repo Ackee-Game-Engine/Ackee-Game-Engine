@@ -76,6 +76,8 @@ pub mod surface_state;
 pub mod terrain;
 pub mod testing;
 pub mod text;
+mod texture_feedback;
+mod texture_streaming;
 pub mod toon;
 pub mod ui;
 mod upscaling;
@@ -162,7 +164,7 @@ pub use renderer::{
 };
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
-    TextureOptions, read_texture, read_texture_async,
+    TextureOptions, TextureStreamingStats, read_texture, read_texture_async,
 };
 pub use rooms::{Portal, Room, RoomReport};
 pub use scalability::Scalability;

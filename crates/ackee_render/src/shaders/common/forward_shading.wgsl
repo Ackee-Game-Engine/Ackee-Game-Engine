@@ -218,9 +218,19 @@ fn scene_behind(
 #endif
 }
 
+// Texture streaming's feedback for this pixel (Phase 28i, common/material.wgsl). Built only
+// into a renderer that streams textures, and written only by the main camera's view: every
+// other frame uniform leaves `debug.z` at zero.
+fn texture_feedback(pixel: vec2<f32>) {
+#ifdef TEXTURE_FEEDBACK
+    texture_feedback_maps(pixel, frame.debug.z);
+#endif
+}
+
 // Lit shading. Back faces (of double-sided materials) shade with the normal flipped.
 // `screen_ao` darkens ambient light (screen-space ambient occlusion; 1 for none).
 fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
+    texture_feedback(in.clip_position.xy);
     // The surface's own frame, before any map has touched it. Parallax needs it to know which
     // way the eye is going across the relief, and it has to happen before anything is sampled
     // because it decides where.
@@ -763,6 +773,7 @@ fn fs_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 @fragment
 fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
     material_screen_gradients(in.uv, in.uv1);
+    texture_feedback(in.clip_position.xy);
     let albedo = material_albedo(in.uv, in.uv1);
     let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, in.uv, in.uv1).rgb;
     if frame.debug.x == 24u || frame.debug.x == 25u {
@@ -778,6 +789,53 @@ fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
     let tinted = apply_appearance(albedo.rgb, in.appearance);
     return vec4<f32>(tinted + material_emissive_factor() * emissive_map, albedo.a);
 }
+
+#ifdef EARLY_FEEDBACK
+// The same three entry points, with the depth test forced before the shader runs, for the
+// pipelines that draw over the pre-pass's depth (`forward_entry` in renderer.rs). Texture
+// streaming's feedback writes a storage buffer, and a fragment shader that writes one would
+// otherwise have its depth test moved after it and be run for every fragment the pre-pass's
+// depth hides. These pipelines write no depth, so testing first changes nothing in the
+// picture; the bodies are the entry points' above, word for word.
+@fragment @early_depth_test(force)
+fn fs_main_early(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    material_screen_gradients(in.uv, in.uv1);
+    let colour = shade_lit(in, front_facing, screen_occlusion(in.clip_position));
+    if !lod_keeps(in) {
+        discard;
+    }
+    return colour;
+}
+
+@fragment @early_depth_test(force)
+fn fs_masked_early(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    material_screen_gradients(in.uv, in.uv1);
+    let color = shade_lit(in, front_facing, screen_occlusion(in.clip_position));
+    if color.a < material.alpha.x || !lod_keeps(in) {
+        discard;
+    }
+    return color;
+}
+
+@fragment @early_depth_test(force)
+fn fs_unlit_early(in: VertexOut) -> @location(0) vec4<f32> {
+    material_screen_gradients(in.uv, in.uv1);
+    texture_feedback(in.clip_position.xy);
+    let albedo = material_albedo(in.uv, in.uv1);
+    let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, in.uv, in.uv1).rgb;
+    if frame.debug.x == 24u || frame.debug.x == 25u {
+        return vec4<f32>(vec3<f32>(0.5), albedo.a);
+    }
+    if frame.debug.x != 0u {
+        return vec4<f32>(debug_color(in, albedo.rgb, normalize(in.world_normal)), albedo.a);
+    }
+    if !lod_keeps(in) {
+        discard;
+    }
+    let tinted = apply_appearance(albedo.rgb, in.appearance);
+    return vec4<f32>(tinted + material_emissive_factor() * emissive_map, albedo.a);
+}
+#endif
 
 // The overdraw debug view: every fragment of every surface adds the same small amount, with
 // depth testing off, so bright areas are drawn many times over.

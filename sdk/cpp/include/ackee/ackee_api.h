@@ -1959,7 +1959,7 @@ typedef struct {
                        bool on_top);
     // Pauses (true) or unpauses the game's clock from the next frame on (ABI 1.23): `dt` is
     // zero, no fixed ticks run, and physics, animators, particles, weather, wind, hair and
-    // cloth hold still. `on_update` still runs, for the pause menu, with
+    // cloth hold still. `on_tick` still runs, for the pause menu, with
     // [`AckeeApi::time_real_delta`] for its own animation. `ACKEE_ERROR` in a network session,
     // whose clock belongs to every peer, and in a parallel tick.
     AckeeStatus (*time_set_paused)(void *host, bool paused);

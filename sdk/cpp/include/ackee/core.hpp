@@ -1885,7 +1885,7 @@ protected:
     //
     // `set_paused` stops the game's clock from the next frame on: `dt` is zero, no fixed ticks
     // run, and physics, animators, particles, weather, wind, hair and cloth hold still, while
-    // `on_update` goes on for the pause menu, which animates by `real_dt`. `set_time_scale` runs
+    // `on_tick` goes on for the pause menu, which animates by `real_dt`. `set_time_scale` runs
     // the clock slower or faster; a fixed tick keeps its length. Both are refused in a network
     // session. `preload` decodes assets and what they name on the engine's I/O workers, so a
     // later spawn decodes nothing; `asset_state` and `preload_progress` say how far it got. The

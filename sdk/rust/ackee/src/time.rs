@@ -3,7 +3,7 @@
 //!
 //! **The clock.** [`Context::set_paused`] stops the game's clock from the next frame on: `dt`
 //! is zero, no fixed ticks run, and physics, animators, particles, weather, wind, hair and
-//! cloth hold still. `update` still runs, for the pause menu, which animates by
+//! cloth hold still. `on_tick` still runs, for the pause menu, which animates by
 //! [`Context::real_dt`]. [`Context::set_time_scale`] runs the clock slower or faster (0.5 is
 //! half speed); the fixed tick keeps its length and runs as many times as the scaled time holds.
 //! Both are refused in a network session, whose clock every peer shares.

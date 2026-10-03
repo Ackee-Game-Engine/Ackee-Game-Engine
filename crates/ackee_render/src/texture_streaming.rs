@@ -926,7 +926,7 @@ mod tests {
         let script: Vec<Vec<Option<u32>>> = (0..24)
             .map(|frame: u32| {
                 (0..12u32)
-                    .map(|t| ((t * 7 + frame) % 5 != 0).then_some((t + frame / 4) % 4))
+                    .map(|t| (!(t * 7 + frame).is_multiple_of(5)).then_some((t + frame / 4) % 4))
                     .collect()
             })
             .collect();

@@ -1290,6 +1290,7 @@ float4 ps_main(VsOut input) : SV_Target {
             );
         }
         gpu.finish()?;
+        // SAFETY: a query of a live queue.
         let frequency =
             unsafe { gpu.queue.GetTimestampFrequency() }.map_err(hr("frequency"))? as f64;
         // SAFETY: the GPU finished the frame, so the readback buffers hold what it copied.

@@ -771,6 +771,44 @@ fn traced_reflections_draw_with_streamed_textures() {
     );
 }
 
+/// Hot reload replaces a streamed texture under its handle: the old texture stops streaming, the
+/// new picture streams in its place, and the material shows it.
+#[test]
+fn a_streamed_texture_replaced_by_hot_reload_keeps_its_handle() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless(128, Tier::Full) else {
+        return;
+    };
+    budget(&mut renderer, 64);
+    let quads = [Quad {
+        centre: Vec3::ZERO,
+        side: 4.0,
+        repeat: 0.5,
+    }];
+    let scene = scene(&mut renderer, &[texture(512, 5)], &quads, 3.0);
+    settle(&mut renderer, &scene.world, 60);
+    let handle = scene.textures[0];
+    assert!(renderer.texture_resident_level(handle).is_some());
+    let red = ImageData {
+        width: 512,
+        height: 512,
+        rgba8: [255, 0, 0, 255].repeat(512 * 512),
+    };
+    assert!(renderer.replace_texture(handle, &red));
+    let (image, _) = settle(&mut renderer, &scene.world, 60);
+    let centre = image.pixel(64, 64);
+    assert!(
+        centre[0] > 200 && centre[1] < 40 && centre[2] < 40,
+        "the new picture: {centre:?}"
+    );
+    let stats = renderer.texture_streaming_stats();
+    assert_eq!(
+        stats.streamed_textures, 1,
+        "the old texture stopped streaming"
+    );
+    assert!(renderer.texture_resident_level(handle).is_some());
+}
+
 /// The Downlevel tier does not stream: with a budget set, a streamed texture loads every level,
 /// as it did before there was streaming.
 #[test]

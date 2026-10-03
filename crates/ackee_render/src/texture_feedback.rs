@@ -183,11 +183,11 @@ impl FeedbackRing {
                 let mut state = slot.lock();
                 match *state {
                     SlotState::Ready { frame: f, words } if f <= frame => {
-                        if f == frame {
-                            if let Ok(view) = slot.buffer.get_mapped_range(..Self::bytes(words)) {
-                                let all: &[u32] = bytemuck::cast_slice(&view);
-                                found = Some(all[..words as usize].to_vec());
-                            }
+                        if f == frame
+                            && let Ok(view) = slot.buffer.get_mapped_range(..Self::bytes(words))
+                        {
+                            let all: &[u32] = bytemuck::cast_slice(&view);
+                            found = Some(all[..words as usize].to_vec());
                         }
                         slot.buffer.unmap();
                         *state = SlotState::Free;

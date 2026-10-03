@@ -327,12 +327,13 @@ impl TextureStreamer {
         }
         let committed = self.committed_bytes();
         let budget = self.settings.budget_bytes;
-        self.entries.iter().all(|(slot, entry)| {
+        let evictable = self.evictable();
+        self.entries.values().all(|entry| {
             entry.failed
                 || entry.seen_bits & 1 == 0
                 || entry.resident <= entry.wanted
                 // Wants more, and not even the next level fits.
-                || committed.saturating_sub(self.evictable(entry.last_seen, *slot))
+                || committed.saturating_sub(evictable.bytes(entry.last_seen))
                     + entry.info.level_bytes[entry.resident as usize - 1]
                     > budget
         })
@@ -455,24 +456,9 @@ impl TextureStreamer {
         true
     }
 
-    /// Bytes [`Self::evict_to_budget`] could free for a texture `for_slot` last seen at
-    /// `for_seen`: every level of a texture seen less recently, down to its tail, and the
-    /// levels finer than wanted of any other.
-    fn evictable(&self, for_seen: u64, for_slot: Slot) -> u64 {
-        self.entries
-            .iter()
-            .filter(|(slot, entry)| **slot != for_slot && !entry.busy())
-            .map(|(_, entry)| {
-                let down_to = match entry.last_seen < for_seen {
-                    true => entry.info.tail,
-                    false => entry.wanted.min(entry.info.tail),
-                };
-                match entry.planned < down_to {
-                    true => entry.info.bytes_between(entry.planned, down_to),
-                    false => 0,
-                }
-            })
-            .sum()
+    /// What [`Self::evict_to_budget`] could free, indexed by when a texture was last seen.
+    fn evictable(&self) -> Evictable {
+        Evictable::new(self.entries.values().filter(|entry| !entry.busy()))
     }
 
     fn start_reads(&mut self) {
@@ -498,6 +484,11 @@ impl TextureStreamer {
             })
             .collect();
         candidates.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+        // What is committed and what could be evicted, made again only when a read starts:
+        // a frame with thousands of textures wanting more and no room for any of them looks
+        // at each once, not at every texture for each.
+        let mut committed = self.committed_bytes();
+        let mut evictable = self.evictable();
         for (_, last_seen, slot) in candidates {
             if pending >= settings.max_pending_reads || started_bytes >= settings.max_read_bytes {
                 break;
@@ -511,8 +502,8 @@ impl TextureStreamer {
             // level up from what it has or nothing.
             let free = settings
                 .budget_bytes
-                .saturating_sub(self.committed_bytes())
-                .saturating_add(self.evictable(last_seen, slot));
+                .saturating_sub(committed)
+                .saturating_add(evictable.bytes(last_seen));
             let info = &self.entries[&slot].info;
             let Some(top) = (wanted..resident).find(|&top| {
                 let bytes = info.bytes_between(top, resident);
@@ -540,6 +531,8 @@ impl TextureStreamer {
             pending += 1;
             started_bytes += bytes;
             self.counters.reads_started += 1;
+            committed = self.committed_bytes();
+            evictable = self.evictable();
         }
     }
 
@@ -578,6 +571,60 @@ impl TextureStreamer {
         }
         self.counters.swaps += swaps.len() as u64;
         swaps
+    }
+}
+
+/// What evictions could free for a texture last seen at a given update: every level down to its
+/// tail of a texture seen less recently, and the levels finer than it wants of any other (a
+/// texture that wants more than it has has none of those, so it never counts towards itself).
+/// Prefix sums over the textures by when they were seen, so each question is a binary search.
+struct Evictable {
+    /// When each texture was last seen, in order.
+    seen: Vec<u64>,
+    /// The levels down to the tail of the textures before each index.
+    older: Vec<u64>,
+    /// The levels finer than wanted of the textures from each index on.
+    excess: Vec<u64>,
+}
+
+impl Evictable {
+    fn new<'a>(entries: impl Iterator<Item = &'a Entry>) -> Self {
+        let mut rows: Vec<(u64, u64, u64)> = entries
+            .filter(|entry| entry.planned < entry.info.tail)
+            .map(|entry| {
+                let whole = entry.info.bytes_between(entry.planned, entry.info.tail);
+                let excess = match entry.planned < entry.wanted {
+                    true => entry
+                        .info
+                        .bytes_between(entry.planned, entry.wanted.min(entry.info.tail)),
+                    false => 0,
+                };
+                (entry.last_seen, whole, excess)
+            })
+            .collect();
+        rows.sort_unstable();
+        let mut older = Vec::with_capacity(rows.len() + 1);
+        let mut sum = 0;
+        older.push(0);
+        for row in &rows {
+            sum += row.1;
+            older.push(sum);
+        }
+        let mut excess = vec![0; rows.len() + 1];
+        for (i, row) in rows.iter().enumerate().rev() {
+            excess[i] = excess[i + 1] + row.2;
+        }
+        Self {
+            seen: rows.iter().map(|row| row.0).collect(),
+            older,
+            excess,
+        }
+    }
+
+    /// Bytes evictable for a texture last seen at `for_seen`.
+    fn bytes(&self, for_seen: u64) -> u64 {
+        let at = self.seen.partition_point(|&seen| seen < for_seen);
+        self.older[at] + self.excess[at]
     }
 }
 
@@ -869,6 +916,31 @@ mod tests {
         let first = trace();
         assert!(!first.is_empty());
         assert_eq!(first, trace());
+    }
+
+    /// A scene of thousands of textures that all want more than the budget holds costs an
+    /// update a walk or two of them, not a walk per texture.
+    #[test]
+    fn thousands_of_textures_wanting_more_update_quickly() {
+        let source = texture(256);
+        let info = info(&source, 0);
+        let count = 4000;
+        let mut s = streamer(info.bytes_from(1) * count as u64);
+        for _ in 0..count {
+            s.add(info.clone(), Arc::clone(&source), 1).unwrap();
+        }
+        let words = feedback(&vec![Some(0); count]);
+        s.update(Some(&words), true);
+        let started = std::time::Instant::now();
+        for _ in 0..4 {
+            s.update(Some(&words), true);
+        }
+        let elapsed = started.elapsed();
+        assert!(s.committed_bytes() <= s.settings().budget_bytes);
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "four updates of {count} textures took {elapsed:?}"
+        );
     }
 
     #[test]

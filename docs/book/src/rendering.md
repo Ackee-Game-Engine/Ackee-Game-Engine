@@ -1293,6 +1293,34 @@ What it will not do:
   about where the light goes, wrong about the colour of the grass.
 - **The wind.** Reflected trees stand still.
 
+#### Leaves and other cut-outs
+
+A masked material — a leaf card, a chain-link fence, a grate — is alpha tested where a ray meets
+it, as it is where the raster draws it: the traversal stops at each leaf the ray passes, the
+shader reads the leaf's alpha, and the ray goes on through the holes. Over a canopy that is most
+of what a reflection ray does. Everything that is not masked is marked opaque in the ray scene,
+so a ray stops at a wall without asking the shader, and shadow rays at a traced hit stop at the
+first thing that counts rather than looking for the nearest.
+
+Where the GPU has **opacity micromaps** (DXR 1.2 on D3D12, `VK_EXT_opacity_micromap` on Vulkan:
+NVIDIA's RTX 40 and 50 series do), a masked model's alpha is also baked into one: each triangle
+cut into up to 4⁹ smaller ones, each marked opaque, transparent or *unknown*. The traversal goes
+straight through the transparent ones and stops at the opaque ones by itself; only the unknown
+ones — where the texture's edge runs through — reach the shader. The bake is conservative: it
+calls a piece opaque or transparent only where every texel the alpha test could sample there
+agrees, so the reflections and the probes are the same with micromaps as without (the tests hold
+them to it, ray for ray). `ackee cook` bakes them into the pack beside each masked model
+([Cooking and packaging](packaging.md#cooking)); a loose run bakes them as the model loads.
+
+The traced alpha test reads a coarse level of the texture (mip 8: 8×8 texels of a 2048 atlas),
+which is what it always read, and the micromap is baked from the same level; a canopy whose
+leaves are smaller than that level's texels is mostly *unknown*, and gains less. It is the
+graphics setting `opacity_micromaps` (on by default where the GPU has them); the game window
+asks for them, and `ACKEE_OPACITY_MICROMAPS=off` refuses them for a run. On D3D12 they need the
+Agility SDK and DXC 1.9 beside the game (Shader Model 6.9). Skinned and morphing masked meshes,
+and masked virtual geometry, are alpha tested as before. The traced alpha test does not apply a
+material's `KHR_texture_transform` (the raster does), and neither does the bake.
+
 A frame that traces costs more than one that does not: the structures are rebuilt each frame,
 and the rays are shaded. `distance` is the dial — a 60 m hall does not need the 250 m default —
 and `resolution: Half` traces a ray per 2×2 pixels and denoises it back up, which is what most
@@ -2399,9 +2427,10 @@ use.
 
 **What D3D12 needs beside the game.** DXC, above, for ray tracing and mesh shaders, which
 `ackee package` copies in. And optionally the **Agility SDK**, Microsoft's newer D3D12 runtime
-shipped in a `D3D12\` folder beside the game, for Shader Model 6.9 and the DXR 1.2 features later
-phases use ([Cooking and packaging](packaging.md) says how it gets there). Without it the game runs
-on the runtime Windows has.
+shipped in a `D3D12\` folder beside the game, for Shader Model 6.9 and DXR 1.2's opacity
+micromaps ([Leaves and other cut-outs](#leaves-and-other-cut-outs)); [Cooking and
+packaging](packaging.md) says how it gets there. Without it the game runs on the runtime Windows
+has.
 
 **What the hardware has.** The log's `renderer initialized` line ends with what the driver
 reports underneath wgpu — on D3D12 the feature level, shader model, raytracing, variable-rate

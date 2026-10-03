@@ -77,7 +77,8 @@ pub(crate) fn device_supports(device: &wgpu::Device) -> Result<(), String> {
             wgpu::Backend::Vulkan => match crate::vulkan_device::has_micromaps(device) {
                 true => Ok(()),
                 false => Err(
-                    "the Vulkan device was made without VK_EXT_opacity_micromap (the driver does                      not offer it)"
+                    "the Vulkan device was made without VK_EXT_opacity_micromap (the driver does \
+                     not offer it)"
                         .into(),
                 ),
             },

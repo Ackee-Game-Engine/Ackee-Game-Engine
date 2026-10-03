@@ -148,6 +148,13 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
   See [Importing assets](importing.md#textures-and-texture-sets).
 - **Baked light probes** (`.probes`) are checked and packed. A scene whose volume hasn't been
   baked fails to cook; run `ackee bake` first.
+- **Masked models** — a glTF material with `alphaMode: MASK`, on a mesh that is neither skinned
+  nor morphed — get their **opacity micromaps** baked once, stored next to the model as
+  `<model>.omm`: the alpha test the ray-traced reflections and probes run on every leaf, decided
+  in advance wherever the texture leaves no doubt (see
+  [Leaves and other cut-outs](rendering.md#leaves-and-other-cut-outs)). The bake reads the
+  textures as they were just cooked, so it decides from the texels the GPU will sample, and it is
+  cached with the cook's other builds. A loose run bakes them when the model loads instead.
 - **Convex hull colliders** get their hull computed once, stored next to the model as
   `<model>.hull`. **Physics materials** (`*.physmat.ron`) are parsed, and the files colliders
   name must exist.

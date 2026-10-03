@@ -101,3 +101,64 @@ moves to, and drops a change only when a release does the same thing. In either 
   `FORMAT_DIR` together whenever the key or the entry layout changes.
 - **Drop when:** a wgpu release caches D3D12 shader compilation across runs itself (a pipeline
   cache or a DXIL cache), measured to give the same warm start.
+
+### 4. D3D12 opacity micromaps: `AccelerationStructure::raw_resource` and ray queries that allow them (the engine's own, 28h)
+
+- **Files:** `src/dx12/mod.rs` (`impl AccelerationStructure { pub unsafe fn raw_resource(&self)
+  -> &ID3D12Resource }`, with its safety notes; the private capability
+  `ray_query_opacity_micromaps`); `src/dx12/adapter.rs` (the capability: raytracing tier 1.2,
+  read through `D3D12_FEATURE_D3D12_OPTIONS5` as the value 12 since the `windows` crate has no
+  `D3D12_RAYTRACING_TIER_1_2`, and Shader Model 6.9); `src/dx12/device.rs`
+  (`Device::ray_query_allows_opacity_micromaps`, and the naga option below set from the
+  capability in the pipeline layout's `hlsl::Options`).
+- **Reason:** opacity micromaps ([ADR 0033](../docs/adr/0033-ray-scene.md), *Amendment: opacity
+  micromaps*; ADR 0077) build a masked mesh's BLAS over an opacity micromap array with DXR 1.2,
+  which wgpu has no API for. The engine records the builds into a raw command list (28e's
+  `raw_command_list`) and needs the GPU virtual address of the `wgpu::Blas` it builds into, which
+  is the address of the hal's resource; and a ray query honours a BLAS's micromaps only when it is
+  declared `RayQuery<…, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS>` (Shader Model 6.9), which the
+  engine's patched naga writes when the hal asks (below). The Vulkan side needs neither: wgpu-hal
+  already exposes the raw handle (change 1), and Vulkan ray queries read micromaps without a flag.
+- **Test:** `crates/ackee_render/tests/opacity_micromaps.rs` on D3D12 with DXC 1.9 and the
+  Agility SDK 1.619 (`the_traversal_reads_the_bird_curve` and
+  `the_traversal_reads_every_level_the_bake_writes`: a ray at every micro-triangle of levels 0 to
+  9 answers as its state says, which it cannot unless the build reached the BLAS wgpu made and
+  the query allows micromaps; and the equivalence tests).
+- **Rebase notes:** `AccelerationStructure` keeps its `resource` field and its suballocation; if
+  it moves to a placed resource with an offset, return the address with the offset instead of the
+  resource. The capability goes where `PrivateCapabilities` is filled; the option where the
+  pipeline layout builds `hlsl::Options` (both literal struct expressions: a new upstream field
+  shows as a compile error there).
+- **Drop when:** a wgpu release builds opacity micromaps itself, or exposes the D3D12 acceleration
+  structure's resource and lets the caller choose `RayQuery`'s flags.
+
+## naga 30.0.1
+
+- **Source:** the crates.io package `naga` 30.0.1 (upstream commit
+  `40f4a34ebaf56f9a046231f54125ad046239d3f3`, the same as wgpu-hal's, recorded in
+  `.cargo_vcs_info.json`), copied unchanged apart from the list below; the package's `Cargo.lock`
+  and `.cargo/config.toml` were left out. Licence: MIT OR Apache-2.0 (`LICENSE.MIT`,
+  `LICENSE.APACHE`).
+- **Also carried by:** `ackee package --static`, through the same `[patch.crates-io]` section
+  `crates/ackee_cli/src/static_player.rs` repeats.
+- **Drop the directory when** every change below is dropped.
+
+### 1. HLSL ray queries that allow opacity micromaps (the engine's own, 28h)
+
+- **Files:** `src/back/hlsl/mod.rs` (`Options::ray_query_allow_opacity_micromaps`, false by
+  default); `src/back/hlsl/writer.rs` (`TypeInner::RayQuery` is written
+  `RayQuery<RAY_FLAG_NONE, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS>` where the option is set and the
+  shader model is 6.9 or above, and `RayQuery<RAY_FLAG_NONE>` as before otherwise).
+- **Reason:** DXR 1.2 has a ray query traverse a BLAS's opacity micromaps only when the
+  `RayQuery` object is declared with Shader Model 6.9's second template argument; naga 30
+  hard-codes `RayQuery<RAY_FLAG_NONE>`. The patched wgpu-hal (change 4 above) sets the option on
+  a device of raytracing tier 1.2 compiling Shader Model 6.9, so no other device's HLSL changes.
+- **Test:** as wgpu-hal's change 4. Without the flag the D3D12 ray queries ignore the micromaps
+  altogether: with the option forced off, the layout proof found 81 of its 170 micro-triangles
+  answered against their state, every one of them hit as a candidate (checked 2026-10-03 on the
+  RTX 4070 with the Agility SDK 1.619.6 and DXC 1.9).
+- **Rebase notes:** the `RayQuery` arm of `write_value_type`; if naga grows constant ray flags,
+  the template's first argument may become something other than `RAY_FLAG_NONE`, and this
+  argument follows it.
+- **Drop when:** a naga release writes `RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS` (or lets the caller
+  ask for it), and the engine moves to it.

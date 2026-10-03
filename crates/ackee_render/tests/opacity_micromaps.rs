@@ -254,7 +254,8 @@ fn layout_proof(levels: &[u32]) {
     }
     assert!(
         wrong.is_empty(),
-        "{} of {} micro-triangles answered against their state (index, level, state, hit,          candidates): {:?}",
+        "{} of {} micro-triangles answered against their state (index, level, state, hit, \
+         candidates): {:?}",
         wrong.len(),
         rays.len(),
         &wrong[..wrong.len().min(16)]

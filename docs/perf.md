@@ -2838,3 +2838,72 @@ ms):
   depth reuse like everything else (art).
 - **The main thread** stays within its 10 ms at every preset and view: 3-6 ms, 7-8 ms in the boss
   wave (the Pale Hart, its lanterns and 30 enemies), whose 99th percentile reaches 12-15 ms.
+
+## Opacity micromaps over foliage (Phase 28h, ADR 0077)
+
+What marking opaque geometry opaque (step 0) and tracing masked foliage through opacity
+micromaps take off the traced passes ([ADR 0077](adr/0077-opacity-micromaps.md)). Measured
+2026-10-03 on Windows 11 with an RTX 4070, the workspace's `dev` profile (optimised, with debug
+info), D3D12 with DXC 1.9 and the Agility SDK 1.619.6, and **a busy machine** — other agents were
+compiling and running GPU tests throughout, so the CPU-bound frame medians swing by several
+milliseconds between runs and are not reported; the GPU passes, from the profiler's GPU scopes
+averaged over 300 frames, repeat to within about 0.1 ms. Every figure is a frame time and the rate
+it would run at alone, the mean of two runs.
+
+`examples/opacity_micromap_probe.rs`: a wet floor (roughness 0.08) under 48 trees, each a trunk
+and 160 leaf cards (a masked, double-sided quad cut from one leaf atlas: 7,680 cards), at
+1920×1080 with traced reflections (half resolution) and DDGI probes tracing the ray scene. Three
+renderers per row: **before 28h** (every BLAS unmarked, `ACKEE_RAY_OPAQUE_GEOMETRY=off`),
+**step 0** (opaque geometry marked opaque; masked cards alpha tested at every candidate, which is
+also what every GPU without micromaps runs), and **step 0 + micromaps**. *Traced passes* is
+`ray-traced reflections` plus `probe update`; the candidates are what 16,384 rays through the
+canopy and up from the floor gave the shader (`Renderer::trace_rays`), and every one of the three
+returned the same hits.
+
+```bash
+cargo run -p ackee_render --example opacity_micromap_probe -- --frames 300
+cargo run -p ackee_render --example opacity_micromap_probe -- --frames 300 --no-mips --texture 256
+WGPU_BACKEND=dx12 ACKEE_DXC_DIR=<dxc> ACKEE_AGILITY_DIR=<agility> cargo run -p ackee_render     --example opacity_micromap_probe -- --frames 300
+```
+
+**The atlas as a game ships it** (2,048 texels with its mip chain; the traced alpha test reads
+mip 8, 8×8 texels, and the bake leaves 419 of the card's 512 micro-triangles unknown):
+
+| Backend, mode | Candidates | `ray-traced reflections` | `probe update` | Traced passes |
+|---|---|---|---|---|
+| Vulkan, before 28h | 61,951 | 1.013 ms (987 fps) | 0.233 ms (4,301 fps) | 1.246 ms (803 fps) |
+| Vulkan, step 0 | 58,702 | 1.024 ms (977 fps) | 0.232 ms (4,307 fps) | 1.256 ms (796 fps) |
+| Vulkan, step 0 + micromaps | 55,661 | 1.049 ms (954 fps) | 0.230 ms (4,346 fps) | 1.279 ms (782 fps) |
+| D3D12, before 28h | 61,951 | 0.892 ms (1,121 fps) | 0.209 ms (4,796 fps) | 1.101 ms (909 fps) |
+| D3D12, step 0 | 58,702 | 0.847 ms (1,181 fps) | 0.207 ms (4,822 fps) | 1.054 ms (949 fps) |
+| D3D12, step 0 + micromaps | 48,558 | 0.806 ms (1,240 fps) | 0.202 ms (4,952 fps) | 1.008 ms (992 fps) |
+
+**The same atlas at full detail** (256 texels uploaded without mips, so the alpha test reads it
+whole and the bake decides all but 2,363 of the card's 32,768 micro-triangles, level 7):
+
+| Backend, mode | Candidates | `ray-traced reflections` | `probe update` | Traced passes |
+|---|---|---|---|---|
+| Vulkan, before 28h | 57,049 | 0.999 ms (1,001 fps) | 0.236 ms (4,249 fps) | 1.234 ms (811 fps) |
+| Vulkan, step 0 | 53,850 | 1.005 ms (995 fps) | 0.233 ms (4,307 fps) | 1.237 ms (809 fps) |
+| Vulkan, step 0 + micromaps | 29,081 | 0.847 ms (1,181 fps) | 0.215 ms (4,670 fps) | 1.061 ms (943 fps) |
+| D3D12, before 28h | 57,049 | 0.913 ms (1,095 fps) | 0.231 ms (4,338 fps) | 1.144 ms (874 fps) |
+| D3D12, step 0 | 53,850 | 0.938 ms (1,066 fps) | 0.207 ms (4,834 fps) | 1.145 ms (873 fps) |
+| D3D12, step 0 + micromaps | 3,758 | 0.623 ms (1,605 fps) | 0.185 ms (5,405 fps) | 0.808 ms (1,238 fps) |
+
+- **Micromaps pay where the alpha test's texels are fine enough to decide.** At full detail they
+  take 14% off the traced passes on Vulkan (0.18 ms) and 29% on D3D12 (0.34 ms). At mip 8 of a
+  shipped atlas the bake can decide a fifth of a card, the candidates fall 5% (Vulkan) and 17%
+  (D3D12), and the time saved is within the noise on Vulkan and 4% on D3D12. Baking finer than
+  the alpha test reads would change what rays see; that waits for the alpha test itself to read a
+  finer level (ADR 0077, *Alternatives*).
+- **D3D12 hands the shader far fewer candidates than Vulkan for the same micromaps** — 3,758
+  against 29,081 at full detail, with identical hits. The traversal order is the driver's; the
+  layout proof passes on both at every level.
+- **Step 0 is a few percent of the candidates and no measurable time here**: the opaque
+  geometry in this scene is a floor and 48 trunks, and its candidates were confirmed by the
+  shader at once. It changes no frame.
+- The bake is cheap: 0.3 ms for the card at mip 8, 86 ms at 256 texels whole (level 7), once a
+  model, at cook time.
+- **Not measured: Fogbound.** The roadmap asked for a foliage-heavy Fogbound map; the game lives
+  in its own repository and is not in this checkout, and its packs were cooked before micromaps
+  existed. Veilwood's canopy, cooked again, is the measurement to add.

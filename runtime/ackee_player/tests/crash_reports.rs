@@ -90,7 +90,13 @@ fn native_crash(kind: &str, code: u32, meaning: &str) {
     let saves = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("player-crash-{kind}"));
     let _ = std::fs::remove_dir_all(&saves);
     let output = Command::new(env!("CARGO_BIN_EXE_ackee_player"))
-        .args(["--crash-test", kind, "--title", "Native Crash", "--save-dir"])
+        .args([
+            "--crash-test",
+            kind,
+            "--title",
+            "Native Crash",
+            "--save-dir",
+        ])
         .arg(&saves)
         .output()
         .expect("the player runs");
@@ -100,7 +106,10 @@ fn native_crash(kind: &str, code: u32, meaning: &str) {
     let json = std::fs::read_to_string(dir.join("report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(report["kind"], "native");
-    assert_eq!(report["game"]["name"], "Native Crash", "the monitor heard the context");
+    assert_eq!(
+        report["game"]["name"], "Native Crash",
+        "the monitor heard the context"
+    );
     assert!(report["panic"].is_null());
     if cfg!(windows) {
         let detail = report["detail"].as_str().unwrap();
@@ -108,7 +117,8 @@ fn native_crash(kind: &str, code: u32, meaning: &str) {
     }
     let tail = report["log_tail"].as_array().unwrap();
     assert!(
-        tail.iter().any(|line| line.as_str().unwrap().contains("logging to a file")),
+        tail.iter()
+            .any(|line| line.as_str().unwrap().contains("logging to a file")),
         "the monitor read the log file: {tail:?}"
     );
 
@@ -118,7 +128,10 @@ fn native_crash(kind: &str, code: u32, meaning: &str) {
     let threads: minidump::MinidumpThreadList = dump.get_stream().expect("the threads");
     let crashed = exception.get_crashing_thread_id();
     assert!(
-        threads.threads.iter().any(|thread| thread.raw.thread_id == crashed),
+        threads
+            .threads
+            .iter()
+            .any(|thread| thread.raw.thread_id == crashed),
         "the faulting thread is in the dump"
     );
     if cfg!(windows) {

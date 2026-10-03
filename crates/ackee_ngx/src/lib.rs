@@ -13,6 +13,7 @@
 //! Built without the SDK -- on Linux, in CI, or on a machine without it -- every function is a
 //! stub: [`ackee_ngx_version`] returns 0 and the rest return `ACKEE_NGX_UNAVAILABLE` with a
 //! reason, so `ackee_upscale` reports DLSS unavailable rather than failing to load.
+#![expect(unsafe_code, reason = "the NGX shim is loaded and called through FFI")]
 
 use std::ffi::{c_char, c_void};
 

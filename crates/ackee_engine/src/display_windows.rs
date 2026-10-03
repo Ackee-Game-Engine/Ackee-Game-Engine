@@ -6,6 +6,11 @@
 //! its EDID (`DELL U2720Q`). And winit asserts that a change to exclusive fullscreen succeeds,
 //! so a display mode the driver refuses would bring the game down; `CDS_TEST` asks first.
 
+#![expect(
+    unsafe_code,
+    reason = "the display configuration API and ChangeDisplaySettingsEx are Windows API calls"
+)]
+
 use std::collections::HashMap;
 
 use windows::Win32::Devices::Display::{

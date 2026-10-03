@@ -123,6 +123,7 @@ impl Stream {
         Ok(())
     }
 
+    #[expect(unsafe_code, reason = "meshoptimizer's decoders are C functions")]
     fn decode(&self, source: &[u8]) -> Result<Vec<u8>, String> {
         let mut out = vec![0u8; self.count * self.stride];
         let destination = out.as_mut_ptr().cast();

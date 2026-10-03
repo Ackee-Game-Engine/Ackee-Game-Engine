@@ -277,9 +277,10 @@ fn keep_symbols(project: &Project, binaries: &[PathBuf]) -> Result<Option<PathBu
         .join("target")
         .join("symbols")
         .join(&project.manifest.project.name)
-        .join(ackee_engine::core::log::file_stamp(std::time::SystemTime::now()));
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("cannot create `{}`: {e}", dir.display()))?;
+        .join(ackee_engine::core::log::file_stamp(
+            std::time::SystemTime::now(),
+        ));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create `{}`: {e}", dir.display()))?;
     for (binary, pdb) in found {
         for file in [binary, &pdb] {
             let name = file.file_name().ok_or("a binary path has no file name")?;

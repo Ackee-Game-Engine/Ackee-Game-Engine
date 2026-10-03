@@ -5,6 +5,10 @@
 //! binary, or no ray queries on the backend -- unless `ACKEE_REQUIRE_DLSS=1` is set. D3D12 traces
 //! only with DXC beside the binary (`scripts/fetch-dxc.ps1`); without it the D3D12 half says so
 //! and skips.
+#![expect(
+    unsafe_code,
+    reason = "a test sets an environment variable the renderer reads"
+)]
 
 use std::path::PathBuf;
 

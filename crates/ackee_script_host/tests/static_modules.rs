@@ -1,4 +1,8 @@
 //! Modules linked into the executable: `probe_rust` as an rlib, registered by its entry point.
+#![expect(
+    unsafe_code,
+    reason = "statically linked modules are registered through their C entry points"
+)]
 
 mod common;
 

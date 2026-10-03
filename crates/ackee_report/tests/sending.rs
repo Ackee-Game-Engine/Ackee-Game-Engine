@@ -35,7 +35,11 @@ fn listener(status: u16) -> (u16, mpsc::Receiver<Request>) {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            let path = line.split_whitespace().nth(1).unwrap_or_default().to_owned();
+            let path = line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_owned();
             let mut headers = Vec::new();
             loop {
                 let mut header = String::new();
@@ -150,6 +154,9 @@ fn reports_from_earlier_runs_are_sent_with_consent_and_then_deleted() {
     // run's is not, and no second envelope came.
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(!earlier.exists(), "an accepted report is deleted");
-    assert!(this_run.is_some_and(|dir| dir.exists()), "this run's report waits");
+    assert!(
+        this_run.is_some_and(|dir| dir.exists()),
+        "this run's report waits"
+    );
     assert!(requests.try_recv().is_err(), "sent once");
 }

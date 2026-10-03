@@ -44,13 +44,13 @@ pub use hook::{Crash, Settings, install, installed, run_guarded, write_report};
 pub use native::MONITOR_FLAG;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{run_monitor, start_monitor};
+pub use report::{
+    EngineInfo, GameInfo, PanicInfo, REPORT_FILE, Report, ReportKind, RunInfo, SCHEMA,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use send::{
     CRASH_CONSENT_SETTING, Consent, Dsn, Sent, configure_sending, crash_consent, pending_reports,
     send_pending, sending_configured, set_crash_consent,
-};
-pub use report::{
-    EngineInfo, GameInfo, PanicInfo, REPORT_FILE, Report, ReportKind, RunInfo, SCHEMA,
 };
 pub use system::SystemInfo;
 #[cfg(not(target_arch = "wasm32"))]

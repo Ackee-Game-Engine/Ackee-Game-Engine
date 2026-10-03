@@ -477,6 +477,10 @@ impl StageSystems {
         self.layers[layer] = indices;
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "a parallel layer's systems get disjoint views of the world"
+    )]
     fn run_parallel_layer(&mut self, stage: Stage, indices: &[usize], world: &mut World) {
         let views: Vec<(&Access, &str, Ticks)> = indices
             .iter()

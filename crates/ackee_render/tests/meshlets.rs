@@ -10,6 +10,10 @@
 //! is set. The meshlet path needs the Full tier; `ACKEE_MESH_SHADERS=off` takes the task and
 //! mesh shaders away and leaves the compute cull, and `ACKEE_RENDER_TIER=downlevel` takes the
 //! whole path away.
+#![expect(
+    unsafe_code,
+    reason = "a test sets an environment variable the renderer reads"
+)]
 
 use std::path::PathBuf;
 

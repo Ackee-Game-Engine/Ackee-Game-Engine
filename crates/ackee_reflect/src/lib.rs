@@ -8,6 +8,10 @@
 //!
 //! Strings and dynamic arrays live in buffers from [`raw`], so the engine can write them
 //! into objects that module code owns.
+#![expect(
+    unsafe_code,
+    reason = "fields read and written through reflected offsets"
+)]
 
 use std::fmt;
 use std::sync::Arc;

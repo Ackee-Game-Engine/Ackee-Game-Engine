@@ -11,7 +11,10 @@ use ackee_report::{Consent, Settings};
 /// A listener that accepts each POST with 200 and hands over its body.
 fn listener() -> (String, mpsc::Receiver<Vec<u8>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://127.0.0.1:{}/ingest", listener.local_addr().unwrap().port());
+    let url = format!(
+        "http://127.0.0.1:{}/ingest",
+        listener.local_addr().unwrap().port()
+    );
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
@@ -68,7 +71,10 @@ fn telemetry_is_collected_only_with_consent_and_sent_the_next_time() {
         ackee_report::telemetry_frame();
     }
     ackee_report::telemetry_scene_loaded("levels/one.ron", Duration::from_millis(120));
-    assert!(!dir.exists(), "nothing is collected before the player agrees");
+    assert!(
+        !dir.exists(),
+        "nothing is collected before the player agrees"
+    );
 
     // With it: the session's start, frames, a scene load and the session's end.
     ackee_report::set_telemetry_consent(Consent::Granted);
@@ -79,7 +85,10 @@ fn telemetry_is_collected_only_with_consent_and_sent_the_next_time() {
     ackee_report::telemetry_scene_loaded("levels/two.ron", Duration::from_millis(250));
     ackee_report::end_telemetry_session();
     let events = queued(&dir);
-    let kinds: Vec<&str> = events.iter().map(|e| e["event"].as_str().unwrap()).collect();
+    let kinds: Vec<&str> = events
+        .iter()
+        .map(|e| e["event"].as_str().unwrap())
+        .collect();
     assert_eq!(kinds, ["session_start", "scene_load", "session_end"]);
     let install = events[0]["install_id"].as_str().unwrap().to_owned();
     assert_eq!(install.len(), 32);
@@ -98,7 +107,10 @@ fn telemetry_is_collected_only_with_consent_and_sent_the_next_time() {
     // The next start: what earlier sessions queued goes as one batch and leaves the queue.
     let earlier = std::fs::read_to_string(dir.join("queue.jsonl"))
         .unwrap()
-        .replace(events[0]["session_id"].as_str().unwrap(), "an-earlier-session");
+        .replace(
+            events[0]["session_id"].as_str().unwrap(),
+            "an-earlier-session",
+        );
     std::fs::write(dir.join("queue.jsonl"), earlier).unwrap();
     assert_eq!(ackee_report::send_queued(&url, &dir).unwrap(), 3);
     let batch: serde_json::Value =

@@ -2,6 +2,10 @@
 
 /// Crashes the way `kind` names: `panic`, `native` (a write through a null pointer) or
 /// `stack-overflow`. Returns only to say the kind is not one of those.
+#[expect(
+    unsafe_code,
+    reason = "the native crash test writes through a null pointer on purpose"
+)]
 pub fn crash_for_test(kind: &str) -> Result<std::convert::Infallible, String> {
     match kind {
         "panic" => panic!("a crash test asked for with --crash-test panic"),

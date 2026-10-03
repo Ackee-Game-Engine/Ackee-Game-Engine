@@ -230,7 +230,8 @@ pub fn telemetry_frame() {
     if let Some(last) = t.last_frame.replace(now) {
         let took = now - last;
         let micros = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
-        let bucket = usize::try_from(micros / BUCKET_US).map_or(BUCKETS - 1, |b| b.min(BUCKETS - 1));
+        let bucket =
+            usize::try_from(micros / BUCKET_US).map_or(BUCKETS - 1, |b| b.min(BUCKETS - 1));
         if let Some(count) = t.frames.get_mut(bucket) {
             *count = count.saturating_add(1);
         }
@@ -291,7 +292,9 @@ pub fn end_telemetry_session() {
     }
     let event = {
         let t = telemetry();
-        let seconds = t.started.map_or(0.0, |started| started.elapsed().as_secs_f64());
+        let seconds = t
+            .started
+            .map_or(0.0, |started| started.elapsed().as_secs_f64());
         let p50 = percentile(&t.frames, t.frame_count, 0.50);
         let p95 = percentile(&t.frames, t.frame_count, 0.95);
         let p99 = percentile(&t.frames, t.frame_count, 0.99);
@@ -365,7 +368,10 @@ pub fn send_queued(endpoint: &str, dir: &Path) -> Result<usize, String> {
         .header("Content-Type", "application/json")
         .send(&body[..])
         .map_err(|error| format!("{endpoint}: {error}"))?;
-    let kept: String = this_session.iter().map(|line| format!("{line}\n")).collect();
+    let kept: String = this_session
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect();
     std::fs::write(&path, kept).map_err(|e| e.to_string())?;
     Ok(events.len())
 }

@@ -170,7 +170,13 @@ pub fn privacy_prompt_system(world: &mut World) {
         [0.09, 0.09, 0.11, 0.97],
     );
     let white = [1.0, 1.0, 1.0, 1.0];
-    canvas.text([centre, top + 28.0], 30.0, white, TextAlign::Center, asking.title());
+    canvas.text(
+        [centre, top + 28.0],
+        30.0,
+        white,
+        TextAlign::Center,
+        asking.title(),
+    );
     for (line, text) in asking.body().into_iter().enumerate() {
         canvas.text(
             [centre, top + 86.0 + line as f32 * 26.0],

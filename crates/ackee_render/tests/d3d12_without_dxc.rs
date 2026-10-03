@@ -4,6 +4,10 @@
 //!
 //! Its own file, so its own process: the D3D12 equipment is looked for once a process, and this
 //! one sets `ACKEE_DXC` before anything looks.
+#![expect(
+    unsafe_code,
+    reason = "the test sets an environment variable before any thread reads it"
+)]
 
 use ackee_render::backend;
 use ackee_render::{RenderCaps, RenderError, Renderer, Tier, wgpu};

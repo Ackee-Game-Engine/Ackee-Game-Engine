@@ -12,7 +12,10 @@ use ackee_script_host::ScriptHost;
 static RELEASED: Mutex<Vec<Entity>> = Mutex::new(Vec::new());
 
 fn record(world: &mut World, entity: Entity) {
-    assert!(world.is_alive(entity), "cleanup runs before the entity goes");
+    assert!(
+        world.is_alive(entity),
+        "cleanup runs before the entity goes"
+    );
     RELEASED.lock().unwrap().push(entity);
 }
 

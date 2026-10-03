@@ -3,6 +3,10 @@
 //! It deliberately doesn't use the SDK or `ackee_script_api`: the structs below are copies
 //! of the 1.1 layouts and must never change, so this module keeps checking that newer hosts
 //! load old modules (ADR 0001, ADR 0011).
+#![expect(
+    unsafe_code,
+    reason = "a module written by hand against ABI 1.1, as the oldest supported module would be"
+)]
 
 use std::ffi::{c_char, c_void};
 

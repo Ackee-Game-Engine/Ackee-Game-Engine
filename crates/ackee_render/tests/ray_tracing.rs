@@ -5,6 +5,10 @@
 //! is set. Tests that need ray queries skip on a GPU without them — in wgpu 30 that is
 //! everything but the Vulkan backend — and say so, since the fallback paths they compare
 //! against are tested elsewhere.
+#![expect(
+    unsafe_code,
+    reason = "a test sets an environment variable the renderer reads"
+)]
 
 use std::path::PathBuf;
 

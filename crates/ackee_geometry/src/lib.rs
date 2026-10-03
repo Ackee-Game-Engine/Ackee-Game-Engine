@@ -34,6 +34,7 @@
 
 pub mod dag;
 pub mod format;
+pub mod micromap;
 pub mod simplify;
 
 pub use dag::{Cluster, ClusterGroup, Page, Part, VirtualGeometry, build};

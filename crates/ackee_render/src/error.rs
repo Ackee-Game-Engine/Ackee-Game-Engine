@@ -16,6 +16,9 @@ pub enum RenderError {
     GpuWait(String),
     /// A backend a window tried did not come up (Phase 28c), and why.
     Backend(String),
+    /// The GPU device was lost -- a driver reset, a removed GPU, or out of GPU memory -- and
+    /// nothing more can be drawn with it (`device_health.rs`).
+    DeviceLost(String),
 }
 
 impl fmt::Display for RenderError {
@@ -32,6 +35,7 @@ impl fmt::Display for RenderError {
             Self::Readback(e) => write!(f, "failed to read back pixels: {e}"),
             Self::GpuWait(e) => write!(f, "failed to wait for the GPU: {e}"),
             Self::Backend(e) => write!(f, "{e}"),
+            Self::DeviceLost(e) => write!(f, "the GPU device was lost: {e}"),
         }
     }
 }

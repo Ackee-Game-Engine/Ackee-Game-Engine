@@ -26,6 +26,7 @@ mod components;
 pub mod ddgi;
 pub mod debug_lines;
 pub mod decals;
+mod device_health;
 mod dlss_device;
 pub mod dynamic_resolution;
 mod environment;

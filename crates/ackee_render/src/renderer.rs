@@ -3806,6 +3806,9 @@ pub(crate) struct RenderAssets {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// Whether the device is still usable, as its lost and error callbacks report
+    /// (`device_health.rs`); shared by every renderer on the device.
+    health: std::sync::Arc<crate::device_health::DeviceHealth>,
     /// What the GPU can do: this half's copy, which what an upload makes is decided by. The
     /// frame half's is the one [`Renderer::caps`] reads, since the frame is where DLSS and Ray
     /// Reconstruction find out that they cannot run after all; a tier switch moves both.
@@ -4400,10 +4403,12 @@ impl Renderer {
         surface.configure(&device, &config);
 
         let color_format = config.format;
+        let health = crate::device_health::DeviceHealth::watch(&device);
         let mut renderer = Self::build(
             adapter,
             device,
             queue,
+            health,
             Target::Surface {
                 surface: std::sync::Arc::new(surface),
                 config,
@@ -4471,12 +4476,14 @@ impl Renderer {
     ) -> Result<Self, RenderError> {
         let adapter = request_adapter(instance, compatible_surface).await?;
         let (device, queue) = request_device(&adapter).await?;
+        let health = crate::device_health::DeviceHealth::watch(&device);
         let (width, height) = (width.max(1), height.max(1));
         let (texture, view) = create_offscreen_target(&device, width, height);
         Ok(Self::build(
             adapter,
             device,
             queue,
+            health,
             Target::Offscreen { texture, view },
             OFFSCREEN_FORMAT,
             width,
@@ -4494,6 +4501,7 @@ impl Renderer {
             self.assets.adapter.clone(),
             self.assets.device.clone(),
             self.assets.queue.clone(),
+            std::sync::Arc::clone(&self.assets.health),
             Target::Offscreen { texture, view },
             OFFSCREEN_FORMAT,
             width,
@@ -4513,11 +4521,13 @@ impl Renderer {
     ) -> Result<Self, RenderError> {
         let adapter = request_adapter(instance, None).await?;
         let (device, queue) = request_device(&adapter).await?;
+        let health = crate::device_health::DeviceHealth::watch(&device);
         let (width, height) = (width.max(1), height.max(1));
         Ok(Self::build(
             adapter,
             device,
             queue,
+            health,
             Target::Recording {
                 width,
                 height,
@@ -4561,6 +4571,7 @@ impl Renderer {
         adapter: wgpu::Adapter,
         device: wgpu::Device,
         queue: wgpu::Queue,
+        health: std::sync::Arc<crate::device_health::DeviceHealth>,
         target: Target,
         color_format: wgpu::TextureFormat,
         width: u32,
@@ -5260,6 +5271,7 @@ impl Renderer {
                 diffusion_profiles: Default::default(),
                 adapter: adapter.clone(),
                 device: device.clone(),
+                health,
                 queue: queue.clone(),
                 material_layout: material_layout.clone(),
                 material_surface_maps,
@@ -11373,6 +11385,8 @@ impl Renderer {
         world: &World,
         camera: Option<(Transform, Camera)>,
     ) -> Result<(), RenderError> {
+        // A lost device draws nothing more; the caller stops on the error (`device_health.rs`).
+        self.assets.health.check()?;
         // What adapts over time adapts by the world's step, so a fixed-step replay repeats.
         let frame_delta = world
             .resource::<ackee_core::Time>()
@@ -11390,7 +11404,10 @@ impl Renderer {
         let render_size = self.render_size();
         let packet = self.extract(world, camera, settings, changes, render_size);
         drop(extract_scope);
-        self.frame.draw(packet)
+        let drawn = self.frame.draw(packet);
+        // A device lost while the frame was drawn is why the draw failed, if it did.
+        self.assets.health.check()?;
+        drawn
     }
 
     /// The frame's settings as the schedule left them, taking what accumulates between frames

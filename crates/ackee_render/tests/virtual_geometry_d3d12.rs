@@ -16,6 +16,10 @@
 //!
 //! Its own file, so its own process: it puts the DXC directory on `PATH` and no other test
 //! shares that.
+#![expect(
+    unsafe_code,
+    reason = "the test puts DXC on PATH before any thread reads it"
+)]
 
 use std::path::PathBuf;
 

@@ -18673,6 +18673,16 @@ async fn request_device(
     limits.max_storage_buffers_per_shader_stage = limits
         .max_storage_buffers_per_shader_stage
         .max(adapter.limits().max_storage_buffers_per_shader_stage.min(8));
+    // Ten where the adapter has them, for `Renderer::trace_rays`, which binds the frame's group
+    // and the scene's beside its own two (Phase 28h's tests count candidates through it). It
+    // was only ever made on RTX Mega Geometry's device, which asks for twelve; nothing the frame
+    // draws binds more than eight, so no frame changes.
+    limits.max_storage_buffers_per_shader_stage = limits.max_storage_buffers_per_shader_stage.max(
+        adapter
+            .limits()
+            .max_storage_buffers_per_shader_stage
+            .min(10),
+    );
     // Seven colour targets and 44 bytes of them a sample for the pre-pass that also writes
     // DLSS Ray Reconstruction's guides (`ray_reconstruction.rs`), where the downlevel defaults
     // are four and 32. Raised to what the adapter offers, up to eight and 64: an adapter with

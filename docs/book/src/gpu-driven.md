@@ -109,6 +109,20 @@ instanced draw would be.
 [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)
 has the measured breakdown on an RTX 4070.
 
+**Video memory.** The meshlet path, the ray scene and the vertex path all read one copy of a
+mesh: the *geometry arena*, which holds every mesh's vertices, indices and meshlets in a few
+large buffers. A mesh keeps no vertex or index buffer of its own on a GPU that has the arena; a
+draw on the vertex path binds the arena from where the mesh starts. A level too big for the arena
+on a small GPU still draws -- the meshes past its ceiling are given buffers of their own and take
+the vertex path. A measured run of the player (`--frames`, windowed) prints what the geometry
+takes -- here a large forest level, every level of detail loaded:
+
+```
+mesh geometry: 1432.0 MiB (the arena 1432.0 MiB, 982.4 MiB of it held, 0 meshes past its ceiling in 0.0 MiB, meshes' own buffers 0.0 MiB)
+```
+
+Before the arena was the only copy, that level allocated 0.83 GiB more.
+
 ## Further reading
 
 - [ADR 0035](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0035-gpu-driven-meshlets.md) — why it is built this way, including the

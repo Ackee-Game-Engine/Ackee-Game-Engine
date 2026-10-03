@@ -1,6 +1,6 @@
 //! In-game UI rendering: rectangles, text and images from the [`UiCanvas`], drawn over
 //! the final image. Text is laid out by [`crate::text`] in the fonts of the world's
-//! [`UiFonts`](crate::text::UiFonts) (Hack by default, see `fonts/Hack-LICENSE.txt`) and
+//! [`UiFonts`] (Hack by default, see `fonts/Hack-LICENSE.txt`) and
 //! rasterized on demand into a glyph atlas at the exact pixel size it is drawn.
 //!
 //! The atlas is a list of pages. When a page is full the next glyph starts a new one; nothing

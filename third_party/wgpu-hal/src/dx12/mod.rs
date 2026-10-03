@@ -790,6 +790,8 @@ pub struct Device {
     mem_allocator: Allocator,
     compiler_container: Arc<shader_compilation::CompilerContainer>,
     shader_cache: Mutex<ShaderCache>,
+    // Ackee: woken when a shader another thread was waiting for has been compiled (PATCHES.md 5).
+    shader_compiled: parking_lot::Condvar,
     counters: Arc<wgt::HalCounters>,
     limits: wgt::Limits,
 }
@@ -1363,6 +1365,10 @@ impl crate::DynShaderModule for ShaderModule {}
 pub struct ShaderCache {
     nr_of_shaders_compiled: u32,
     entries: HashMap<ShaderCacheKey, ShaderCacheValue>,
+    // Ackee: the shaders a thread is compiling right now, by the hash of their key, so a second
+    // thread asking for one waits for it rather than compiling it again (third_party/PATCHES.md,
+    // change 6).
+    compiling: alloc::collections::BTreeSet<u64>,
 }
 
 #[derive(PartialEq, Eq, Hash)]

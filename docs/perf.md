@@ -3110,3 +3110,155 @@ cargo run --release -p ackee_engine --example first_spawn -- --root assets --sce
     prefabs/enemies/foreman.ron
 cargo test -p ackee_engine --test preload
 ```
+
+## Video memory and start (Phase 33)
+
+Measured 2026-10-03 on Windows 11 with a Ryzen 5 7600 and an RTX 4070 (12 GB), the workspace's
+`dev` profile (optimised, with debug information), on **a busy machine**: other agents' builds and
+test suites ran throughout. Times are given as frame time and frame rate; memory as the renderer's
+own allocations (wgpu's allocator report, printed by a measured player run) and, where it says so,
+the driver's dedicated memory for the process (Windows' *GPU Process Memory* counter, the largest
+over the run, sampled every two seconds).
+
+### One copy of geometry (33a)
+
+Before 33a every mesh on a device with the geometry arena was resident twice: in the arena (what a
+BLAS is built from and the meshlet path fetches) and in a vertex and an index buffer of its own
+(what the vertex path drew). Now the vertex path draws the arena's slices and a mesh holds no
+buffers of its own ([ADR 0065](adr/0065-the-geometry-arena-has-one-owner.md), *One copy*).
+
+**Fogbound's Veilwood** at the game's default settings (Ultra's: every level of detail, full
+textures), the real `veilwood.ron` with the dev globals (`dev_mode`, `fb_boot`, `fb_map` 4, wave 3,
+the countdown held), a 1920×1080 window, Vulkan, 720 frames with the first 360 left out; the module
+built from the Fogbound repository (`D:/Fogbound`, nothing changed there) against each player.
+
+| | Before (the build before Phase 33) | After 33a |
+|---|---:|---:|
+| The renderer's allocations | 6.61 GiB in 26 blocks (7.15 GiB reserved) | **5.78 GiB in 22 blocks (6.15 GiB reserved)** |
+| Saving | | **0.83 GiB allocated (850 MiB), 1.00 GiB reserved** |
+| The driver's dedicated memory, largest over the run | 7,863 MB | 6,383–7,286 MB in four runs (6,657 in two) |
+| The geometry arena (allocated / held) | the same, beside the meshes' own buffers | 1,432.0 MiB / 982.4 MiB; meshes' own buffers 0 |
+| Frame (median between frames) | 29.1 ms (34.3 fps) | 29.0 ms (34.5 fps) |
+| GPU: shadow cascades / forward pass | 12.0 / 8.68 ms | 11.8 / 8.67 ms |
+
+- The saving is the copies the meshes kept: about 380 MB of vertices (as `geometry.rs` said) and
+  their indices, in the allocator's blocks. The driver's counter swings by several hundred MB
+  between runs of the same build; the renderer's own count is the one to read.
+- **No frame got slower.** Drawing from a slice of one large buffer rather than from a buffer per
+  mesh costs the GPU nothing measurable (the cascades and the forward pass are within 0.2 ms), and
+  every parity sample is byte-identical to the build before (`scripts/ci-local.sh regress`, below).
+- **What is left in the arena** is room it doubled into and has not filled: 450 MiB of the
+  Veilwood's 1,432. Each region grows to the next power of two; fitting the regions to what a level
+  holds once it has loaded is a follow-up, not done here.
+- The budgets the roadmap measured against (High 6.8 GB against 6.2, Medium 6.6 against 4.2)
+  were not re-measured at those presets here; the saving is the geometry a preset loads, so it is
+  smaller where `mesh_quality` loads fewer levels.
+- **The engine's own samples hold little geometry**, so the saving is small there: the warehouse
+  0.52 → 0.50 GiB (its arena 19.9 MiB), the virtual geometry gallery 0.57 → 0.56 GiB (22.4 MiB);
+  the villa (0.44 GiB), the seasons (0.50), the import gallery (0.40) and the character sample
+  (0.45) are unchanged to the hundredth of a GiB, their arenas 0.5–9.3 MiB.
+
+```bash
+# The before player is the build before Phase 33, copied aside; the module is Fogbound's own.
+ackee_player --module fogbound_rust.dll --project <Fogbound>/samples/fogbound_rust/ackee.toml \
+    --scene <veilwood.ron with the dev globals> --input <Fogbound>/samples/fogbound_assets/input.ron \
+    --frames 720 --mute --no-hot-reload --no-vsync --window-size 1280x720 --save-dir <scratch> \
+    --profile trace.json
+# The run prints "GPU memory allocated by the renderer" and, after 33a, "mesh geometry: ...".
+```
+
+### Startup pipelines in parallel (33b)
+
+The renderer built every pipeline at start one after another. 33b builds the scene's (forward,
+depth reuse, meshlet, mesh shader, overdraw, shadow, coloured shadow) and the foliage's as jobs on
+the worker pool, collected in the order a single thread builds them, and the parts whose pipelines
+do not depend on each other side by side; DXC gets a compiler for each compile running at once
+(`third_party/PATCHES.md`, change 5). `ACKEE_PARALLEL_PIPELINES=off` builds serially, which is what
+the "one thread" columns are. The renderer logs `renderer built ms=...`; the wall clock is the
+process's, the villa with `--frames 1` (the 28a measurement), 11 worker threads.
+
+The machine was busy for the first table and quiet (6% CPU) for the second, which is the one to
+read; the two say the same thing.
+
+| The villa, `--frames 1`, **quiet machine** | One thread: renderer built | On the pool: renderer built | One thread: process | On the pool: process |
+|---|---:|---:|---:|---:|
+| Vulkan (three runs each) | 5,102–5,311 ms | **1,392–1,402 ms** | 5.9–6.3 s | **2.2–2.3 s** |
+| D3D12, DXC's cache empty | 15,097 ms | **9,031 ms** | 17.8 s | **12.5 s** |
+| D3D12, DXC's cache warm (two runs) | 791–808 ms | **472–478 ms** | 3.4–3.5 s | **3.1–3.2 s** |
+
+| The villa, `--frames 1`, busy machine | One thread: renderer built | On the pool: renderer built | One thread: process | On the pool: process |
+|---|---:|---:|---:|---:|
+| Vulkan (three runs each) | 9,077–9,148 ms | 2,426–2,719 ms | 10.6–10.7 s | 4.3–5.0 s |
+| D3D12, DXC's cache empty | 72,793 ms | 18,948 ms | 79.1 s | 24.3 s |
+| D3D12, DXC's cache warm (two or three runs) | 1,316–1,662 ms | 853–896 ms | 5.6–7.0 s | 4.9–5.8 s |
+
+- **The frames are the same**: the Vulkan screenshots built both ways are byte-identical, and so
+  are all the D3D12 ones (cold and warm, one thread and the pool). A cold D3D12 start writes the
+  same 215 entries into DXC's cache either way: two threads wanting one shader compile it once. `tests/parallel_pipelines.rs`
+  holds a renderer built on the pool to the same pipelines and the same three frames as one built
+  serially, on Vulkan and on D3D12.
+- **Where Vulkan's start went.** Before 33b the villa's renderer took 9.1 s on this machine,
+  6.5–7.4 s of it the scene's pipelines (about fifty, each a SPIR-V translation by naga and a
+  driver compile) and 0.85–1.05 s the foliage's; on the pool those are 1.0–1.6 s and 0.35–0.46 s. What remains of the
+  2.4–2.7 s is a long tail of parts with a few pipelines each (the virtual rasterizer 0.4–0.6 s,
+  the terrain 0.2–0.4 s, the probes, the traced reflections, the fog, the clouds' noise).
+- **D3D12's warm start was already short** (28e's DXC cache), and the pool takes it from 0.8 s to
+  0.48 s. Its cold start, paid once a machine, game and DXC, is 15.1 s to 9.0 s on the quiet machine
+  and 73 s to 19 s on the busy one: DXC compiles on every core, and what is left is the shaders
+  only one pipeline uses, compiled in turn by whichever thread builds it.
+- The 1.1 s Vulkan start the roadmap quoted (28a) was the whole process with the driver's cache
+  warm on a quiet machine; this build's villa took 5.9–6.3 s on one thread here, so the ratio,
+  about 2.7× for the process and 3.7× for the renderer, is the figure to carry over. On the
+  Veilwood the renderer builds in 1.4–2.1 s on the pool.
+
+```bash
+for parallel in off on; do
+  ACKEE_PARALLEL_PIPELINES=$parallel WGPU_BACKEND=vulkan target/debug/ackee_player \
+      --module target/debug/villa_rust.dll --scene samples/villa_assets/level.ron \
+      --input samples/villa_assets/input.ron --headless-size 1920x1080 --frames 1 --mute \
+      --no-hot-reload --screenshot villa_$parallel.png
+done
+# D3D12: WGPU_BACKEND=dx12 with ACKEE_DXC_DIR, ACKEE_AGILITY_DIR and ACKEE_DXC_CACHE_DIR set;
+# cold is an empty cache directory.
+```
+
+### The image regression step (33c)
+
+`scripts/ci-local.sh regress` against a baseline made by the build before Phase 33 (the parity run
+with that build's binaries, copied into `target/regress-baseline/default`): **0 of 160 files
+differ**, 81 screenshots and 79 reports, every parity row in C++, Rust and graphs, dynamic,
+packaged and static. Standalone the step took 22 minutes (21.6), almost all of it the parity run it
+makes (its builds were warm); after the `parity` step in the same invocation it reuses that run's
+frames, and the comparison itself takes seconds.
+
+### Shadow vertex fetch (33d)
+
+The question was whether the meshlet shadow pass is bound by fetching the arena's 56-byte vertex
+(of which a depth-only caster wants 12 bytes, and a masked one 28). The experiment kept every placed
+mesh's positions and UVs again in a stream of their own, eight floats (32 bytes) a vertex at the
+vertices' own offsets, and had the meshlet shadow pass -- the vertex-shader and the mesh-shader
+variants -- fetch from it (`ACKEE_SHADOW_STREAM=on`, on the branch `scratch/33d-shadow-stream`). The
+shadows are the same either way; only the fetch changed.
+
+| GPU shadow cascades (median) | The arena's vertex | The stream | Difference |
+|---|---:|---:|---:|
+| `examples/shadow_fetch_bench.rs`, 96 distinct spheres, 3.2 M vertices (171 MiB) | 1.861 ms (537 fps) | 1.866 ms (536 fps) | none |
+| The same, 256 spheres, 8.6 M vertices (457 MiB), two runs | 4.190, 4.195 ms (239 fps) | 3.943, 3.938 ms (254 fps) | −0.25 ms, 6% |
+| The same, masked | 4.193, 4.210 ms (238 fps) | 3.949, 3.959 ms (253 fps) | −0.25 ms, 6% |
+| Fogbound's Veilwood (as above), two runs each | 11.83, 11.81 ms (85 fps) | 11.50, 11.62 ms (86–87 fps) | −0.2–0.3 ms, 2–3% |
+
+The bench draws four cascades at 2048 over 120 m through the mesh-shader path; the Veilwood's
+cascades are all meshlets too (no vertex-path casters, no foliage in the shadows), and its frame
+went from 29.0 to 28.5–28.7 ms (34.5 to 34.8–35.0 fps).
+
+- **Not bound by the fetch.** Even with 457 MiB of distinct vertices, far past the 4070's 36 MB
+  of L2, the stream bought 6%; on the Veilwood, 2–3%. What a cascade spends its time on is
+  elsewhere (the vertices it transforms and the triangles it rasterizes, which the stream does not
+  change).
+- **And it costs what 33a saved**: 32 more bytes for every vertex in the arena -- 0.50 GiB more of
+  the Veilwood's allocations (6.28 GiB against 5.78) as built, with the stream growing by doubling
+  like the regions; fitted exactly it would still be about 270 MB.
+- **Decision: not done.** Positions stay in the arena's 56-byte vertex, and the BLAS builds keep
+  reading it. The bench stays (`cargo run -p ackee_render --example shadow_fetch_bench -- --meshes
+  256 [--masked]`) to measure the cascades again; quantizing vertices remains the separate decision
+  the roadmap left it, since it changes every image.

@@ -66,11 +66,46 @@ const SHADOW_ERROR: f32 = 4.0;
 /// The shadowed area of orthographic cameras is centered this far in front of them.
 const SHADOW_FOCUS_DISTANCE: f32 = 10.0;
 
+/// What the meshes' geometry takes on the GPU ([`Renderer::geometry_memory_report`]).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GeometryMemoryReport {
+    /// Every region of the geometry arena, as allocated (held or not); 0 without an arena.
+    pub arena_bytes: u64,
+    /// What the arena's regions hold of that: the rest is room each region grew into (they
+    /// double) and has not filled.
+    pub arena_held_bytes: u64,
+    /// Meshes past the arena's ceiling, given buffers of their own by the frame, and their
+    /// bytes.
+    pub overflow_meshes: u32,
+    pub overflow_bytes: u64,
+    /// Vertex and index buffers meshes hold of their own: every mesh's on a device without an
+    /// arena, and only Downlevel skin sections' and garments' on one with it.
+    pub mesh_buffer_bytes: u64,
+}
+
+impl GeometryMemoryReport {
+    /// Everything above together.
+    pub fn total(&self) -> u64 {
+        self.arena_bytes + self.overflow_bytes + self.mesh_buffer_bytes
+    }
+}
+
 /// Mesh uploaded to the GPU.
 #[derive(Debug, Clone)]
 pub struct GpuMesh {
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
+    /// Its own vertex buffer, where it has one: on a device without the geometry arena, for a
+    /// Downlevel skin section, and for a garment's per-frame copy. `None` where the arena is
+    /// the only copy of its vertices (Phase 33a): [`GpuMesh::buffers`] finds them there, or in
+    /// the arena's overflow past its ceiling.
+    vertex_buffer: Option<wgpu::Buffer>,
+    /// Its own index buffer, where it has one; `None` where the arena holds its indices.
+    index_buffer: Option<wgpu::Buffer>,
+    /// The mesh whose place in the arena holds what this one has no buffer of its own for:
+    /// `None` for itself, or the mesh a Downlevel section was folded from or a garment's copy
+    /// was made of, which share its vertices or its triangles.
+    geometry_source: Option<Handle<GpuMesh>>,
+    vertex_count: u32,
     index_count: u32,
     /// Joint indices and weights, for skinned meshes.
     skin_buffer: Option<wgpu::Buffer>,
@@ -140,12 +175,44 @@ impl GpuMesh {
         (&self.joint_spheres, self.morph_displacement)
     }
 
-    pub(crate) fn vertex_buffer(&self) -> &wgpu::Buffer {
-        &self.vertex_buffer
+    /// Where a draw of `handle` (this mesh) finds its vertices and indices: its own buffers,
+    /// or its place in the arena (Phase 33a) -- its own, or its source's where it shares one.
+    /// `None` only for a mesh the arena has not been given, which nothing draws.
+    pub(crate) fn buffers<'a>(
+        &'a self,
+        handle: Handle<GpuMesh>,
+        arena: Option<&'a GeometryArena>,
+    ) -> Option<crate::geometry::MeshBuffers<'a>> {
+        let shared = || arena?.buffers(self.geometry_source.unwrap_or(handle));
+        let (vertices, first_vertex, vertex_count) = match &self.vertex_buffer {
+            Some(buffer) => (buffer, 0, self.vertex_count),
+            None => {
+                let shared = shared()?;
+                (shared.vertices, shared.first_vertex, shared.vertex_count)
+            }
+        };
+        let (indices, first_index, index_count) = match &self.index_buffer {
+            Some(buffer) => (buffer, 0, self.index_count),
+            None => {
+                let shared = shared()?;
+                (shared.indices, shared.first_index, shared.index_count)
+            }
+        };
+        Some(crate::geometry::MeshBuffers {
+            vertices,
+            first_vertex,
+            vertex_count,
+            indices,
+            first_index,
+            index_count,
+        })
     }
 
-    pub(crate) fn index_buffer(&self) -> &wgpu::Buffer {
-        &self.index_buffer
+    /// The bytes of the vertex and index buffers this mesh holds of its own: none where the
+    /// arena is its only copy.
+    pub fn own_buffer_bytes(&self) -> u64 {
+        self.vertex_buffer.as_ref().map_or(0, wgpu::Buffer::size)
+            + self.index_buffer.as_ref().map_or(0, wgpu::Buffer::size)
     }
 
     pub(crate) fn index_count(&self) -> u32 {
@@ -4649,6 +4716,8 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Self {
+        // How long the renderer takes to build, most of which is its pipelines (Phase 33b).
+        let started = std::time::Instant::now();
         let adapter_info = adapter.get_info();
         let adapter_backend = adapter_info.backend;
         let mut caps = RenderCaps::detect(&adapter);
@@ -4944,7 +5013,8 @@ impl Renderer {
         // The rasterizer's pipelines want the frame, material and object layouts, which is why
         // it is built here rather than beside the traversal: the Full tier's layouts have just
         // been made and nothing has bound them yet.
-        let virtual_rasterer = match (shaders.virtual_raster.as_ref(), frame_layout_full.as_ref()) {
+        let build_rasterer = || match (shaders.virtual_raster.as_ref(), frame_layout_full.as_ref())
+        {
             (Some(source), Some(frame_layout)) => {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("ackee virtual raster shader"),
@@ -4978,21 +5048,25 @@ impl Renderer {
         };
         // The compute rasterizer wants no scene layouts at all — it reads the pages and writes
         // a buffer — so it only needs the two formats its merge pass has to match.
-        let virtual_software = shaders.virtual_software.as_ref().map(|source| {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("ackee virtual software shader"),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
-            });
-            VirtualSoftware::new(
-                &device,
-                &SoftwareShaders {
-                    module: &module,
-                    visibility_format: crate::virtual_raster::VISIBILITY_FORMAT,
-                    depth_format: DEPTH_FORMAT,
-                },
-                cache,
-            )
-        });
+        let build_software = || {
+            shaders.virtual_software.as_ref().map(|source| {
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("ackee virtual software shader"),
+                    source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                });
+                VirtualSoftware::new(
+                    &device,
+                    &SoftwareShaders {
+                        module: &module,
+                        visibility_format: crate::virtual_raster::VISIBILITY_FORMAT,
+                        depth_format: DEPTH_FORMAT,
+                    },
+                    cache,
+                )
+            })
+        };
+        // Built side by side, as the scene's pipelines and the groups below are (Phase 33b).
+        let (virtual_rasterer, virtual_software) = build_both(build_rasterer, build_software);
         let meshlet_shaders = meshlet_modules(&device);
         // Virtual geometry needs compute, storage buffers and indirect draws, which is what
         // `gpu_driven` is. Built up front and left empty: a scene without a virtual model
@@ -5024,53 +5098,62 @@ impl Renderer {
                 cache,
             )
         });
-        let scene = create_scene_pipelines(
-            &device,
-            &SceneLayouts {
-                frame: frame_layout,
-                material: &material_layout,
-                object: object_layout,
-                shadow_light: &shadow_light_layout,
-                skin: &skin_layout,
-                morph: &morph_layouts,
-                meshlet: meshlets.as_ref().map(MeshletRenderer::draw_layout),
-                mesh_shaders: caps.mesh_shaders,
-                coloured_shadows: caps.tier == Tier::Full,
-            },
-            &shaders,
-            cache,
-        );
-        let overlay = Overlay::new(
-            &device,
-            crate::post::HDR_FORMAT,
-            DEPTH_FORMAT,
-            &shaders.overlay,
-            &shaders.lit_particles,
-            frame_layout,
-            cache,
-        );
-        let ui = crate::ui::UiRenderer::new(&device, color_format, &shaders.ui, cache);
-        let debug_lines = crate::debug_lines::DebugLinesGpu::new(
-            &device,
-            color_format,
-            DEPTH_FORMAT,
-            &shaders.debug_lines,
-            cache,
-        );
-        let particle_compute = caps
-            .compute_shaders
-            .then(|| ParticleCompute::new(&device, &shaders.particles, cache));
-        let precipitation = crate::precipitation::Precipitation::new(
-            &device,
-            &caps,
-            &crate::precipitation::PrecipitationShaders {
-                simulate: shaders.precipitation_sim.as_deref(),
-                draw: shaders.precipitation.as_deref(),
-                debug: &shaders.precipitation_debug,
-            },
-            frame_layout,
-            cache,
-        );
+        let build_scene = || {
+            create_scene_pipelines(
+                &device,
+                &SceneLayouts {
+                    frame: frame_layout,
+                    material: &material_layout,
+                    object: object_layout,
+                    shadow_light: &shadow_light_layout,
+                    skin: &skin_layout,
+                    morph: &morph_layouts,
+                    meshlet: meshlets.as_ref().map(MeshletRenderer::draw_layout),
+                    mesh_shaders: caps.mesh_shaders,
+                    coloured_shadows: caps.tier == Tier::Full,
+                },
+                &shaders,
+                cache,
+            )
+        };
+        // The scene's pipelines (themselves built on the worker pool) beside the overlay, the
+        // UI, the debug lines and the particles, each of which builds a few of its own.
+        let build_overlays = || {
+            let overlay = Overlay::new(
+                &device,
+                crate::post::HDR_FORMAT,
+                DEPTH_FORMAT,
+                &shaders.overlay,
+                &shaders.lit_particles,
+                frame_layout,
+                cache,
+            );
+            let ui = crate::ui::UiRenderer::new(&device, color_format, &shaders.ui, cache);
+            let debug_lines = crate::debug_lines::DebugLinesGpu::new(
+                &device,
+                color_format,
+                DEPTH_FORMAT,
+                &shaders.debug_lines,
+                cache,
+            );
+            let particle_compute = caps
+                .compute_shaders
+                .then(|| ParticleCompute::new(&device, &shaders.particles, cache));
+            let precipitation = crate::precipitation::Precipitation::new(
+                &device,
+                &caps,
+                &crate::precipitation::PrecipitationShaders {
+                    simulate: shaders.precipitation_sim.as_deref(),
+                    draw: shaders.precipitation.as_deref(),
+                    debug: &shaders.precipitation_debug,
+                },
+                frame_layout,
+                cache,
+            );
+            (overlay, ui, debug_lines, particle_compute, precipitation)
+        };
+        let (scene, (overlay, ui, debug_lines, particle_compute, precipitation)) =
+            build_both(build_scene, build_overlays);
         // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
         // and back doesn't have to rebuild it (or the mesh buffers it reads).
         let mesh_storage = caps.compute_shaders && caps.storage_buffers;
@@ -5178,7 +5261,7 @@ impl Renderer {
                 cache,
             )
         });
-        let probes =
+        let build_probes = || {
             voxels
                 .as_ref()
                 .zip(frame_layout_full.as_ref())
@@ -5192,53 +5275,75 @@ impl Renderer {
                         clipmap.frame_buffer(),
                         cache,
                     )
-                });
-        let ray_reflections = ray_scene.as_ref().map(|scene| {
-            crate::ray_reflections::RayReflections::new(
-                &device,
-                &queue,
-                &shaders.ray(),
-                frame_layout_full
-                    .as_ref()
-                    .expect("ray queries need the Full tier"),
-                scene.layout(),
-                shaders.packed_depth,
-                cache,
-            )
-        });
+                })
+        };
+        let build_reflections = || {
+            ray_scene.as_ref().map(|scene| {
+                crate::ray_reflections::RayReflections::new(
+                    &device,
+                    &queue,
+                    &shaders.ray(),
+                    frame_layout_full
+                        .as_ref()
+                        .expect("ray queries need the Full tier"),
+                    scene.layout(),
+                    shaders.packed_depth,
+                    cache,
+                )
+            })
+        };
         // The reflection probes trace the same clipmap, so they follow the same gate.
-        let reflection_probes = voxels.as_ref().filter(|_| probes.is_some()).map(|clipmap| {
-            ReflectionProbes::new(
+        let probes_built = voxels.is_some() && frame_layout_full.is_some();
+        let build_reflection_probes = || {
+            voxels.as_ref().filter(|_| probes_built).map(|clipmap| {
+                ReflectionProbes::new(
+                    &device,
+                    &shaders.reflection_probes(),
+                    clipmap.textures(),
+                    clipmap.frame_buffer(),
+                    cache,
+                )
+            })
+        };
+        let mut foliage = crate::foliage::FoliageGpu::new(&device, foliage_compute(&caps));
+        let build_terrain = || {
+            terrain.build_pipelines(
                 &device,
-                &shaders.reflection_probes(),
-                clipmap.textures(),
-                clipmap.frame_buffer(),
-                cache,
+                &terrain_inputs(
+                    &shaders,
+                    frame_layout,
+                    &shadow_light_layout,
+                    &screen_space,
+                    cache,
+                ),
             )
-        });
-        let terrain_pipelines = terrain.build_pipelines(
-            &device,
-            &terrain_inputs(
-                &shaders,
-                frame_layout,
-                &shadow_light_layout,
-                &screen_space,
-                cache,
-            ),
+        };
+        let build_foliage = || {
+            foliage.build_pipelines(
+                &device,
+                &foliage_inputs(
+                    &shaders,
+                    frame_layout,
+                    &material_layout,
+                    &shadow_light_layout,
+                    &screen_space,
+                    cache,
+                ),
+            )
+        };
+        // Side by side (Phase 33b): none of these reads another.
+        let (
+            (probes, (ray_reflections, reflection_probes)),
+            (terrain_pipelines, foliage_pipelines),
+        ) = build_both(
+            || {
+                build_both(build_probes, || {
+                    build_both(build_reflections, build_reflection_probes)
+                })
+            },
+            || build_both(build_terrain, build_foliage),
         );
         terrain.set_pipelines(terrain_pipelines);
-        let mut foliage = crate::foliage::FoliageGpu::new(&device, foliage_compute(&caps));
-        let foliage_pipelines = foliage.build_pipelines(
-            &device,
-            &foliage_inputs(
-                &shaders,
-                frame_layout,
-                &material_layout,
-                &shadow_light_layout,
-                &screen_space,
-                cache,
-            ),
-        );
         foliage.set_pipelines(foliage_pipelines);
         let frame_textures = FrameTextures::default();
         let frame_bind_group = clusters.frame_bind_group(
@@ -5317,6 +5422,12 @@ impl Renderer {
             },
         );
 
+        tracing::info!(
+            ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1e3),
+            parallel = parallel_pipelines(),
+            threads = ackee_core::tasks::thread_count(),
+            "renderer built"
+        );
         let dynamic = crate::dynamic_resolution::DynamicResolutionState::default();
         let frame_generation = crate::frame_generation::FrameGeneration::new();
         // The main thread's copy of every setting starts where the frame half does.
@@ -6738,6 +6849,9 @@ impl RenderFrame {
 
     /// See [`Renderer::reload_shaders`].
     fn reload_shaders(&mut self) -> Result<(), String> {
+        // On this thread alone: the validation error scope below is this thread's (wgpu keeps
+        // them per thread), and a pipeline a worker built would fail outside it.
+        let _serial = SerialPipelines::begin();
         let shaders =
             BuiltShaders::build(&self.shader_sources, &self.caps).map_err(|e| e.to_string())?;
         // Built again from these sources, against this tier's frame layout, the next frame that
@@ -9275,6 +9389,61 @@ impl Renderer {
         })
     }
 
+    /// What the meshes' geometry takes on the GPU (Phase 33a): the arena's buffers, the
+    /// overflow the frame built past its ceiling, and the vertex and index buffers meshes hold
+    /// of their own. With a render thread the arena's half is as the last frame left it.
+    #[doc(hidden)]
+    pub fn geometry_memory_report(&self) -> GeometryMemoryReport {
+        let mesh_buffer_bytes = self
+            .assets
+            .meshes
+            .iter()
+            .map(|(_, mesh)| mesh.own_buffer_bytes())
+            .sum();
+        let frame = self.frame.sync();
+        let (arena_bytes, arena_held_bytes, (overflow_meshes, overflow_bytes)) =
+            frame.geometry.as_ref().map_or((0, 0, (0, 0)), |arena| {
+                (
+                    arena.allocated_bytes(),
+                    arena.held_bytes(),
+                    arena.overflow_report(),
+                )
+            });
+        GeometryMemoryReport {
+            arena_bytes,
+            arena_held_bytes,
+            overflow_meshes,
+            overflow_bytes,
+            mesh_buffer_bytes,
+        }
+    }
+
+    /// The scene pipelines the renderer built at start, one line each and sorted (Phase 33b):
+    /// what a test compares between a build on the worker pool and one on a single thread.
+    #[doc(hidden)]
+    pub fn scene_pipeline_report(&self) -> Vec<String> {
+        let frame = self.frame.sync();
+        let scene = &frame.scene;
+        let mut lines = Vec::new();
+        for (kind, set) in [
+            ("forward", &scene.forward),
+            ("forward reuse", &scene.forward_reuse),
+            ("meshlet", &scene.meshlet),
+            ("meshlet reuse", &scene.meshlet_reuse),
+            ("mesh shader", &scene.meshlet_tasks),
+            ("mesh shader reuse", &scene.meshlet_tasks_reuse),
+        ] {
+            lines.extend(set.keys().map(|key| format!("{kind} {key:?}")));
+        }
+        lines.extend((0..scene.overdraw.len()).map(|i| format!("overdraw {i}")));
+        lines.extend(
+            (0..scene.shadows.len() * 2).map(|i| format!("shadow {} {}", i / 2, i % 2 == 1)),
+        );
+        lines.extend((0..scene.tints.len()).map(|i| format!("tint {i}")));
+        lines.sort();
+        lines
+    }
+
     /// Lowers the geometry arena's ceiling to `bytes` a region, as a device at the WebGPU floor
     /// would have it: for a test of what a full arena does, which a desktop GPU never has.
     #[doc(hidden)]
@@ -9962,27 +10131,29 @@ impl Renderer {
                 }
             })
             .collect();
-        let vertex_buffer =
-            self.assets
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        // Buffers of the mesh's own only where the device has no geometry arena. Where it has
+        // one the arena is the only copy (Phase 33a): the vertex path draws the mesh's slices
+        // of it, a BLAS is built from it and a meshlet draw fetches through it, and a mesh past
+        // its ceiling is given buffers of its own by the frame, from the bytes queued below.
+        let own_buffers = (!self.assets.arena).then(|| {
+            let device = &self.assets.device;
+            (
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("ackee mesh vertices"),
                     contents: bytemuck::cast_slice(&vertices),
                     usage: mesh_usage(wgpu::BufferUsages::VERTEX, self.assets.mesh_storage),
-                });
-        let index_buffer =
-            self.assets
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                }),
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("ackee mesh indices"),
                     contents: bytemuck::cast_slice(&mesh.indices),
                     usage: mesh_usage(wgpu::BufferUsages::INDEX, self.assets.mesh_storage),
-                });
+                }),
+            )
+        });
+        let vertex_count = u32::try_from(vertices.len()).expect("mesh has too many vertices");
         let index_count = u32::try_from(mesh.indices.len()).expect("mesh has too many indices");
-        // A second copy for the geometry arena, which is what a BLAS is built from and what a
-        // meshlet draw fetches through. The mesh goes on drawing from its own buffers: the
-        // arena is for the passes that have no draw to bind one. The arena is the frame's
-        // (ADR 0065), so the copy is queued and placed before the next frame draws.
+        // The mesh's copy for the geometry arena. The arena is the frame's (ADR 0065), so the
+        // copy is queued and placed before the next frame draws.
         //
         // Meshlets for the GPU-driven path: a mesh that arrived from a cooked pack or a glTF
         // file already carries them; one a game built itself is cut here, which costs a
@@ -10082,13 +10253,20 @@ impl Renderer {
         let downlevel = self.upload_downlevel_sections(
             mesh,
             &vertices,
-            (&vertex_buffer, &index_buffer, index_count),
+            (
+                own_buffers.as_ref().map(|(v, i)| (v, i)),
+                vertex_count,
+                index_count,
+            ),
             vertex_morphs.as_ref(),
             (bounds, &joint_spheres, morph_displacement),
         );
+        let (vertex_buffer, index_buffer) = own_buffers.unzip();
         let handle = self.assets.meshes.insert(GpuMesh {
             vertex_buffer,
             index_buffer,
+            geometry_source: None,
+            vertex_count,
             index_count,
             skin_buffer,
             bounds: Aabb::from_points(mesh.positions.iter().copied()),
@@ -10099,6 +10277,29 @@ impl Renderer {
             cloth,
             downlevel,
         });
+        // A section only folded draws the whole mesh's vertices and triangles, which are in the
+        // arena under the handle just made. The sections were inserted first, as they always
+        // were, so every handle is the one it was before the arena was the only copy.
+        let folded: Vec<Handle<GpuMesh>> = self
+            .assets
+            .meshes
+            .get(handle)
+            .map(|whole| {
+                whole
+                    .downlevel
+                    .iter()
+                    .filter(|section| section.joints.is_empty())
+                    .map(|section| section.mesh)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for section in folded {
+            if let Some(section) = self.assets.meshes.get_mut(section)
+                && section.vertex_buffer.is_none()
+            {
+                section.geometry_source = Some(handle);
+            }
+        }
         if let Some((vertices, indices, meshlets)) = arena_copy {
             self.assets
                 .pending
@@ -10128,7 +10329,7 @@ impl Renderer {
         &mut self,
         mesh: &MeshData,
         vertices: &[Vertex],
-        whole: (&wgpu::Buffer, &wgpu::Buffer, u32),
+        whole: (Option<(&wgpu::Buffer, &wgpu::Buffer)>, u32, u32),
         vertex_morphs: Option<&crate::morphs::VertexMorphs>,
         (bounds, joint_spheres, morph_displacement): (
             Aabb,
@@ -10146,10 +10347,11 @@ impl Renderer {
         } else {
             &mesh.skin_sections
         };
+        // A section's own buffers, or none where it folds a mesh whose only copy is in the
+        // arena (its source is set once that mesh has a handle).
         let section_mesh = |renderer: &mut Self,
-                            vertex_buffer: wgpu::Buffer,
-                            index_buffer: wgpu::Buffer,
-                            index_count: u32,
+                            buffers: Option<(wgpu::Buffer, wgpu::Buffer)>,
+                            (vertex_count, index_count): (u32, u32),
                             skin: &[SkinVertex],
                             rows: Option<&[u32]>| {
             let skin_buffer =
@@ -10175,9 +10377,12 @@ impl Renderer {
                         ),
                         slots: whole.slots.clone(),
                     });
+            let (vertex_buffer, index_buffer) = buffers.unzip();
             renderer.assets.meshes.insert(GpuMesh {
                 vertex_buffer,
                 index_buffer,
+                geometry_source: None,
+                vertex_count,
                 index_count,
                 skin_buffer: Some(skin_buffer),
                 bounds,
@@ -10210,12 +10415,11 @@ impl Renderer {
                     }
                 })
                 .collect();
-            let (vertex_buffer, index_buffer, index_count) = whole;
+            let (buffers, vertex_count, index_count) = whole;
             let handle = section_mesh(
                 self,
-                vertex_buffer.clone(),
-                index_buffer.clone(),
-                index_count,
+                buffers.map(|(vertices, indices)| (vertices.clone(), indices.clone())),
+                (vertex_count, index_count),
                 &skin,
                 rows.as_deref(),
             );
@@ -10272,9 +10476,8 @@ impl Renderer {
                     });
             let handle = section_mesh(
                 self,
-                vertex_buffer,
-                index_buffer,
-                local.len() as u32,
+                Some((vertex_buffer, index_buffer)),
+                (section_vertices.len() as u32, local.len() as u32),
                 &skin,
                 section_rows.as_deref(),
             );
@@ -10619,11 +10822,11 @@ impl RenderFrame {
                 let Some(target) = self.cloth_meshes.get(copy) else {
                     continue;
                 };
-                self.queue.write_buffer(
-                    target.vertex_buffer(),
-                    0,
-                    bytemuck::cast_slice(scratch.vertices()),
-                );
+                let Some(vertex_buffer) = target.vertex_buffer.as_ref() else {
+                    continue;
+                };
+                self.queue
+                    .write_buffer(vertex_buffer, 0, bytemuck::cast_slice(scratch.vertices()));
                 let particles = painted.particle_count();
                 // The cloth moved: the box it is culled by is the one it moved into rather than
                 // the one it was authored in.
@@ -10661,8 +10864,11 @@ impl RenderFrame {
             mapped_at_creation: false,
         });
         Some(GpuMesh {
-            vertex_buffer,
-            index_buffer: mesh.index_buffer().clone(),
+            vertex_buffer: Some(vertex_buffer),
+            // The source's triangles: its own index buffer, or its slice of the arena.
+            index_buffer: mesh.index_buffer.clone(),
+            geometry_source: Some(mesh.geometry_source.unwrap_or(source)),
+            vertex_count: (bytes / crate::geometry::ARENA_VERTEX_STRIDE) as u32,
             index_count: mesh.index_count(),
             skin_buffer: None,
             bounds: mesh.bounds(),
@@ -15938,7 +16144,10 @@ impl RenderFrame {
                 },
                 &voxel_objects,
                 &voxel_grounds,
-                crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes),
+                (
+                    crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes),
+                    self.geometry.as_ref(),
+                ),
             );
         }
         // Foliage: the trees of every layer that casts shadows, as ordinary instances of their
@@ -16533,7 +16742,9 @@ impl RenderFrame {
                 }
                 let (offset, instance) = objects.locate(b.first);
                 pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                bind_draw_vertices(&mut pass, mesh, posed, arena);
+                if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
+                    continue;
+                }
                 if let Some(skin) = skin.filter(|_| !morphing) {
                     pass.set_bind_group(3, skin_bind_group, &[skin]);
                     let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
@@ -16542,7 +16753,6 @@ impl RenderFrame {
                 if morphing {
                     bind_morphing_draw(&mut pass, morph_groups, mesh, handle, skinned, skin, morph);
                 }
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
             }
             // The cascade's own meshlets, which the GPU culled for this very view. The
@@ -16601,7 +16811,7 @@ impl RenderFrame {
                     (foliage_sets, foliage_layers),
                     &foliage_frame,
                     index,
-                    asset_meshes,
+                    (asset_meshes, arena),
                     materials,
                 );
             }
@@ -16847,22 +17057,21 @@ impl RenderFrame {
                         pass.set_bind_group(1, &material.bind_group, &[]);
                         let (offset, instance) = objects.locate(object);
                         pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                        bind_draw_vertices(
+                        if !bind_draw_geometry(
                             &mut pass,
+                            draw.mesh,
                             mesh,
                             draw.posed.map(|range| range.current),
                             arena,
-                        );
+                        ) {
+                            continue;
+                        }
                         if let Some(skin) = draw.skin_offset {
                             pass.set_bind_group(3, skin_bind_group, &[skin]);
                             let skin_buffer =
                                 mesh.skin_buffer.as_ref().expect("a skinned draw has one");
                             pass.set_vertex_buffer(1, skin_buffer.slice(..));
                         }
-                        pass.set_index_buffer(
-                            mesh.index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
                         pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
                     }
                 }
@@ -17003,7 +17212,9 @@ impl RenderFrame {
                                 screen_space.object_group(objects, b.first);
                             pass.set_bind_group(2, group, &offsets);
                             let mesh = meshes.get(handle).expect("filtered above");
-                            bind_draw_vertices(pass, mesh, posed, arena);
+                            if !bind_draw_geometry(pass, handle, mesh, posed, arena) {
+                                continue;
+                            }
                             if let Some(skin) = skin.filter(|_| !key.morphing) {
                                 pass.set_bind_group(3, screen_space.skin_group(), &[skin, skin]);
                                 let skin_buffer =
@@ -17045,10 +17256,6 @@ impl RenderFrame {
                                         .slice(u64::from(range.current) * stride..),
                                 );
                             }
-                            pass.set_index_buffer(
-                                mesh.index_buffer.slice(..),
-                                wgpu::IndexFormat::Uint32,
-                            );
                             pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                         }
                         // The camera view's meshlets, from the first cull pass. What the deferred
@@ -17082,7 +17289,7 @@ impl RenderFrame {
                             &screen_space.view_group,
                             (foliage_sets, foliage_layers),
                             foliage_frame,
-                            asset_meshes,
+                            (asset_meshes, arena),
                             materials,
                         );
                     };
@@ -17402,7 +17609,9 @@ impl RenderFrame {
                 pass.set_bind_group(1, &material.bind_group, &[]);
                 let (offset, instance) = objects.locate(b.first);
                 pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                bind_draw_vertices(pass, mesh, posed, arena);
+                if !bind_draw_geometry(pass, handle, mesh, posed, arena) {
+                    continue;
+                }
                 if let Some(skin) = skin.filter(|_| !key.morphing) {
                     pass.set_bind_group(3, skin_bind_group, &[skin]);
                     let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
@@ -17411,7 +17620,6 @@ impl RenderFrame {
                 if key.morphing {
                     bind_morphing_draw(pass, morph_groups, mesh, handle, key.skinned, skin, morph);
                 }
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 if indirect {
                     pass.draw_indexed_indirect(indirect_buffer, i as u64 * 20);
                 } else {
@@ -17435,7 +17643,7 @@ impl RenderFrame {
                     frame_bind_group,
                     (foliage_sets, foliage_layers),
                     &foliage_frame,
-                    asset_meshes,
+                    (asset_meshes, arena),
                     materials,
                     depth_reuse,
                 );
@@ -20772,6 +20980,111 @@ fn forward_depth(write: bool, reuse: bool) -> wgpu::DepthStencilState {
     }
 }
 
+/// One pipeline of the scene's set ([`create_scene_pipelines`]): what it is, so the set can be
+/// built in any order and collected in its own.
+#[derive(Debug, Clone, Copy)]
+enum SceneJob {
+    /// A forward pipeline, and whether it is the depth-reuse permutation.
+    Forward(PipelineKey, bool),
+    Meshlet(PipelineKey, bool),
+    /// The mesh-shader one.
+    Task(PipelineKey, bool),
+    /// Whether skinned.
+    Overdraw(bool),
+    /// `Draw::shadow_mode`, and whether skinned.
+    Shadow(u8, bool),
+    Tint(bool),
+}
+
+/// Whether pipelines built at start are built on the worker pool (Phase 33b): on unless
+/// `ACKEE_PARALLEL_PIPELINES=off`, which builds them one after another on the calling thread.
+pub(crate) fn parallel_pipelines() -> bool {
+    if SERIAL_HERE.with(std::cell::Cell::get) {
+        return false;
+    }
+    match PARALLEL_PIPELINES.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => !std::env::var("ACKEE_PARALLEL_PIPELINES").is_ok_and(|value| value == "off"),
+    }
+}
+
+thread_local! {
+    /// Whether this thread builds its pipelines itself ([`SerialPipelines`]).
+    static SERIAL_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While alive, the pipelines this thread builds are built on it alone: for a rebuild inside a
+/// validation error scope (shader hot reload), which wgpu keeps per thread.
+struct SerialPipelines(bool);
+
+impl SerialPipelines {
+    fn begin() -> Self {
+        Self(SERIAL_HERE.with(|serial| serial.replace(true)))
+    }
+}
+
+impl Drop for SerialPipelines {
+    fn drop(&mut self) {
+        SERIAL_HERE.with(|serial| serial.set(self.0));
+    }
+}
+
+/// [`set_parallel_pipelines`]: 0 for the environment's say, 1 off, 2 on.
+static PARALLEL_PIPELINES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Builds the next renderers' pipelines on the worker pool (`Some(true)`), one after another
+/// (`Some(false)`), or as `ACKEE_PARALLEL_PIPELINES` says (`None`, the default): for a test
+/// that compares the two in one process, where setting the variable would be `unsafe`.
+#[doc(hidden)]
+pub fn set_parallel_pipelines(parallel: Option<bool>) {
+    let value = match parallel {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    PARALLEL_PIPELINES.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Builds one pipeline (or anything else) per job, on the worker pool with the calling thread
+/// taking its share, and hands them back in the jobs' order (Phase 33b): a start's pipelines are
+/// the same set whichever thread built which. Serial where [`parallel_pipelines`] says so.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn build_in_order<J: Copy + Sync, R: Send>(
+    jobs: &[J],
+    build: impl Fn(J) -> R + Send + Sync,
+) -> Vec<R> {
+    match parallel_pipelines() {
+        true => ackee_core::tasks::par_chunks_here(jobs, 1, |_, job| build(job[0])),
+        false => jobs.iter().map(|&job| build(job)).collect(),
+    }
+}
+
+/// Builds two things side by side on the worker pool (Phase 33b): two of the renderer's parts
+/// whose pipelines do not depend on each other. One after the other where
+/// [`parallel_pipelines`] says so.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn build_both<A: Send, B: Send>(
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    match parallel_pipelines() {
+        true => ackee_core::tasks::join(a, b),
+        false => (a(), b()),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn build_both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    (a(), b())
+}
+
+/// wasm32 has no pool, and WebGPU's objects are not `Send`: the jobs run here, in order.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn build_in_order<J: Copy, R>(jobs: &[J], build: impl Fn(J) -> R) -> Vec<R> {
+    jobs.iter().map(|&job| build(job)).collect()
+}
+
 fn create_scene_pipelines(
     device: &wgpu::Device,
     layouts: &SceneLayouts<'_>,
@@ -20894,59 +21207,44 @@ fn create_scene_pipelines(
             cache,
         })
     };
-    let forward = PipelineKey::all()
-        .map(|key| (key, forward_pipeline(key, false)))
-        .collect();
-    let forward_reuse = PipelineKey::all()
-        .filter(|key| key.reuse_key() == Some(*key))
-        .map(|key| (key, forward_pipeline(key, true)))
-        .collect();
 
     // The meshlet path draws the keys it can take and leaves the rest to the vertex path: a
     // skinned mesh is posed rather than fetched, and a transparent one has to be drawn back to
     // front, which a GPU that appends in whatever order its lanes finish cannot promise.
-    let meshlet_pipelines = |reuse: bool| match (meshlet_shader.as_ref(), meshlet_layout.as_ref()) {
-        (Some(shader), Some(layout)) => PipelineKey::all()
-            .filter(|key| key.takes_meshlets() && (!reuse || key.reuse_key() == Some(*key)))
-            .map(|key| {
-                let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("ackee meshlet pipeline"),
-                    layout: Some(layout),
-                    vertex: wgpu::VertexState {
-                        module: shader,
-                        entry_point: Some("vs_meshlet"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: wgpu::PrimitiveState {
-                        cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(forward_depth(true, reuse)),
-                    multisample: Default::default(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: shader,
-                        entry_point: Some(forward_entry(
-                            key.template,
-                            reuse && shaders.early_feedback,
-                        )),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: crate::post::HDR_FORMAT,
-                            blend: Some(wgpu::BlendState::REPLACE),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache,
-                });
-                (key, pipeline)
-            })
-            .collect(),
-        _ => std::collections::HashMap::new(),
+    let meshlet_pipeline = |key: PipelineKey, reuse: bool| {
+        let (Some(shader), Some(layout)) = (meshlet_shader.as_ref(), meshlet_layout.as_ref())
+        else {
+            unreachable!("only asked for where the meshlet path is");
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee meshlet pipeline"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_meshlet"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(forward_depth(true, reuse)),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(forward_entry(key.template, reuse && shaders.early_feedback)),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache,
+        })
     };
-    let meshlet = meshlet_pipelines(false);
-    let meshlet_reuse = meshlet_pipelines(true);
 
     // The same keys again through a mesh shader, where the adapter has one. The
     // fragment stages are the forward shader's either way, which is what makes the two paths
@@ -20957,11 +21255,11 @@ fn create_scene_pipelines(
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
         })
     });
-    let meshlet_task_pipelines = |reuse: bool| match (mesh_shader.as_ref(), layouts.meshlet) {
-        (Some(shader), Some(meshlet)) if layouts.mesh_shaders => {
-            // The same groups the vertex path binds: a mesh shader reads the same objects and
-            // the same tables, and the layouts say so, so one bind group serves both.
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    // The same groups the vertex path binds: a mesh shader reads the same objects and the same
+    // tables, and the layouts say so, so one bind group serves both.
+    let task_layout = match (mesh_shader.as_ref(), layouts.meshlet) {
+        (Some(_), Some(meshlet)) if layouts.mesh_shaders => Some(device.create_pipeline_layout(
+            &wgpu::PipelineLayoutDescriptor {
                 label: Some("ackee meshlet mesh layout"),
                 bind_group_layouts: &[
                     Some(layouts.frame),
@@ -20970,49 +21268,43 @@ fn create_scene_pipelines(
                     Some(meshlet),
                 ],
                 immediate_size: 0,
-            });
-            PipelineKey::all()
-                .filter(|key| key.takes_meshlets() && (!reuse || key.reuse_key() == Some(*key)))
-                .map(|key| {
-                    let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
-                        label: Some("ackee meshlet mesh pipeline"),
-                        layout: Some(&layout),
-                        task: None,
-                        mesh: wgpu::MeshState {
-                            module: shader,
-                            entry_point: Some("ms_meshlet"),
-                            compilation_options: crate::shader::mesh_stage_options(),
-                        },
-                        primitive: wgpu::PrimitiveState {
-                            cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
-                            ..Default::default()
-                        },
-                        depth_stencil: Some(forward_depth(true, reuse)),
-                        multisample: Default::default(),
-                        fragment: Some(wgpu::FragmentState {
-                            module: shader,
-                            entry_point: Some(forward_entry(
-                                key.template,
-                                reuse && shaders.early_feedback,
-                            )),
-                            compilation_options: Default::default(),
-                            targets: &[Some(wgpu::ColorTargetState {
-                                format: crate::post::HDR_FORMAT,
-                                blend: Some(wgpu::BlendState::REPLACE),
-                                write_mask: wgpu::ColorWrites::ALL,
-                            })],
-                        }),
-                        multiview: None,
-                        cache,
-                    });
-                    (key, pipeline)
-                })
-                .collect()
-        }
-        _ => std::collections::HashMap::new(),
+            },
+        )),
+        _ => None,
     };
-    let meshlet_tasks = meshlet_task_pipelines(false);
-    let meshlet_tasks_reuse = meshlet_task_pipelines(true);
+    let task_pipeline = |key: PipelineKey, reuse: bool| {
+        let (Some(shader), Some(layout)) = (mesh_shader.as_ref(), task_layout.as_ref()) else {
+            unreachable!("only asked for where mesh shaders are");
+        };
+        device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+            label: Some("ackee meshlet mesh pipeline"),
+            layout: Some(layout),
+            task: None,
+            mesh: wgpu::MeshState {
+                module: shader,
+                entry_point: Some("ms_meshlet"),
+                compilation_options: crate::shader::mesh_stage_options(),
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(forward_depth(true, reuse)),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(forward_entry(key.template, reuse && shaders.early_feedback)),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+            cache,
+        })
+    };
 
     // Opaque shadows only need positions; masked ones also read UVs and the material.
     let masked_attributes = [
@@ -21211,6 +21503,79 @@ fn create_scene_pipelines(
             cache,
         })
     };
+
+    // Every pipeline of the set, in the order they were once built one after another (Phase
+    // 33b): built on the worker pool, the calling thread taking its share, and collected in
+    // this order, so the set is the one a serial build makes. `ACKEE_PARALLEL_PIPELINES=off`
+    // builds them on this thread alone, which is how the two are compared.
+    let meshlets = meshlet_shader.is_some() && meshlet_layout.is_some();
+    let tasks = task_layout.is_some();
+    let meshlet_keys = |reuse: bool| {
+        PipelineKey::all()
+            .filter(move |key| key.takes_meshlets() && (!reuse || key.reuse_key() == Some(*key)))
+    };
+    let mut jobs: Vec<SceneJob> = Vec::new();
+    jobs.extend(PipelineKey::all().map(|key| SceneJob::Forward(key, false)));
+    jobs.extend(
+        PipelineKey::all()
+            .filter(|key| key.reuse_key() == Some(*key))
+            .map(|key| SceneJob::Forward(key, true)),
+    );
+    for reuse in [false, true] {
+        if meshlets {
+            jobs.extend(meshlet_keys(reuse).map(|key| SceneJob::Meshlet(key, reuse)));
+        }
+    }
+    for reuse in [false, true] {
+        if tasks {
+            jobs.extend(meshlet_keys(reuse).map(|key| SceneJob::Task(key, reuse)));
+        }
+    }
+    jobs.extend([false, true].map(SceneJob::Overdraw));
+    for mode in 0..3 {
+        jobs.extend([false, true].map(|skinned| SceneJob::Shadow(mode, skinned)));
+    }
+    if layouts.coloured_shadows {
+        jobs.extend([false, true].map(SceneJob::Tint));
+    }
+    let build = |job: SceneJob| match job {
+        SceneJob::Forward(key, reuse) => forward_pipeline(key, reuse),
+        SceneJob::Meshlet(key, reuse) => meshlet_pipeline(key, reuse),
+        SceneJob::Task(key, reuse) => task_pipeline(key, reuse),
+        SceneJob::Overdraw(skinned) => overdraw(skinned),
+        SceneJob::Shadow(mode, skinned) => shadow(mode, skinned),
+        SceneJob::Tint(skinned) => tint(skinned),
+    };
+    let built = build_in_order(&jobs, build);
+    let mut forward = std::collections::HashMap::new();
+    let mut forward_reuse = std::collections::HashMap::new();
+    let mut meshlet = std::collections::HashMap::new();
+    let mut meshlet_reuse = std::collections::HashMap::new();
+    let mut meshlet_tasks = std::collections::HashMap::new();
+    let mut meshlet_tasks_reuse = std::collections::HashMap::new();
+    let mut overdraw_pipelines = Vec::with_capacity(2);
+    let mut shadow_pipelines = Vec::with_capacity(6);
+    let mut tints = Vec::with_capacity(2);
+    for (job, pipeline) in jobs.into_iter().zip(built) {
+        match job {
+            SceneJob::Forward(key, false) => drop(forward.insert(key, pipeline)),
+            SceneJob::Forward(key, true) => drop(forward_reuse.insert(key, pipeline)),
+            SceneJob::Meshlet(key, false) => drop(meshlet.insert(key, pipeline)),
+            SceneJob::Meshlet(key, true) => drop(meshlet_reuse.insert(key, pipeline)),
+            SceneJob::Task(key, false) => drop(meshlet_tasks.insert(key, pipeline)),
+            SceneJob::Task(key, true) => drop(meshlet_tasks_reuse.insert(key, pipeline)),
+            SceneJob::Overdraw(_) => overdraw_pipelines.push(pipeline),
+            SceneJob::Shadow(..) => shadow_pipelines.push(pipeline),
+            SceneJob::Tint(_) => tints.push(pipeline),
+        }
+    }
+    let pair = |pipelines: &mut std::vec::IntoIter<wgpu::RenderPipeline>| {
+        [
+            pipelines.next().expect("built"),
+            pipelines.next().expect("built"),
+        ]
+    };
+    let mut shadow_pipelines = shadow_pipelines.into_iter();
     ScenePipelines {
         forward,
         meshlet,
@@ -21218,16 +21583,13 @@ fn create_scene_pipelines(
         forward_reuse,
         meshlet_reuse,
         meshlet_tasks_reuse,
-        overdraw: [overdraw(false), overdraw(true)],
+        overdraw: pair(&mut overdraw_pipelines.into_iter()),
         shadows: [
-            [shadow(0, false), shadow(0, true)],
-            [shadow(1, false), shadow(1, true)],
-            [shadow(2, false), shadow(2, true)],
+            pair(&mut shadow_pipelines),
+            pair(&mut shadow_pipelines),
+            pair(&mut shadow_pipelines),
         ],
-        tints: match layouts.coloured_shadows {
-            true => vec![tint(false), tint(true)],
-            false => Vec::new(),
-        },
+        tints,
         shadows_morphing: std::collections::HashMap::new(),
         overdraw_morphing: std::collections::HashMap::new(),
         morph_parts: MorphPipelineParts {
@@ -21335,12 +21697,6 @@ fn has_level_parts(lods: &crate::components::MeshLods) -> bool {
     lods.levels.len() > 1 && lods.level_parts.len() == lods.levels.len()
 }
 
-/// Binds a draw's vertices: the mesh's own, or the copy the skinning pass posed into the arena.
-///
-/// A posed copy is an ordinary mesh by the time anything draws it -- the deformation is already
-/// in the numbers -- so this is the whole of what the raster passes had to learn. The indices
-/// stay the source mesh's: posing moves vertices and never re-topologises, and the arena slice
-/// starts at the copy so a mesh-local index lands on the right one.
 /// Binds what a morphing draw needs beyond an ordinary one: the group holding its delta texture
 /// and its eight pairs, and the per-vertex rows in a vertex buffer of its own.
 ///
@@ -21377,12 +21733,29 @@ fn bind_morphing_draw(
     pass.set_vertex_buffer(morph_row_slot(skinned), table.rows.slice(..));
 }
 
-fn bind_draw_vertices(
+/// Binds a draw's vertices and indices: the mesh's slices of the arena (Phase 33a) or its own
+/// buffers, or for its vertices the copy the skinning pass posed into the arena. Returns
+/// whether there is anything to draw.
+///
+/// A posed copy is an ordinary mesh by the time anything draws it -- the deformation is already
+/// in the numbers -- so this is the whole of what the raster passes had to learn. The indices
+/// stay the source mesh's: posing moves vertices and never re-topologises, and the arena slice
+/// starts at the copy so a mesh-local index lands on the right one. A mesh drawn from the arena
+/// is bound the same way, from its first vertex and its first index, so the draw that follows is
+/// issued exactly as it was when every mesh had buffers of its own.
+fn bind_draw_geometry(
     pass: &mut wgpu::RenderPass<'_>,
+    handle: Handle<GpuMesh>,
     mesh: &GpuMesh,
     posed: Option<u32>,
     arena: Option<&GeometryArena>,
-) {
+) -> bool {
+    let Some(buffers) = mesh.buffers(handle, arena) else {
+        return false;
+    };
+    let (Some(vertices), Some(indices)) = (buffers.vertex_slice(), buffers.index_slice()) else {
+        return false;
+    };
     match posed.zip(arena) {
         Some((offset, arena)) => pass.set_vertex_buffer(
             0,
@@ -21390,8 +21763,10 @@ fn bind_draw_vertices(
                 .vertex_buffer()
                 .slice(u64::from(offset) * crate::geometry::ARENA_VERTEX_STRIDE..),
         ),
-        None => pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..)),
+        None => pass.set_vertex_buffer(0, vertices),
     }
+    pass.set_index_buffer(indices, wgpu::IndexFormat::Uint32);
+    true
 }
 
 fn model_scale(model: &Mat4) -> f32 {

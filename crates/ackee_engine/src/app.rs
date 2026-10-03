@@ -418,6 +418,16 @@ impl App {
                 renderer.finish_virtual_streaming();
             }
         }
+        // The same for preloads (Phase 32b): a fixed-step run finishes what it started at the
+        // end of the frame, so what gameplay reads of their progress is the same on every run.
+        if fixed_delta.is_some()
+            && self
+                .world
+                .resource::<crate::preload::BackgroundPreloads>()
+                .is_none()
+        {
+            crate::preload::finish_preloads(&mut self.world);
+        }
         drop(frame_scope);
         ackee_core::profile::end_frame();
         crate::game::end_ui_frame(&mut self.world);

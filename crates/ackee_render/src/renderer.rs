@@ -1736,6 +1736,9 @@ pub(crate) struct FrameSettings {
     cloth_step: Option<f32>,
     /// The world's step, which is what everything that adapts over time adapts by.
     frame_delta: f32,
+    /// The frame's real step, which the pause and the time scale leave alone (Phase 32a): what
+    /// auto-exposure and the upscalers go by.
+    frame_real_delta: f32,
     physical_camera: Option<crate::exposure::PhysicalCamera>,
     /// The profiler's frame when the world was read, which is the frame the GPU's timings
     /// are filed under.
@@ -3990,9 +3993,14 @@ pub(crate) struct RenderFrame {
     /// Transient textures for the frame graph (the depth buffer).
     graph_pool: TexturePool,
     shader_sources: ShaderSources,
-    /// The frame's time step in seconds, for anything that adapts over time (auto-exposure).
-    /// Read from the world's `Time`, so a fixed-step replay adapts in fixed steps.
+    /// The game's time step in seconds, for what moves with the world (the pupils, hair and
+    /// cloth without a fixed step of their own). Read from the world's `Time`, so a fixed-step
+    /// replay adapts in fixed steps, and zero while the game is paused.
     frame_delta: f32,
+    /// The frame's real time step in seconds (`Time::real_delta`), which a pause or a time scale
+    /// leaves alone: what auto-exposure adapts by, so a paused frame does not darken, and what
+    /// the upscalers are told. The game's step unpaused at scale 1.
+    frame_real_delta: f32,
     /// Where every pupil in the scene is, and how it got there. One adaptation for the frame
     /// rather than one per eye: two characters in a room are looking at the same light.
     pupil: crate::faces::PupilAdaptation,
@@ -5259,6 +5267,7 @@ impl Renderer {
             hair_step: None,
             cloth_step: None,
             frame_delta: 1.0 / 60.0,
+            frame_real_delta: 1.0 / 60.0,
             physical_camera: None,
             profiler_frame: None,
             render_scale: RenderScale {
@@ -5378,6 +5387,7 @@ impl Renderer {
                 graph_pool: TexturePool::new(),
                 shader_sources,
                 frame_delta: 1.0 / 60.0,
+                frame_real_delta: 1.0 / 60.0,
                 pupil: Default::default(),
                 pupil_override: None,
                 pupil_radius: 1.0,
@@ -11490,15 +11500,18 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         // A lost device draws nothing more; the caller stops on the error (`device_health.rs`).
         self.assets.health.check()?;
-        // What adapts over time adapts by the world's step, so a fixed-step replay repeats.
-        let frame_delta = world
+        // What adapts over time adapts by the world's step, so a fixed-step replay repeats: the
+        // game's step for what moves with the world, the real one for what follows the screen.
+        let (frame_delta, frame_real_delta) = world
             .resource::<ackee_core::Time>()
-            .map_or(1.0 / 60.0, ackee_core::Time::delta_secs);
+            .map_or((1.0 / 60.0, 1.0 / 60.0), |time| {
+                (time.delta_secs(), time.real_delta_secs())
+            });
         let physical_camera = camera.and_then(|(_, camera)| camera.physical);
         self.refresh_hidden(world);
         self.refresh_appearances(world);
         let extract_scope = ackee_core::profile::scope("render extract");
-        let settings = self.take_frame_settings(frame_delta, physical_camera);
+        let settings = self.take_frame_settings(frame_delta, frame_real_delta, physical_camera);
         let changes = std::mem::take(&mut self.assets.pending);
         // The size the frame half will draw at, which is what the camera's aspect follows. With
         // a render thread this frame is read while the frame before is still being drawn, so
@@ -11518,6 +11531,7 @@ impl Renderer {
     fn take_frame_settings(
         &mut self,
         frame_delta: f32,
+        frame_real_delta: f32,
         physical_camera: Option<crate::exposure::PhysicalCamera>,
     ) -> FrameSettings {
         FrameSettings {
@@ -11527,6 +11541,7 @@ impl Renderer {
             material_table_stale: std::mem::take(&mut self.assets.settings.material_table_stale),
             pupil_reset: std::mem::take(&mut self.assets.settings.pupil_reset),
             frame_delta,
+            frame_real_delta,
             physical_camera,
             profiler_frame: ackee_core::profile::current_frame(),
             ..self.assets.settings.clone()
@@ -11564,6 +11579,7 @@ impl RenderFrame {
             hair_step,
             cloth_step,
             frame_delta,
+            frame_real_delta,
             physical_camera,
             profiler_frame,
             render_scale,
@@ -11630,6 +11646,7 @@ impl RenderFrame {
         self.hair_step = hair_step;
         self.cloth_step = cloth_step;
         self.frame_delta = frame_delta;
+        self.frame_real_delta = frame_real_delta;
         self.frame_camera_physical = physical_camera;
         self.profiler_frame = profiler_frame;
         self.frame_generation.set_enabled(frame_generation);
@@ -15436,7 +15453,7 @@ impl RenderFrame {
                 near: camera.near,
                 far: camera.far,
                 vertical_fov: 2.0 * (1.0 / camera.projection.y_axis.y).atan(),
-                delta_seconds: self.frame_delta,
+                delta_seconds: self.frame_real_delta,
                 world_to_view: camera.projection.inverse() * view_proj,
                 view_to_clip: camera.projection,
                 cut: self.screen_space.history.view_proj.is_none()
@@ -15784,7 +15801,9 @@ impl RenderFrame {
         // applies follows both, and neither is known when the settings were last written.
         self.post
             .write_frame_params(&self.queue, self.frame_camera_physical.as_ref());
-        let delta = self.frame_delta;
+        // Real time: exposure adapts by it, so a paused frame does not darken, and the upscalers
+        // are told how long the frame really was.
+        let delta = self.frame_real_delta;
         // Whether the forward pass tests against the pre-pass's depth rather than drawing its
         // own (`Renderer::set_depth_reuse`): where the pre-pass drew everything opaque the
         // forward pass draws, with the same levels of detail, dither and cut-outs. Not where

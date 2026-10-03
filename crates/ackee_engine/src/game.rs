@@ -217,6 +217,8 @@ pub mod labels {
     pub const REVERB_ZONES: &str = "reverb zones";
     /// Update: gameplay `on_begin_play` / `on_tick` callbacks (and module hot reload).
     pub const SCRIPTS: &str = "scripts";
+    /// Update: starts the preloads gameplay asked for and moves the running ones along.
+    pub const PRELOADS: &str = "preloads";
     /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
     pub const ENGINE_REQUESTS: &str = "engine requests";
     /// Update: gives new scene entities their network ids.
@@ -618,9 +620,19 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // The preloads gameplay asked for start on the I/O workers, and the ones running move
+            // along (Phase 32b): after the scripts that ask, before the requests that spawn.
+            system(crate::preload::update_preloads)
+                .label(PRELOADS)
+                .after(SCRIPTS)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::Update,
             // Prefab spawns, scene loads and despawns upload and release what they draw.
             system(process_requests)
                 .label(ENGINE_REQUESTS)
+                .after(PRELOADS)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -1224,6 +1236,9 @@ pub fn process_requests(world: &mut World) {
     // it: the one-shot lines, then the loop and bus lines.
     crate::audio::apply_requests(world, &assets.root, requests.audio);
     for prefab in requests.prefabs {
+        // A prefab still preloading is waited for rather than decoded a second time, so what
+        // this frame spawns never depends on how fast the disk was (Phase 32b).
+        crate::preload::wait_for(world, &prefab.path);
         let desc = EntityDesc {
             prefab: Some(prefab.path.clone()),
             transform: TransformDesc::from_transform(&prefab.transform),
@@ -1275,6 +1290,11 @@ pub fn process_requests(world: &mut World) {
     // and there is nothing left of that to put back: the new file is what is read, once.
     let mut assets = assets;
     let replaced = requests.load_scene.is_some();
+    // A scene change is a loading moment: whatever is preloading finishes first, so the scene
+    // that spawns finds in the cache everything that was asked for ahead of it.
+    if requests.reload || replaced || requests.load.is_some() {
+        crate::preload::finish_preloads(world);
+    }
     if let Some(path) = &requests.load_scene {
         let path = assets.root.join(path);
         if path.is_file() {
@@ -1320,6 +1340,7 @@ pub fn process_requests(world: &mut World) {
                     Err(error) => ackee_core::log::error!(%error, "reload failed"),
                 }
                 free_unused_render_assets(world);
+                crate::preload::release_scene_preloads(world);
                 if let Some(globals) = world.resource_mut::<Globals>() {
                     globals.0.extend(carried);
                 }
@@ -1348,6 +1369,7 @@ pub fn process_requests(world: &mut World) {
                     ackee_report::telemetry_scene_loaded("(a saved game)", started.elapsed());
                 }
                 free_unused_render_assets(world);
+                crate::preload::release_scene_preloads(world);
             }
             Err(error) => ackee_core::log::error!(%error, "load failed"),
         }
@@ -3298,6 +3320,12 @@ struct RenderAssetCache {
     /// Cluster DAGs loaded from `*.ackgeo` files, by the model they belong to.
     virtual_meshes: HashMap<PathBuf, Handle<ackee_render::VirtualMesh>>,
     models: HashMap<PathBuf, ModelData>,
+    /// Material textures a preload decoded (Phase 32b) and no material has uploaded yet, by
+    /// file, the colour space their slot reads them in and whether they were decoded for the
+    /// Downlevel tier. Taken by the first material that wants one; dropped with the preload.
+    preloaded_textures: HashMap<(PathBuf, ColorSpace, bool), crate::texture_settings::LoadedTexture>,
+    /// Sprite, particle and UI images a preload decoded and nothing has uploaded yet.
+    preloaded_images: HashMap<PathBuf, ackee_asset::ImageData>,
     /// Skeletons and clips of skinned glTF models, shared by their animators.
     skinned: HashMap<PathBuf, SharedAnimation>,
     /// Compiled `*.animgraph.ron` files, shared by the entities that play them. Compiling is
@@ -3480,7 +3508,8 @@ struct AssetWatch {
 const SWEEP_IN_FRAME: usize = 64;
 
 fn asset_watch(world: &mut World) -> (&mut AssetWatch, f32) {
-    let now = world.resource::<Time>().map_or(0.0, Time::elapsed_secs);
+    // Real time: a paused game still picks up an edited file.
+    let now = world.resource::<Time>().map_or(0.0, Time::real_elapsed_secs);
     if world.resource::<AssetWatch>().is_none() {
         let scene_modified = world
             .resource::<GameAssets>()
@@ -3860,7 +3889,14 @@ fn load_texture(world: &mut World, path: &Path) -> Option<Handle<GpuTexture>> {
     {
         return Some(*handle);
     }
-    match ackee_asset::load_image(path) {
+    let preloaded = world
+        .resource_mut::<RenderAssetCache>()
+        .and_then(|cache| cache.preloaded_images.remove(path));
+    let loaded = match preloaded {
+        Some(image) => Ok(image),
+        None => ackee_asset::load_image(path),
+    };
+    match loaded {
         Ok(image) => {
             let handle = world
                 .resource_mut::<Renderer>()
@@ -5358,7 +5394,14 @@ fn material_file_texture(
         return Some(handle.into());
     }
     let downlevel = renderer.caps().tier == ackee_render::Tier::Downlevel;
-    match crate::texture_settings::load_material_texture(path, color_space, downlevel) {
+    let preloaded = cache
+        .preloaded_textures
+        .remove(&(path.to_owned(), color_space, downlevel));
+    let loaded = match preloaded {
+        Some(texture) => Ok(texture),
+        None => crate::texture_settings::load_material_texture(path, color_space, downlevel),
+    };
+    match loaded {
         Ok(texture) => {
             let options = TextureOptions {
                 color_space: texture.color_space,
@@ -5525,7 +5568,20 @@ pub fn mesh_source(path: &Path) -> std::path::PathBuf {
 
 fn load_gltf_into<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a ModelData> {
     if !cache.models.contains_key(path) {
-        match ackee_asset::load_gltf(path) {
+        store_model(cache, path, ackee_asset::load_gltf(path));
+    }
+    cache.models.get(path)
+}
+
+/// Keeps a decoded model in the cache (with its skeleton and clips, for a skinned one), or logs
+/// why it could not be decoded. False for the latter.
+fn store_model(
+    cache: &mut RenderAssetCache,
+    path: &Path,
+    decoded: Result<ModelData, ackee_asset::AssetError>,
+) -> bool {
+    {
+        match decoded {
             Ok(model) if !model.primitives.is_empty() => {
                 cache.watch(path);
                 // Any skinned primitive makes the model a skinned one. A character's first
@@ -5543,12 +5599,128 @@ fn load_gltf_into<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'
                     );
                 }
                 cache.models.insert(path.to_owned(), model);
+                true
             }
-            Ok(_) => ackee_core::log::error!(path = %path.display(), "glTF has no meshes"),
-            Err(error) => ackee_core::log::error!(%error, "cannot load glTF"),
+            Ok(_) => {
+                ackee_core::log::error!(path = %path.display(), "glTF has no meshes");
+                false
+            }
+            Err(error) => {
+                ackee_core::log::error!(%error, "cannot load glTF");
+                false
+            }
         }
     }
-    cache.models.get(path)
+}
+
+fn render_cache(world: &mut World) -> &mut RenderAssetCache {
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    world
+        .resource_mut::<RenderAssetCache>()
+        .expect("inserted above")
+}
+
+/// Whether the cache already has what a preload would decode (Phase 32b).
+pub(crate) fn is_cached(world: &World, dependency: &crate::preload::Dependency) -> bool {
+    use crate::preload::Dependency;
+    let Some(cache) = world.resource::<RenderAssetCache>() else {
+        return false;
+    };
+    match dependency {
+        Dependency::Model(path) => cache.models.contains_key(path),
+        Dependency::Texture(path, space, downlevel) => {
+            cache.material_textures.contains_key(&(path.clone(), *space))
+                || cache
+                    .preloaded_textures
+                    .contains_key(&(path.clone(), *space, *downlevel))
+        }
+        Dependency::Image(path) => {
+            cache.textures.contains_key(path) || cache.preloaded_images.contains_key(path)
+        }
+    }
+}
+
+/// A model a preload decoded, into the cache as a spawn would have put it. A model the cache
+/// already has (a spawn got there first) is left as it is.
+pub(crate) fn store_preloaded_model(
+    world: &mut World,
+    path: &Path,
+    decoded: Result<ModelData, ackee_asset::AssetError>,
+) -> bool {
+    let cache = render_cache(world);
+    if cache.models.contains_key(path) {
+        return true;
+    }
+    store_model(cache, path, decoded)
+}
+
+/// A material texture a preload decoded, kept until a material uploads it.
+pub(crate) fn store_preloaded_texture(
+    world: &mut World,
+    path: &Path,
+    space: ColorSpace,
+    downlevel: bool,
+    decoded: Result<crate::texture_settings::LoadedTexture, ackee_asset::AssetError>,
+) -> bool {
+    match decoded {
+        Ok(texture) => {
+            let cache = render_cache(world);
+            if !cache.material_textures.contains_key(&(path.to_owned(), space)) {
+                cache
+                    .preloaded_textures
+                    .insert((path.to_owned(), space, downlevel), texture);
+            }
+            true
+        }
+        Err(error) => {
+            ackee_core::log::error!(%error, "cannot load texture");
+            false
+        }
+    }
+}
+
+/// A sprite's or the UI's image a preload decoded, kept until something draws it.
+pub(crate) fn store_preloaded_image(
+    world: &mut World,
+    path: &Path,
+    decoded: Result<ackee_asset::ImageData, ackee_asset::AssetError>,
+) -> bool {
+    match decoded {
+        Ok(image) => {
+            let cache = render_cache(world);
+            if !cache.textures.contains_key(path) {
+                cache.preloaded_images.insert(path.to_owned(), image);
+            }
+            true
+        }
+        Err(error) => {
+            ackee_core::log::error!(%error, "cannot load texture");
+            false
+        }
+    }
+}
+
+/// Drops the textures and images preloads decoded that nothing uploaded: what a replaced
+/// scene's preloads leave behind.
+pub(crate) fn drop_preloaded_textures(world: &mut World) {
+    if let Some(cache) = world.resource_mut::<RenderAssetCache>() {
+        cache.preloaded_textures.clear();
+        cache.preloaded_images.clear();
+    }
+}
+
+/// The texture files a material names with the colour space each slot reads its file in: what
+/// a preload decodes for it.
+pub(crate) fn material_texture_spaces(material: &SceneMaterial) -> Vec<(&str, ColorSpace)> {
+    MaterialMap::ALL
+        .iter()
+        .filter_map(|map| {
+            map.scene_file(material)
+                .map(|file| (file, map.color_space(material.template)))
+        })
+        .collect()
 }
 
 /// Snapshots scene entities (transforms, velocities, script properties) and globals.

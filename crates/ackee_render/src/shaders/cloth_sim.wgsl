@@ -158,206 +158,212 @@ fn cs_cloth(@builtin(local_invocation_index) tid: u32) {
     let iterations = max(u32(sim.step.z), 1u);
     let delta = sim.gravity.w / f32(substeps);
 
-    // A frame with no step to take still rebuilds nothing: the arena already holds the skinned
-    // pose, which is what a cloth of no elapsed time looks like.
-    if particles == 0u || delta <= 0.0 {
+    // A first frame (or a teleport) with no step to take rebuilds nothing: the arena already
+    // holds the skinned pose, which is what a cloth of no elapsed time looks like.
+    if particles == 0u || (delta <= 0.0 && (flags & FLAG_RESET) != 0u) {
         return;
     }
+    // A cloth that has been simulating and is given no time -- a paused game (Phase 32a) --
+    // holds the pose it has: nothing is integrated or solved, and the copy is given the
+    // simulated positions again rather than left with the skinned ones under them.
+    let hold = delta <= 0.0;
 
-    // The first frame, and every teleport: the cloth is where skinning has it, at rest.
-    if (flags & FLAG_RESET) != 0u {
-        for (var i = tid; i < particles; i += THREADS) {
-            let anchor = vec4<f32>(skinned_at(i), 0.0);
-            positions[i] = anchor;
-            previous[i] = anchor;
-        }
-    }
-    workgroupBarrier();
-    storageBarrier();
-
-    // The wind, once, over the pose the frame began in -- exactly as the CPU simulation does it,
-    // so a gust is the same gust on both paths. A triangle is pushed by how squarely it faces the
-    // wind; a particle's mass grows with the cloth around it just as the push does, so what it
-    // feels is the mean over its own triangles.
-    let windy = sim.wind.w > 0.0 && dot(sim.wind.xyz, sim.wind.xyz) > 0.0;
-    for (var i = tid; i < particles; i += THREADS) {
-        var push = vec3<f32>(0.0);
-        if windy {
-            let first = topology[sim.offsets.w + i];
-            let end = topology[sim.offsets.w + i + 1u];
-            var count = 0u;
-            for (var at = first; at < end; at += 1u) {
-                let triangle = topology[sim.offsets2.x + at] * 3u;
-                let a = positions[topology[sim.offsets2.y + triangle]].xyz;
-                let b = positions[topology[sim.offsets2.y + triangle + 1u]].xyz;
-                let c = positions[topology[sim.offsets2.y + triangle + 2u]].xyz;
-                let cross_product = cross(b - a, c - a);
-                let area = length(cross_product);
-                count += 1u;
-                if area > 1e-12 {
-                    let normal = cross_product / area;
-                    let strength = cloth_gust((a + b + c) / 3.0);
-                    push += normal * dot(normal, sim.wind.xyz) * (strength * sim.wind.w * 3.0);
-                }
+    if !hold {
+        // The first frame, and every teleport: the cloth is where skinning has it, at rest.
+        if (flags & FLAG_RESET) != 0u {
+            for (var i = tid; i < particles; i += THREADS) {
+                let anchor = vec4<f32>(skinned_at(i), 0.0);
+                positions[i] = anchor;
+                previous[i] = anchor;
             }
-            push /= f32(max(count, 1u));
-        }
-        scratch[i] = vec4<f32>(push, 0.0);
-    }
-    workgroupBarrier();
-    storageBarrier();
-
-    let keep = pow(clamp(sim.step.x, 0.0, 1.0), delta);
-    let margin = sim.solve.x;
-    let friction = clamp(sim.solve.y, 0.0, 1.0);
-    let capsules = u32(sim.solve.w);
-    let stretch_alpha = sim.material.x / (delta * delta);
-    let bend_alpha = sim.material.y / (delta * delta);
-    let leash = sim.material.z;
-    let rest_scale = sim.material.w;
-    let separation = sim.gust.z;
-    let cell_size = max(sim.gust.w, 1e-4);
-    let self_collision = (flags & FLAG_SELF_COLLISION) != 0u && separation > 0.0;
-
-    for (var s = 0u; s < substeps; s += 1u) {
-        // Pinned particles are wherever skinning has them and have no say in the matter; the
-        // rest integrate.
-        for (var i = tid; i < particles; i += THREADS) {
-            let anchor = skinned_at(i);
-            if paint_of(i) <= 0.0 {
-                positions[i] = vec4<f32>(anchor, 0.0);
-                previous[i] = vec4<f32>(anchor, 0.0);
-                continue;
-            }
-            let p = positions[i].xyz;
-            let q = previous[i].xyz;
-            let velocity = (p - q) / delta;
-            let moved = velocity * keep + (sim.gravity.xyz + scratch[i].xyz) * delta;
-            previous[i] = vec4<f32>(p, 0.0);
-            positions[i] = vec4<f32>(p + moved * delta, 0.0);
         }
         workgroupBarrier();
         storageBarrier();
 
-        for (var it = 0u; it < iterations; it += 1u) {
-            // One sweep per colour, each conflict-free within itself and separated from the next
-            // by a barrier: Gauss--Seidel, reordered.
-            for (var colour = 0u; colour < colours; colour += 1u) {
-                let first = topology[sim.offsets.z + colour];
-                let end = topology[sim.offsets.z + colour + 1u];
-                for (var c = first + tid; c < end; c += THREADS) {
-                    let at = c * 4u;
-                    let a = constraints[at];
-                    let b = constraints[at + 1u];
-                    let rest = bitcast<f32>(constraints[at + 2u]) * rest_scale;
-                    let bending = constraints[at + 3u] != 0u;
-                    let wa = select(0.0, 1.0, paint_of(a) > 0.0);
-                    let wb = select(0.0, 1.0, paint_of(b) > 0.0);
-                    if wa + wb == 0.0 {
+        // The wind, once, over the pose the frame began in -- exactly as the CPU simulation does it,
+        // so a gust is the same gust on both paths. A triangle is pushed by how squarely it faces the
+        // wind; a particle's mass grows with the cloth around it just as the push does, so what it
+        // feels is the mean over its own triangles.
+        let windy = sim.wind.w > 0.0 && dot(sim.wind.xyz, sim.wind.xyz) > 0.0;
+        for (var i = tid; i < particles; i += THREADS) {
+            var push = vec3<f32>(0.0);
+            if windy {
+                let first = topology[sim.offsets.w + i];
+                let end = topology[sim.offsets.w + i + 1u];
+                var count = 0u;
+                for (var at = first; at < end; at += 1u) {
+                    let triangle = topology[sim.offsets2.x + at] * 3u;
+                    let a = positions[topology[sim.offsets2.y + triangle]].xyz;
+                    let b = positions[topology[sim.offsets2.y + triangle + 1u]].xyz;
+                    let c = positions[topology[sim.offsets2.y + triangle + 2u]].xyz;
+                    let cross_product = cross(b - a, c - a);
+                    let area = length(cross_product);
+                    count += 1u;
+                    if area > 1e-12 {
+                        let normal = cross_product / area;
+                        let strength = cloth_gust((a + b + c) / 3.0);
+                        push += normal * dot(normal, sim.wind.xyz) * (strength * sim.wind.w * 3.0);
+                    }
+                }
+                push /= f32(max(count, 1u));
+            }
+            scratch[i] = vec4<f32>(push, 0.0);
+        }
+        workgroupBarrier();
+        storageBarrier();
+
+        let keep = pow(clamp(sim.step.x, 0.0, 1.0), delta);
+        let margin = sim.solve.x;
+        let friction = clamp(sim.solve.y, 0.0, 1.0);
+        let capsules = u32(sim.solve.w);
+        let stretch_alpha = sim.material.x / (delta * delta);
+        let bend_alpha = sim.material.y / (delta * delta);
+        let leash = sim.material.z;
+        let rest_scale = sim.material.w;
+        let separation = sim.gust.z;
+        let cell_size = max(sim.gust.w, 1e-4);
+        let self_collision = (flags & FLAG_SELF_COLLISION) != 0u && separation > 0.0;
+
+        for (var s = 0u; s < substeps; s += 1u) {
+            // Pinned particles are wherever skinning has them and have no say in the matter; the
+            // rest integrate.
+            for (var i = tid; i < particles; i += THREADS) {
+                let anchor = skinned_at(i);
+                if paint_of(i) <= 0.0 {
+                    positions[i] = vec4<f32>(anchor, 0.0);
+                    previous[i] = vec4<f32>(anchor, 0.0);
+                    continue;
+                }
+                let p = positions[i].xyz;
+                let q = previous[i].xyz;
+                let velocity = (p - q) / delta;
+                let moved = velocity * keep + (sim.gravity.xyz + scratch[i].xyz) * delta;
+                previous[i] = vec4<f32>(p, 0.0);
+                positions[i] = vec4<f32>(p + moved * delta, 0.0);
+            }
+            workgroupBarrier();
+            storageBarrier();
+
+            for (var it = 0u; it < iterations; it += 1u) {
+                // One sweep per colour, each conflict-free within itself and separated from the next
+                // by a barrier: Gauss--Seidel, reordered.
+                for (var colour = 0u; colour < colours; colour += 1u) {
+                    let first = topology[sim.offsets.z + colour];
+                    let end = topology[sim.offsets.z + colour + 1u];
+                    for (var c = first + tid; c < end; c += THREADS) {
+                        let at = c * 4u;
+                        let a = constraints[at];
+                        let b = constraints[at + 1u];
+                        let rest = bitcast<f32>(constraints[at + 2u]) * rest_scale;
+                        let bending = constraints[at + 3u] != 0u;
+                        let wa = select(0.0, 1.0, paint_of(a) > 0.0);
+                        let wb = select(0.0, 1.0, paint_of(b) > 0.0);
+                        if wa + wb == 0.0 {
+                            continue;
+                        }
+                        let offset = positions[b].xyz - positions[a].xyz;
+                        let len = length(offset);
+                        if len < 1e-9 {
+                            continue;
+                        }
+                        let alpha = select(stretch_alpha, bend_alpha, bending);
+                        let lambda = (len - rest) / (wa + wb + alpha);
+                        let correction = offset / len * lambda;
+                        positions[a] = vec4<f32>(positions[a].xyz + correction * wa, 0.0);
+                        positions[b] = vec4<f32>(positions[b].xyz - correction * wb, 0.0);
+                    }
+                    workgroupBarrier();
+                    storageBarrier();
+                }
+                // The leash and the capsules, per particle: what keeps a cape on a body rather than
+                // pouring off it, and what keeps a painted skirt within reach of the leg it belongs
+                // to.
+                for (var i = tid; i < particles; i += THREADS) {
+                    let weight = paint_of(i);
+                    if weight <= 0.0 {
                         continue;
                     }
-                    let offset = positions[b].xyz - positions[a].xyz;
-                    let len = length(offset);
-                    if len < 1e-9 {
-                        continue;
+                    var point = positions[i].xyz;
+                    let anchor = skinned_at(i);
+                    let limit = weight * leash;
+                    if limit < 1e30 {
+                        let offset = point - anchor;
+                        let strayed = length(offset);
+                        if strayed > limit && strayed > 1e-9 {
+                            point = anchor + offset / strayed * limit;
+                        }
                     }
-                    let alpha = select(stretch_alpha, bend_alpha, bending);
-                    let lambda = (len - rest) / (wa + wb + alpha);
-                    let correction = offset / len * lambda;
-                    positions[a] = vec4<f32>(positions[a].xyz + correction * wa, 0.0);
-                    positions[b] = vec4<f32>(positions[b].xyz - correction * wb, 0.0);
+                    var q = previous[i].xyz;
+                    for (var c = 0u; c < capsules; c += 1u) {
+                        let hit = push_out(&point, c, margin);
+                        if hit.w > 0.5 {
+                            // Friction: take some of this substep's sliding out of the speed by
+                            // moving where the particle came from rather than where it is.
+                            let motion = point - q;
+                            let sliding = motion - hit.xyz * dot(motion, hit.xyz);
+                            q += sliding * friction;
+                        }
+                    }
+                    previous[i] = vec4<f32>(q, 0.0);
+                    positions[i] = vec4<f32>(point, 0.0);
                 }
                 workgroupBarrier();
                 storageBarrier();
             }
-            // The leash and the capsules, per particle: what keeps a cape on a body rather than
-            // pouring off it, and what keeps a painted skirt within reach of the leg it belongs
-            // to.
-            for (var i = tid; i < particles; i += THREADS) {
-                let weight = paint_of(i);
-                if weight <= 0.0 {
-                    continue;
-                }
-                var point = positions[i].xyz;
-                let anchor = skinned_at(i);
-                let limit = weight * leash;
-                if limit < 1e30 {
-                    let offset = point - anchor;
-                    let strayed = length(offset);
-                    if strayed > limit && strayed > 1e-9 {
-                        point = anchor + offset / strayed * limit;
-                    }
-                }
-                var q = previous[i].xyz;
-                for (var c = 0u; c < capsules; c += 1u) {
-                    let hit = push_out(&point, c, margin);
-                    if hit.w > 0.5 {
-                        // Friction: take some of this substep's sliding out of the speed by
-                        // moving where the particle came from rather than where it is.
-                        let motion = point - q;
-                        let sliding = motion - hit.xyz * dot(motion, hit.xyz);
-                        q += sliding * friction;
-                    }
-                }
-                previous[i] = vec4<f32>(q, 0.0);
-                positions[i] = vec4<f32>(point, 0.0);
-            }
-            workgroupBarrier();
-            storageBarrier();
-        }
 
-        // Coarse self-collision, once a substep rather than once an iteration: it is the
-        // expensive half of the solve and a skirt that stops passing through itself does not need
-        // it solved to convergence. Off unless the garment asks.
-        if self_collision {
-            let buckets = sim.hash.x;
-            for (var b = tid; b < buckets; b += THREADS) {
-                atomicStore(&grid[b * BUCKET_WORDS], 0u);
-            }
-            workgroupBarrier();
-            storageBarrier();
-            for (var i = tid; i < particles; i += THREADS) {
-                let cell = vec3<i32>(floor(positions[i].xyz / cell_size));
-                let bucket = cell_hash(cell) * BUCKET_WORDS;
-                let slot = atomicAdd(&grid[bucket], 1u);
-                if slot < BUCKET {
-                    atomicStore(&grid[bucket + 1u + slot], i);
+            // Coarse self-collision, once a substep rather than once an iteration: it is the
+            // expensive half of the solve and a skirt that stops passing through itself does not need
+            // it solved to convergence. Off unless the garment asks.
+            if self_collision {
+                let buckets = sim.hash.x;
+                for (var b = tid; b < buckets; b += THREADS) {
+                    atomicStore(&grid[b * BUCKET_WORDS], 0u);
                 }
-            }
-            workgroupBarrier();
-            storageBarrier();
-            for (var i = tid; i < particles; i += THREADS) {
-                if paint_of(i) <= 0.0 {
-                    continue;
+                workgroupBarrier();
+                storageBarrier();
+                for (var i = tid; i < particles; i += THREADS) {
+                    let cell = vec3<i32>(floor(positions[i].xyz / cell_size));
+                    let bucket = cell_hash(cell) * BUCKET_WORDS;
+                    let slot = atomicAdd(&grid[bucket], 1u);
+                    if slot < BUCKET {
+                        atomicStore(&grid[bucket + 1u + slot], i);
+                    }
                 }
-                let point = positions[i].xyz;
-                let cell = vec3<i32>(floor(point / cell_size));
-                var correction = vec3<f32>(0.0);
-                for (var dz = -1; dz <= 1; dz += 1) {
-                    for (var dy = -1; dy <= 1; dy += 1) {
-                        for (var dx = -1; dx <= 1; dx += 1) {
-                            let bucket = cell_hash(cell + vec3<i32>(dx, dy, dz)) * BUCKET_WORDS;
-                            let held = min(atomicLoad(&grid[bucket]), BUCKET);
-                            for (var slot = 0u; slot < held; slot += 1u) {
-                                let other = atomicLoad(&grid[bucket + 1u + slot]);
-                                if other == i || other >= particles {
-                                    continue;
-                                }
-                                let offset = point - positions[other].xyz;
-                                let away = length(offset);
-                                if away < separation && away > 1e-6 {
-                                    // Each of the pair moves half the overlap, so between them
-                                    // they close it.
-                                    correction += offset / away * ((separation - away) * 0.5);
+                workgroupBarrier();
+                storageBarrier();
+                for (var i = tid; i < particles; i += THREADS) {
+                    if paint_of(i) <= 0.0 {
+                        continue;
+                    }
+                    let point = positions[i].xyz;
+                    let cell = vec3<i32>(floor(point / cell_size));
+                    var correction = vec3<f32>(0.0);
+                    for (var dz = -1; dz <= 1; dz += 1) {
+                        for (var dy = -1; dy <= 1; dy += 1) {
+                            for (var dx = -1; dx <= 1; dx += 1) {
+                                let bucket = cell_hash(cell + vec3<i32>(dx, dy, dz)) * BUCKET_WORDS;
+                                let held = min(atomicLoad(&grid[bucket]), BUCKET);
+                                for (var slot = 0u; slot < held; slot += 1u) {
+                                    let other = atomicLoad(&grid[bucket + 1u + slot]);
+                                    if other == i || other >= particles {
+                                        continue;
+                                    }
+                                    let offset = point - positions[other].xyz;
+                                    let away = length(offset);
+                                    if away < separation && away > 1e-6 {
+                                        // Each of the pair moves half the overlap, so between them
+                                        // they close it.
+                                        correction += offset / away * ((separation - away) * 0.5);
+                                    }
                                 }
                             }
                         }
                     }
+                    positions[i] = vec4<f32>(point + correction, 0.0);
                 }
-                positions[i] = vec4<f32>(point + correction, 0.0);
+                workgroupBarrier();
+                storageBarrier();
             }
-            workgroupBarrier();
-            storageBarrier();
         }
     }
 

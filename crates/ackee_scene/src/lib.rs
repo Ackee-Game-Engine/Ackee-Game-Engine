@@ -9,6 +9,7 @@ pub mod format;
 pub mod hierarchy;
 pub mod ids;
 pub mod navigation;
+pub mod preload;
 pub mod reflected;
 pub mod texture_settings;
 pub mod ui;
@@ -20,6 +21,7 @@ use ackee_ecs::Component;
 
 pub use hierarchy::{Children, GlobalTransform, Interpolated, Parent};
 pub use ids::{EntityMap, SceneId};
+pub use preload::{AssetPreloads, PreloadState};
 pub use reflected::{EngineComponent, EngineComponents};
 
 /// Position, rotation and scale of an entity, relative to its [`Parent`] (or to the

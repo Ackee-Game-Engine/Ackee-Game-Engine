@@ -977,7 +977,7 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         println!(
             "note: no dxcompiler.dll/dxil.dll beside this `ackee`, so the game will not trace \
              rays on D3D12 and its reflections will use the screen-space path. \
-             `scripts/fetch-dxc.ps1` copies them from the Windows SDK."
+             `scripts/fetch-dxc.ps1` puts them there."
         );
     }
     // The Agility SDK is optional equipment: worth a line when it travels, since it ships

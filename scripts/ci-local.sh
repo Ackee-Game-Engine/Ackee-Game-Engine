@@ -29,7 +29,7 @@
 #   d3d12         Windows only (Phase 28a): the renderer and upscaler tests on Direct3D 12, every
 #                 parity sample on it twice (byte-identical run to run), and its frames against
 #                 Vulkan's within a tolerance (SSIM and mean error; reports byte for byte), with
-#                 DXC named by path (beside the binaries, ACKEE_DXC_DIR or the Windows SDK)
+#                 DXC named by path (ACKEE_DXC_DIR, beside the binaries or the Windows SDK)
 #
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
@@ -237,13 +237,27 @@ step_d3d12() {
     fi
     local ackee
     ackee=${CARGO_TARGET_DIR:-target}/debug/$(exe ackee)
-    local dxc=${ACKEE_DXC_DIR:-"/c/Program Files (x86)/Windows Kits/10/Redist/D3D/x64"}
+    # DXC: ACKEE_DXC_DIR, else what scripts/fetch-dxc.ps1 put beside the tools (DXC 1.9), else
+    # the Windows SDK's (1.8). The Agility SDK the same way: ACKEE_AGILITY_DIR, else a `D3D12\`
+    # beside that DXC (scripts/fetch-agility.ps1), else the system's runtime.
+    local tools=${CARGO_TARGET_DIR:-target}/debug dxc
+    if [[ -n "${ACKEE_DXC_DIR:-}" ]]; then
+        dxc=$ACKEE_DXC_DIR
+    elif [[ -f "$tools/dxcompiler.dll" && -f "$tools/dxil.dll" ]]; then
+        dxc=$tools
+    else
+        dxc="/c/Program Files (x86)/Windows Kits/10/Redist/D3D/x64"
+    fi
     if [[ ! -f "$dxc/dxcompiler.dll" || ! -f "$dxc/dxil.dll" ]]; then
-        echo "no DXC in '$dxc': install the Windows SDK or set ACKEE_DXC_DIR (scripts/fetch-dxc.ps1)"
+        echo "no DXC in '$dxc': run scripts/fetch-dxc.ps1, set ACKEE_DXC_DIR or install the Windows SDK"
         return 1
     fi
     export ACKEE_DXC_DIR="$dxc"
     export PATH="$(cygpath -u "$dxc"):$PATH"
+    if [[ -z "${ACKEE_AGILITY_DIR:-}" && -f "$dxc/D3D12/D3D12Core.dll" ]]; then
+        export ACKEE_AGILITY_DIR="$dxc"
+    fi
+    echo "DXC from '$dxc'; Agility SDK from '${ACKEE_AGILITY_DIR:-the system}'"
     cargo build -p ackee_cli -p ackee_player || return 1
 
     local status=0

@@ -2299,17 +2299,22 @@ D3D12 refuses an unsigned shader on any machine without Windows Developer Mode. 
 probably has Developer Mode on, so shipping the compiler alone appears to work everywhere you
 test it and fails everywhere it lands.
 
-**Where they come from.** `scripts/fetch-dxc.ps1` copies them out of the Windows SDK:
+**Where they come from.** `scripts/fetch-dxc.ps1` takes them from Microsoft's DirectX Shader
+Compiler redistributable package on NuGet (`Microsoft.Direct3D.DXC`, DXC 1.9 at a pinned
+version), or with `-Source Sdk` from the Windows SDK, whose DXC is 1.8:
 
 ```sh
 pwsh scripts/fetch-dxc.ps1 -Destination target/release
 ```
 
-Not from the [DirectXShaderCompiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
-on GitHub, whose licence has no distributable-code grant and forbids redistribution. The
-Windows SDK lists both files by name as redistributable with a Classic Windows application,
-for x64 and x86 — not arm64, so Windows on ARM takes the screen-space path — and the script
-writes a `DXC-LICENSE.txt` next to them that `ackee package` carries into the game.
+DXC 1.9 compiles Shader Model 6.9, which D3D12 reaches with the Agility SDK beside it (below);
+with 1.8 the ceiling is 6.8. The NuGet package applies the LLVM licence to both files and
+builds them for x64, x86 and arm64; the Windows SDK lists both by name as redistributable with
+a Classic Windows application, for x64 and x86 only. Either way the script writes a
+`DXC-LICENSE.txt` next to them, with the terms of the source it took, that `ackee package`
+carries into the game. Not from the
+[DirectXShaderCompiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
+on GitHub, whose licence has no distributable-code grant and forbids redistribution.
 
 When ray tracing is off on a card that looks like it should trace, the log says what is
 missing — once for the compiler, and once each for ray tracing and for mesh shaders, which are

@@ -35,7 +35,7 @@ fn filter_from(var: impl Fn(&str) -> Option<String>) -> EnvFilter {
     EnvFilter::new("info")
 }
 
-/// Installs the default console logger, filtered as [`filter`] says. Safe to call more than
+/// Installs the default console logger, filtered as `filter` says. Safe to call more than
 /// once; later calls (or an already-installed subscriber) are ignored.
 pub fn init() {
     let _ = tracing_subscriber::fmt()

@@ -1313,7 +1313,7 @@ pub struct WeatherEvent {
 /// This tick's weather events, for native components to poll.
 ///
 /// Native components are **not** called back. That is the same choice the animation events
-/// made, for the same reason (see [`ackee_script_api::AckeeApi::animation_event_count`]): a
+/// made, for the same reason (see `ackee_script_api::AckeeApi::animation_event_count`): a
 /// callback pushed at gameplay would arrive in whatever order the modules happened to be
 /// loaded in, and a count and an index are the same in every language and on every run. So
 /// this list stands for the whole fixed step, whatever reads it, and is rebuilt at the start
@@ -1357,7 +1357,7 @@ struct LastChange(u64);
 ///
 /// Native Rust and C++ components are **not** delivered to at all: they poll
 /// [`WeatherEvents`], for the reason the animation events are polled and because there is no
-/// entity for a callback to arrive on. See [`ackee_script_api::AckeeApi::weather_event_count`].
+/// entity for a callback to arrive on. See `ackee_script_api::AckeeApi::weather_event_count`.
 pub fn update_weather_events(world: &mut World) {
     let Some(weather) = world.resource::<Weather>() else {
         world.remove_resource::<WeatherEvents>();
@@ -1596,7 +1596,7 @@ struct SunBeforeFlash {
 /// [`Weather::flash`] publishes, rather than by the fixed step writing the light: this system
 /// rewrites the rotation every frame, so anything the fixed step wrote into it would be gone
 /// by the time the frame drew. What the sun was is put back bit for bit on the first frame
-/// after the flash ([`SunBeforeFlash`]).
+/// after the flash (`SunBeforeFlash`).
 pub fn update_sun_and_moon(world: &mut World) {
     let Some(weather) = world.resource::<Weather>() else {
         return;

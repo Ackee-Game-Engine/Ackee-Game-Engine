@@ -18,3 +18,16 @@ path = "junit.xml"
 
 [profile.flaky]
 retries = 2
+
+# Phase 30c: local CI runs under nextest. Every test is its own process, so a GPU test opens
+# its own device and builds its own pipelines; letting all of them do that at once would
+# oversubscribe the one GPU and its driver, so the crates that render share a group with a
+# thread limit. Their tests also get longer before they are stopped: on D3D12 a cold process
+# compiles every shader through DXC.
+[test-groups]
+gpu = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = 'rdeps(ackee_render) | package(ackee_upscale) | package(ackee_ngx)'
+test-group = 'gpu'
+slow-timeout = { period = "120s", terminate-after = 15 }

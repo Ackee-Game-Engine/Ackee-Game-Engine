@@ -12,7 +12,7 @@ use super::shim::{
     self, D3d12RrImages, DlssFrame, OptimalSettings, RrCreate, RrEntryPoints, RrFrame, Shim,
     VkRrImages,
 };
-use crate::{Quality, UpscaleError, UpscaleInputs};
+use crate::{FrameCommands, Quality, UpscaleError, UpscaleInputs};
 
 type Vulkan = wgpu::hal::api::Vulkan;
 
@@ -51,6 +51,8 @@ pub(super) struct RrInner {
     decode: Option<Decode>,
     /// NGX's answers per output size and mode, which do not change for a device.
     settings: HashMap<([u32; 2], Quality), Option<OptimalSettings>>,
+    /// Whether evaluations are spliced into the frame rather than submitted ahead of it.
+    splice: bool,
 }
 
 // SAFETY: as for Super Resolution's `Inner`: the raw pointers are an NGX context and feature,
@@ -60,10 +62,9 @@ unsafe impl Send for RrInner {}
 
 impl Drop for RrInner {
     fn drop(&mut self) {
-        if self.api == Api::Vulkan {
-            // NGX's Vulkan release and shutdown need the feature's command buffers finished.
-            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        }
+        // NGX's release and shutdown need the feature's command buffers finished (on D3D12
+        // too, when they were wgpu's).
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         self.release_feature();
         match self.api {
             // SAFETY: the context is live and its feature was just released; the D3D12 destroy
@@ -104,6 +105,7 @@ impl RrInner {
             prepare: HashMap::new(),
             decode: None,
             settings: HashMap::new(),
+            splice: native::can_splice(super::splicing(), api, shim),
         };
         // SAFETY: the context was just created and is live; if this fails, dropping `inner`
         // destroys it.
@@ -116,6 +118,11 @@ impl RrInner {
             Api::D3d12 => wgpu::Backend::Dx12,
             Api::Vulkan => wgpu::Backend::Vulkan,
         }
+    }
+
+    /// Whether evaluations are spliced into the frame rather than submitted ahead of it.
+    pub(super) fn splices(&self) -> bool {
+        self.splice
     }
 
     fn query(&self, output: [u32; 2], quality: Quality) -> Option<OptimalSettings> {
@@ -193,9 +200,16 @@ impl RrInner {
             return;
         };
         match self.api {
-            // SAFETY: the feature belongs to the context; the shim waits for its own queue
-            // work before releasing it, and its release function releases any feature.
-            Api::D3d12 => unsafe { self.shim.d3d12_release_dlss(self.context, feature.handle) },
+            Api::D3d12 => {
+                // A spliced evaluation is in a list of wgpu's, which the shim cannot wait for.
+                if self.splice {
+                    let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                }
+                // SAFETY: the feature belongs to the context; the shim waits for its own queue
+                // work before releasing it, the poll above for wgpu's, and its release function
+                // releases any feature.
+                unsafe { self.shim.d3d12_release_dlss(self.context, feature.handle) }
+            }
             Api::Vulkan => {
                 // The feature's last evaluation must have executed.
                 let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
@@ -416,7 +430,7 @@ impl RrInner {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        frame: &mut dyn FrameCommands,
         inputs: &UpscaleInputs<'_>,
         guides: &RayReconstructionGuides<'_>,
     ) -> Result<(), UpscaleError> {
@@ -432,7 +446,7 @@ impl RrInner {
         let normals = match guides.normal_roughness {
             NormalRoughness::WorldSpace(texture) => texture.clone(),
             NormalRoughness::Octahedral(packed) => {
-                self.decode(device, encoder, packed, inputs.depth)
+                self.decode(device, frame.encoder(), packed, inputs.depth)
             }
         };
 
@@ -464,19 +478,11 @@ impl RrInner {
         let bind_group = prepare.bind_group(device, &views);
 
         // 1. Put the inputs in the read state and the output in the write state.
-        prepare.record(encoder, &bind_group);
-        // 2. Submit everything so far.
-        let previous = std::mem::replace(
-            encoder,
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ackee after dlss rr"),
-            }),
-        );
-        queue.submit([previous.finish()]);
+        prepare.record(frame.encoder(), &bind_group);
 
-        // 3. Evaluate.
+        // 2. Evaluate: spliced into the frame, or submitted after everything so far.
         let matrices = guides.matrices;
-        let frame = RrFrame {
+        let rr_frame = RrFrame {
             base: DlssFrame {
                 jitter_x: inputs.jitter[0],
                 jitter_y: -inputs.jitter[1],
@@ -493,7 +499,8 @@ impl RrInner {
             has_matrices: i32::from(matrices.is_some()),
         };
         let output_index = views.len() - 1;
-        let result = match self.api {
+        let (shim, rr, context, api) = (self.shim, self.rr, self.context, self.api);
+        let result = match api {
             Api::D3d12 => {
                 let resource = |index: usize| native::d3d12_resource(textures[index]);
                 let optional =
@@ -510,13 +517,26 @@ impl RrInner {
                     specular_hit_distance: optional(hit_index)?,
                     specular_motion: optional(specular_motion_index)?,
                 };
-                // SAFETY: the resources are alive (the caller holds the inputs and guides,
-                // `self` the decoded normals) and were left in the states NGX needs by the
-                // pass submitted above; the keep-alive pass below keeps them alive until NGX's
-                // list has executed.
-                unsafe {
-                    self.rr
-                        .d3d12_evaluate(self.context, feature, &images, &frame)
+                if self.splice {
+                    native::raw_commands(device, api, "ackee dlss rr", |list| {
+                        let on_list = shim.on_list().ok_or_else(|| {
+                            UpscaleError::Failed(
+                                "the shim records no D3D12 evaluation into a list".into(),
+                            )
+                        })?;
+                        // SAFETY: the list is recording; the resources are alive (the caller
+                        // holds the inputs and guides, `self` the decoded normals) and in the
+                        // states NGX needs once the pass above has run, which comes first in
+                        // the frame; the pass below keeps them alive until the list has run.
+                        unsafe { on_list.rr(context, list, feature, &images, &rr_frame) }
+                    })
+                    .map(|commands| frame.splice(commands))
+                } else {
+                    native::submit_early(device, queue, frame, "ackee after dlss rr");
+                    // SAFETY: the resources are alive and were left in the states NGX needs by
+                    // the pass submitted above; the pass below keeps them alive until NGX's
+                    // list has executed.
+                    unsafe { rr.d3d12_evaluate(context, feature, &images, &rr_frame) }
                 }
             }
             Api::Vulkan => {
@@ -549,38 +569,27 @@ impl RrInner {
                     specular_hit_distance: pointer(&hit),
                     specular_motion: pointer(&specular_motion),
                 };
-                let mut raw = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("ackee dlss rr"),
-                });
-                let (rr, context) = (self.rr, self.context);
-                // SAFETY: the encoder is fresh and used only raw; the images are alive and in
-                // the layouts NGX needs (the pass submitted above left them there), and the
-                // keep-alive pass below holds them until this command buffer has executed.
-                let result = unsafe {
-                    raw.as_hal_mut::<Vulkan, _, _>(|encoder| {
-                        let encoder = encoder.ok_or_else(|| {
-                            UpscaleError::Failed(
-                                "the Ray Reconstruction encoder is not a Vulkan encoder".into(),
-                            )
-                        })?;
-                        rr.vulkan_evaluate(
-                            context,
-                            native::vk_pointer(encoder.raw_handle()),
-                            feature,
-                            &images,
-                            &frame,
-                        )
-                    })
-                };
-                if result.is_ok() {
-                    queue.submit([raw.finish()]);
+                if !self.splice {
+                    native::submit_early(device, queue, frame, "ackee after dlss rr");
                 }
-                result
+                let commands = native::raw_commands(device, api, "ackee dlss rr", |buffer| {
+                    // SAFETY: the command buffer is recording; the images are alive and in the
+                    // layouts NGX needs once the pass above has run, and the pass below holds
+                    // them until the command buffer has executed.
+                    unsafe { rr.vulkan_evaluate(context, buffer, feature, &images, &rr_frame) }
+                });
+                commands.map(|commands| {
+                    if self.splice {
+                        frame.splice(commands);
+                    } else {
+                        queue.submit([commands]);
+                    }
+                })
             }
         };
 
-        // 4. Keep everything alive until NGX's work has run, and order what follows after it.
-        prepare.record(encoder, &bind_group);
+        // 3. Keep everything alive until NGX's work has run, and order what follows after it.
+        prepare.record(frame.encoder(), &bind_group);
         result
     }
 }

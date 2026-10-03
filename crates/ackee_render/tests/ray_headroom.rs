@@ -19,6 +19,10 @@
 //! directory — and the D3D12 half skips with a message without it. Either half skips on a GPU
 //! with no ray queries. The tests take turns on the GPU: the scenes are large, and two at once
 //! measure nothing.
+#![expect(
+    unsafe_code,
+    reason = "the test puts DXC on PATH before any thread reads it"
+)]
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};

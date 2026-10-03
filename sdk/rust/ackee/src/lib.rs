@@ -34,6 +34,10 @@
 //!
 //! Panics inside callbacks are caught at the module boundary and reported to the
 //! engine log; they never unwind into the engine.
+#![expect(
+    unsafe_code,
+    reason = "the Rust side of the C ABI a module exports and calls"
+)]
 
 mod audio;
 mod characters;
@@ -61,7 +65,6 @@ pub use audio::{Bus, Reverb};
 pub use characters::{AnimationEvent, AnimationParameter, IntoAnimationParameter};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
-pub use privacy::{Consent, Sharing};
 pub use functions::OwnedValue;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use key::Key;
@@ -70,6 +73,7 @@ pub use nav::{NavAgent, NavHit, NavLinkKind, NavPath, NavPoint};
 pub use net::{NetMode, NetOwner};
 pub use pad::{InputDevice, Pad, PadAxis, PadButton, PadFamily, PadStick};
 pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
+pub use privacy::{Consent, Sharing};
 pub use ragdoll::{BoneHit, RagdollMode, RagdollModeKind, RagdollState};
 pub use reflect::{
     AArray, AString, ArgValue, ArrayElement, AssetPath, FunctionArg, FunctionReturn, Property,

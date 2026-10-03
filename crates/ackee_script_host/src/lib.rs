@@ -5,7 +5,7 @@
 //!
 //! # Object model
 //! Script components live on the heap. The host allocates each object and the
-//! module constructs it in place; the ECS stores only a small [`ScriptSlot`]
+//! module constructs it in place; the ECS stores only a small `ScriptSlot`
 //! (object pointer + type record). Objects are therefore never moved by byte
 //! copies, which keeps C++ classes with vtables or self-referential members safe,
 //! and lets a reload replace an object's code while its entity stays put.
@@ -15,12 +15,15 @@
 //! 2. Capture every instance's reflected properties, then destroy the old objects.
 //! 3. Swap the type records to the new code and unload the old library.
 //! 4. Construct new objects and restore properties by name and type.
+#![expect(
+    unsafe_code,
+    reason = "loads game modules and calls them through the C ABI"
+)]
 
 mod api;
 mod api_audio;
 mod api_characters;
 mod api_display;
-mod api_privacy;
 mod api_gameplay;
 mod api_graphics;
 mod api_hierarchy;
@@ -29,6 +32,7 @@ mod api_media;
 mod api_nav;
 mod api_net;
 mod api_physics;
+mod api_privacy;
 mod api_ragdoll;
 mod api_reflect;
 mod api_terrain;

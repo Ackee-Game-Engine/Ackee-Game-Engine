@@ -1,7 +1,7 @@
 //! GPU-driven rendering of static meshes: the frame's draws are culled per meshlet on the GPU,
 //! which then writes the arguments of the draws that remain.
 //!
-//! The CPU's job each frame is to say what *could* be drawn — one [`MeshletInstance`] per static
+//! The CPU's job each frame is to say what *could* be drawn — one `MeshletInstance` per static
 //! opaque or masked mesh, whatever its size — and to group those into **buckets**, one per
 //! pipeline and material. Everything after that happens on the GPU (`meshlet_cull.wgsl`):
 //!
@@ -15,7 +15,7 @@
 //!    order of its instances is the order they rasterize in: where two meshlets meet at
 //!    exactly the same depth, it decides which one shows, and it would differ from run to run.
 //! 4. One `draw_indirect` per bucket then draws them, the vertex shader finding each vertex
-//!    through the geometry arena ([`crate::geometry`], `meshlet_draw.wgsl`).
+//!    through the geometry arena (`crate::geometry`, `meshlet_draw.wgsl`).
 //!
 //! Two things fall out of this that the vertex path cannot do. Culling is per cluster rather
 //! than per object, so half a warehouse aisle is dropped while the other half draws. And a

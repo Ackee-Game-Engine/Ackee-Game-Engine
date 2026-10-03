@@ -885,9 +885,13 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     }
     let mut app = App::new();
     for module in static_modules {
+        #[expect(
+            unsafe_code,
+            reason = "a statically linked module is registered through its entry point"
+        )]
         // SAFETY: `StaticModule::init` is a linked module entry point (its documented contract).
-        unsafe { app.register_static_module(module.name, module.init) }
-            .map_err(|e| e.to_string())?;
+        let registered = unsafe { app.register_static_module(module.name, module.init) };
+        registered.map_err(|e| e.to_string())?;
     }
     for module in &args.modules {
         app.load_module(module).map_err(|e| e.to_string())?;

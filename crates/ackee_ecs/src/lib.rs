@@ -24,6 +24,7 @@
 //! Queries can be narrowed with filters ([`With`], [`Without`], [`Added`],
 //! [`Changed`]), structural changes can be deferred with a [`CommandQueue`], and
 //! resources that must stay on one thread go in [`World::insert_non_send`].
+#![expect(unsafe_code, reason = "type-erased component columns")]
 
 mod archetype;
 mod blob_vec;

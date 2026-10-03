@@ -11,6 +11,9 @@ publish = false
 [[bin]]
 name = "ackee"
 path = "src/main.rs"
+# The SDK crate `sdk/rust/ackee` is also documented as `ackee`; rustdoc would
+# write both to target/doc/ackee/. The binary has no public API to document.
+doc = false
 
 [dependencies]
 ackee_anim.workspace = true

@@ -62,6 +62,10 @@ impl App {
     /// # Safety
     /// `init` must be the module's entry point, linked into this program (see
     /// [`ScriptHost::register_static`]).
+    #[expect(
+        unsafe_code,
+        reason = "registering a statically linked module trusts its entry point"
+    )]
     pub unsafe fn register_static_module(
         &mut self,
         name: &str,

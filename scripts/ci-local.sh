@@ -9,14 +9,16 @@
 #   fmt           cargo fmt --check
 #   clippy        clippy on stable, the whole workspace
 #   clippy-msrv   clippy on Rust 1.96 (the engine's minimum), the whole workspace
-#   test          tests on stable, with GPU and C++ tests required
-#   test-msrv     tests on Rust 1.96
+#   test          tests on stable under cargo-nextest (.config/nextest.toml), plus the doc
+#                 tests, with GPU and C++ tests required
+#   test-msrv     the same on Rust 1.96
 #   parity        the spinning cube, `ackee parity` (every sample in samples/parity.toml
 #                 in C++ and Rust, dynamic and packaged), and editor screenshots
 #   determinism   physics snapshot/restore and the deterministic world hash (debug and
 #                 release), and the player built with deterministic physics
 #   miri          Miri (strict provenance) on ackee_core, ackee_ecs and ackee_reflect
 #   book          mdBook build
+#   doc           rustdoc for the workspace with warnings as errors (broken intra-doc links)
 #   cpp-sdk       the C++ SDK in C++20 and C++23 with modules (MSVC on Windows; the
 #                 default compiler elsewhere), warnings as errors, with ctest
 #   cpp-sdk-linux the C++ SDK with GCC 13, GCC 14 and Clang 18 in C++20/23/26
@@ -36,6 +38,7 @@
 # runs every requested step and exits non-zero if any failed.
 #
 # Needs: rustup with the stable, 1.96 and nightly (miri) toolchains and the
+# cargo-nextest binary (`cargo install cargo-nextest --locked`) and the
 # wasm32-unknown-unknown target; CMake and Ninja; mdbook; jq; Python 3; on Windows, Visual
 # Studio or its Build Tools, and WSL with g++-13, g++-14, clang-18, clang-tools-18, cmake and
 # ninja-build, plus Rust, CMake, Mesa's EGL and llvmpipe and libudev-dev (gamepads) for
@@ -52,7 +55,7 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
 
-all_steps=(editions notices fmt clippy clippy-msrv test test-msrv parity determinism miri book cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12)
+all_steps=(editions notices fmt clippy clippy-msrv test test-msrv parity determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12)
 steps=("$@")
 if [[ ${#steps[@]} -eq 0 ]]; then
     steps=("${all_steps[@]}")
@@ -105,20 +108,38 @@ step_clippy_msrv() {
 
 # The CLI's package test runs `ackee_player` from the target directory when it exists, so
 # build it first: a player left over from an older build would load modules of another ABI.
+#
+# Phase 30c: the tests run under cargo-nextest, every test in its own process, with the GPU
+# suites in a group of their own (.config/nextest.toml) so they do not all open a device at
+# once. nextest does not run doc tests, so `cargo test --doc` runs beside it. Missing nextest
+# fails the step rather than falling back to `cargo test` without a word.
+need_nextest() {
+    if ! cargo nextest --version > /dev/null 2>&1; then
+        echo "cargo-nextest is not installed: cargo install cargo-nextest --locked"
+        return 1
+    fi
+}
+
 step_test() {
+    need_nextest || return 1
     cargo build -p ackee_player -p ackee_cli || return 1
     local status=0
-    ACKEE_TEST_OUTPUT="$out" cargo test --workspace --no-fail-fast || status=1
+    ACKEE_TEST_OUTPUT="$out" cargo nextest run --workspace --no-fail-fast || status=1
+    cargo test --workspace --doc --no-fail-fast || status=1
     # Phase 28g: virtual geometry draws through mesh shaders wherever the GPU has them, so the
     # run above holds the mesh raster to the suite (and the vertex raster beside it). Again with
     # the mesh shaders taken away, as a GPU without them runs it: the vertex raster alone.
-    ACKEE_MESH_SHADERS=off cargo test -p ackee_render --test virtual_geometry || status=1
+    ACKEE_MESH_SHADERS=off cargo nextest run -p ackee_render --test virtual_geometry || status=1
     return $status
 }
 
 step_test_msrv() {
+    need_nextest || return 1
     RUSTUP_TOOLCHAIN=1.96 cargo build -p ackee_player -p ackee_cli || return 1
-    RUSTUP_TOOLCHAIN=1.96 cargo test --workspace --no-fail-fast
+    local status=0
+    RUSTUP_TOOLCHAIN=1.96 cargo nextest run --workspace --no-fail-fast || status=1
+    RUSTUP_TOOLCHAIN=1.96 cargo test --workspace --doc --no-fail-fast || status=1
+    return $status
 }
 
 step_parity() {
@@ -264,7 +285,16 @@ step_d3d12() {
     if [[ -z "${ACKEE_AGILITY_DIR:-}" && -f "$dxc/D3D12/D3D12Core.dll" ]]; then
         export ACKEE_AGILITY_DIR="$dxc"
     fi
-    echo "DXC from '$dxc'; Agility SDK from '${ACKEE_AGILITY_DIR:-the system}'"
+    # DXC's output kept across runs (28e): the first parity run fills the cache and the second
+    # draws from it, so the byte-for-byte check below also holds cached DXIL to compiled.
+    if [[ -z "${ACKEE_DXC_CACHE_DIR:-}" ]]; then
+        local cache=${CARGO_TARGET_DIR:-target}/dxc-cache
+        mkdir -p "$cache"
+        ACKEE_DXC_CACHE_DIR=$(cygpath -w "$(cd "$cache" && pwd)")
+        export ACKEE_DXC_CACHE_DIR
+    fi
+    echo "DXC from '$dxc'; Agility SDK from '${ACKEE_AGILITY_DIR:-the system}'; DXC cache in" \
+        "'$ACKEE_DXC_CACHE_DIR'"
     cargo build -p ackee_cli -p ackee_player || return 1
 
     local status=0
@@ -272,10 +302,10 @@ step_d3d12() {
     # Among them `meshlets_d3d12` and `virtual_geometry_d3d12` (Phase 28g), which name DXC
     # themselves and hold the mesh shaders' frames to Vulkan's.
     WGPU_BACKEND=dx12 ACKEE_TEST_OUTPUT="$out/d3d12-tests" \
-        cargo test -p ackee_render -p ackee_upscale --no-fail-fast || status=1
+        cargo nextest run -p ackee_render -p ackee_upscale --no-fail-fast || status=1
     # Virtual geometry's vertex raster on D3D12, as a GPU without mesh shaders draws it.
     WGPU_BACKEND=dx12 ACKEE_MESH_SHADERS=off \
-        cargo test -p ackee_render --test virtual_geometry || status=1
+        cargo nextest run -p ackee_render --test virtual_geometry || status=1
 
     local d3d12="$out/d3d12" again="$out/d3d12-again" vulkan="$out/d3d12-vulkan"
     rm -rf "$d3d12" "$again" "$vulkan"
@@ -298,6 +328,11 @@ step_miri() {
 
 step_book() {
     mdbook build docs/book
+}
+
+# Phase 30c: rustdoc with warnings as errors, which catches broken intra-doc links.
+step_doc() {
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 }
 
 # Runs a command with the MSVC x64 developer environment (Windows only).

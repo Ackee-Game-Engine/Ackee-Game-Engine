@@ -363,7 +363,7 @@ pub struct MaterialDesc {
     ///
     /// The vertex stage does it, in the forward, shadow and pre-pass paths alike, so a banner
     /// waves, its shadow waves with it and its motion vector is the waving. The amplitude is
-    /// [`SWAY_AMPLITUDE`] scaled by the frame's wind ([`Renderer::set_wind`]); what a scene
+    /// `SWAY_AMPLITUDE` scaled by the frame's wind ([`Renderer::set_wind`]); what a scene
     /// chooses is which surfaces move, not how far.
     ///
     /// Only the unskinned, unmorphed paths sway: a character's cloak is already being moved by
@@ -2011,6 +2011,16 @@ impl ActiveUpscaler {
             Self::Other(other) | Self::Failed(other) => other.name(),
         }
     }
+
+    /// Whether recording submits the encoder it is handed ([`ackee_upscale::Upscaler::submits`]):
+    /// DLSS's older path only.
+    fn submits(&self) -> bool {
+        use ackee_upscale::Upscaler as _;
+        match self {
+            Self::Dlss(dlss) => dlss.submits(),
+            Self::Other(other) | Self::Failed(other) => other.submits(),
+        }
+    }
 }
 
 /// Owns the GPU device and all GPU resources, and draws the scene.
@@ -2021,7 +2031,7 @@ impl ActiveUpscaler {
 /// timer, and the caches it builds from assets (the ray scene's structures, the bindless
 /// table, the morph groups, the posed and cloth copies, hair and cloth state, the virtual
 /// geometry streamer, the geometry arena), which hear about asset changes by message
-/// ([`crate::asset_changes`]). Both hold the device and the queue, which are shared handles.
+/// (`crate::asset_changes`). Both hold the device and the queue, which are shared handles.
 /// This type owns both and is synchronous: a frame is read and drawn in one call, and a
 /// setting reaches the frame half as it is set.
 pub struct Renderer {
@@ -2275,6 +2285,8 @@ struct FramePublished {
     dlss_model_active: Option<ackee_upscale::dlss::DlssModel>,
     ray_reconstruction_available: bool,
     ray_reconstructed: bool,
+    /// Whether the last frame's graph submitted part of the frame early ([`Recorded::submitted_early`](crate::graph::Recorded::submitted_early)).
+    submitted_early: bool,
     mip_bias: f32,
     target_generation: u64,
     frame_generation_available: bool,
@@ -2340,6 +2352,7 @@ impl FramePublished {
             dlss_model_active,
             ray_reconstruction_available: frame.ray_reconstruction_available(),
             ray_reconstructed: frame.ray_reconstructed,
+            submitted_early: frame.submitted_early,
             mip_bias: frame.parameters.mip_bias(),
             target_generation: frame.target_generation,
             frame_generation_available: frame.frame_generation_available(),
@@ -3691,26 +3704,25 @@ impl RenderFrame {
             self.frame_generation.skip_frame();
             return Ok(());
         };
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ackee frame generation"),
-            });
+        // The generator splices DLSS's evaluation in (28e) rather than submitting it ahead.
+        use ackee_upscale::FrameCommands as _;
+        let mut commands =
+            ackee_upscale::CommandSequence::new(&self.device, "ackee frame generation");
         let clock = self.ready_clock();
         let generation_began = clock.as_ref().and_then(|clock| {
             let key = clock.next_key();
-            clock.stamp(&self.device, &mut encoder, key, false)
+            clock.stamp(&self.device, commands.encoder(), key, false)
         });
-        // Before anything is recorded: DLSS's generator submits what it is handed as it
-        // records, and a timestamp's clock is only learnt from if it was submitted no sooner
-        // than said ([`crate::present_timing::ReadyClock`]).
+        // Before anything is recorded: DLSS's generator on its older path submits what it is
+        // handed as it records, and a timestamp's clock is only learnt from if it was submitted
+        // no sooner than said ([`crate::present_timing::ReadyClock`]).
         let submitted = ackee_core::profile::now();
         if motion && let Some(output) = self.frame_generation.held_generated(slot).cloned() {
             ackee_core::profile_scope!("frame generation");
             self.frame_generation.record(
                 &self.device,
                 &self.queue,
-                &mut encoder,
+                &mut commands,
                 &frame,
                 self.screen_space.depth_texture(),
                 self.screen_space.velocity_texture(),
@@ -3721,12 +3733,13 @@ impl RenderFrame {
         // frame alone, at once.
         let drew = self.frame_generation.finish_frame();
         let present_generated = drew && !frame.reset;
-        self.frame_generation.record_real_held(&mut encoder, slot);
+        self.frame_generation
+            .record_real_held(commands.encoder(), slot);
         let generation_ended = clock.as_ref().and_then(|clock| {
             let key = clock.next_key();
-            clock.stamp(&self.device, &mut encoder, key, false)
+            clock.stamp(&self.device, commands.encoder(), key, false)
         });
-        self.queue.submit([encoder.finish()]);
+        self.queue.submit(commands.finish());
         let keys = match (clock.as_ref(), generation_began, generation_ended) {
             (Some(clock), Some(began), Some(ended)) => Some((
                 clock.submitted(began, submitted),
@@ -4080,6 +4093,9 @@ pub(crate) struct RenderFrame {
     /// Whether the last frame was denoised by Ray Reconstruction. A frame that switches either
     /// way starts the upscaler's history over, since the other one drew the frames between.
     ray_reconstructed: bool,
+    /// Whether the last frame's graph submitted the part before a submitting group early
+    /// (DLSS's older path; 28e spliced it away).
+    submitted_early: bool,
     /// What the last upscaled frame was drawn with; a change throws the history away.
     upscale_key: Option<UpscaleKey>,
     /// Which fallbacks have been said in the log (DLSS to FSR, an upscaler to TAA), so each
@@ -5340,6 +5356,7 @@ impl Renderer {
                 ray_reconstruction_failed: std::sync::atomic::AtomicBool::new(false),
                 ray_reconstruction_guides: None,
                 ray_reconstructed: false,
+                submitted_early: false,
                 upscale_key: None,
                 upscale_fallbacks_logged: [false; 2],
                 frame_generation,
@@ -6538,7 +6555,7 @@ impl Renderer {
     /// Rebuilds every pipeline from the current shader sources. If a shader doesn't
     /// preprocess or compile, the old pipelines stay and the error is returned.
     ///
-    /// A command for the frame half ([`FrameCommand::ReloadShaders`]), which builds the
+    /// A command for the frame half (`FrameCommand::ReloadShaders`), which builds the
     /// pipelines: with a render thread, the next frame is drawn with the new ones.
     pub fn reload_shaders(&mut self) -> Result<(), String> {
         self.frame.command(FrameCommand::ReloadShaders)
@@ -7643,6 +7660,14 @@ impl Renderer {
         self.frame.published().ray_reconstructed
     }
 
+    /// Whether the last frame went to the GPU in more than one submission because its upscaler
+    /// or frame generator submitted the encoder it was handed: DLSS on its older path (an
+    /// `ackee_ngx.dll` older than interface 6 on D3D12, or `ACKEE_DLSS_SPLICE=off`). Since 28e
+    /// DLSS splices its work into the frame and this is `false`.
+    pub fn frame_submitted_early(&self) -> bool {
+        self.frame.published().submitted_early
+    }
+
     /// The Ray Reconstruction guides the last frame that drew with it wrote, read back at the
     /// render size; `None` before any has. Blocks on the GPU: for tests and tools.
     pub fn read_ray_reconstruction_guides(
@@ -8016,7 +8041,7 @@ impl Renderer {
     /// Resizes the render target. Zero sizes (minimized windows) are ignored.
     ///
     /// The main thread knows the new size at once; the target itself is the frame half's and
-    /// is resized by command ([`FrameCommand::Resize`]).
+    /// is resized by command (`FrameCommand::Resize`).
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 || (width, height) == self.assets.output_size {
             return;
@@ -8079,7 +8104,7 @@ impl Renderer {
     /// name). It takes effect on a renderer that presents -- a window's -- on the Full tier; any
     /// other renderer (headless runs, replays, screenshots, `ackee render`, the editor)
     /// stores it, reads it back, and draws exactly what it draws without it. See
-    /// [`crate::frame_generation`] (in the crate's source) for what a generating frame does.
+    /// `crate::frame_generation` (in the crate's source) for what a generating frame does.
     pub fn set_frame_generation(&mut self, enabled: bool) {
         self.assets.settings.frame_generation = enabled;
         if let Some(frame) = self.frame.eager() {
@@ -8904,8 +8929,8 @@ impl Renderer {
     /// uniforms. Nothing is read back and nothing here decides anything.
     ///
     /// It is cheap to call every frame and cheaper to call every fourth: the upload happens
-    /// only where [`SurfaceStateFrame::version`] or the window has moved, which is why the
-    /// frame carries a version at all, and
+    /// only where [`SurfaceStateFrame::version`](crate::SurfaceStateFrame::version) or the
+    /// window has moved, which is why the frame carries a version at all, and
     /// [`SURFACE_UPLOAD_PERIOD`](crate::surface_state::SURFACE_UPLOAD_PERIOD) is the period
     /// `ackee_engine::terrain_foliage::feed_surface_state` keeps to. A refresh is a quarter of
     /// a megabyte (256 × 256 × 4), plus another quarter the first time the exposure plane
@@ -8962,8 +8987,8 @@ impl Renderer {
     ///
     /// The list the surface state reads for its ripples and its wetness, exposed here for the
     /// CPU as well because a test has to be able to count what landed. A slot nothing has
-    /// landed in has [`PrecipitationHit::kind`] of `None`. Empty on a tier with no hit buffer
-    /// (Downlevel) and where nothing is falling.
+    /// landed in has [`PrecipitationHit::kind`](crate::PrecipitationHit::kind) of `None`. Empty
+    /// on a tier with no hit buffer (Downlevel) and where nothing is falling.
     ///
     /// This copies a buffer off the GPU and waits for it, so it is for tools and tests rather
     /// than for a frame.
@@ -15852,13 +15877,21 @@ impl RenderFrame {
             .map(|(rays, virtual_geometry)| (virtual_geometry.buffers().pages, rays.entries()));
         let cluster_recording = cluster_rays.as_ref().filter(|_| cluster_frame);
         // Whether the upscaler and the frame generator submit the encoder they are handed:
-        // DLSS's do, and the graph then submits everything before them first.
+        // DLSS's did until 28e and still do with an older shim on D3D12 or with
+        // `ACKEE_DLSS_SPLICE=off`, and the graph then submits everything before them first.
+        // Otherwise they splice their work into the frame and nothing is submitted early.
         let upscaler_submits = upscale_frame.is_some()
-            && (ray_reconstruction
-                || matches!(
-                    *upscaler.lock().expect("not poisoned"),
-                    Some((_, ActiveUpscaler::Dlss(_)))
-                ));
+            && ((ray_reconstruction
+                && ray_reconstruction_upscaler
+                    .lock()
+                    .expect("not poisoned")
+                    .as_ref()
+                    .is_some_and(|rr| rr.submits()))
+                || upscaler
+                    .lock()
+                    .expect("not poisoned")
+                    .as_ref()
+                    .is_some_and(|(_, active)| active.submits()));
         let generator_submits = generation_frame.is_some() && frame_generation.submits();
 
         // The frame's recording groups (Phase 23): each records into an encoder of its own, the
@@ -17547,7 +17580,8 @@ impl RenderFrame {
                 reads.extend(finished);
                 reads.push(normals);
             }
-            // On this thread, in order: DLSS may submit the encoder it is handed.
+            // On this thread, in order: DLSS splices its work into the group's commands (or, on
+            // its older path, submits the encoder it is handed).
             graph.begin_group(
                 RecordingGroup::in_order("record upscale").submitting(upscaler_submits),
             );
@@ -17609,7 +17643,7 @@ impl RenderFrame {
                         specular_motion: Some(textures.specular_motion),
                         matrices: ray_reconstruction_matrices,
                     };
-                    match rr.record(device, queue, ctx.encoder, &inputs, &guides) {
+                    match rr.record_into(device, queue, ctx, &inputs, &guides) {
                         Ok(()) => return,
                         // Super Resolution draws this frame from the noisy colour, and the
                         // next frame turns Ray Reconstruction off for good.
@@ -17628,12 +17662,10 @@ impl RenderFrame {
                 let Some((_, active)) = slot.as_mut() else {
                     return;
                 };
-                // DLSS submits the encoder it is handed and replaces it with a fresh one;
-                // every pass after this one, and the GPU timer's closing timestamp, records
-                // into the replacement.
-                let result = active
-                    .upscaler()
-                    .record(device, queue, ctx.encoder, &inputs);
+                // DLSS splices its evaluation in and carries on in a fresh encoder (on its older
+                // path it submits the encoder it is handed and replaces it); every pass after
+                // this one, and the GPU timer's closing timestamp, records into the new one.
+                let result = active.upscaler().record_into(device, queue, ctx, &inputs);
                 if let Err(error) = result {
                     // A frame must still come out: the bilinear stretch cannot fail, and it
                     // stands in from here on rather than failing again every frame.
@@ -17645,9 +17677,7 @@ impl RenderFrame {
                     *active = ActiveUpscaler::Failed(Box::new(
                         ackee_upscale::bilinear::Bilinear::new(device),
                     ));
-                    let _ = active
-                        .upscaler()
-                        .record(device, queue, ctx.encoder, &inputs);
+                    let _ = active.upscaler().record_into(device, queue, ctx, &inputs);
                 }
             });
         }
@@ -17700,7 +17730,8 @@ impl RenderFrame {
                     surface_texture.as_ref(),
                 ) {
                     let generated = graph.import("generated frame", view);
-                    // DLSS's generator submits the encoder it is handed, as its upscaler does.
+                    // DLSS's generator splices its work in as its upscaler does (or submits the
+                    // encoder it is handed, on the older path).
                     graph.begin_group(
                         RecordingGroup::in_order("record frame generation")
                             .submitting(generator_submits),
@@ -17718,7 +17749,7 @@ impl RenderFrame {
                             frame_generation.record(
                                 device,
                                 queue,
-                                ctx.encoder,
+                                ctx,
                                 &frame,
                                 screen_space.depth_texture(),
                                 screen_space.velocity_texture(),
@@ -17773,6 +17804,7 @@ impl RenderFrame {
                 schedule.submit(device, queue, presenter, commands);
             })
             .expect("the frame graph is well formed");
+        self.submitted_early = recorded.submitted_early;
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {

@@ -25,10 +25,13 @@
 //! worker pool at once, and the others on the thread running the graph, after them. The command
 //! buffers go to the GPU in declaration order, so the GPU runs the same commands in the same
 //! order whichever thread recorded them and however many there are: `ACKEE_THREADS=1` records
-//! the groups one after another, and the picture is byte-identical. A group whose passes may
-//! submit the encoder they are handed (DLSS) is [`RecordingGroup::submitting`]: everything
-//! before it is submitted first, and it and every pass after it record into one encoder on the
-//! graph's thread, as the whole frame once did.
+//! the groups one after another, and the picture is byte-identical. A pass whose work wgpu's
+//! encoder cannot hold records it into an encoder of its own and splices it in
+//! ([`PassContext::splice`]; RTX Mega Geometry's builds, DLSS's evaluations since 28e). A group
+//! whose passes may submit the encoder they are handed (DLSS on D3D12 with an `ackee_ngx.dll`
+//! older than interface 6, or with `ACKEE_DLSS_SPLICE=off`) is [`RecordingGroup::submitting`]:
+//! everything before it is submitted first, and it and every pass after it record into one
+//! encoder on the graph's thread, as the whole frame once did.
 
 use std::fmt;
 use std::sync::Mutex;
@@ -163,7 +166,8 @@ pub struct RecordingGroup {
     /// Recorded on the worker pool; otherwise on the thread running the graph, in order, once
     /// the pool's groups are recorded.
     pub on_pool: bool,
-    /// Its passes may submit the encoder they are handed and carry on in a fresh one (DLSS).
+    /// Its passes may submit the encoder they are handed and carry on in a fresh one (DLSS's
+    /// older path, which splicing replaced in 28e).
     pub submits: bool,
 }
 
@@ -234,8 +238,8 @@ impl<'f> PassContext<'f> {
 
     /// Puts `commands` in the frame's submission straight after what this group has recorded
     /// so far, and carries on recording into a fresh encoder: for commands wgpu's own encoder
-    /// cannot hold (RTX Mega Geometry's raw Vulkan builds, which a wgpu 30 encoder takes only
-    /// if it takes nothing else).
+    /// cannot hold (RTX Mega Geometry's raw Vulkan builds and DLSS's NGX evaluations, which a
+    /// wgpu 30 encoder takes only if it takes nothing else).
     pub fn splice(&mut self, commands: wgpu::CommandBuffer) {
         let fresh = self
             .device
@@ -245,6 +249,18 @@ impl<'f> PassContext<'f> {
         let before = std::mem::replace(self.encoder, fresh);
         self.finished.push(before.finish());
         self.finished.push(commands);
+    }
+}
+
+/// A pass hands itself to an upscaler or frame generator, which records into its encoder and
+/// splices in what wgpu's encoder cannot hold (DLSS, 28e).
+impl ackee_upscale::FrameCommands for PassContext<'_> {
+    fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
+        self.encoder
+    }
+
+    fn splice(&mut self, commands: wgpu::CommandBuffer) {
+        PassContext::splice(self, commands);
     }
 }
 

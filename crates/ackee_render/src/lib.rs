@@ -10,6 +10,7 @@
 //! Features are written against two capability tiers ([`RenderCaps`]), and shaders go
 //! through a small preprocessor ([`shader`]) that also reloads them from disk in
 //! development.
+#![expect(unsafe_code, reason = "raw Vulkan and D3D12 through wgpu-hal")]
 
 pub mod animation;
 pub mod appearance;

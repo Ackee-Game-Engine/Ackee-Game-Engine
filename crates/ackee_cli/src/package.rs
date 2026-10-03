@@ -277,9 +277,10 @@ fn keep_symbols(project: &Project, binaries: &[PathBuf]) -> Result<Option<PathBu
         .join("target")
         .join("symbols")
         .join(&project.manifest.project.name)
-        .join(ackee_engine::core::log::file_stamp(std::time::SystemTime::now()));
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("cannot create `{}`: {e}", dir.display()))?;
+        .join(ackee_engine::core::log::file_stamp(
+            std::time::SystemTime::now(),
+        ));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create `{}`: {e}", dir.display()))?;
     for (binary, pdb) in found {
         for file in [binary, &pdb] {
             let name = file.file_name().ok_or("a binary path has no file name")?;
@@ -557,7 +558,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// "24 files (1 model, 5 textures, 4 sounds; 312 meshlets, 37k triangles;
-/// 18k clusters 9 deep in 44 pages): 1.2 MB -> 0.9 MB in <pack>"
+/// 18k clusters 9 deep in 44 pages): 1.2 MB -> 0.9 MB in `<pack>`"
 ///
 /// The meshlet counts are what the GPU-driven path will have to cull and the cluster counts
 /// what the virtual geometry path will have to traverse. Both are only here when there are

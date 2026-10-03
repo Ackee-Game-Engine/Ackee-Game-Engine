@@ -178,7 +178,7 @@ impl std::error::Error for BaseError {}
 /// A `*.material.ron` a base wants beside the skin, the eyes and the teeth.
 ///
 /// The generated base needs none: its five primitives are exactly the three materials
-/// [`crate::bake`] writes by hand plus two that read as one of them. A base assembled from
+/// [`fn@crate::bake`] writes by hand plus two that read as one of them. A base assembled from
 /// somebody's asset library has parts that body does not — a tongue, a sheet of alpha-cut brow
 /// cards — and each of those wants a template and, where it is a cut-out, a texture.
 ///

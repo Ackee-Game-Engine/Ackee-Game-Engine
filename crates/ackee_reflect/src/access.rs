@@ -5,7 +5,7 @@ use std::fmt;
 use crate::raw::{self, RawArray, RawString};
 use crate::{FieldDesc, FieldFlags, PropertyValue, TypeDesc};
 
-/// Why [`write`] refused a value.
+/// Why [`fn@write`] refused a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteError {
     /// The value doesn't fit the property's type (including unknown enum values, struct
@@ -201,7 +201,7 @@ unsafe fn write_unchecked(ty: &TypeDesc, ptr: *mut u8, value: &PropertyValue) {
 /// Frees the strings and arrays inside a value in place, leaving them empty.
 ///
 /// # Safety
-/// As for [`write`].
+/// As for [`fn@write`].
 pub unsafe fn release(ty: &TypeDesc, ptr: *mut u8) {
     if !ty.owns_memory() {
         return;

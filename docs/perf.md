@@ -2239,6 +2239,42 @@ other run did not; the gallery's frame is CPU-bound at about 3.5 ms when the mac
 **So `Auto` draws through the mesh path wherever the GPU has mesh shaders, and never through the
 task stage**; `MeshAmplified` stays a setting for measuring on other scenes and GPUs.
 
+## D3D12's start with DXC's output cached (28e)
+
+What the patched wgpu-hal's DXC cache ([ADR 0076](adr/0076-the-engines-own-changes-to-wgpu-hal.md))
+does to D3D12's start. Measured 2026-10-03 on the same machine (Ryzen 5 7600, RTX 4070), DXC 1.9
+and the Agility SDK 1.619.6, the workspace's `dev` profile (optimised, with debug info), and **a
+busy machine**: other agents' builds and test suites ran throughout, and single runs swung by a
+factor of ten. Read the medians and the minimums, not single runs.
+
+| | Runs | Median | Fastest |
+|---|---|---|---|
+| `tests/dxc_cache.rs`: a 96×64 renderer, instance to first frame read back, empty cache (208 shaders compiled) | 1 | 71,428 ms | |
+| The same, warm cache (0 compiled, 208 hits) | 1 | 4,060 ms | |
+| The villa, `--frames 1`, process wall clock, Vulkan | 8 | 9.2 s | 7.4 s |
+| The villa on D3D12, empty cache | 5 | 51.5 s | 22.5 s |
+| The villa on D3D12, warm cache | 11 | 9.4 s | 3.9 s |
+
+- **A warm D3D12 start compiles nothing**: the test's second instance has zero misses, and every
+  villa screenshot from a warm cache is byte-identical to the cold one's. The cache for the villa
+  is 208 entries, 5.6 MB.
+- What is left of a warm start is naga's HLSL, the driver's pipeline creation and the scene's own
+  loading. On this machine that put D3D12's warm start level with Vulkan's (whose driver keeps its
+  own pipeline cache, and the player's `PIPELINE_CACHE` file); the Windows default (ADR 0066) is
+  for a measurement on a quiet machine to decide.
+- The cold start is unchanged, and is paid once per DXC, game and machine.
+
+```bash
+cargo build -p ackee_player -p villa_rust
+for backend in vulkan dx12; do
+  WGPU_BACKEND=$backend ACKEE_DXC_CACHE_DIR=<scratch>/dxc target/debug/ackee_player \
+      --module target/debug/villa_rust.dll --scene samples/villa_assets/level.ron \
+      --input samples/villa_assets/input.ron --headless-size 1920x1080 --frames 1 --mute \
+      --no-hot-reload --screenshot villa_$backend.png
+done
+# Cold: delete <scratch>/dxc first. The test: cargo test -p ackee_render --test dxc_cache -- --nocapture
+```
+
 ## The render thread (Phase 23, step 5)
 
 What drawing on a render thread (`[window] pipelined_rendering`, on by default in the windowed

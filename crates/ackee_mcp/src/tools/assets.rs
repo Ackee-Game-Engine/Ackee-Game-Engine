@@ -3,7 +3,7 @@
 //! An asset is written only after the type it is classified as has parsed it, so a bad
 //! material or scene is refused with the parser's own message instead of landing on disk.
 //!
-//! Phase 24 adds importing ([`importing`]): files from anywhere brought in through the
+//! Phase 24 adds importing (`importing`): files from anywhere brought in through the
 //! editor's import pipeline, their settings side-cars read and changed, reports and presets,
 //! and the free asset libraries behind the `network` permission.
 

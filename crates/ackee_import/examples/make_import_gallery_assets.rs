@@ -21,6 +21,7 @@
 //!
 //! `crates/ackee_import/tests/import_gallery.rs` imports the committed sources again and checks
 //! the committed models and material are exactly what the pipeline makes of them.
+#![expect(unsafe_code, reason = "meshoptimizer's encoders are C functions")]
 
 // The FBX writer the importer's own tests use, so the plinth is written by the same code that
 // the FBX fixtures are and there is one writer to keep right rather than two.

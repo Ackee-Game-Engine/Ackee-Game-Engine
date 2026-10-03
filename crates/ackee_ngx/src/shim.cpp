@@ -411,6 +411,53 @@ bool release_device(void *device) {
 
 // ---- D3D12 ----------------------------------------------------------------------------------
 
+// With the Agility SDK, D3D12 hands each device request a device of its own (independent
+// devices) where the system runtime hands back the one device an adapter already has. NGX
+// keeps state across D3D12 devices, so shutting it down on one device while another still
+// uses it leaves the other with NVSDK_NGX_Result_FAIL_NotInitialized. A D3D12 device whose
+// last context goes while another D3D12 device still has NGX is therefore parked, with its
+// reference and its NGX still held, and shut down with the last one. Called with the lock held.
+unsigned g_d3d12_live = 0;
+ID3D12Device *g_d3d12_parked[kMaxDevices] = {};
+
+// Takes a parked device back for a new context: NGX is still initialised on it. False when
+// it is not parked.
+bool unpark_d3d12(ID3D12Device *device) {
+    for (ID3D12Device *&parked : g_d3d12_parked) {
+        if (parked == device) {
+            parked = nullptr;
+            device->Release();
+            return true;
+        }
+    }
+    return false;
+}
+
+// The last context of a live D3D12 device has gone: shut NGX down on it, or park it while
+// another D3D12 device still has NGX. Takes over one reference to the device.
+void retire_d3d12(ID3D12Device *device) {
+    g_d3d12_live -= 1;
+    if (g_d3d12_live > 0) {
+        for (ID3D12Device *&parked : g_d3d12_parked) {
+            if (parked == nullptr) {
+                parked = device;
+                return;
+            }
+        }
+    }
+    NVSDK_NGX_D3D12_Shutdown1(device);
+    device->Release();
+    if (g_d3d12_live == 0) {
+        for (ID3D12Device *&parked : g_d3d12_parked) {
+            if (parked != nullptr) {
+                NVSDK_NGX_D3D12_Shutdown1(parked);
+                parked->Release();
+                parked = nullptr;
+            }
+        }
+    }
+}
+
 struct D3d12Context : Context {
     ID3D12Device *device = nullptr;
     ID3D12CommandQueue *queue = nullptr;
@@ -503,9 +550,10 @@ void d3d12_free(D3d12Context *ctx) {
     if (ctx->device != nullptr) {
         DevicesLock guard;
         if (release_device(ctx->device)) {
-            NVSDK_NGX_D3D12_Shutdown1(ctx->device);
+            retire_d3d12(ctx->device);
+        } else {
+            ctx->device->Release();
         }
-        ctx->device->Release();
     }
     delete ctx;
 }
@@ -813,6 +861,101 @@ NVSDK_NGX_DLSSG_Opt_Eval_Params fg_eval_params(const AckeeNgxFgFrame &frame) {
     return params;
 }
 
+// ---- D3D12 evaluations, recorded into a given list ------------------------------------------
+//
+// Each records one evaluation into `list` and nothing else: the submitting entry points (interface
+// 1 to 3) call them on the context's own list and execute it, and the interface-6 ones on the
+// caller's list, which the caller executes.
+
+NVSDK_NGX_Result d3d12_record_dlss(D3d12Context *ctx, ID3D12GraphicsCommandList *list,
+                                   void *feature, void *colour, void *depth, void *motion,
+                                   void *exposure, void *output, const AckeeNgxDlssFrame &frame) {
+    NVSDK_NGX_D3D12_DLSS_Eval_Params params = {};
+    params.Feature.pInColor = static_cast<ID3D12Resource *>(colour);
+    params.Feature.pInOutput = static_cast<ID3D12Resource *>(output);
+    params.pInDepth = static_cast<ID3D12Resource *>(depth);
+    params.pInMotionVectors = static_cast<ID3D12Resource *>(motion);
+    params.pInExposureTexture = static_cast<ID3D12Resource *>(exposure);
+    params.InJitterOffsetX = frame.jitter_x;
+    params.InJitterOffsetY = frame.jitter_y;
+    params.InMVScaleX = frame.motion_scale_x;
+    params.InMVScaleY = frame.motion_scale_y;
+    params.InRenderSubrectDimensions.Width = frame.render_width;
+    params.InRenderSubrectDimensions.Height = frame.render_height;
+    params.InReset = frame.reset;
+    params.InFrameTimeDeltaInMsec = frame.frame_time_ms;
+    params.InPreExposure = frame.pre_exposure;
+    params.InExposureScale = 1.0f;
+    return NGX_D3D12_EVALUATE_DLSS_EXT(list, static_cast<NVSDK_NGX_Handle *>(feature),
+                                       ctx->params, &params);
+}
+
+bool rr_images_given(const AckeeNgxD3d12RrImages *images) {
+    return images != nullptr && images->colour != nullptr && images->depth != nullptr &&
+           images->motion != nullptr && images->output != nullptr &&
+           images->diffuse_albedo != nullptr && images->specular_albedo != nullptr &&
+           images->normals != nullptr;
+}
+
+NVSDK_NGX_Result d3d12_record_rr(D3d12Context *ctx, ID3D12GraphicsCommandList *list,
+                                 void *feature, const AckeeNgxD3d12RrImages &images,
+                                 const AckeeNgxRrFrame &frame) {
+    auto resource = [](void *pointer) { return static_cast<ID3D12Resource *>(pointer); };
+    // The matrices are read while the evaluation is recorded, so copies on the stack serve.
+    float world_to_view[16];
+    float view_to_clip[16];
+    std::memcpy(world_to_view, frame.world_to_view, sizeof world_to_view);
+    std::memcpy(view_to_clip, frame.view_to_clip, sizeof view_to_clip);
+
+    NVSDK_NGX_D3D12_DLSSD_Eval_Params params = {};
+    params.pInColor = resource(images.colour);
+    params.pInOutput = resource(images.output);
+    params.pInDepth = resource(images.depth);
+    params.pInMotionVectors = resource(images.motion);
+    params.pInDiffuseAlbedo = resource(images.diffuse_albedo);
+    params.pInSpecularAlbedo = resource(images.specular_albedo);
+    params.pInNormals = resource(images.normals);
+    params.pInRoughness = resource(images.roughness);
+    params.pInSpecularHitDistance = resource(images.specular_hit_distance);
+    params.pInMotionVectorsReflections = resource(images.specular_motion);
+    params.InJitterOffsetX = frame.base.jitter_x;
+    params.InJitterOffsetY = frame.base.jitter_y;
+    params.InMVScaleX = frame.base.motion_scale_x;
+    params.InMVScaleY = frame.base.motion_scale_y;
+    params.InRenderSubrectDimensions.Width = frame.base.render_width;
+    params.InRenderSubrectDimensions.Height = frame.base.render_height;
+    params.InReset = frame.base.reset;
+    params.InFrameTimeDeltaInMsec = frame.base.frame_time_ms;
+    params.InPreExposure = frame.base.pre_exposure;
+    params.InExposureScale = 1.0f;
+    if (frame.has_matrices) {
+        params.pInWorldToViewMatrix = world_to_view;
+        params.pInViewToClipMatrix = view_to_clip;
+    }
+    return NGX_D3D12_EVALUATE_DLSSD_EXT(list, static_cast<NVSDK_NGX_Handle *>(feature),
+                                        ctx->params, &params);
+}
+
+bool fg_images_given(const AckeeNgxD3d12FgImages *images) {
+    return images != nullptr && images->backbuffer != nullptr && images->depth != nullptr &&
+           images->motion != nullptr && images->output != nullptr;
+}
+
+NVSDK_NGX_Result d3d12_record_fg(ID3D12GraphicsCommandList *list, FgFeature *fg,
+                                 const AckeeNgxD3d12FgImages &images,
+                                 const AckeeNgxFgFrame &frame) {
+    auto resource = [](void *pointer) { return static_cast<ID3D12Resource *>(pointer); };
+    NVSDK_NGX_D3D12_DLSSG_Eval_Params params = {};
+    params.pBackbuffer = resource(images.backbuffer);
+    params.pDepth = resource(images.depth);
+    params.pMVecs = resource(images.motion);
+    params.pHudless = resource(images.hudless);
+    params.pUI = resource(images.ui);
+    params.pOutputInterpFrame = resource(images.output);
+    NVSDK_NGX_DLSSG_Opt_Eval_Params options = fg_eval_params(frame);
+    return NGX_D3D12_EVALUATE_DLSSG(list, fg->handle, fg->params, &params, &options);
+}
+
 } // namespace
 
 extern "C" {
@@ -888,16 +1031,19 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_create_context(void *device, void *queue,
                 write_error(err, err_len, "NGX is already initialised on %u devices", kMaxDevices);
                 return ACKEE_NGX_FAILED;
             }
-            const ProjectId project = current_project_id();
-            NVSDK_NGX_Result result = NVSDK_NGX_D3D12_Init_with_ProjectID(
-                project.text, NVSDK_NGX_ENGINE_TYPE_CUSTOM, engine_version, data_path, d3d_device,
-                &common_info().info, NVSDK_NGX_Version_API);
-            if (NVSDK_NGX_FAILED(result)) {
-                write_error(err, err_len, "NVSDK_NGX_D3D12_Init_with_ProjectID failed: %s",
-                            result_name(result).c_str());
-                release_device(device);
-                return ngx_status(result);
+            if (!unpark_d3d12(d3d_device)) {
+                const ProjectId project = current_project_id();
+                NVSDK_NGX_Result result = NVSDK_NGX_D3D12_Init_with_ProjectID(
+                    project.text, NVSDK_NGX_ENGINE_TYPE_CUSTOM, engine_version, data_path,
+                    d3d_device, &common_info().info, NVSDK_NGX_Version_API);
+                if (NVSDK_NGX_FAILED(result)) {
+                    write_error(err, err_len, "NVSDK_NGX_D3D12_Init_with_ProjectID failed: %s",
+                                result_name(result).c_str());
+                    release_device(device);
+                    return ngx_status(result);
+                }
             }
+            g_d3d12_live += 1;
         }
     }
 
@@ -1016,24 +1162,8 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_dlss(void *context, void *feature, 
     if (status != ACKEE_NGX_OK) {
         return status;
     }
-    NVSDK_NGX_D3D12_DLSS_Eval_Params params = {};
-    params.Feature.pInColor = static_cast<ID3D12Resource *>(colour);
-    params.Feature.pInOutput = static_cast<ID3D12Resource *>(output);
-    params.pInDepth = static_cast<ID3D12Resource *>(depth);
-    params.pInMotionVectors = static_cast<ID3D12Resource *>(motion);
-    params.pInExposureTexture = static_cast<ID3D12Resource *>(exposure);
-    params.InJitterOffsetX = frame->jitter_x;
-    params.InJitterOffsetY = frame->jitter_y;
-    params.InMVScaleX = frame->motion_scale_x;
-    params.InMVScaleY = frame->motion_scale_y;
-    params.InRenderSubrectDimensions.Width = frame->render_width;
-    params.InRenderSubrectDimensions.Height = frame->render_height;
-    params.InReset = frame->reset;
-    params.InFrameTimeDeltaInMsec = frame->frame_time_ms;
-    params.InPreExposure = frame->pre_exposure;
-    params.InExposureScale = 1.0f;
-    NVSDK_NGX_Result result = NGX_D3D12_EVALUATE_DLSS_EXT(
-        ctx->list, static_cast<NVSDK_NGX_Handle *>(feature), ctx->params, &params);
+    NVSDK_NGX_Result result =
+        d3d12_record_dlss(ctx, ctx->list, feature, colour, depth, motion, exposure, output, *frame);
     status = d3d12_submit(ctx, err, err_len);
     if (NVSDK_NGX_FAILED(result)) {
         write_error(err, err_len, "NGX_D3D12_EVALUATE_DLSS_EXT failed: %s",
@@ -1041,6 +1171,30 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_dlss(void *context, void *feature, 
         return ngx_status(result);
     }
     return status;
+}
+
+AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_dlss_on_list(void *context, void *command_list,
+                                                          void *feature, void *colour,
+                                                          void *depth, void *motion,
+                                                          void *exposure, void *output,
+                                                          const AckeeNgxDlssFrame *frame,
+                                                          char *err, size_t err_len) {
+    if (context == nullptr || command_list == nullptr || feature == nullptr ||
+        colour == nullptr || depth == nullptr || motion == nullptr || output == nullptr ||
+        frame == nullptr) {
+        write_error(err, err_len, "a null context, command list, feature, image or frame");
+        return ACKEE_NGX_INVALID;
+    }
+    auto *ctx = static_cast<D3d12Context *>(context);
+    NVSDK_NGX_Result result =
+        d3d12_record_dlss(ctx, static_cast<ID3D12GraphicsCommandList *>(command_list), feature,
+                          colour, depth, motion, exposure, output, *frame);
+    if (NVSDK_NGX_FAILED(result)) {
+        write_error(err, err_len, "NGX_D3D12_EVALUATE_DLSS_EXT failed: %s",
+                    result_name(result).c_str());
+        return ngx_status(result);
+    }
+    return ACKEE_NGX_OK;
 }
 
 void ackee_ngx_impl_d3d12_release_dlss(void *context, void *feature) {
@@ -1397,10 +1551,8 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_rr(void *context, void *feature,
                                                 const AckeeNgxD3d12RrImages *images,
                                                 const AckeeNgxRrFrame *frame, char *err,
                                                 size_t err_len) {
-    if (context == nullptr || feature == nullptr || images == nullptr || frame == nullptr ||
-        images->colour == nullptr || images->depth == nullptr || images->motion == nullptr ||
-        images->output == nullptr || images->diffuse_albedo == nullptr ||
-        images->specular_albedo == nullptr || images->normals == nullptr) {
+    if (context == nullptr || feature == nullptr || frame == nullptr ||
+        !rr_images_given(images)) {
         write_error(err, err_len, "a null context, feature, frame or required image");
         return ACKEE_NGX_INVALID;
     }
@@ -1409,40 +1561,7 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_rr(void *context, void *feature,
     if (status != ACKEE_NGX_OK) {
         return status;
     }
-    auto resource = [](void *pointer) { return static_cast<ID3D12Resource *>(pointer); };
-    // The matrices are read while the evaluation is recorded, so copies on the stack serve.
-    float world_to_view[16];
-    float view_to_clip[16];
-    std::memcpy(world_to_view, frame->world_to_view, sizeof world_to_view);
-    std::memcpy(view_to_clip, frame->view_to_clip, sizeof view_to_clip);
-
-    NVSDK_NGX_D3D12_DLSSD_Eval_Params params = {};
-    params.pInColor = resource(images->colour);
-    params.pInOutput = resource(images->output);
-    params.pInDepth = resource(images->depth);
-    params.pInMotionVectors = resource(images->motion);
-    params.pInDiffuseAlbedo = resource(images->diffuse_albedo);
-    params.pInSpecularAlbedo = resource(images->specular_albedo);
-    params.pInNormals = resource(images->normals);
-    params.pInRoughness = resource(images->roughness);
-    params.pInSpecularHitDistance = resource(images->specular_hit_distance);
-    params.pInMotionVectorsReflections = resource(images->specular_motion);
-    params.InJitterOffsetX = frame->base.jitter_x;
-    params.InJitterOffsetY = frame->base.jitter_y;
-    params.InMVScaleX = frame->base.motion_scale_x;
-    params.InMVScaleY = frame->base.motion_scale_y;
-    params.InRenderSubrectDimensions.Width = frame->base.render_width;
-    params.InRenderSubrectDimensions.Height = frame->base.render_height;
-    params.InReset = frame->base.reset;
-    params.InFrameTimeDeltaInMsec = frame->base.frame_time_ms;
-    params.InPreExposure = frame->base.pre_exposure;
-    params.InExposureScale = 1.0f;
-    if (frame->has_matrices) {
-        params.pInWorldToViewMatrix = world_to_view;
-        params.pInViewToClipMatrix = view_to_clip;
-    }
-    NVSDK_NGX_Result result = NGX_D3D12_EVALUATE_DLSSD_EXT(
-        ctx->list, static_cast<NVSDK_NGX_Handle *>(feature), ctx->params, &params);
+    NVSDK_NGX_Result result = d3d12_record_rr(ctx, ctx->list, feature, *images, *frame);
     status = d3d12_submit(ctx, err, err_len);
     if (NVSDK_NGX_FAILED(result)) {
         write_error(err, err_len, "NGX_D3D12_EVALUATE_DLSSD_EXT failed: %s",
@@ -1450,6 +1569,29 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_rr(void *context, void *feature,
         return ngx_status(result);
     }
     return status;
+}
+
+AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_rr_on_list(void *context, void *command_list,
+                                                        void *feature,
+                                                        const AckeeNgxD3d12RrImages *images,
+                                                        const AckeeNgxRrFrame *frame, char *err,
+                                                        size_t err_len) {
+    if (context == nullptr || command_list == nullptr || feature == nullptr ||
+        frame == nullptr || !rr_images_given(images)) {
+        write_error(err, err_len,
+                    "a null context, command list, feature, frame or required image");
+        return ACKEE_NGX_INVALID;
+    }
+    auto *ctx = static_cast<D3d12Context *>(context);
+    NVSDK_NGX_Result result =
+        d3d12_record_rr(ctx, static_cast<ID3D12GraphicsCommandList *>(command_list), feature,
+                        *images, *frame);
+    if (NVSDK_NGX_FAILED(result)) {
+        write_error(err, err_len, "NGX_D3D12_EVALUATE_DLSSD_EXT failed: %s",
+                    result_name(result).c_str());
+        return ngx_status(result);
+    }
+    return ACKEE_NGX_OK;
 }
 
 AckeeNgxStatus ackee_ngx_impl_vulkan_create_rr(void *context, void *command_buffer,
@@ -1655,9 +1797,8 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_fg(void *context, void *feature,
                                                 const AckeeNgxD3d12FgImages *images,
                                                 const AckeeNgxFgFrame *frame, char *err,
                                                 size_t err_len) {
-    if (context == nullptr || feature == nullptr || images == nullptr || frame == nullptr ||
-        images->backbuffer == nullptr || images->depth == nullptr ||
-        images->motion == nullptr || images->output == nullptr) {
+    if (context == nullptr || feature == nullptr || frame == nullptr ||
+        !fg_images_given(images)) {
         write_error(err, err_len, "a null context, feature, frame or required image");
         return ACKEE_NGX_INVALID;
     }
@@ -1667,17 +1808,7 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_fg(void *context, void *feature,
     if (status != ACKEE_NGX_OK) {
         return status;
     }
-    auto resource = [](void *pointer) { return static_cast<ID3D12Resource *>(pointer); };
-    NVSDK_NGX_D3D12_DLSSG_Eval_Params params = {};
-    params.pBackbuffer = resource(images->backbuffer);
-    params.pDepth = resource(images->depth);
-    params.pMVecs = resource(images->motion);
-    params.pHudless = resource(images->hudless);
-    params.pUI = resource(images->ui);
-    params.pOutputInterpFrame = resource(images->output);
-    NVSDK_NGX_DLSSG_Opt_Eval_Params options = fg_eval_params(*frame);
-    NVSDK_NGX_Result result =
-        NGX_D3D12_EVALUATE_DLSSG(ctx->list, fg->handle, fg->params, &params, &options);
+    NVSDK_NGX_Result result = d3d12_record_fg(ctx->list, fg, *images, *frame);
     status = d3d12_submit(ctx, err, err_len);
     if (NVSDK_NGX_FAILED(result)) {
         write_error(err, err_len, "NGX_D3D12_EVALUATE_DLSSG failed: %s",
@@ -1685,6 +1816,28 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_fg(void *context, void *feature,
         return ngx_status(result);
     }
     return status;
+}
+
+AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_fg_on_list(void *context, void *command_list,
+                                                        void *feature,
+                                                        const AckeeNgxD3d12FgImages *images,
+                                                        const AckeeNgxFgFrame *frame, char *err,
+                                                        size_t err_len) {
+    if (context == nullptr || command_list == nullptr || feature == nullptr ||
+        frame == nullptr || !fg_images_given(images)) {
+        write_error(err, err_len,
+                    "a null context, command list, feature, frame or required image");
+        return ACKEE_NGX_INVALID;
+    }
+    NVSDK_NGX_Result result =
+        d3d12_record_fg(static_cast<ID3D12GraphicsCommandList *>(command_list),
+                        static_cast<FgFeature *>(feature), *images, *frame);
+    if (NVSDK_NGX_FAILED(result)) {
+        write_error(err, err_len, "NGX_D3D12_EVALUATE_DLSSG failed: %s",
+                    result_name(result).c_str());
+        return ngx_status(result);
+    }
+    return ACKEE_NGX_OK;
 }
 
 void ackee_ngx_impl_d3d12_release_fg(void *context, void *feature) {

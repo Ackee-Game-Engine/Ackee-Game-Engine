@@ -83,7 +83,9 @@ pub(crate) fn settings() -> Option<&'static Settings> {
 }
 
 pub(crate) fn log_file() -> Option<PathBuf> {
-    SETTINGS.get().and_then(|settings| settings.log_file.clone())
+    SETTINGS
+        .get()
+        .and_then(|settings| settings.log_file.clone())
 }
 
 /// How many panics have been raised, and the last few, oldest first.
@@ -172,7 +174,11 @@ fn write(kind: ReportKind, panic: Option<PanicInfo>, detail: Option<String>) -> 
         run.caught_panics = run.caught_panics.saturating_sub(1);
         run.recent_panics.pop();
     }
-    let log_tail = settings.log.as_ref().map(LogBuffer::lines).unwrap_or_default();
+    let log_tail = settings
+        .log
+        .as_ref()
+        .map(LogBuffer::lines)
+        .unwrap_or_default();
     let report = compose(kind, run, panic, detail, &log_tail, now);
     let written = crash_dir(&settings.dir, now).and_then(|dir| {
         write_into(&dir, &report)?;

@@ -398,7 +398,9 @@ fn start_reporting(args: &Args) {
         })
         .unwrap_or_else(|| PathBuf::from("saves"));
     let home = match args.packaged {
-        true => save_dir.parent().map_or_else(|| save_dir.clone(), Path::to_path_buf),
+        true => save_dir
+            .parent()
+            .map_or_else(|| save_dir.clone(), Path::to_path_buf),
         false => save_dir,
     };
     let (tail, log_file) = match init_game(&GameLog {

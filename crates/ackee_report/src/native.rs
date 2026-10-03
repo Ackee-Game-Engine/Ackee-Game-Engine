@@ -19,9 +19,9 @@
 pub const MONITOR_FLAG: &str = "--crash-monitor";
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use imp::{run_monitor, start_monitor};
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use imp::{context_changed, frame_changed, panics_changed};
+#[cfg(not(target_arch = "wasm32"))]
+pub use imp::{run_monitor, start_monitor};
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn context_changed() {}
@@ -93,6 +93,10 @@ mod imp {
     /// [`MONITOR_FLAG`], writing into the crash directory [`crate::install`] was given. Once
     /// per process; fails, and leaves panics the only thing reported, if the hook is not
     /// installed or the monitor does not come up.
+    #[expect(
+        unsafe_code,
+        reason = "the crash handler's event is installed through an unsafe constructor"
+    )]
     pub fn start_monitor(exe: &Path) -> Result<(), String> {
         if MONITOR.get().is_some() {
             return Ok(());
@@ -122,10 +126,9 @@ mod imp {
         // SAFETY: the event runs in a crashed process. It touches only the connection it
         // owns and values on its own stack, and allocates nothing, as `make_crash_event`
         // requires.
-        let handler = crash_handler::CrashHandler::attach(unsafe {
-            crash_handler::make_crash_event(event)
-        })
-        .map_err(|error| format!("cannot install the crash handler: {error}"))?;
+        let handler =
+            crash_handler::CrashHandler::attach(unsafe { crash_handler::make_crash_event(event) })
+                .map_err(|error| format!("cannot install the crash handler: {error}"))?;
         #[cfg(any(target_os = "linux", target_os = "android"))]
         handler.set_ptracer(Some(process.id()));
         let _ = MONITOR.set(Monitor {

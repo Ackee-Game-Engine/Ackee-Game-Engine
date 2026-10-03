@@ -1073,12 +1073,13 @@ pub fn check_consent(
         host.call_function(world, entity, type_name, name, &args)
             .unwrap_or_else(|error| panic!("{type_name}.{name}: {error}"));
     };
-    let int = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, name: &str| {
-        match host.get_property(world, entity, type_name, name) {
+    let int =
+        |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, name: &str| match host
+            .get_property(world, entity, type_name, name)
+        {
             Some(PropertyValue::I32(value)) => value,
             other => panic!("{type_name}.{name}: {other:?} is not a number"),
-        }
-    };
+        };
     let flag = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, name: &str| {
         matches!(
             host.get_property(world, entity, type_name, name),
@@ -1097,9 +1098,7 @@ pub fn check_consent(
 
     // Settings with telemetry refused: read back, then crash reports agreed to.
     let mut settings = PlayerSettings::default();
-    settings
-        .values
-        .insert("privacy.telemetry".to_owned(), 0.0);
+    settings.values.insert("privacy.telemetry".to_owned(), 0.0);
     world.insert_resource(settings);
     call(host, world, "read", vec![]);
     assert_eq!(int(host, world, "crash"), -1, "{type_name}");
@@ -1112,7 +1111,10 @@ pub fn check_consent(
         Some(&1.0),
         "{type_name}"
     );
-    assert!(settings.dirty, "{type_name}: the answer is saved at the end of the frame");
+    assert!(
+        settings.dirty,
+        "{type_name}: the answer is saved at the end of the frame"
+    );
     call(host, world, "read", vec![]);
     assert_eq!(int(host, world, "crash"), 1, "{type_name}");
     // Crash reports are not set up in this process: none are waiting.

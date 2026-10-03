@@ -23,7 +23,7 @@
 //!
 //! The GPU does. The traversal writes the pages it wanted and could not have into a request
 //! buffer, which is copied out and mapped without blocking, so the answer arrives a frame or
-//! two later ([`crate::gpu_timing`]'s readback pattern). [`PageStreamer`] then reads them on the
+//! two later (`crate::gpu_timing`'s readback pattern). `PageStreamer` then reads them on the
 //! VFS workers, evicting the least recently needed pages when the budget is full.
 //!
 //! Two kinds of page never wait. A **root page** loads synchronously when the asset does, so
@@ -55,7 +55,7 @@ pub const NOT_RESIDENT: u32 = u32::MAX;
 /// scenes have no virtual geometry at all and should not pay a megabyte for the possibility.
 const MIN_SLOTS: u32 = 8;
 
-/// Which page of which asset. The asset is an index into [`PageStreamer`]'s own list, which is
+/// Which page of which asset. The asset is an index into `PageStreamer`'s own list, which is
 /// also what a cluster's page index is relative to.
 pub type PageId = (u32, u32);
 
@@ -93,7 +93,7 @@ pub(crate) struct ClusterGpu {
     pub pad: [u32; 2],
 }
 
-/// What [`ClusterGpu::group`] holds for a cluster with nothing to expand to. Must match
+/// What `ClusterGpu::group` holds for a cluster with nothing to expand to. Must match
 /// `VG_NO_GROUP` in `common/virtual_geometry.wgsl`.
 pub const NO_GROUP: u32 = u32::MAX;
 

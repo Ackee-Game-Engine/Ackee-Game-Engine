@@ -194,6 +194,9 @@ winit = "0.30.13"
 zstd = "0.13"
 
 [workspace.lints.rust]
+# Phase 30c: crates without unsafe code stay that way; the ones that cross the C ABI or reach
+# the GPU directly say so with `#![expect(unsafe_code, reason = "...")]`.
+unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
 
@@ -201,8 +204,9 @@ missing_debug_implementations = "warn"
 undocumented_unsafe_blocks = "warn"
 
 # wgpu-hal 30.0.1 with the raw acceleration-structure handle wgpu 31 adds (gfx-rs/wgpu#10187),
-# which RTX Mega Geometry builds the ray scene's TLAS through (ADR 0063). Drop this when
-# the engine moves to wgpu 31. What changed is listed in third_party/PATCHES.md.
+# which RTX Mega Geometry builds the ray scene's TLAS through (ADR 0063), and the engine's own
+# D3D12 changes (28e, ADR 0076): the raw command list DLSS records into and a cache of DXC's
+# output across runs. What changed, and when each change can go, is in third_party/PATCHES.md.
 [patch.crates-io]
 wgpu-hal = { path = "third_party/wgpu-hal" }
 

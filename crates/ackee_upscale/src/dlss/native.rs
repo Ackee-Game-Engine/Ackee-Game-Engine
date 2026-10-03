@@ -1,6 +1,6 @@
 //! The Windows side of [`super::Dlss`]: an NGX context on wgpu's D3D12 or Vulkan device, the
-//! DLSS feature, and the per-frame evaluation (see the module documentation for the order of
-//! submissions and how resource states are arranged).
+//! DLSS feature, and the per-frame evaluation (see the module documentation for how the
+//! evaluation reaches the GPU and how resource states are arranged).
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -10,7 +10,7 @@ use windows_core::Interface as _;
 
 use super::model::{self, DlssModel, preset};
 use super::shim::{self, DlssCreate, DlssFrame, OptimalSettings, Shim};
-use crate::{Quality, UpscaleError, UpscaleInputs};
+use crate::{FrameCommands, Quality, UpscaleError, UpscaleInputs};
 
 type Dx12 = wgpu::hal::api::Dx12;
 type Vulkan = wgpu::hal::api::Vulkan;
@@ -72,6 +72,8 @@ pub(super) struct Inner {
     exposure: wgpu::Texture,
     /// NGX's answers per output size and mode, which do not change for a device.
     settings: HashMap<([u32; 2], Quality), Option<OptimalSettings>>,
+    /// Whether evaluations are spliced into the frame rather than submitted ahead of it.
+    splice: bool,
 }
 
 // SAFETY: the raw pointers are an NGX context and feature, which NGX allows on any thread as
@@ -81,10 +83,10 @@ unsafe impl Send for Inner {}
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        if self.api == Api::Vulkan {
-            // NGX's Vulkan release and shutdown need the feature's command buffers finished.
-            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        }
+        // NGX's release and shutdown need the feature's command buffers finished: on Vulkan,
+        // and on D3D12 whenever an evaluation went into a list of wgpu's, which the shim does
+        // not track.
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         self.release_feature();
         match self.api {
             // SAFETY: the context is live and its feature was just released; the D3D12 destroy
@@ -174,6 +176,71 @@ pub(super) fn vk_pointer(handle: impl ash::vk::Handle) -> *mut c_void {
     handle.as_raw() as usize as *mut c_void
 }
 
+/// Records NGX's commands into an encoder of their own, which holds nothing else (wgpu 30
+/// takes an encoder's commands from wgpu or from raw calls, never both): `record` is handed the
+/// encoder's `ID3D12GraphicsCommandList*` on D3D12 (the patched wgpu-hal's
+/// `raw_command_list`, 28e) or its `VkCommandBuffer` on Vulkan. The finished command buffer is
+/// spliced into the frame, or submitted, by the caller.
+pub(super) fn raw_commands(
+    device: &wgpu::Device,
+    api: Api,
+    label: &'static str,
+    record: impl FnOnce(*mut c_void) -> Result<(), UpscaleError>,
+) -> Result<wgpu::CommandBuffer, UpscaleError> {
+    let mut encoder =
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+    let not = |what: &str| UpscaleError::Failed(format!("{label}: the encoder is not {what}"));
+    // SAFETY: the encoder is fresh and used only raw; NGX records into its list or command
+    // buffer, which wgpu ends at `finish`, and nothing else touches it meanwhile. The caller
+    // keeps every resource NGX is given alive, and in the state NGX expects, until the command
+    // buffer has executed.
+    let result = unsafe {
+        match api {
+            Api::D3d12 => encoder.as_hal_mut::<Dx12, _, _>(|encoder| {
+                let encoder = encoder.ok_or_else(|| not("a D3D12 encoder"))?;
+                let list = encoder.raw_command_list().ok_or_else(|| not("recording"))?;
+                record(list.as_raw())
+            }),
+            Api::Vulkan => encoder.as_hal_mut::<Vulkan, _, _>(|encoder| {
+                let encoder = encoder.ok_or_else(|| not("a Vulkan encoder"))?;
+                record(vk_pointer(encoder.raw_handle()))
+            }),
+        }
+    };
+    result.map(|()| encoder.finish())
+}
+
+/// Submits what the frame's encoder holds so far and carries on in a fresh one: the path for a
+/// shim whose D3D12 evaluation submits itself (interface 5 and older), and for
+/// `ACKEE_DLSS_SPLICE=off`.
+pub(super) fn submit_early(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &mut dyn FrameCommands,
+    label: &'static str,
+) {
+    let previous = std::mem::replace(
+        frame.encoder(),
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) }),
+    );
+    queue.submit([previous.finish()]);
+}
+
+/// Whether NGX's work on `api` can be spliced into the frame: always on Vulkan, whose
+/// evaluations have always recorded into a command buffer the caller gives, and on D3D12 with
+/// an interface-6 shim; never with splicing turned off ([`super::splicing`]).
+pub(super) fn can_splice(enabled: bool, api: Api, shim: &Shim) -> bool {
+    enabled && (api == Api::Vulkan || shim.on_list().is_some())
+}
+
+/// The images of one Super Resolution evaluation, as NGX is given them on each API.
+enum SrImages {
+    /// Colour, depth, motion, exposure and output, as `ID3D12Resource*`.
+    D3d12([*mut c_void; 5]),
+    /// The same, as NGX's Vulkan image descriptions.
+    Vulkan(Box<[shim::VkImage; 5]>),
+}
+
 impl Inner {
     pub(super) fn new(
         shim: &'static Shim,
@@ -215,7 +282,14 @@ impl Inner {
             prepare: Prepare::new(device),
             exposure,
             settings: HashMap::new(),
+            splice: can_splice(super::splicing(), api, shim),
         })
+    }
+
+    /// Whether evaluations are spliced into the frame ([`crate::Upscaler::record_into`])
+    /// rather than submitted ahead of it.
+    pub(super) fn splices(&self) -> bool {
+        self.splice
     }
 
     pub(super) fn d3d12_context(
@@ -409,9 +483,15 @@ impl Inner {
 
     fn release_handle(&self, handle: *mut c_void) {
         match self.api {
-            // SAFETY: the feature belongs to the context; the shim waits for its own queue
-            // work before releasing it.
-            Api::D3d12 => unsafe { self.shim.d3d12_release_dlss(self.context, handle) },
+            Api::D3d12 => {
+                // A spliced evaluation is in a list of wgpu's, which the shim cannot wait for.
+                if self.splice {
+                    let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                }
+                // SAFETY: the feature belongs to the context; the shim waits for its own queue
+                // work before releasing it, and the poll above for wgpu's.
+                unsafe { self.shim.d3d12_release_dlss(self.context, handle) }
+            }
             Api::Vulkan => {
                 // The feature's last evaluation must have executed.
                 let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
@@ -583,7 +663,7 @@ impl Inner {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        frame: &mut dyn FrameCommands,
         inputs: &UpscaleInputs<'_>,
     ) -> Result<(), UpscaleError> {
         let render = inputs.render_size;
@@ -670,18 +750,10 @@ impl Inner {
         let bind_group = self.prepare.bind_group(device, &views);
 
         // 1. Put the inputs in the read state and the output in the write state.
-        self.prepare.record(encoder, &bind_group);
-        // 2. Submit everything so far.
-        let previous = std::mem::replace(
-            encoder,
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ackee after dlss"),
-            }),
-        );
-        queue.submit([previous.finish()]);
+        self.prepare.record(frame.encoder(), &bind_group);
 
-        // 3. Evaluate.
-        let frame = DlssFrame {
+        // 2. Evaluate: spliced into the frame, or submitted after everything so far.
+        let dlss_frame = DlssFrame {
             jitter_x: inputs.jitter[0],
             jitter_y: -inputs.jitter[1],
             motion_scale_x: -0.5 * render[0] as f32,
@@ -692,69 +764,99 @@ impl Inner {
             frame_time_ms: inputs.delta_seconds * 1000.0,
             pre_exposure: 1.0,
         };
-        let result = match self.api {
-            Api::D3d12 => {
-                let colour = d3d12_resource(inputs.colour)?;
-                let depth = d3d12_resource(inputs.depth)?;
-                let motion = d3d12_resource(inputs.motion)?;
-                let exposure = d3d12_resource(&self.exposure)?;
-                let output = d3d12_resource(inputs.output)?;
-                // SAFETY: the resources are alive (the caller holds the inputs, `self` the
-                // exposure) and were left in the states NGX needs by the pass submitted above;
-                // the keep-alive pass below keeps them alive until NGX's list has executed.
+        let images = match self.api {
+            Api::D3d12 => SrImages::D3d12([
+                d3d12_resource(inputs.colour)?,
+                d3d12_resource(inputs.depth)?,
+                d3d12_resource(inputs.motion)?,
+                d3d12_resource(&self.exposure)?,
+                d3d12_resource(inputs.output)?,
+            ]),
+            Api::Vulkan => SrImages::Vulkan(Box::new([
+                vk_image(inputs.colour, &views[0], false)?,
+                vk_image(inputs.depth, &views[1], false)?,
+                vk_image(inputs.motion, &views[2], false)?,
+                vk_image(&self.exposure, &views[3], false)?,
+                vk_image(inputs.output, &views[4], true)?,
+            ])),
+        };
+        let (shim, context, api) = (self.shim, self.context, self.api);
+        // Records the evaluation into a raw list or command buffer.
+        let evaluate = |raw: *mut c_void| match &images {
+            SrImages::D3d12([colour, depth, motion, exposure, output]) => {
+                let on_list = shim.on_list().ok_or_else(|| {
+                    UpscaleError::Failed("the shim records no D3D12 evaluation into a list".into())
+                })?;
+                // SAFETY: the list is recording; the resources are alive (the caller holds the
+                // inputs, `self` the exposure) and in the states NGX needs once the pass above
+                // has run, which comes first in the frame; the pass below keeps them alive
+                // until the list has executed.
                 unsafe {
-                    self.shim.d3d12_evaluate_dlss(
-                        self.context,
+                    on_list.dlss(
+                        context,
+                        raw,
+                        feature,
+                        *colour,
+                        *depth,
+                        *motion,
+                        *exposure,
+                        *output,
+                        &dlss_frame,
+                    )
+                }
+            }
+            SrImages::Vulkan(images) => {
+                let [colour, depth, motion, exposure, output] = &**images;
+                // SAFETY: the command buffer is recording; the images are alive and in the
+                // layouts NGX needs once the pass above has run, and the pass below holds them
+                // until the command buffer has executed.
+                unsafe {
+                    shim.vulkan_evaluate_dlss(
+                        context,
+                        raw,
                         feature,
                         colour,
                         depth,
                         motion,
-                        exposure,
+                        Some(exposure),
                         output,
-                        &frame,
+                        &dlss_frame,
                     )
                 }
             }
-            Api::Vulkan => {
-                let colour = vk_image(inputs.colour, &views[0], false)?;
-                let depth = vk_image(inputs.depth, &views[1], false)?;
-                let motion = vk_image(inputs.motion, &views[2], false)?;
-                let exposure = vk_image(&self.exposure, &views[3], false)?;
-                let output = vk_image(inputs.output, &views[4], true)?;
-                let mut raw = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("ackee dlss"),
-                });
-                let (shim, context) = (self.shim, self.context);
-                // SAFETY: the encoder is fresh and used only raw; the images are alive and in
-                // the layouts NGX needs (the pass submitted above left them there), and the
-                // keep-alive pass below holds them until this command buffer has executed.
-                let result = unsafe {
-                    raw.as_hal_mut::<Vulkan, _, _>(|encoder| {
-                        let encoder = encoder.ok_or_else(|| {
-                            UpscaleError::Failed("the DLSS encoder is not a Vulkan encoder".into())
-                        })?;
-                        shim.vulkan_evaluate_dlss(
+        };
+        let result = if self.splice {
+            raw_commands(device, api, "ackee dlss", evaluate).map(|commands| frame.splice(commands))
+        } else {
+            submit_early(device, queue, frame, "ackee after dlss");
+            match &images {
+                SrImages::D3d12([colour, depth, motion, exposure, output]) => {
+                    // SAFETY: the resources are alive and were left in the states NGX needs by
+                    // the pass submitted above; the pass below keeps them alive until NGX's
+                    // list has executed.
+                    unsafe {
+                        shim.d3d12_evaluate_dlss(
                             context,
-                            vk_pointer(encoder.raw_handle()),
                             feature,
-                            &colour,
-                            &depth,
-                            &motion,
-                            Some(&exposure),
-                            &output,
-                            &frame,
+                            *colour,
+                            *depth,
+                            *motion,
+                            *exposure,
+                            *output,
+                            &dlss_frame,
                         )
-                    })
-                };
-                if result.is_ok() {
-                    queue.submit([raw.finish()]);
+                    }
                 }
-                result
+                SrImages::Vulkan(_) => {
+                    raw_commands(device, api, "ackee dlss", evaluate).map(|commands| {
+                        queue.submit([commands]);
+                    })
+                }
             }
         };
 
-        // 4. Keep everything alive until NGX's work has run, and order what follows after it.
-        self.prepare.record(encoder, &bind_group);
+        // 3. Keep everything alive until NGX's work has run, and order what follows after it.
+        self.prepare.record(frame.encoder(), &bind_group);
         result
     }
 }

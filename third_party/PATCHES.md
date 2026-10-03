@@ -1,15 +1,22 @@
 # Vendored and patched third-party crates
 
-Crates here are copies of published crates with the smallest change the engine needs and cannot
+Crates here are copies of published crates with the smallest changes the engine needs and cannot
 wait for, wired in through `[patch.crates-io]` in the workspace `Cargo.toml`. They are excluded
 from the workspace (`exclude = ["third_party"]`), so `cargo fmt`, clippy and the engine's tests
-leave them as upstream wrote them. Each keeps its upstream licence files; nothing here is the
-engine's own code.
+leave them as upstream wrote them, apart from the changes listed here. Each keeps its upstream
+licence files.
 
-The rule for adding to this list: the change exists upstream (merged, or a released version has
-it), the copy is of the exact version `Cargo.lock` resolved, and the patch is a backport of that
-change and nothing else. Every change is listed below with its upstream reference, and the entry
-says when the copy can be dropped.
+The rule for adding to this list (amended 2026-10-03, roadmap 28e; it was "backports only"): a
+change is **a backport, or the engine's own change where no wgpu release has it**. The engine does
+not contribute to wgpu upstream; it carries what it needs here, rebases it on each wgpu release it
+moves to, and drops a change only when a release does the same thing. In either case:
+
+- the copy is of the exact version `Cargo.lock` resolved, and changes nothing but what is listed;
+- every changed site in the source is marked with a comment starting `// Ackee:` (or `//! Ackee:`
+  for a file of the engine's own) that names this file, so `grep -rn "Ackee:"` finds them all;
+- every entry lists the **files**, the **reason**, the **test** that holds the change to what it
+  promises, **rebase notes** (what to look for when the upstream code moves) and **drop when**
+  (the release or condition that retires it).
 
 ## wgpu-hal 30.0.1
 
@@ -18,18 +25,79 @@ says when the copy can be dropped.
   unchanged apart from the list below. `Cargo.lock` from the package was left out (a path
   dependency's lock file is not read). Licence: MIT OR Apache-2.0 (`LICENSE.MIT`,
   `LICENSE.APACHE`).
-- **Why:** RTX Mega Geometry ([ADR 0063](../docs/adr/0063-rtx-mega-geometry.md)) builds the ray
-  scene's TLAS with raw Vulkan, because its instances name cluster BLAS that wgpu cannot build,
-  and needs the `VkAccelerationStructureKHR` behind the `wgpu::Tlas` to build into. wgpu 30
-  keeps that handle private.
-- **Changes:**
-  1. `src/vulkan/mod.rs`: `impl AccelerationStructure { pub unsafe fn raw_handle(&self) ->
-     vk::AccelerationStructureKHR }`, with its safety notes. Backported from
-     [gfx-rs/wgpu#10187](https://github.com/gfx-rs/wgpu/pull/10187) ("add raw_handle to Vulkan
-     AccelerationStructure", merged 2026-08-30 for wgpu 31). The line above the `impl` names
-     this file.
 - **Also carried by:** `ackee package --static`, whose player builds in a workspace of its own and
   so would not see the patch: `crates/ackee_cli/src/static_player.rs` repeats the engine's
   `[patch.crates-io]` in the manifest it writes, with the paths made absolute.
-- **Drop when:** the engine moves to wgpu 31 or later, which has the same method: delete this
-  directory, the `[patch.crates-io]` entry and the `exclude`.
+- **Drop the directory when** every change below is dropped: delete it, the `[patch.crates-io]`
+  entry and the `exclude`.
+
+### 1. Vulkan `AccelerationStructure::raw_handle` (backport)
+
+- **Files:** `src/vulkan/mod.rs` (`impl AccelerationStructure { pub unsafe fn raw_handle(&self)
+  -> vk::AccelerationStructureKHR }`, with its safety notes).
+- **Reason:** RTX Mega Geometry ([ADR 0063](../docs/adr/0063-rtx-mega-geometry.md)) builds the
+  ray scene's TLAS with raw Vulkan, because its instances name cluster BLAS that wgpu cannot
+  build, and needs the `VkAccelerationStructureKHR` behind the `wgpu::Tlas` to build into. wgpu 30
+  keeps that handle private.
+- **Upstream:** backported from [gfx-rs/wgpu#10187](https://github.com/gfx-rs/wgpu/pull/10187)
+  ("add raw_handle to Vulkan AccelerationStructure", merged 2026-08-30 for wgpu 31).
+- **Test:** `crates/ackee_render/tests/mega_geometry.rs`.
+- **Rebase notes:** a one-method `impl`; wgpu 31 has the same method, so nothing to carry.
+- **Drop when:** the engine moves to wgpu 31 or later.
+
+### 2. D3D12 `CommandEncoder::raw_command_list` (the engine's own, 28e)
+
+- **Files:** `src/dx12/mod.rs` (`impl CommandEncoder { pub unsafe fn raw_command_list(&self) ->
+  Option<&ID3D12GraphicsCommandList> }` after the struct, with its safety notes).
+- **Reason:** DLSS on D3D12 records NVIDIA NGX's evaluations (Super Resolution, Ray
+  Reconstruction, Frame Generation) into a command list wgpu submits, spliced into the frame
+  between the renderer's own command buffers, instead of submitting the frame up to the upscaler
+  early and NGX's work on a list of the shim's own
+  ([ADR 0076](../docs/adr/0076-the-engines-own-changes-to-wgpu-hal.md)). The Vulkan encoder has
+  always had the equivalent `raw_handle`; the D3D12 one keeps its list private. A proposal for the
+  accessor upstream (gfx-rs/wgpu#9613) was closed without it; no wgpu release has it.
+- **Test:** `crates/ackee_upscale/tests/dlss.rs`
+  (`spliced_dlss_draws_what_submitting_dlss_draws_on_d3d12`) and the renderer's
+  `tests/upscaling.rs`, `tests/ray_reconstruction.rs` and `tests/frame_generation.rs` (the
+  `*splices*` tests on D3D12): the spliced path draws byte for byte what the submitting one does.
+- **Rebase notes:** the encoder's recording list is the field `list:
+  Option<ID3D12GraphicsCommandList>`, set in `begin_encoding` and taken in `end_encoding`; if it is
+  renamed or becomes a newer interface (`ID3D12GraphicsCommandList7` and so on), return it cast to
+  the base interface. wgpu-core's rule that an encoder is raw or wgpu's, never both
+  (`EncodingApi`), is what keeps NGX's state changes from leaking into wgpu's.
+- **Drop when:** a wgpu release exposes the D3D12 encoder's command list.
+
+### 3. A cache of DXC's output across runs (the engine's own, 28e)
+
+- **Files:** `src/dx12/dxc_cache.rs` (new: the directory and identity-salt settings, the key, the
+  entry format, the stats); `src/dx12/shader_compilation.rs` (the dynamic and static DXC
+  compilers own a cache; `compile` looks the shader up before DXC and stores what DXC produced
+  after; DXC's arguments are built once, by `dxc_arguments`, for both the key and the compile;
+  `dxc_version` and `dxc_commit` read DXC's identity); `src/dx12/mod.rs` (the module and its
+  re-exports `set_dxc_cache_directory`, `dxc_cache_directory`, `DxcCacheStats` and the
+  `#[doc(hidden)]` `set_dxc_cache_identity_salt`); `src/dx12/device.rs`
+  (`Device::dxc_cache_stats`); `Cargo.toml` (the `dx12` feature adds the `windows` crate's
+  `Win32_Security_Cryptography`, `Win32_System_Com` and `Win32_System_LibraryLoader` bindings:
+  the same crate and version, no new dependency).
+- **Reason:** wgpu 30 compiles every pipeline's HLSL with DXC whenever a pipeline is made and keeps
+  nothing between runs, which made D3D12's cold start 30–45 s against Vulkan's 1.1–1.5 s and is
+  what kept Vulkan the Windows default (ADR 0066). The cache keeps DXC's DXIL under the directory
+  the engine names before it creates the instance, keyed by the SHA-256 (Windows' BCrypt) of a
+  format tag, DXC's identity (version, commit, validator version, and the size and modification
+  time of `dxcompiler.dll` and the `dxil.dll` beside it), every compile argument and the HLSL; an
+  entry's header (magic, key, payload SHA-256, length) is checked before use, writes go through a
+  temporary file renamed into place, and compile errors and FXC output are never cached
+  ([ADR 0076](../docs/adr/0076-the-engines-own-changes-to-wgpu-hal.md)).
+- **Test:** `crates/ackee_render/tests/dxc_cache.rs` (a first instance misses and writes one entry
+  per shader; a second compiles nothing and draws a byte-identical frame; a salted identity
+  misses everything; a flipped byte is rejected, compiled again and rewritten; no directory, no
+  cache) and the unit tests in `dxc_cache.rs` (the SHA-256 test vector, the header checks).
+  `scripts/ci-local.sh d3d12` runs the whole suite and parity with the cache in
+  `target/dxc-cache`, so its second D3D12 parity run, byte-identical to the first, draws from it.
+- **Rebase notes:** the hook is `CompilerContainer::compile`'s DXC arm and `new_dynamic_dxc` /
+  `new_static_dxc`; if wgpu changes DXC's arguments, change them in `dxc_arguments` only (the key
+  follows), and if it changes what `CompiledShader` holds, a hit must still become a
+  `CompiledShader` the pipeline code accepts (`Precompiled` today). Bump `FORMAT_TAG` and
+  `FORMAT_DIR` together whenever the key or the entry layout changes.
+- **Drop when:** a wgpu release caches D3D12 shader compilation across runs itself (a pipeline
+  cache or a DXIL cache), measured to give the same warm start.

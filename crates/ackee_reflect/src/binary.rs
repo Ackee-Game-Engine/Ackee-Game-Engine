@@ -6,7 +6,7 @@
 //! - [`quantize_float`] maps a float in `[min, max]` to `bits` bits; [`write_quat`] packs a
 //!   unit quaternion as its three smallest components.
 //! - [`write_value`] / [`read_value`] encode a [`PropertyValue`] of a known [`TypeDesc`];
-//!   fields with [`Quantization`](crate::Quantization) metadata use it.
+//!   fields with [`Quantization`] metadata use it.
 //! - [`schema_hash`] fingerprints a list of fields, so both ends can check they agree on the
 //!   layout before trusting each other's bytes.
 //!

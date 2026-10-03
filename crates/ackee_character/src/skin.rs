@@ -421,7 +421,8 @@ const MICRO_RELIEF: f32 = 0.011;
 /// A tiling tangent-space normal map of skin micro-structure: pores, microrelief and grain.
 ///
 /// Every lattice behind it wraps over the tile, so the map meets itself exactly at every edge
-/// and can be repeated over a body through [`crate::format`]'s `micro_tiling` without a seam.
+/// and can be repeated over a body through
+/// [`BakeOptions::micro_tiling`](crate::BakeOptions::micro_tiling) without a seam.
 /// What it must *also* not do is look repeated, and that is the harder half: a single cell
 /// lattice reads as a grid and a single value-noise lattice reads as a weave, which is how the
 /// first version of this map put canvas over a face. Three pore lattices at coprime densities,

@@ -1,3 +1,7 @@
+#![expect(
+    unsafe_code,
+    reason = "a foreign component is registered and inserted the way the script host does it"
+)]
 use std::alloc::Layout;
 use std::ptr::NonNull;
 use std::sync::Arc;

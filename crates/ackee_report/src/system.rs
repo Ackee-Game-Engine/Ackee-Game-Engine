@@ -67,6 +67,7 @@ fn cpu_brand() -> Option<String> {
 }
 
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "RtlGetVersion is a Windows API call")]
 fn os_version() -> Option<String> {
     use windows::Wdk::System::SystemServices::RtlGetVersion;
     use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
@@ -102,6 +103,7 @@ fn os_version() -> Option<String> {
 }
 
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "GlobalMemoryStatusEx is a Windows API call")]
 fn memory_bytes() -> Option<u64> {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 

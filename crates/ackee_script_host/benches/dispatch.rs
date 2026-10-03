@@ -8,6 +8,10 @@
 //! component: finding the entities, the callback context and the call. The roadmap's budget
 //! for the graph is 10× the native component. `crates/ackee_graph/benches/dispatch.rs`
 //! measures the VM alone.
+#![expect(
+    unsafe_code,
+    reason = "a statically linked module is registered through its C entry point"
+)]
 
 use std::hint::black_box;
 use std::path::Path;

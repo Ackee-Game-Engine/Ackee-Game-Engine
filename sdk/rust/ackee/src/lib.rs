@@ -59,6 +59,7 @@ mod reflect;
 mod sound;
 mod terrain;
 mod text;
+mod time;
 mod transform;
 mod weather;
 
@@ -87,6 +88,7 @@ pub use reflect::{
 pub use sound::{Rolloff, Spatial};
 pub use terrain::TerrainLayer;
 pub use text::Font;
+pub use time::AssetState;
 pub use transform::Transform;
 pub use weather::{Precipitation, Sound, Weather, WeatherEvent};
 
@@ -98,13 +100,13 @@ pub mod ffi {
 /// The types most modules need.
 pub mod prelude {
     pub use crate::{
-        AArray, AString, Align, AnimationParameter, AssetPath, Behaviour, Bus, CharacterMove,
-        Color, Component, Consent, Context, DisplayMode, Ease, Entity, Font, InputDevice,
-        IntoAnimationParameter, JointAxis, Key, LayerMask, LogLevel, Mat4, Monitor, MouseButton,
-        NavAgent, NavHit, NavLinkKind, NavPath, NavPoint, NetMode, NetOwner, Pad, PadAxis,
-        PadButton, PadFamily, PadStick, Precipitation, Quat, RagdollMode, RayHit, Rect, Reverb,
-        Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial, TerrainLayer, Transform, Value, Vec2,
-        Vec3, Vec4, Weather, WeatherEvent, WindowMode, WindowState,
+        AArray, AString, Align, AnimationParameter, AssetPath, AssetState, Behaviour, Bus,
+        CharacterMove, Color, Component, Consent, Context, DisplayMode, Ease, Entity, Font,
+        InputDevice, IntoAnimationParameter, JointAxis, Key, LayerMask, LogLevel, Mat4, Monitor,
+        MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint, NetMode, NetOwner, Pad,
+        PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat, RagdollMode, RayHit, Rect,
+        Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial, TerrainLayer, Transform, Value,
+        Vec2, Vec3, Vec4, Weather, WeatherEvent, WindowMode, WindowState,
     };
 }
 

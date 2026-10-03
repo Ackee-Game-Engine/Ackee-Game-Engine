@@ -21,6 +21,7 @@
 #include <limits>
 #include <new>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -574,6 +575,23 @@ struct Font {
 
     friend bool operator==(const Font&, const Font&) = default;
 };
+
+/// How far a preload got (ABI 1.23, `Component::asset_state`).
+enum class AssetState : std::uint32_t {
+    /// Nothing asked for it (or the host predates preloading).
+    None = ACKEE_ASSET_NONE,
+    /// Decoding on the engine's I/O workers.
+    Loading = ACKEE_ASSET_LOADING,
+    /// Decoded and in the engine's asset cache: spawning it loads nothing.
+    Ready = ACKEE_ASSET_READY,
+    /// It, or something it names, could not be read or decoded; the log says why.
+    Failed = ACKEE_ASSET_FAILED,
+};
+
+/// Whether a preload is over, one way or the other.
+[[nodiscard]] constexpr bool asset_done(AssetState state) noexcept {
+    return state == AssetState::Ready || state == AssetState::Failed;
+}
 
 namespace detail {
 
@@ -1861,6 +1879,87 @@ protected:
                 debug_line(to, detail::debug_add_scaled(base, side, sign * spread), color, on_top);
             }
         }
+    }
+
+    // ----- ABI 1.23: holding still and loading ahead ------------------------------------------
+    //
+    // `set_paused` stops the game's clock from the next frame on: `dt` is zero, no fixed ticks
+    // run, and physics, animators, particles, weather, wind, hair and cloth hold still, while
+    // `on_update` goes on for the pause menu, which animates by `real_dt`. `set_time_scale` runs
+    // the clock slower or faster; a fixed tick keeps its length. Both are refused in a network
+    // session. `preload` decodes assets and what they name on the engine's I/O workers, so a
+    // later spawn decodes nothing; `asset_state` and `preload_progress` say how far it got. The
+    // Rust SDK's calls, answer for answer. On a host older than 1.23 the setters do nothing and
+    // say so, the clock reads as running at scale 1, `real_dt` is 0 and nothing is preloaded.
+
+    [[nodiscard]] bool has_time_control() const { return api().abi_minor >= ACKEE_TIME_CONTROL_MINOR; }
+    /// Pauses (true) or unpauses the game's clock from the next frame on. False where the host
+    /// refused: in a network session, in a parallel tick, or on an older host.
+    bool set_paused(bool paused) {
+        return has_time_control() && api().time_set_paused(context().host, paused) == ACKEE_OK;
+    }
+    /// Whether the game's clock is paused.
+    [[nodiscard]] bool paused() const { return has_time_control() && api().time_paused(context().host); }
+    /// Runs the game's clock at `scale` times real time from the next frame on: finite, in
+    /// [0, 100]. False where the host refused; the scale is then as it was.
+    bool set_time_scale(float scale) {
+        return has_time_control() && api().time_set_scale(context().host, scale) == ACKEE_OK;
+    }
+    /// The game clock's scale: 1 is real time.
+    [[nodiscard]] float time_scale() const {
+        return has_time_control() ? api().time_scale(context().host) : 1.0f;
+    }
+    /// The real duration of the frame in seconds, whatever the pause and the scale say.
+    [[nodiscard]] float real_dt() const {
+        return has_time_control() ? api().time_real_delta(context().host) : 0.0f;
+    }
+
+    [[nodiscard]] bool has_preload() const { return api().abi_minor >= ACKEE_PRELOAD_MINOR; }
+    /// Asks the engine to preload each of `paths` (relative to the asset directory) on its I/O
+    /// workers. Returns how many it took; a path already asked for counts.
+    std::uint32_t preload(std::span<const std::string_view> paths) {
+        if (!has_preload()) {
+            return 0;
+        }
+        std::uint32_t taken = 0;
+        for (const std::string_view path : paths) {
+            taken += api().asset_preload(context().host, path.data(), path.size()) == ACKEE_OK ? 1u : 0u;
+        }
+        return taken;
+    }
+    std::uint32_t preload(std::initializer_list<std::string_view> paths) {
+        return preload(std::span<const std::string_view>(paths.begin(), paths.size()));
+    }
+    /// How far a preload of `path` got.
+    [[nodiscard]] AssetState asset_state(std::string_view path) const {
+        if (!has_preload()) {
+            return AssetState::None;
+        }
+        switch (api().asset_state(context().host, path.data(), path.size())) {
+        case ACKEE_ASSET_LOADING:
+            return AssetState::Loading;
+        case ACKEE_ASSET_READY:
+            return AssetState::Ready;
+        case ACKEE_ASSET_FAILED:
+            return AssetState::Failed;
+        default:
+            return AssetState::None;
+        }
+    }
+    /// How much of a list of preloads is over (ready or failed), from 0 to 1, for a loading
+    /// screen's bar. 1 for an empty list.
+    [[nodiscard]] float preload_progress(std::span<const std::string_view> paths) const {
+        if (paths.empty()) {
+            return 1.0f;
+        }
+        std::uint32_t done = 0;
+        for (const std::string_view path : paths) {
+            done += asset_done(asset_state(path)) ? 1u : 0u;
+        }
+        return static_cast<float>(done) / static_cast<float>(static_cast<std::uint32_t>(paths.size()));
+    }
+    [[nodiscard]] float preload_progress(std::initializer_list<std::string_view> paths) const {
+        return preload_progress(std::span<const std::string_view>(paths.begin(), paths.size()));
     }
 
     // ----- ABI 1.17: gamepads -----------------------------------------------------------------

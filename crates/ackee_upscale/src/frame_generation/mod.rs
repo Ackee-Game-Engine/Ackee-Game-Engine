@@ -218,6 +218,25 @@ pub trait FrameGenerator: crate::MaybeSend {
         encoder: &mut wgpu::CommandEncoder,
         inputs: &InterpolationInputs<'_>,
     ) -> Result<(), UpscaleError>;
+
+    /// Records one generated frame into `frame`, splicing in what wgpu's encoder cannot hold
+    /// rather than submitting anything (28e; see [`crate::Upscaler::record_into`]). By default
+    /// it is [`FrameGenerator::record`] into the frame's encoder.
+    fn record_into(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &mut dyn crate::FrameCommands,
+        inputs: &InterpolationInputs<'_>,
+    ) -> Result<(), UpscaleError> {
+        self.record(device, queue, frame.encoder(), inputs)
+    }
+
+    /// Whether [`FrameGenerator::record_into`] still submits the frame's encoder and replaces it
+    /// (see [`crate::Upscaler::submits`]). `false` by default.
+    fn submits(&self) -> bool {
+        false
+    }
 }
 
 /// The formats `current` may take.

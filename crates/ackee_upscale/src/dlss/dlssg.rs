@@ -56,11 +56,14 @@
 //!
 //! # Submissions
 //!
-//! `record` follows [`super::Dlss`]'s encoder contract (the module documentation of
-//! [`crate::dlss`]): the caller's encoder is submitted with the copy into the backbuffer and a
-//! pass that puts every texture in the state NGX reads it in, NGX's work is submitted after it,
-//! and the encoder is replaced by a fresh one holding a keep-alive pass and the UI composite.
-//! The caller must not hold the encoder's passes open across the call.
+//! Submissions follow [`super::Dlss`]'s (the module documentation of [`crate::dlss`]): the copy
+//! into the backbuffer and a pass that puts every texture in the state NGX reads it in go into
+//! the frame's encoder; NGX's work is recorded into an encoder of its own and spliced in after
+//! them ([`FrameGenerator::record_into`], 28e); and the frame carries on in a fresh encoder
+//! holding a keep-alive pass and the UI composite. `record`, which has only the caller's
+//! encoder, submits it and then NGX's work, as does the older path
+//! ([`FrameGenerator::submits`]). The caller must not hold the encoder's passes open across the
+//! call.
 
 use crate::UpscaleError;
 use crate::frame_generation::{FrameGenerator, InterpolationInputs, TransferFunction};
@@ -599,7 +602,8 @@ impl FrameGenerator for DlssFrameGeneration {
     }
 
     /// Records one generated frame, following [`super::Dlss`]'s encoder contract: `encoder` is
-    /// submitted and replaced by a fresh one (see the module documentation).
+    /// submitted and replaced by a fresh one (see the module documentation);
+    /// [`FrameGenerator::record_into`] submits nothing.
     fn record(
         &mut self,
         device: &wgpu::Device,
@@ -609,11 +613,45 @@ impl FrameGenerator for DlssFrameGeneration {
     ) -> Result<(), UpscaleError> {
         #[cfg(windows)]
         {
-            self.inner.record(device, queue, encoder, inputs)
+            let mut frame = crate::SubmittingEncoder {
+                device,
+                queue,
+                encoder,
+            };
+            self.inner.record(device, queue, &mut frame, inputs)
         }
         #[cfg(not(windows))]
         {
             let _ = (device, queue, encoder, inputs);
+            match self.inner {}
+        }
+    }
+
+    fn record_into(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &mut dyn crate::FrameCommands,
+        inputs: &InterpolationInputs<'_>,
+    ) -> Result<(), UpscaleError> {
+        #[cfg(windows)]
+        {
+            self.inner.record(device, queue, frame, inputs)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (device, queue, frame, inputs);
+            match self.inner {}
+        }
+    }
+
+    fn submits(&self) -> bool {
+        #[cfg(windows)]
+        {
+            !self.inner.splices()
+        }
+        #[cfg(not(windows))]
+        {
             match self.inner {}
         }
     }

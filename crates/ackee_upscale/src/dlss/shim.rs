@@ -27,6 +27,9 @@ const PROJECT_ID_INTERFACE: u32 = 4;
 /// The shim interface that added Super Resolution render presets and NGX's memory statistic.
 pub(crate) const PRESET_INTERFACE: u32 = 5;
 
+/// The shim interface that added D3D12 evaluations recorded into the caller's command list.
+pub(crate) const ON_LIST_INTERFACE: u32 = 6;
+
 const OK: i32 = 0;
 const UNAVAILABLE: i32 = 1;
 
@@ -267,6 +270,45 @@ type VulkanCreateDlssPreset = unsafe extern "C" fn(
 ) -> i32;
 type DlssVram = unsafe extern "C" fn(*mut c_void, *mut u64, *mut c_char, usize) -> i32;
 
+type D3d12EvaluateDlssOnList = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *const DlssFrame,
+    *mut c_char,
+    usize,
+) -> i32;
+type D3d12EvaluateRrOnList = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *const D3d12RrImages,
+    *const RrFrame,
+    *mut c_char,
+    usize,
+) -> i32;
+type D3d12EvaluateFgOnList = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *const D3d12FgImages,
+    *const FgFrame,
+    *mut c_char,
+    usize,
+) -> i32;
+
+/// The D3D12 evaluations of an interface-6 shim that record into the caller's command list.
+pub(crate) struct OnListEntryPoints {
+    dlss: D3d12EvaluateDlssOnList,
+    rr: D3d12EvaluateRrOnList,
+    fg: D3d12EvaluateFgOnList,
+}
+
 /// The Super Resolution preset entry points of an interface-5 shim.
 struct PresetEntryPoints {
     d3d12_create: D3d12CreateDlssPreset,
@@ -426,6 +468,9 @@ pub(crate) struct Shim {
     set_project_id: Option<SetProjectId>,
     /// The preset entry points, when the shim speaks [`PRESET_INTERFACE`] or later.
     presets: Option<PresetEntryPoints>,
+    /// The D3D12 evaluations into the caller's command list, when the shim speaks
+    /// [`ON_LIST_INTERFACE`] or later.
+    on_list: Option<OnListEntryPoints>,
 }
 
 impl std::fmt::Debug for Shim {
@@ -580,6 +625,16 @@ fn open(path: &Path) -> Result<Shim, UpscaleError> {
                 d3d12_create: symbol!(b"ackee_ngx_d3d12_create_dlss_preset\0"),
                 vulkan_create: symbol!(b"ackee_ngx_vulkan_create_dlss_preset\0"),
                 vram: symbol!(b"ackee_ngx_dlss_vram\0"),
+            })
+        } else {
+            None
+        },
+        // An older shim submits each D3D12 evaluation itself, so the caller submits first.
+        on_list: if version >= ON_LIST_INTERFACE {
+            Some(OnListEntryPoints {
+                dlss: symbol!(b"ackee_ngx_d3d12_evaluate_dlss_on_list\0"),
+                rr: symbol!(b"ackee_ngx_d3d12_evaluate_rr_on_list\0"),
+                fg: symbol!(b"ackee_ngx_d3d12_evaluate_fg_on_list\0"),
             })
         } else {
             None
@@ -816,6 +871,12 @@ impl Shim {
                 )
             }
         })
+    }
+
+    /// The D3D12 evaluations that record into the caller's command list, or `None` for a shim
+    /// older than [`ON_LIST_INTERFACE`], whose D3D12 evaluations submit themselves.
+    pub fn on_list(&self) -> Option<&OnListEntryPoints> {
+        self.on_list.as_ref()
     }
 
     /// Waits for the context's work and releases a D3D12 feature.
@@ -1318,6 +1379,87 @@ impl RrEntryPoints {
             unsafe {
                 (self.vulkan_evaluate)(context, command_buffer, feature, images, frame, err, len)
             }
+        })
+    }
+}
+
+impl OnListEntryPoints {
+    /// Records one DLSS evaluation into a D3D12 command list.
+    ///
+    /// # Safety
+    ///
+    /// `context` and `feature` must be live and belong together, `command_list` must be an
+    /// `ID3D12GraphicsCommandList*` of the context's device in the recording state, and the
+    /// images must be live `ID3D12Resource*`s in the states `ackee_ngx.h` describes when the
+    /// list executes, and stay alive until it has.
+    #[expect(clippy::too_many_arguments, reason = "mirrors the C call")]
+    pub unsafe fn dlss(
+        &self,
+        context: *mut c_void,
+        command_list: *mut c_void,
+        feature: *mut c_void,
+        colour: *mut c_void,
+        depth: *mut c_void,
+        motion: *mut c_void,
+        exposure: *mut c_void,
+        output: *mut c_void,
+        frame: &DlssFrame,
+    ) -> Result<(), UpscaleError> {
+        call("ackee_ngx_d3d12_evaluate_dlss_on_list", |err, len| {
+            // SAFETY: as the caller promises; the frame and the error buffer are ours.
+            unsafe {
+                (self.dlss)(
+                    context,
+                    command_list,
+                    feature,
+                    colour,
+                    depth,
+                    motion,
+                    exposure,
+                    output,
+                    frame,
+                    err,
+                    len,
+                )
+            }
+        })
+    }
+
+    /// Records one Ray Reconstruction evaluation into a D3D12 command list.
+    ///
+    /// # Safety
+    ///
+    /// As [`OnListEntryPoints::dlss`], for the images `images` names (null where optional).
+    pub unsafe fn rr(
+        &self,
+        context: *mut c_void,
+        command_list: *mut c_void,
+        feature: *mut c_void,
+        images: &D3d12RrImages,
+        frame: &RrFrame,
+    ) -> Result<(), UpscaleError> {
+        call("ackee_ngx_d3d12_evaluate_rr_on_list", |err, len| {
+            // SAFETY: as the caller promises; the image list, frame and error buffer are ours.
+            unsafe { (self.rr)(context, command_list, feature, images, frame, err, len) }
+        })
+    }
+
+    /// Records one Frame Generation evaluation into a D3D12 command list.
+    ///
+    /// # Safety
+    ///
+    /// As [`OnListEntryPoints::dlss`], for the images `images` names (null where optional).
+    pub unsafe fn fg(
+        &self,
+        context: *mut c_void,
+        command_list: *mut c_void,
+        feature: *mut c_void,
+        images: &D3d12FgImages,
+        frame: &FgFrame,
+    ) -> Result<(), UpscaleError> {
+        call("ackee_ngx_d3d12_evaluate_fg_on_list", |err, len| {
+            // SAFETY: as the caller promises; the image list, frame and error buffer are ours.
+            unsafe { (self.fg)(context, command_list, feature, images, frame, err, len) }
         })
     }
 }

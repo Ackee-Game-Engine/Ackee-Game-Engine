@@ -215,6 +215,114 @@ pub trait MaybeSend {}
 #[cfg(target_arch = "wasm32")]
 impl<T> MaybeSend for T {}
 
+/// Where an upscaler or frame generator records a frame's work (28e): the frame's command
+/// encoder, and a way to put a command buffer recorded elsewhere into the frame's submission at
+/// this point.
+///
+/// wgpu 30 takes an encoder's commands from wgpu or from raw backend calls, never both, so work
+/// only a raw command list can hold -- an NGX evaluation -- is recorded into an encoder of its
+/// own and spliced into the frame between what came before it and what comes after, rather than
+/// submitted on its own ahead of the frame. A render graph implements this for its passes; a
+/// caller without one can use [`CommandSequence`].
+pub trait FrameCommands {
+    /// The encoder the frame is recording into now.
+    fn encoder(&mut self) -> &mut wgpu::CommandEncoder;
+
+    /// Puts `commands` in the frame's submission straight after what [`FrameCommands::encoder`]
+    /// holds so far, and carries on recording into a fresh encoder.
+    fn splice(&mut self, commands: wgpu::CommandBuffer);
+}
+
+/// A [`FrameCommands`] that keeps the command buffers in order, for callers without a render
+/// graph: record into it, then submit [`CommandSequence::finish`]'s buffers in one submission.
+pub struct CommandSequence {
+    device: wgpu::Device,
+    label: &'static str,
+    encoder: wgpu::CommandEncoder,
+    finished: Vec<wgpu::CommandBuffer>,
+    spliced: usize,
+}
+
+impl std::fmt::Debug for CommandSequence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandSequence")
+            .field("label", &self.label)
+            .field("finished", &self.finished.len())
+            .field("spliced", &self.spliced)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CommandSequence {
+    /// An empty sequence whose encoders are labelled `label`.
+    pub fn new(device: &wgpu::Device, label: &'static str) -> Self {
+        Self {
+            device: device.clone(),
+            label,
+            encoder: device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(label),
+            }),
+            finished: Vec::new(),
+            spliced: 0,
+        }
+    }
+
+    /// How many command buffers were spliced in so far.
+    pub fn spliced(&self) -> usize {
+        self.spliced
+    }
+
+    /// Every command buffer, in the order they are to be submitted.
+    pub fn finish(mut self) -> Vec<wgpu::CommandBuffer> {
+        self.finished.push(self.encoder.finish());
+        self.finished
+    }
+}
+
+impl FrameCommands for CommandSequence {
+    fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
+        &mut self.encoder
+    }
+
+    fn splice(&mut self, commands: wgpu::CommandBuffer) {
+        let fresh = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(self.label),
+            });
+        let before = std::mem::replace(&mut self.encoder, fresh);
+        self.finished.push(before.finish());
+        self.finished.push(commands);
+        self.spliced += 1;
+    }
+}
+
+/// The caller's encoder alone, for [`Upscaler::record`] and [`frame_generation::FrameGenerator::record`]:
+/// splicing submits what the encoder holds and then the spliced commands, which is the order a
+/// frame submitted in one go would have had, at the cost of an extra submission.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct SubmittingEncoder<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+}
+
+impl FrameCommands for SubmittingEncoder<'_> {
+    fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
+        self.encoder
+    }
+
+    fn splice(&mut self, commands: wgpu::CommandBuffer) {
+        let fresh = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee after splice"),
+            });
+        let before = std::mem::replace(self.encoder, fresh);
+        self.queue.submit([before.finish(), commands]);
+    }
+}
+
 /// An upscaler. It owns its history and any size-dependent resources, and reallocates them
 /// when the sizes in [`UpscaleInputs`] change.
 pub trait Upscaler: MaybeSend {
@@ -222,6 +330,9 @@ pub trait Upscaler: MaybeSend {
     fn name(&self) -> &'static str;
 
     /// Records one frame's upscale into `encoder`.
+    ///
+    /// An upscaler whose work wgpu's encoder cannot hold (DLSS) submits `encoder` with what it
+    /// holds so far and replaces it with a fresh one; [`Upscaler::record_into`] avoids that.
     fn record(
         &mut self,
         device: &wgpu::Device,
@@ -229,6 +340,28 @@ pub trait Upscaler: MaybeSend {
         encoder: &mut wgpu::CommandEncoder,
         inputs: &UpscaleInputs<'_>,
     ) -> Result<(), UpscaleError>;
+
+    /// Records one frame's upscale into `frame`, splicing in what wgpu's encoder cannot hold
+    /// rather than submitting anything (28e). Unless [`Upscaler::submits`] says otherwise,
+    /// nothing reaches the GPU before the caller submits `frame`'s command buffers. By default
+    /// it is [`Upscaler::record`] into the frame's encoder.
+    fn record_into(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &mut dyn FrameCommands,
+        inputs: &UpscaleInputs<'_>,
+    ) -> Result<(), UpscaleError> {
+        self.record(device, queue, frame.encoder(), inputs)
+    }
+
+    /// Whether [`Upscaler::record_into`] still submits the frame's encoder and replaces it, as
+    /// [`Upscaler::record`] does: DLSS on D3D12 with an `ackee_ngx.dll` older than interface 6,
+    /// or with `ACKEE_DLSS_SPLICE=off`. A caller that records parts of a frame out of order
+    /// submits everything before such an upscaler first. `false` by default.
+    fn submits(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

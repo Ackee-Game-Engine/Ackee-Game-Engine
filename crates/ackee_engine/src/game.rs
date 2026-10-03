@@ -884,7 +884,9 @@ impl GamePlugin {
         world.insert_resource(Globals::default());
         world.insert_resource(EngineRequests::default());
         world.insert_resource(save_peeker(self.assets.clone()));
-        world.insert_resource(load_player_settings(&self.assets));
+        let settings = load_player_settings(&self.assets);
+        apply_privacy(&settings);
+        world.insert_resource(settings);
         world.insert_resource(StatusText::default());
         world.insert_resource(SceneEnvironment::default());
         world.insert_resource(GameRandom(Rng::new(1)));
@@ -1076,6 +1078,17 @@ fn load_player_settings(assets: &GameAssets) -> ackee_scene::PlayerSettings {
         .unwrap_or_default()
 }
 
+/// Tells the crash reporter what the player agreed to share (Phase 29c). The consent is kept
+/// in the player's settings, where a game's options screen sets it by name, so it is read
+/// when they load and again whenever gameplay changes them.
+fn apply_privacy(settings: &ackee_scene::PlayerSettings) {
+    let crash = settings
+        .values
+        .get(ackee_report::CRASH_CONSENT_SETTING)
+        .copied();
+    ackee_report::set_crash_consent(ackee_report::Consent::from_setting(crash));
+}
+
 /// Writes the player settings if gameplay changed them this frame.
 fn save_player_settings(world: &mut World, assets: &GameAssets) {
     let Some(settings) = world
@@ -1085,6 +1098,7 @@ fn save_player_settings(world: &mut World, assets: &GameAssets) {
         return;
     };
     settings.dirty = false;
+    apply_privacy(settings);
     let text = settings.to_text();
     let path = player_settings_path(assets);
     let written = std::fs::create_dir_all(&assets.save_dir)

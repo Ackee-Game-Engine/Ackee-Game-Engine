@@ -110,6 +110,9 @@ pub struct LauncherGame {
     /// upscales with DLSS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dlss_project_id: Option<String>,
+    /// The project's `[crash] dsn`: where crash reports are sent, with the player's consent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crash_dsn: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -292,6 +295,7 @@ mod tests {
                 scene: "level.ron".into(),
                 input: None,
                 dlss_project_id: None,
+                crash_dsn: None,
             },
             window: LauncherWindow {
                 title: "Ackee \"Blaster\"".into(),

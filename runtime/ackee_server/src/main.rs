@@ -41,6 +41,8 @@ struct Args {
     game_name: Option<String>,
     /// Started from a packaged game's `server.toml`.
     packaged: bool,
+    /// The project's `[crash] dsn`, from `server.toml`.
+    crash_dsn: Option<String>,
     modules: Vec<PathBuf>,
     /// Graph modules by name, with their directories.
     graphs: Vec<(String, PathBuf)>,
@@ -137,6 +139,7 @@ fn apply_config(args: &mut Args, path: &Path) -> Result<(), String> {
     let base = path.parent().unwrap_or(Path::new("."));
     args.game_name = Some(config.game.name.clone());
     args.packaged = true;
+    args.crash_dsn.clone_from(&config.game.crash_dsn);
     if args.modules.is_empty() && args.graphs.is_empty() {
         args.modules = config.game.modules.iter().map(|m| base.join(m)).collect();
         args.graphs = config
@@ -412,6 +415,11 @@ fn start_reporting(args: &Args) {
     });
     let name = args.game_name.as_deref().unwrap_or("ackee game");
     ackee_engine::report::set_game(&format!("{name} (server)"), None);
+    if let Some(dsn) = &args.crash_dsn
+        && let Err(error) = ackee_engine::report::configure_sending(dsn)
+    {
+        ackee_engine::core::log::warn!(%error, "crash reports will stay on disk");
+    }
     let monitor = std::env::current_exe()
         .map_err(|error| error.to_string())
         .and_then(|exe| ackee_engine::report::start_monitor(&exe));

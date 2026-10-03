@@ -1,7 +1,7 @@
 # ADR 0074: Crash reports and telemetry
 
-- **Status:** Accepted for the log files, panic reports and native crashes (Phases 29a and 29b);
-  sending, telemetry and consent (29c–29e) are planned under it
+- **Status:** Accepted for the log files, panic reports, native crashes and sending (Phases 29a to
+  29c); telemetry and the consent ABI (29d and 29e) are planned under it
 - **Date:** 2026-10-03
 
 ## Context
@@ -62,12 +62,22 @@ Only windowed runs start a monitor. On Windows an `abort` goes through `__fastfa
 handler sees; Rust panics unwind and are the hook's. `ackee package` keeps each build's PDBs and
 binaries in `target/symbols/<game>/<time>/` for upload to the crash service.
 
-### Later in the phase
-Reports are sent on the next start through
-the **Sentry protocol** to an endpoint each game names, so sentry.io, a self-hosted Sentry and
-GlitchTip all work and the engine names no vendor; never from the crashing process, and never
-without the player's consent. Telemetry is **opt-in**, asked separately from crash reports. These
-were the user's decisions on 2026-10-03.
+### Reports are sent on the next start, as Sentry envelopes
+With `[crash] dsn` and the player's consent, a background thread sends each report an earlier
+run left as one envelope: an event built from the report (kind, message, release, OS, device,
+GPU, tags for the scene, backend, tier and engine commit), with the report, the log, the
+backtrace and the minidump (`event.minidump`, up to 64 MiB) attached. Accepted reports are
+deleted; the first refusal stops sending until the next start; reports older than 30 days are
+deleted unsent. Consent is the player setting `privacy.crash_reports` (1, 0 or unset), read when
+the settings load and whenever gameplay saves them, so a game's own screens ask and the engine
+needs no ABI for it; 29e's calls are a convenience over the same setting. Sends are serialized,
+so a report is never posted twice.
+
+### The user's decisions (2026-10-03)
+The **Sentry protocol** to an endpoint each game names, so sentry.io, a self-hosted Sentry and
+GlitchTip all work and the engine names no vendor; reports never sent from the crashing process
+and never without the player's consent. Telemetry (29d) is **opt-in**, asked separately from
+crash reports.
 
 ## Consequences
 - Every run that crashes leaves a report a player can attach to a bug report, before anything

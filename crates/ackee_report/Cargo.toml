@@ -18,6 +18,8 @@ serde_json.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 crash-handler.workspace = true
 minidumper.workspace = true
+# Sending reports (Phase 29c); the editor's library already brings it in.
+ureq = "3.4"
 
 [dev-dependencies]
 minidump.workspace = true

@@ -210,6 +210,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             scene: scene_name,
             input: input_name,
             dlss_project_id: project.manifest.project.dlss_project_id.clone(),
+            crash_dsn: project.manifest.crash.dsn.clone(),
         },
         window: LauncherWindow {
             title: project.window_title(),

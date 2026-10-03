@@ -17,8 +17,9 @@
 //! **Native crashes.** `start_monitor` starts a second process that writes a minidump and a
 //! report when the game faults: an access violation, a stack overflow, an illegal instruction.
 //!
-//! Nothing here sends a report anywhere; that, and asking the player first, is Phase 29's
-//! later work.
+//! **Sending.** With a DSN (`configure_sending`) and the player's consent
+//! (`set_crash_consent`), the reports earlier runs left are sent on a background thread
+//! through the Sentry protocol (see the `send` module).
 
 mod compose;
 mod context;
@@ -26,6 +27,8 @@ mod crash_test;
 mod hook;
 mod native;
 mod report;
+#[cfg(not(target_arch = "wasm32"))]
+mod send;
 mod system;
 
 pub use context::{
@@ -36,6 +39,11 @@ pub use hook::{Crash, Settings, install, installed, run_guarded, write_report};
 pub use native::MONITOR_FLAG;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{run_monitor, start_monitor};
+#[cfg(not(target_arch = "wasm32"))]
+pub use send::{
+    CRASH_CONSENT_SETTING, Consent, Dsn, Sent, configure_sending, crash_consent, send_pending,
+    set_crash_consent,
+};
 pub use report::{
     EngineInfo, GameInfo, PanicInfo, REPORT_FILE, Report, ReportKind, RunInfo, SCHEMA,
 };

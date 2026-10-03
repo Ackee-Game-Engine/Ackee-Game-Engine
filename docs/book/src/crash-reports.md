@@ -2,7 +2,8 @@
 
 Every game the player runs keeps a log, and a game that crashes leaves a report behind
 ([ADR 0074](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0074-crash-reports-and-telemetry.md)).
-Nothing here is sent anywhere yet; a player can attach the files to a bug report.
+A game with a crash service sends the reports there, on the next start and only with the
+player's consent; without one, a player can attach the files to a bug report.
 
 ## Where they are
 
@@ -55,6 +56,23 @@ as the reporter is set up, to check the whole path on a player's machine.
 
 An `abort` — a panic during a panic, `std::process::abort` — ends a process on Windows in a way no
 handler sees, so it leaves no report; the engine's panics unwind and are reported.
+
+## Sending reports
+Name a Sentry DSN in the project's [`[crash]`](reference/project-files.md#crash) section — from
+sentry.io (it has a free tier), a self-hosted Sentry, or GlitchTip — and `ackee package` copies it
+into `game.toml`. Then, on each start, once the player has agreed, a background thread sends the
+reports earlier runs left: each as one Sentry envelope holding an event (what Sentry groups and
+shows: the kind, the message, the game's release, the OS, CPU, memory and GPU, the scene and the
+engine's commit) with the report, the log, the backtrace and the minidump attached. A report the
+service accepts is deleted; one it refuses waits for the next start; one more than 30 days old is
+deleted unsent. Nothing is sent from the run that crashed, and a minidump larger than 64 MiB stays
+behind while its report goes. GlitchTip takes the events and attachments but does not read
+minidumps.
+
+**Consent** is the player setting `privacy.crash_reports`: 1 agreed, 0 refused, not set not asked.
+Nothing is sent until it is 1. A game asks in its own first-launch screen or options and writes the
+setting by name (`setting_set`, ABI 1.13); the engine sees the change when the settings are saved.
+A refusal keeps the reports on the player's disk.
 
 ## Debug symbols
 A minidump names code by address. `ackee package` keeps each build's debug symbols (`.pdb`) and

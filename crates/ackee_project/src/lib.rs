@@ -77,6 +77,8 @@ pub struct Manifest {
     pub cook: CookSection,
     #[serde(default)]
     pub mcp: McpSection,
+    #[serde(default)]
+    pub crash: CrashSection,
     /// `[[graphs]]`: directories of graph assets loaded as modules after the project's
     /// module, in order.
     #[serde(default)]
@@ -277,6 +279,16 @@ impl NetSection {
 #[serde(default)]
 pub struct McpSection {
     pub allow: Vec<String>,
+}
+
+/// `[crash]`: where a game's crash reports go (Phase 29, ADR 0074).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CrashSection {
+    /// A Sentry DSN (`https://<key>@<host>/<project>`): sentry.io, a self-hosted Sentry or
+    /// GlitchTip. Reports are sent there on the next start, and only with the player's
+    /// consent; without a DSN they stay on the player's disk.
+    pub dsn: Option<String>,
 }
 
 impl Default for McpSection {

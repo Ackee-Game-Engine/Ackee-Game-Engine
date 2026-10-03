@@ -109,6 +109,17 @@ server never takes hold of a window unless the project says it may. `ackee mcp -
 `ackee edit --mcp --allow`) replaces it for one run. See
 [AI assistants](../assistants.md).
 
+### `[crash]`
+
+Where the game's crash reports go: a Sentry DSN, from sentry.io, a self-hosted Sentry or
+GlitchTip. Reports are sent on the next start, and only if the player agreed; without a DSN
+they stay on the player's disk. See [Logs and crash reports](../crash-reports.md).
+
+```toml
+[crash]
+dsn = "https://<public key>@o123456.ingest.sentry.io/7654321"
+```
+
 ## `game.toml`
 
 Written by `ackee package` next to the player. The player reads it when started without
@@ -123,6 +134,7 @@ pack = "blaster_rust.ackpak"          # optional; relative to game.toml
 scene = "level.ron"                   # a name in the pack (or a file, without a pack)
 input = "input.ron"
 dlss_project_id = "3b1f9a52-7c4e-4d0b-9e8a-5f2c6d1e0a47"  # the project's, when it has one
+crash_dsn = "https://<key>@o123456.ingest.sentry.io/7654321"  # the project's [crash] dsn
 
 [window]
 title = "Ackee Blaster (Rust)"

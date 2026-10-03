@@ -15,7 +15,7 @@ pub mod math {
 }
 
 pub use handle::{Handle, Pool};
-pub use time::{FixedTime, FixedTimestep, Time};
+pub use time::{FixedTime, FixedTimestep, MAX_TIME_SCALE, Time};
 
 /// Engine version, taken from the workspace `Cargo.toml`.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");

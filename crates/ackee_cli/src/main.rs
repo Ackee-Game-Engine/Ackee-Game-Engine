@@ -951,6 +951,12 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     println!("packaged {}", packaged.dir.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
     println!("run it:  {}", packaged.executable.display());
+    if let Some(symbols) = &packaged.symbols {
+        println!(
+            "  debug symbols kept in {} (not shipped; upload them for crash reports)",
+            symbols.display()
+        );
+    }
     // Say which way the reflections will go, while there is still a chance to change it: a
     // game that quietly took the screen-space path on every player's machine is the failure
     // this line exists to prevent.

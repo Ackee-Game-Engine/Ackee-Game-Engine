@@ -109,6 +109,8 @@ pub struct Packaged {
     pub dlss: Vec<PathBuf>,
     /// The Agility SDK's runtime and licence copied into `D3D12\`, if any (see [`agility`]).
     pub agility: Vec<PathBuf>,
+    /// Where this build's debug symbols were kept, outside the package (see [`keep_symbols`]).
+    pub symbols: Option<PathBuf>,
 }
 
 /// Builds, cooks and assembles the game in `out`, which must be empty or a previous package.
@@ -161,6 +163,8 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
     )?;
 
     let executable = out.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    // What was built for the game, whose symbols a crash report needs.
+    let mut binaries = Vec::new();
     let (modules, linked) = match player {
         Player::Stock(player) => {
             let modules = match builder::build_profile(project, Profile::Release)? {
@@ -171,19 +175,24 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
                         .to_string_lossy()
                         .into_owned();
                     copy(&module, &out.join(&module_file))?;
+                    binaries.push(module);
                     vec![module_file]
                 }
                 // A graph project's gameplay is its graphs, copied below.
                 None => Vec::new(),
             };
             copy(player, &executable)?;
+            binaries.push(player.clone());
             (modules, Vec::new())
         }
         Player::Static => {
-            copy(&crate::static_player::build(project)?, &executable)?;
+            let built = crate::static_player::build(project)?;
+            copy(&built, &executable)?;
+            binaries.push(built);
             (Vec::new(), vec![name.clone()])
         }
     };
+    let symbols = keep_symbols(project, &binaries)?;
 
     let dxc = dxc(out)?;
     let agility = agility(out)?;
@@ -234,7 +243,40 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         dxc,
         dlss,
         agility,
+        symbols,
     })
+}
+
+/// Keeps the debug symbols of what was packaged, outside the package (Phase 29b): a native
+/// crash's minidump names code by address, and only the symbols turn the addresses back into
+/// functions and lines, so they are uploaded to the crash service (`sentry-cli debug-files
+/// upload`) rather than shipped. Each packaging gets its own
+/// `target/symbols/<game>/<time>/`, since a build's symbols match only its own binaries;
+/// the binaries are kept beside them, which unwinding a minidump also reads.
+fn keep_symbols(project: &Project, binaries: &[PathBuf]) -> Result<Option<PathBuf>, String> {
+    let found: Vec<(&PathBuf, PathBuf)> = binaries
+        .iter()
+        .map(|binary| (binary, binary.with_extension("pdb")))
+        .filter(|(_, pdb)| pdb.is_file())
+        .collect();
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let dir = project
+        .dir
+        .join("target")
+        .join("symbols")
+        .join(&project.manifest.project.name)
+        .join(ackee_engine::core::log::file_stamp(std::time::SystemTime::now()));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("cannot create `{}`: {e}", dir.display()))?;
+    for (binary, pdb) in found {
+        for file in [binary, &pdb] {
+            let name = file.file_name().ok_or("a binary path has no file name")?;
+            copy(file, &dir.join(name))?;
+        }
+    }
+    Ok(Some(dir))
 }
 
 /// The notice `scripts/fetch-dxc.ps1` writes beside the DXC libraries, naming the terms they

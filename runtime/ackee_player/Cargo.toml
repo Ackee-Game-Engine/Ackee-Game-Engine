@@ -13,6 +13,7 @@ ackee_engine.workspace = true
 ackee_project.workspace = true
 
 [dev-dependencies]
+minidump.workspace = true
 serde_json.workspace = true
 
 [features]

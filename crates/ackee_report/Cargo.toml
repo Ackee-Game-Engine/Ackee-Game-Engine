@@ -14,6 +14,14 @@ ackee_core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+# A process that faults is reported by a second one (`native.rs`); the web has neither.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+crash-handler.workspace = true
+minidumper.workspace = true
+
+[dev-dependencies]
+minidump.workspace = true
+
 # The OS version and the machine's memory.
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

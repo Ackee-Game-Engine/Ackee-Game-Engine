@@ -173,6 +173,12 @@ rapier3d = "0.35"
 # Networking channels (reliability, ordering, slicing) and netcode-style UDP connections.
 renet2 = "0.16"
 renet2_netcode = { version = "0.16", default-features = false, features = ["native_transport"] }
+# Native crash reports (ackee_report, Phase 29b): the handler in the game, the minidump
+# writer in the monitor process, and a reader for the tests. Embark Studios', MIT or Apache-2.0
+# (minidump-writer MIT).
+crash-handler = "0.8"
+minidumper = "0.11"
+minidump = "0.27"
 ron = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 # JSON-RPC and the MCP server (crates/ackee_mcp), cargo's build output and Chrome traces.

@@ -63,7 +63,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -74,8 +74,8 @@ struct Args {
     game_name: Option<String>,
     /// Started from a packaged game's `game.toml`.
     packaged: bool,
-    /// `--crash-test panic`: crash on purpose once the crash reporter is set up, to check
-    /// that a game's reports arrive.
+    /// `--crash-test panic|native|stack-overflow`: crash on purpose once the crash reporter is
+    /// set up, to check that a game's reports arrive.
     crash_test: Option<String>,
     modules: Vec<PathBuf>,
     /// Graph modules by name, with their directories.
@@ -821,10 +821,8 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         apply_launcher(&mut args, &path)?;
     }
     start_reporting(&args);
-    match args.crash_test.as_deref() {
-        None => {}
-        Some("panic") => panic!("a crash test asked for with --crash-test panic"),
-        Some(other) => return Err(format!("--crash-test takes `panic`, not `{other}`")),
+    if let Some(kind) = args.crash_test.as_deref() {
+        ackee_engine::report::crash_for_test(kind)?;
     }
     if args.modules.is_empty() && args.graphs.is_empty() && static_modules.is_empty() {
         return Err(format!("no gameplay modules given\n{USAGE}"));
@@ -1173,6 +1171,18 @@ fn normalize(path: &std::path::Path) -> Result<PathBuf, String> {
 /// A panic that ends the run leaves a crash report (Phase 29) and a failing exit code rather
 /// than unwinding out of `main`.
 pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
+    // The crash monitor is this executable started again (Phase 29b); it opens no window and
+    // touches nothing of the engine's.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(ackee_engine::report::MONITOR_FLAG) {
+        return match ackee_engine::report::run_monitor(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match ackee_engine::report::run_guarded(|| run(static_modules)) {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(message)) => {
@@ -1223,15 +1233,17 @@ fn start_reporting(args: &Args) {
         dir: windowed.then(|| home.join("logs")),
         ..GameLog::default()
     });
-    let tail = log.map(|(tail, file)| {
-        if let Some(file) = file {
-            ackee_engine::core::log::info!(file = %file.display(), "logging to a file");
-        }
-        tail
-    });
+    let (tail, log_file) = match log {
+        Some((tail, file)) => (Some(tail), file),
+        None => (None, None),
+    };
+    if let Some(file) = &log_file {
+        ackee_engine::core::log::info!(file = %file.display(), "logging to a file");
+    }
     ackee_engine::report::install(ackee_engine::report::Settings {
         dir: home.join("crashes"),
         log: tail,
+        log_file,
     });
     let name = args
         .game_name
@@ -1245,4 +1257,14 @@ fn start_reporting(args: &Args) {
         })
         .unwrap_or_else(|| "ackee game".to_owned());
     ackee_engine::report::set_game(&name, None);
+    // Native faults are reported by a second process. A windowed run is a player's; the
+    // headless runs tests and parity make by the hundred do without one.
+    if windowed {
+        let monitor = std::env::current_exe()
+            .map_err(|error| error.to_string())
+            .and_then(|exe| ackee_engine::report::start_monitor(&exe));
+        if let Err(error) = monitor {
+            ackee_engine::core::log::warn!(%error, "native crashes will not be reported");
+        }
+    }
 }

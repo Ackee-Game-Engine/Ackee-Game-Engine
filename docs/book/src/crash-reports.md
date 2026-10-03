@@ -24,14 +24,18 @@ newest files are kept. Screenshot, capture and simulation runs (`--screenshot`, 
 ## Crash reports
 A panic that ends the game, or a GPU device lost to a driver reset, writes
 `crashes/<time, UTC>/report.json` and the player exits with a failing code, saying where the report
-is. A panic that the engine catches — a module's, at the boundary between the engine and gameplay
+is. A **native crash** — an access violation, a stack overflow, an illegal instruction, often in
+a driver — writes `minidump.dmp` beside the report: a windowed run starts a second copy of the
+player as a crash monitor, which the game keeps told what a report needs, and which writes both
+from outside when the game faults (a faulted process is the worst place to write anything). The
+monitor exits with the game. A panic that the engine catches — a module's, at the boundary between the engine and gameplay
 code — is not a crash: the next report counts it and lists the last five.
 
 A report holds:
 
 | Field | What it says |
 |---|---|
-| `kind` | `panic`, `native` (a native fault, later in Phase 29) or `device_lost` |
+| `kind` | `panic`, `native` or `device_lost` |
 | `time` | When, in UTC |
 | `game` | The game's name and version |
 | `engine` | The engine's version, the commit it was built from and the scripting ABI's minor version |
@@ -39,12 +43,25 @@ A report holds:
 | `system` | The operating system and its version, the CPU, the number of logical cores and the memory |
 | `gpu` | The GPU, the backend, the driver and the renderer's tier |
 | `panic` | The message, where in the code it was raised, the thread and a backtrace |
-| `detail` | Anything else known: a lost device's reason |
+| `detail` | Anything else known: a native crash's exception (`exception 0xC0000005 (access violation)`), a lost device's reason |
 | `log_tail` | The log's last 500 lines |
 
 The player's home directory is written as `~` wherever it appears, since the log names the save
 directory and a home directory usually carries its owner's name. Backtraces name the engine's own
 source files, as they were on the machine that built it.
+
+`ackee_player --crash-test panic` (or `native`, or `stack-overflow`) crashes on purpose as soon
+as the reporter is set up, to check the whole path on a player's machine.
+
+An `abort` — a panic during a panic, `std::process::abort` — ends a process on Windows in a way no
+handler sees, so it leaves no report; the engine's panics unwind and are reported.
+
+## Debug symbols
+A minidump names code by address. `ackee package` keeps each build's debug symbols (`.pdb`) and
+binaries in `target/symbols/<game>/<time>/` in the project, not in the package; upload that
+directory to the crash service so its stack traces have names, for example with Sentry's
+`sentry-cli debug-files upload --org <org> --project <project> target/symbols/<game>/<time>`.
+Keep them for as long as that build is played: a later build's symbols do not match.
 
 The engine does not run the game's shutdown systems after a panic: they write saves, and a save
 written from a half-updated world could be worse than the crash.

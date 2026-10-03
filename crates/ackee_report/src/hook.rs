@@ -1,4 +1,4 @@
-//! The panic hook, the guard around a run, and writing a report.
+//! The panic hook, the guard around a run, and writing a report from the game.
 
 use std::any::Any;
 use std::backtrace::Backtrace;
@@ -11,22 +11,22 @@ use std::time::SystemTime;
 
 use ackee_core::log::LogBuffer;
 
-use crate::context::{context, frame, uptime_secs};
-use crate::report::{
-    EngineInfo, GameInfo, PanicInfo, REPORT_FILE, Report, ReportKind, RunInfo, SCHEMA,
-};
-use crate::system::SystemInfo;
+use crate::compose::{compose, crash_dir, write_into};
+use crate::report::{PanicInfo, ReportKind};
 
 /// How many caught panics a report lists.
 const RECENT: usize = 5;
 
 /// Where reports go, and the log lines they carry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Settings {
     /// The crash directory: each report is written to `<dir>/<time, UTC>/report.json`.
     pub dir: PathBuf,
     /// The log's most recent lines (from `ackee_core::log::init_game`).
     pub log: Option<LogBuffer>,
+    /// This run's log file, if it has one: the native crash monitor, which cannot read the
+    /// game's memory, takes the log's last lines from it.
+    pub log_file: Option<PathBuf>,
 }
 
 /// A run that ended in a panic ([`run_guarded`]).
@@ -78,6 +78,22 @@ pub fn installed() -> bool {
     SETTINGS.get().is_some()
 }
 
+pub(crate) fn settings() -> Option<&'static Settings> {
+    SETTINGS.get()
+}
+
+pub(crate) fn log_file() -> Option<PathBuf> {
+    SETTINGS.get().and_then(|settings| settings.log_file.clone())
+}
+
+/// How many panics have been raised, and the last few, oldest first.
+pub(crate) fn panics() -> (u64, Vec<String>) {
+    (
+        PANICS.load(Ordering::Relaxed),
+        lock(&RECENT_PANICS).iter().cloned().collect(),
+    )
+}
+
 fn payload_message(payload: &(dyn Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {
         (*message).to_owned()
@@ -112,21 +128,9 @@ fn record(info: &PanicHookInfo<'_>) {
         thread,
         backtrace: Backtrace::force_capture(),
     });
-}
-
-/// `text` with the player's home directory written as `~`: log lines name the save
-/// directory, and on most machines the home directory's name is the player's.
-fn scrub_home(text: &str) -> String {
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .ok()
-        .filter(|home| home.len() > 3);
-    match home {
-        Some(home) => text
-            .replace(&home, "~")
-            .replace(&home.replace('\\', "/"), "~"),
-        None => text.to_owned(),
-    }
+    // Only the counts, never the context's lock: a panic can be raised while it is held.
+    let (count, recent) = panics();
+    crate::native::panics_changed(count, &recent);
 }
 
 /// Runs `run`, and if a panic ends it, writes a report from the panic the hook recorded and
@@ -143,96 +147,39 @@ pub fn run_guarded<R>(run: impl FnOnce() -> R) -> Result<R, Crash> {
                 thread: recorded.thread,
                 backtrace: recorded.backtrace.to_string(),
             });
-            // The panic that ended the run was counted with the caught ones.
-            let caught = PANICS.load(Ordering::Relaxed).saturating_sub(1);
-            let report = write(ReportKind::Panic, panic, None, caught);
+            let report = write(ReportKind::Panic, panic, None);
             Err(Crash { message, report })
         }
     }
 }
 
-/// Writes a report of something other than a panic — a lost device, a native fault — and
-/// returns its directory, or `None` if [`install`] has not run or the disk refused.
+/// Writes a report of something other than a panic — a lost device — and returns its
+/// directory, or `None` if [`install`] has not run or the disk refused.
 pub fn write_report(kind: ReportKind, detail: Option<&str>) -> Option<PathBuf> {
-    write(
-        kind,
-        None,
-        detail.map(str::to_owned),
-        PANICS.load(Ordering::Relaxed),
-    )
+    write(kind, None, detail.map(str::to_owned))
 }
 
-fn write(
-    kind: ReportKind,
-    panic: Option<PanicInfo>,
-    detail: Option<String>,
-    caught_panics: u64,
-) -> Option<PathBuf> {
+fn write(kind: ReportKind, panic: Option<PanicInfo>, detail: Option<String>) -> Option<PathBuf> {
     let settings = SETTINGS.get()?;
     let now = SystemTime::now();
-    let mut recent_panics: Vec<String> = lock(&RECENT_PANICS).iter().cloned().collect();
+    let mut run = crate::context::snapshot();
     if panic.is_some() {
-        // The newest is the panic this report is about, not one that was caught.
-        recent_panics.pop();
+        // The panic this report is about was counted with the caught ones; it is the newest.
+        run.caught_panics = run.caught_panics.saturating_sub(1);
+        run.recent_panics.pop();
     }
-    let report = {
-        let context = context();
-        Report {
-            schema: SCHEMA,
-            kind,
-            time: ackee_core::log::rfc3339(now),
-            game: GameInfo {
-                name: if context.game.is_empty() {
-                    "unknown".to_owned()
-                } else {
-                    context.game.clone()
-                },
-                version: context.game_version.clone(),
-            },
-            engine: EngineInfo {
-                version: crate::ENGINE_VERSION.to_owned(),
-                commit: crate::ENGINE_COMMIT.to_owned(),
-                abi_minor: context.abi_minor,
-            },
-            run: RunInfo {
-                uptime_secs: uptime_secs(),
-                frame: frame(),
-                scene: context.scene.clone(),
-                modules: context.modules.clone(),
-                caught_panics,
-                recent_panics,
-            },
-            system: SystemInfo::current(),
-            gpu: context.gpu.clone(),
-            panic,
-            detail: detail.map(|detail| scrub_home(&detail)),
-            log_tail: settings
-                .log
-                .as_ref()
-                .map(LogBuffer::lines)
-                .unwrap_or_default()
-                .iter()
-                .map(|line| scrub_home(line))
-                .collect(),
-        }
-    };
-    let stamp = ackee_core::log::file_stamp(now);
-    let mut dir = settings.dir.join(&stamp);
-    let mut n = 1;
-    while dir.exists() {
-        dir = settings.dir.join(format!("{stamp}-{n}"));
-        n += 1;
-    }
-    let written = std::fs::create_dir_all(&dir).and_then(|()| {
-        let json = serde_json::to_string_pretty(&report).map_err(std::io::Error::other)?;
-        std::fs::write(dir.join(REPORT_FILE), json)
+    let log_tail = settings.log.as_ref().map(LogBuffer::lines).unwrap_or_default();
+    let report = compose(kind, run, panic, detail, &log_tail, now);
+    let written = crash_dir(&settings.dir, now).and_then(|dir| {
+        write_into(&dir, &report)?;
+        Ok(dir)
     });
     match written {
-        Ok(()) => Some(dir),
+        Ok(dir) => Some(dir),
         Err(error) => {
             eprintln!(
-                "could not write a crash report to `{}`: {error}",
-                dir.display()
+                "could not write a crash report under `{}`: {error}",
+                settings.dir.display()
             );
             None
         }

@@ -1,7 +1,7 @@
 # ADR 0074: Crash reports and telemetry
 
-- **Status:** Accepted for the log files and panic reports (Phase 29a); the native crash handler,
-  sending, telemetry and consent (29b–29e) are planned under it
+- **Status:** Accepted for the log files, panic reports and native crashes (Phases 29a and 29b);
+  sending, telemetry and consent (29c–29e) are planned under it
 - **Date:** 2026-10-03
 
 ## Context
@@ -49,10 +49,21 @@ and the log's last 500 lines. The player's home directory is written as `~` wher
 because the log names the save directory and a home directory is usually named after its owner.
 A lost GPU device writes a `device_lost` report when it is first noticed.
 
+### Native crashes go through a monitor process
+A native fault — an access violation, a stack overflow, an illegal instruction — is caught by
+`crash-handler` (Embark Studios, MIT or Apache-2.0), and its minidump is written by a **monitor**:
+the player started again with `--crash-monitor <socket> <crash dir>` (`minidumper`), since the
+crashing process is the worst place to write it. The game keeps the monitor told what a report
+needs over a local socket: the run's context on every change, the frame about once a second, the
+panic counts; the monitor takes the log's last lines from the run's log file. The crash handler
+owns a second connection and uses it for nothing but the exception code and the dump request, so
+a fault while the first is in use cannot leave the handler waiting, and it allocates nothing.
+Only windowed runs start a monitor. On Windows an `abort` goes through `__fastfail`, which no
+handler sees; Rust panics unwind and are the hook's. `ackee package` keeps each build's PDBs and
+binaries in `target/symbols/<game>/<time>/` for upload to the crash service.
+
 ### Later in the phase
-A native fault (access violation, stack overflow, abort) is caught by `crash-handler` and its
-minidump written by a monitor process (the player started again with `--crash-monitor`), since
-the crashing process is the worst place to write it. Reports are sent on the next start through
+Reports are sent on the next start through
 the **Sentry protocol** to an endpoint each game names, so sentry.io, a self-hosted Sentry and
 GlitchTip all work and the engine names no vendor; never from the crashing process, and never
 without the player's consent. Telemetry is **opt-in**, asked separately from crash reports. These

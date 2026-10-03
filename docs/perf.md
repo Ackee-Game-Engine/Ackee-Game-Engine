@@ -3035,3 +3035,78 @@ whole and the bake decides all but 2,363 of the card's 32,768 micro-triangles, l
 - **Not measured: Fogbound.** The roadmap asked for a foliage-heavy Fogbound map; the game lives
   in its own repository and is not in this checkout, and its packs were cooked before micromaps
   existed. Veilwood's canopy, cooked again, is the measurement to add.
+
+## Preloading (Phase 32b)
+
+What a boss's first spawn costs in a packaged game, before and after Phase 32, and what
+preloading it takes off. The roadmap asked for this to be measured in a packaged build, because
+a loose run also does work at load that a pack has cooked (levels of detail, hulls, meshlets),
+and the 626-678 ms and 665-767 ms in [The bosses' first coming](#the-bosses-first-coming-d2-after-sb-c)
+were loose.
+
+**How.** `crates/ackee_engine/examples/first_spawn.rs`, on Fogbound's own Foreman and Lodeworm:
+their prefabs and every file they name (37 files, 116.5 MB: the creatures, their rigs and their
+levels of detail, glows and light beams), copied out of Fogbound's repository into a scratch
+asset directory beside a scene of a camera and a sun, and cooked with `ackee cook` into an
+80.1 MB pack. The example mounts the pack at the asset directory, as a packaged player does,
+and runs the game headless at 1280x720 on a fixed 1/60 s step, timing every frame with the GPU's
+work waited for. A creature of the same kind (the Lodeworm's hump) is spawned at frame 5, the way
+a boss comes into a level already full of enemies, so the skinned pipelines exist; the boss is
+spawned at frame 120 -- cold, or ten frames after its preload (asked for at frame 10) is ready.
+"Before" is the same binary with 32b's change to `skin_sections::split` taken out (below); three
+runs each, on the RTX 4070 (driver 617.14, Windows 11 25H2) with other work on the machine.
+
+| The first spawn of | Before Phase 32 | Cold, after | Preloaded |
+|---|---:|---:|---:|
+| The Foreman (runs) | 205.8, 200.4, 198.8 ms | 176.2, 168.8, 171.5 ms | 82.5, 81.5, 87.7 ms |
+| The Foreman (median) | **200.4 ms (5 fps)** | **171.5 ms (6 fps)** | **82.5 ms (12 fps)** |
+| The Lodeworm (runs) | 182.5, 183.9, 177.1 ms | 162.5, 161.1, 161.8 ms | 81.7, 85.9, 89.0 ms |
+| The Lodeworm (median) | **182.5 ms (5 fps)** | **161.8 ms (6 fps)** | **85.9 ms (12 fps)** |
+
+The frames around the spawn took 0.7-0.9 ms (1,100-1,400 fps) in every run. The preload ran for
+74-96 frames, about 60-80 ms of the game going on, and its slowest frame was 1.9-2.5 ms
+(400-520 fps) against a median of 0.8 ms: the decoding is on the I/O workers and the frames do
+not wait for it.
+
+**Where a first spawn's time goes**, from the profiler's scopes in the spawn frame (Foreman, one
+run each):
+
+| | Cold, before | Cold, after | Preloaded |
+|---|---:|---:|---:|
+| Decoding the twelve models (and the images in them) | 100-103 ms | 100 ms | 0 |
+| Uploading the meshes (`upload_mesh_with_morphs`) | 46-61 ms | 21 ms | 21 ms |
+| of which: asking each mesh whether it needs skin sections | 25-26 ms | 1 ms | 1 ms |
+| Uploading the ten textures | 6-7 ms | 6-21 ms | 6 ms |
+| Drawing the frame (the GPU's first use of all of it) | 12-17 ms | 12-15 ms | 40-44 ms |
+
+- **Preloading takes the decoding off the frame**: about 100 ms of each boss, the half of a
+  packaged first spawn that is reading and decoding.
+- **The skin-section question was the other big piece.** Every skinned mesh's upload asked
+  `skin_sections::split` whether it needed sections for a Downlevel palette, which built a sorted
+  list of joints for every vertex just to answer no: 25 ms for the Foreman's twelve meshes. It now
+  answers no without the lists where every weighted joint is below the palette (which implies
+  the full answer, so the answer is the same), and a loose import, which asks the same question,
+  gets it too.
+- **What is left is the upload and the GPU's first use of it**: the meshes' vertex, skin and
+  morph buffers and the cooked textures go up on the main thread (about 27 ms), and the frame
+  that first draws them waits for the copies (about 40 ms; in a cold spawn most of it hides
+  behind the decoding). Preloading decodes and does not upload, on purpose: uploads hand out the
+  renderer's handles, and handing them out when a worker happened to finish would make the order
+  of everything drawn depend on the disk. Uploading ahead -- buffers built on a worker and handed
+  out in frame order -- is the next step, and until it is there Fogbound's prewarm, which spawns
+  and so uploads (12.0-12.5 ms after it), still does more than preloading alone (82-86 ms). The
+  prewarm stays in Fogbound's repository for now.
+
+Loose, one run each, for comparison: the Foreman 1,360.6 ms (1 fps) before, 691.7 ms (1 fps)
+cold after, 523.4 ms (2 fps) preloaded; the Lodeworm 930.9 / 510.0 / 368.6 ms (1 / 2 / 3 fps). A
+loose model is imported at load (its meshlets, levels of detail and skin sections built then),
+which is most of a loose spawn and none of a packaged one; the skin-section fix halves it.
+
+```bash
+# The asset directory: the prefabs and what they name, and a scene with a camera and a sun.
+ackee cook <project with that scene> --out measure.ackpak
+cargo run --release -p ackee_engine --example first_spawn -- --root assets --scene measure.ron \
+    --pack measure.ackpak --warm prefabs/enemies/lodeworm_hump.ron [--preload] \
+    prefabs/enemies/foreman.ron
+cargo test -p ackee_engine --test preload
+```

@@ -571,6 +571,7 @@ pub fn start_server(
         weather: weather::WeatherSync::default(),
     });
     world.insert_resource(role);
+    release_time(world);
     // A server decides what the weather does, which is what it was already doing standalone.
     set_weather_authority(world, true);
     set_input_source(world, true);
@@ -621,6 +622,7 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         stats: SessionStats::default(),
     });
     world.insert_resource(NetRole::Client);
+    release_time(world);
     set_input_source(world, true);
     rpc::set_function_router(world, true);
     // The server owns the weather from here: this machine goes on advancing the same
@@ -628,6 +630,17 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
     set_weather_authority(world, false);
     Ok(())
 }
+
+/// A session runs on the real clock: a pause or a time scale set before it started is let go
+/// (Phase 32a), because every peer must step the same ticks in the same time, and while it runs
+/// both are refused ([`set_time_paused`], [`set_time_scale`]).
+fn release_time(world: &mut World) {
+    if let Some(time) = world.resource_mut::<Time>() {
+        time.reset_scale_and_pause();
+    }
+}
+
+pub use ackee_net::role::{set_time_paused, set_time_scale};
 
 /// Says whether this machine decides what the weather does, where it has any.
 fn set_weather_authority(world: &mut World, authority: bool) {

@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 22
+#define ACKEE_API_VERSION_MINOR 23
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -60,6 +60,27 @@
 
 // The first minor version with [`AckeeApi::debug_line`].
 #define ACKEE_DEBUG_LINE_MINOR 22
+
+// The first minor version with the pause and the time scale ([`AckeeApi::time_set_paused`] to
+// [`AckeeApi::time_scale`]). Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it
+// for you.
+#define ACKEE_TIME_CONTROL_MINOR 23
+
+// The first minor version with [`AckeeApi::asset_preload`] and [`AckeeApi::asset_state`].
+#define ACKEE_PRELOAD_MINOR 23
+
+// [`AckeeApi::asset_state`]: nothing has asked for the asset, or it is not one a preload knows.
+#define ACKEE_ASSET_NONE 0
+
+// [`AckeeApi::asset_state`]: preloading on the I/O workers.
+#define ACKEE_ASSET_LOADING 1
+
+// [`AckeeApi::asset_state`]: decoded and in the asset cache; a spawn of it loads nothing.
+#define ACKEE_ASSET_READY 2
+
+// [`AckeeApi::asset_state`]: it could not be read or decoded (the log says why). A spawn of it
+// fails as it would have without the preload.
+#define ACKEE_ASSET_FAILED 3
 
 // [`AckeeSoundSpatial::rolloff`]: the inverse-distance law (how a real point source fades)
 // from the minimum distance, eased so that it reaches silence at the maximum.
@@ -589,6 +610,10 @@
 // The size of [`AckeeApi`] as ABI 1.21 laid it out, which is where the 1.22 entries begin: a
 // module built against 1.21 reads nothing past it.
 #define ACKEE_API_1_21_SIZE 1448
+
+// The size of [`AckeeApi`] as ABI 1.22 laid it out, which is where the 1.23 entries begin: a
+// module built against 1.22 reads nothing past it.
+#define ACKEE_API_1_22_SIZE 1528
 
 typedef int32_t AckeeStatus;
 
@@ -1932,6 +1957,36 @@ typedef struct {
                        const AckeeVec3 *to,
                        const AckeeColor *color,
                        bool on_top);
+    // Pauses (true) or unpauses the game's clock from the next frame on (ABI 1.23): `dt` is
+    // zero, no fixed ticks run, and physics, animators, particles, weather, wind, hair and
+    // cloth hold still. `on_tick` still runs, for the pause menu, with
+    // [`AckeeApi::time_real_delta`] for its own animation. `ACKEE_ERROR` in a network session,
+    // whose clock belongs to every peer, and in a parallel tick.
+    AckeeStatus (*time_set_paused)(void *host, bool paused);
+    // Runs the game's clock at `scale` times real time from the next frame on: 0.5 is slow
+    // motion at half speed. The fixed step runs as many ticks as the scaled time holds, each its
+    // usual length. `ACKEE_ERROR` for a scale that is not finite or not in [0, 100], in a
+    // network session and in a parallel tick; the scale is then unchanged.
+    AckeeStatus (*time_set_scale)(void *host, float scale);
+    // The real duration of the frame in seconds, whatever the pause and the scale say: what a
+    // menu animates by while `dt` is zero.
+    float (*time_real_delta)(void *host);
+    // Whether the game's clock is paused.
+    bool (*time_paused)(void *host);
+    // The game clock's scale: 1 is real time.
+    float (*time_scale)(void *host);
+    // Starts preloading an asset (UTF-8 path relative to the asset directory) on the I/O
+    // workers: a prefab with the models, textures, materials and characters it names, or one
+    // model or texture file. What it decodes goes into the asset cache, so a later spawn of it
+    // loads nothing. A spawn of something still preloading waits for it, so what a frame holds
+    // never depends on how fast the disk was. Kept until a scene that preloaded it is replaced.
+    // It starts at the end of the frame; a file that is not there or does not decode shows as
+    // [`ACKEE_ASSET_FAILED`]. `ACKEE_ERROR` for a path that is not UTF-8 or is empty, and in a
+    // parallel tick; asking again for an asset already asked for does nothing.
+    AckeeStatus (*asset_preload)(void *host, const char *path, size_t length);
+    // How far a preload got (`ACKEE_ASSET_*`), for a loading screen. [`ACKEE_ASSET_NONE`] for
+    // an asset nothing preloaded.
+    uint32_t (*asset_state)(void *host, const char *path, size_t length);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

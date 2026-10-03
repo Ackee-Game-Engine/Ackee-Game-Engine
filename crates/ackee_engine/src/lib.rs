@@ -40,6 +40,7 @@ pub mod limits;
 pub mod navigation;
 pub mod netplay;
 pub mod perf_overlay;
+pub mod preload;
 pub mod privacy_prompt;
 pub mod probe_keyframes;
 pub mod render_volumes;

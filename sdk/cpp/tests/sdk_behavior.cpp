@@ -1447,6 +1447,51 @@ void fake_debug_line(void*, const AckeeVec3* from, const AckeeVec3* to, const Ac
     g_house.lines.push_back({from->x, from->y, from->z, to->x, to->y, to->z});
 }
 
+// ABI 1.23: what the clock and preload wrappers handed the host.
+struct FakeClock {
+    bool paused = false;
+    float scale = 1.0f;
+    bool networked = false;
+    std::vector<std::string> preloaded;
+} g_clock;
+AckeeStatus fake_time_set_paused(void*, bool paused) {
+    if (g_clock.networked) {
+        return ACKEE_ERROR;
+    }
+    g_clock.paused = paused;
+    return ACKEE_OK;
+}
+AckeeStatus fake_time_set_scale(void*, float scale) {
+    if (g_clock.networked || !(scale >= 0.0f && scale <= 100.0f)) {
+        return ACKEE_ERROR;
+    }
+    g_clock.scale = scale;
+    return ACKEE_OK;
+}
+float fake_time_real_delta(void*) { return 0.25f; }
+bool fake_time_paused(void*) { return g_clock.paused; }
+float fake_time_scale(void*) { return g_clock.scale; }
+AckeeStatus fake_asset_preload(void*, const char* path, std::size_t length) {
+    if (length == 0) {
+        return ACKEE_ERROR;
+    }
+    g_clock.preloaded.emplace_back(path, length);
+    return ACKEE_OK;
+}
+std::uint32_t fake_asset_state(void*, const char* path, std::size_t length) {
+    const std::string_view name(path, length);
+    if (name == "ready.ron") {
+        return ACKEE_ASSET_READY;
+    }
+    if (name == "broken.ron") {
+        return ACKEE_ASSET_FAILED;
+    }
+    if (name == "loading.ron") {
+        return ACKEE_ASSET_LOADING;
+    }
+    return ACKEE_ASSET_NONE;
+}
+
 // A component of its own, unregistered: every engine call on `ackee::Component` is
 // protected, because only a component's own code has a context to make one with. A derived
 // class is how gameplay reaches them and so is how a test does.
@@ -1476,6 +1521,20 @@ struct FrontEndProbe : ackee::Component {
     using ackee::Component::set_resolution;
     using ackee::Component::set_setting;
     using ackee::Component::setting;
+};
+
+// ABI 1.23: the pause, the time scale and preloading.
+struct ClockProbe : ackee::Component {
+    using ackee::Component::asset_state;
+    using ackee::Component::has_preload;
+    using ackee::Component::has_time_control;
+    using ackee::Component::paused;
+    using ackee::Component::preload;
+    using ackee::Component::preload_progress;
+    using ackee::Component::real_dt;
+    using ackee::Component::set_paused;
+    using ackee::Component::set_time_scale;
+    using ackee::Component::time_scale;
 };
 
 // ABI 1.22: positional sounds, fonts, typed text and debug lines.
@@ -1799,6 +1858,13 @@ const AckeeApi g_api{
     fake_input_text_capture,
     fake_input_key_label,
     fake_debug_line,
+    fake_time_set_paused,
+    fake_time_set_scale,
+    fake_time_real_delta,
+    fake_time_paused,
+    fake_time_scale,
+    fake_asset_preload,
+    fake_asset_state,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2681,6 +2747,54 @@ int main() {
                   probe.ui_measure_text(ackee::Font{}, 10.0f, "ab").x == ackee::text_width("ab", 10.0f) &&
                   g_house.lines.empty() && g_house.clips == 2 && g_house.capture,
               "an older host has none of the 1.22 calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.23: the pause, the time scale and preloading, on this host and on one from before
+    // them.
+    {
+        ClockProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_time_control() && probe.has_preload(), "the fake host is ABI 1.23 or newer");
+        check(probe.set_paused(true) && probe.paused() && g_clock.paused, "paused");
+        check(probe.set_paused(false) && !probe.paused(), "unpaused");
+        check(probe.set_time_scale(0.5f) && probe.time_scale() == 0.5f, "half speed");
+        check(!probe.set_time_scale(-1.0f) && probe.time_scale() == 0.5f, "a negative scale is refused");
+        check(probe.real_dt() == 0.25f, "the real frame time");
+        g_clock.networked = true;
+        check(!probe.set_paused(true) && !probe.set_time_scale(1.0f) && !probe.paused(),
+              "a network session refuses both");
+        g_clock.networked = false;
+        g_clock.preloaded.clear();
+        check(probe.preload({"ready.ron", "loading.ron", ""}) == 2 && g_clock.preloaded.size() == 2 &&
+                  g_clock.preloaded[1] == "loading.ron",
+              "preloads asked for, the empty path refused");
+        check(probe.asset_state("ready.ron") == ackee::AssetState::Ready &&
+                  probe.asset_state("loading.ron") == ackee::AssetState::Loading &&
+                  probe.asset_state("broken.ron") == ackee::AssetState::Failed &&
+                  probe.asset_state("other.ron") == ackee::AssetState::None,
+              "the states");
+        check(probe.preload_progress({"ready.ron", "loading.ron", "broken.ron"}) == 2.0f / 3.0f &&
+                  probe.preload_progress({}) == 1.0f,
+              "the progress of a list");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_TIME_CONTROL_MINOR - 1;
+        old_api.time_set_paused = nullptr;
+        old_api.time_set_scale = nullptr;
+        old_api.time_real_delta = nullptr;
+        old_api.time_paused = nullptr;
+        old_api.time_scale = nullptr;
+        old_api.asset_preload = nullptr;
+        old_api.asset_state = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_time_control() && !probe.set_paused(true) && !probe.paused() &&
+                  !probe.set_time_scale(0.5f) && probe.time_scale() == 1.0f && probe.real_dt() == 0.0f &&
+                  probe.preload({"ready.ron"}) == 0 && probe.asset_state("ready.ron") == ackee::AssetState::None &&
+                  probe.preload_progress({"ready.ron"}) == 0.0f,
+              "an older host has none of the 1.23 calls");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

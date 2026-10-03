@@ -64,6 +64,10 @@ using ackee::reverb_presets;
 using ackee::Consent;
 using ackee::Sharing;
 
+// Preloading (ABI 1.23).
+using ackee::AssetState;
+using ackee::asset_done;
+
 // Positional sounds, fonts and debug lines (ABI 1.22), and easing.
 using ackee::Ease;
 using ackee::Font;

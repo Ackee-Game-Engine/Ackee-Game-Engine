@@ -62,7 +62,9 @@
 //! the engine for its players (Phase 31): sounds at a point or on a moving entity, heard from
 //! the active camera; fonts of the game's own with fallbacks, wrapped and measured text and a
 //! clip rectangle; the text the player typed, the IME while a text field has focus and the
-//! names a keyboard layout prints on its keys; and debug lines from gameplay.
+//! names a keyboard layout prints on its keys; and debug lines from gameplay. 1.23 adds holding
+//! still and loading ahead (Phase 32): the game's clock paused or scaled, the real frame time
+//! for menus, and assets preloaded on the I/O workers with how far each has got.
 
 #![allow(non_camel_case_types)]
 
@@ -71,7 +73,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 22;
+pub const ACKEE_API_VERSION_MINOR: u32 = 23;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -105,6 +107,22 @@ pub const ACKEE_FONTS_MINOR: u32 = 22;
 pub const ACKEE_TEXT_INPUT_MINOR: u32 = 22;
 /// The first minor version with [`AckeeApi::debug_line`].
 pub const ACKEE_DEBUG_LINE_MINOR: u32 = 22;
+/// The first minor version with the pause and the time scale ([`AckeeApi::time_set_paused`] to
+/// [`AckeeApi::time_scale`]). Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it
+/// for you.
+pub const ACKEE_TIME_CONTROL_MINOR: u32 = 23;
+/// The first minor version with [`AckeeApi::asset_preload`] and [`AckeeApi::asset_state`].
+pub const ACKEE_PRELOAD_MINOR: u32 = 23;
+
+/// [`AckeeApi::asset_state`]: nothing has asked for the asset, or it is not one a preload knows.
+pub const ACKEE_ASSET_NONE: u32 = 0;
+/// [`AckeeApi::asset_state`]: preloading on the I/O workers.
+pub const ACKEE_ASSET_LOADING: u32 = 1;
+/// [`AckeeApi::asset_state`]: decoded and in the asset cache; a spawn of it loads nothing.
+pub const ACKEE_ASSET_READY: u32 = 2;
+/// [`AckeeApi::asset_state`]: it could not be read or decoded (the log says why). A spawn of it
+/// fails as it would have without the preload.
+pub const ACKEE_ASSET_FAILED: u32 = 3;
 
 /// [`AckeeSoundSpatial::rolloff`]: the inverse-distance law (how a real point source fades)
 /// from the minimum distance, eased so that it reaches silence at the maximum.
@@ -2385,6 +2403,40 @@ pub struct AckeeApi {
         color: *const AckeeColor,
         on_top: bool,
     ),
+
+    // ----- ABI 1.23 -------------------------------------------------------------------------
+    /// Pauses (true) or unpauses the game's clock from the next frame on (ABI 1.23): `dt` is
+    /// zero, no fixed ticks run, and physics, animators, particles, weather, wind, hair and
+    /// cloth hold still. `on_tick` still runs, for the pause menu, with
+    /// [`AckeeApi::time_real_delta`] for its own animation. `ACKEE_ERROR` in a network session,
+    /// whose clock belongs to every peer, and in a parallel tick.
+    pub time_set_paused: unsafe extern "C" fn(host: *mut c_void, paused: bool) -> AckeeStatus,
+    /// Runs the game's clock at `scale` times real time from the next frame on: 0.5 is slow
+    /// motion at half speed. The fixed step runs as many ticks as the scaled time holds, each its
+    /// usual length. `ACKEE_ERROR` for a scale that is not finite or not in [0, 100], in a
+    /// network session and in a parallel tick; the scale is then unchanged.
+    pub time_set_scale: unsafe extern "C" fn(host: *mut c_void, scale: f32) -> AckeeStatus,
+    /// The real duration of the frame in seconds, whatever the pause and the scale say: what a
+    /// menu animates by while `dt` is zero.
+    pub time_real_delta: unsafe extern "C" fn(host: *mut c_void) -> f32,
+    /// Whether the game's clock is paused.
+    pub time_paused: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    /// The game clock's scale: 1 is real time.
+    pub time_scale: unsafe extern "C" fn(host: *mut c_void) -> f32,
+    /// Starts preloading an asset (UTF-8 path relative to the asset directory) on the I/O
+    /// workers: a prefab with the models, textures, materials and characters it names, or one
+    /// model or texture file. What it decodes goes into the asset cache, so a later spawn of it
+    /// loads nothing. A spawn of something still preloading waits for it, so what a frame holds
+    /// never depends on how fast the disk was. Kept until a scene that preloaded it is replaced.
+    /// It starts at the end of the frame; a file that is not there or does not decode shows as
+    /// [`ACKEE_ASSET_FAILED`]. `ACKEE_ERROR` for a path that is not UTF-8 or is empty, and in a
+    /// parallel tick; asking again for an asset already asked for does nothing.
+    pub asset_preload:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> AckeeStatus,
+    /// How far a preload got (`ACKEE_ASSET_*`), for a loading screen. [`ACKEE_ASSET_NONE`] for
+    /// an asset nothing preloaded.
+    pub asset_state:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> u32,
 }
 
 /// [`AckeeApi::nav_find_path`]: no path.
@@ -2635,12 +2687,21 @@ const _: () = {
     // begin: appending must never move them.
     assert!(std::mem::offset_of!(AckeeApi, consent_get) == 1424);
     assert!(std::mem::offset_of!(AckeeApi, sound_play_at) == ACKEE_API_1_21_SIZE);
+    // ABI 1.22's last entry, and where 1.23's begin.
+    assert!(std::mem::offset_of!(AckeeApi, debug_line) == 1520);
+    assert!(std::mem::offset_of!(AckeeApi, time_set_paused) == ACKEE_API_1_22_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_22_SIZE + 7 * 8);
 };
 
 /// The size of [`AckeeApi`] as ABI 1.21 laid it out, which is where the 1.22 entries begin: a
 /// module built against 1.21 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_21_SIZE: usize = 1448;
+
+/// The size of [`AckeeApi`] as ABI 1.22 laid it out, which is where the 1.23 entries begin: a
+/// module built against 1.22 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_22_SIZE: usize = 1528;
 
 #[cfg(test)]
 mod tests {

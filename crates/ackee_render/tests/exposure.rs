@@ -145,6 +145,28 @@ fn a_grey_card_meters_to_middle_grey_on_both_tiers() {
     }
 }
 
+/// Phase 32a: the eye adapts by real time, so a paused game whose light changed (or a pause
+/// menu over a scene that was still adapting) settles as it would have unpaused, rather than
+/// freezing at whatever exposure the pause caught.
+#[test]
+fn a_paused_clock_still_adapts_the_exposure() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer(Tier::Full) else {
+        return;
+    };
+    renderer.set_post_settings(auto_settings());
+    let mut world = grey_card_world(&mut renderer, 1000.0);
+    metered(&mut renderer, &mut world, 2);
+    let mut brighter = grey_card_world(&mut renderer, 4000.0);
+    brighter.resource_mut::<Time>().unwrap().set_paused(true);
+    let value = metered(&mut renderer, &mut brighter, 240);
+    assert_eq!(brighter.resource::<Time>().unwrap().elapsed_secs(), 0.0);
+    assert!(
+        (value - 0.18).abs() < 0.02,
+        "paused, four times the light reads {value}: the meter stopped with the game"
+    );
+}
+
 #[test]
 fn a_physical_camera_exposes_by_its_settings() {
     let _guard = gpu_lock();

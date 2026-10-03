@@ -394,6 +394,63 @@ fn welded_seams_stay_closed_after_a_hundred_and_twenty_ticks() {
     assert!(pairs > 0, "the cape has a seam to keep closed");
 }
 
+/// Phase 32a: a paused game gives the cloth no time, and the cape holds the pose it was in --
+/// to the bit -- rather than snapping back to the skinned one under it; unpaused, it goes on.
+#[test]
+fn a_paused_cape_holds_its_pose() {
+    let _lock = gpu_lock();
+    let Some(mut renderer) = headless(Tier::Full, SIZE) else {
+        return;
+    };
+    let mesh = cape(8, 1.0, 0.5);
+    let (mut world, entity) = scene(
+        &mut renderer,
+        &mesh,
+        Some(ClothRenderer {
+            params: free_params(),
+            ..Default::default()
+        }),
+    );
+    if !solves_cloth(&mut renderer, &world) {
+        return;
+    }
+    run(&mut renderer, &world, 30);
+    let swinging = renderer
+        .read_posed_positions(entity, 0)
+        .expect("the cape is posed into the arena");
+    let mut time = ackee_core::Time::default();
+    time.set_paused(true);
+    world.insert_resource(time);
+    for _ in 0..10 {
+        world
+            .resource_mut::<ackee_core::Time>()
+            .unwrap()
+            .update_with_delta(std::time::Duration::from_secs_f64(1.0 / 60.0));
+        renderer.render_world(&world).expect("the frame renders");
+    }
+    let held = renderer
+        .read_posed_positions(entity, 0)
+        .expect("the cape is posed into the arena");
+    assert_eq!(held, swinging, "the paused cape moved");
+    assert_ne!(
+        held,
+        mesh.positions
+            .iter()
+            .map(|p| Vec3::from(*p))
+            .collect::<Vec<_>>(),
+        "the cape was still at rest when the game paused"
+    );
+    world
+        .resource_mut::<ackee_core::Time>()
+        .unwrap()
+        .set_paused(false);
+    run(&mut renderer, &world, 1);
+    let going = renderer
+        .read_posed_positions(entity, 0)
+        .expect("the cape is posed into the arena");
+    assert_ne!(going, swinging, "unpaused, the cape goes on swinging");
+}
+
 /// A character that is somewhere else this frame has to take its cape with it rather than
 /// dragging it across the room at a hundred metres a second.
 #[test]

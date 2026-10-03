@@ -1063,7 +1063,7 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
-        Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge
+        Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper
     ]
 );
 
@@ -1072,9 +1072,94 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
-        Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge
+        Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper
     ]
 );
+
+/// The assets the probes preload and ask about: two they ask for, one the empty path the host
+/// refuses, and two whose preloads the test has already finished (one well, one badly).
+const TIMEKEEPER_ASKED: [&str; 3] = ["prefabs/boss.ron", "models/boss.glb", ""];
+const TIMEKEEPER_LISTED: [&str; 4] = ["done.ron", "broken.ron", "prefabs/boss.ron", "nobody.ron"];
+
+/// Every ABI 1.23 call from gameplay code: the pause, the time scale, the real frame time and
+/// preloading. `CppTimekeeper` in the C++ probe does exactly the same, so the two leave the same
+/// clock and the same preloads behind and read the same answers.
+#[derive(Component, Debug, Default)]
+pub struct Timekeeper {
+    /// Whether the host has the clock and the preloads.
+    #[property]
+    has: bool,
+    /// What pausing and unpausing answered, and what the clock said in between.
+    #[property]
+    paused_ok: bool,
+    #[property]
+    was_paused: bool,
+    #[property]
+    unpaused_ok: bool,
+    /// What the scales answered: half speed taken, a negative one refused, and the scale after.
+    #[property]
+    half_ok: bool,
+    #[property]
+    negative_ok: bool,
+    #[property]
+    scale: f32,
+    #[property]
+    real_dt: f32,
+    /// How many preloads the host took, the states of the listed assets (`ACKEE_ASSET_*`, in a
+    /// number, four bits each) and the list's progress.
+    #[property]
+    taken: u32,
+    #[property]
+    states: u32,
+    #[property]
+    progress: f32,
+    /// In a network session: whether the pause and a scale were refused.
+    #[property]
+    refused: bool,
+}
+
+#[ackee::functions]
+impl Timekeeper {
+    #[function]
+    fn clock(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_time_control() && ctx.has_preload();
+        self.paused_ok = ctx.set_paused(true);
+        self.was_paused = ctx.paused();
+        self.unpaused_ok = ctx.set_paused(false);
+        self.half_ok = ctx.set_time_scale(0.5);
+        self.negative_ok = ctx.set_time_scale(-1.0);
+        self.scale = ctx.time_scale();
+        self.real_dt = ctx.real_dt();
+        // Paused again, for the test to find the clock stopped.
+        ctx.set_paused(true);
+    }
+
+    #[function]
+    fn loading(&mut self, ctx: &mut Context<'_>) {
+        self.taken = ctx.preload(&TIMEKEEPER_ASKED);
+        self.states = TIMEKEEPER_LISTED
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let raw = match ctx.asset_state(path) {
+                    AssetState::None => 0,
+                    AssetState::Loading => 1,
+                    AssetState::Ready => 2,
+                    AssetState::Failed => 3,
+                };
+                raw << (4 * i)
+            })
+            .sum();
+        self.progress = ctx.preload_progress(&TIMEKEEPER_LISTED);
+    }
+
+    #[function]
+    fn networked(&mut self, ctx: &mut Context<'_>) {
+        self.refused = !ctx.set_paused(false) && !ctx.set_time_scale(1.0);
+    }
+}
+
+impl Behaviour for Timekeeper {}
 
 /// The text the probes lay out: a CJK word the fallback font draws, and enough Latin to wrap.
 const CONCIERGE_TEXT: &str = "你好 world, the quick brown fox";

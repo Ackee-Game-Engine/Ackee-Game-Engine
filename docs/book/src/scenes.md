@@ -136,7 +136,10 @@ component properties are merged by component type, and its children are added af
 Prefabs can include other prefabs. The instance's `id` is its own; entities the prefab defines get
 ids when spawned, so scene properties can't refer to them.
 
-Spawn prefabs at runtime with `spawn_prefab("prefabs/pickup.ron", transform)`.
+Spawn prefabs at runtime with `spawn_prefab("prefabs/pickup.ron", transform)`. The first spawn of
+a prefab decodes its models and textures in that frame; a big one (a boss) is better
+[preloaded](gameplay-api.md#pausing-slow-motion-and-preloading) with `preload` in a countdown or a
+loading screen, which does that decoding on the engine's I/O workers ahead of time.
 
 A prefab can be made from an entity already in a scene: **Make Prefab** in the editor's
 hierarchy (right-click), or the `scene.make_prefab` tool of the [MCP server](reference/mcp-tools.md),

@@ -244,6 +244,7 @@ impl super::Device {
             mem_allocator,
             compiler_container,
             shader_cache: Default::default(),
+            shader_compiled: Default::default(),
             counters: Default::default(),
             limits: limits.clone(),
         })
@@ -436,14 +437,39 @@ impl super::Device {
             }
         };
 
+        // Ackee (third_party/PATCHES.md, change 5): pipelines are made on several threads at
+        // once, and two of them often want the same shader. The first compiles it; the others
+        // wait for it here and take it from the cache, as a second pipeline made after the first
+        // always did.
+        let compiling = {
+            use core::hash::{Hash, Hasher};
+            let mut hasher = std::hash::DefaultHasher::new();
+            key.hash(&mut hasher);
+            hasher.finish()
+        };
         {
             let mut shader_cache = self.shader_cache.lock();
-            let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;
-            if let Some(value) = shader_cache.entries.get_mut(&key) {
-                value.last_used = nr_of_shaders_compiled;
-                return Ok(value.shader.clone());
+            loop {
+                let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;
+                if let Some(value) = shader_cache.entries.get_mut(&key) {
+                    value.last_used = nr_of_shaders_compiled;
+                    return Ok(value.shader.clone());
+                }
+                if shader_cache.compiling.insert(compiling) {
+                    break;
+                }
+                self.shader_compiled.wait(&mut shader_cache);
             }
         }
+        // Whatever happens below, the shader is no longer being compiled when this returns.
+        struct Compiled<'a>(&'a super::Device, u64);
+        impl Drop for Compiled<'_> {
+            fn drop(&mut self) {
+                self.0.shader_cache.lock().compiling.remove(&self.1);
+                self.0.shader_compiled.notify_all();
+            }
+        }
+        let _compiled = Compiled(self, compiling);
 
         let source_name = stage.module.raw_name.as_deref();
 

@@ -137,22 +137,29 @@ moves to, and drops a change only when a release does the same thing. In either 
 
 - **Files:** `src/dx12/shader_compilation.rs` (`CompilerPool`: the dynamic and static DXC
   compilers hold a pool of `IDxcCompiler3` objects instead of one; `compile` takes an idle one,
-  or makes another through `new_dxc_compiler` when every one is busy, and gives it back after).
+  or makes another through `new_dxc_compiler` when every one is busy, and gives it back after);
+  `src/dx12/device.rs` and `src/dx12/mod.rs` (`load_shader`: the device's in-memory shader cache
+  also records which shaders a thread is compiling, by their key's hash, and a second thread asking
+  for one waits on `Device::shader_compiled` and takes it from the cache rather than compiling it
+  again).
 - **Reason:** the renderer builds its start's pipelines on the worker pool (Phase 33b), and wgpu
   creates a pipeline on whatever thread asks, compiling its HLSL with DXC there. DXC's objects are
   not thread-safe -- `DxcCreateInstance` is, the objects it makes are not, and two compiles on one
   `IDxcCompiler3` at once can crash ([DirectXShaderCompiler#79](https://github.com/microsoft/DirectXShaderCompiler/issues/79),
   the DXC wiki's "Using dxc.exe and dxcompiler.dll") -- while wgpu 30 keeps one compiler per
   device and calls it from every thread. A pool keeps one compile on one object; a single thread
-  compiling one shader after another only ever uses the first, as before. The DXC output cache
-  (3) is already safe to share: its counters are atomic and its writes go through a temporary file
-  renamed into place.
+  compiling one shader after another only ever uses the first, as before. Many pipelines share a
+  vertex stage, so without the wait two threads would compile the same HLSL at once, each a miss in
+  the DXC output cache (3), doing the work twice; with it a shader is compiled once a device, as a
+  serial build does. The output cache is otherwise safe to share: its counters are atomic and its
+  writes go through a temporary file renamed into place.
 - **Test:** `crates/ackee_render/tests/parallel_pipelines.rs` with `WGPU_BACKEND=dx12`: a renderer
   whose pipelines were compiled on the pool, cold, has the same pipelines as one built on a single
-  thread and draws the same frames byte for byte; `scripts/ci-local.sh d3d12` runs every D3D12
+  thread and draws the same frames byte for byte; `tests/dxc_cache.rs` still writes one cache entry
+  for every shader DXC compiled, with the pipelines built on the pool; `scripts/ci-local.sh d3d12` runs every D3D12
   test and parity sample that way. The villa's cold D3D12 start (`docs/perf.md`, *Startup
   pipelines in parallel*) builds its renderer in 18.9 s on the pool against 72.8 s on one thread.
-- **Rebase notes:** the hook is `CompilerContainer::compile`'s DXC arm and the two DXC
-  constructors; if wgpu starts making a compiler per thread itself, or wraps its one in a lock,
+- **Rebase notes:** the hooks are `CompilerContainer::compile`'s DXC arm, the two DXC
+  constructors, and the in-memory cache lookup in `Device::load_shader`; if wgpu starts making a compiler per thread itself, or wraps its one in a lock,
   drop this. FXC (`D3DCompile`) is a function rather than an object and needs nothing.
 - **Drop when:** a wgpu release compiles with DXC safely from several threads at once.

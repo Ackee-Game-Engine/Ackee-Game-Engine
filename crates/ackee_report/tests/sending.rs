@@ -97,9 +97,13 @@ fn reports_from_earlier_runs_are_sent_with_consent_and_then_deleted() {
         ..Settings::default()
     }));
     ackee_report::set_game("Sending Test", Some("2.0"));
-    // An earlier run's report, with a minidump beside it.
-    let earlier = ackee_report::write_report(ReportKind::DeviceLost, Some("the driver reset"))
+    // An earlier run's report, with a minidump beside it. This process writes it, so it is
+    // moved to a name this process did not write -- which is what a directory an earlier run
+    // left is, to this one.
+    let written = ackee_report::write_report(ReportKind::DeviceLost, Some("the driver reset"))
         .expect("a report");
+    let earlier = dir.join("an-earlier-run");
+    std::fs::rename(&written, &earlier).unwrap();
     std::fs::write(earlier.join(ackee_report::MINIDUMP_FILE), b"MDMP fake dump").unwrap();
 
     // Without consent, nothing goes, whatever the DSN.

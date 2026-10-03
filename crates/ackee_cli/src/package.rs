@@ -278,15 +278,29 @@ fn keep_symbols(project: &Project, binaries: &[PathBuf]) -> Result<Option<PathBu
     if found.is_empty() {
         return Ok(None);
     }
-    let dir = project
+    let root = project
         .dir
         .join("target")
         .join("symbols")
-        .join(&project.manifest.project.name)
-        .join(ackee_engine::core::log::file_stamp(
-            std::time::SystemTime::now(),
-        ));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create `{}`: {e}", dir.display()))?;
+        .join(&project.manifest.project.name);
+    std::fs::create_dir_all(&root)
+        .map_err(|e| format!("cannot create `{}`: {e}", root.display()))?;
+    // The time names a packaging to the second, so two in the same second (a script packaging
+    // twice, tests side by side) would share a directory and copy over each other's files.
+    // `create_dir` claims a name atomically: the first free of `<time>`, `<time>-1`, ...
+    let stamp = ackee_engine::core::log::file_stamp(std::time::SystemTime::now());
+    let mut dir = root.join(&stamp);
+    let mut n = 1;
+    loop {
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                dir = root.join(format!("{stamp}-{n}"));
+                n += 1;
+            }
+            Err(e) => return Err(format!("cannot create `{}`: {e}", dir.display())),
+        }
+    }
     for (binary, pdb) in found {
         for file in [binary, &pdb] {
             let name = file.file_name().ok_or("a binary path has no file name")?;

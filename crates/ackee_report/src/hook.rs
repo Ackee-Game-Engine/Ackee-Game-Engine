@@ -50,6 +50,20 @@ static SETTINGS: OnceLock<Settings> = OnceLock::new();
 static LAST: Mutex<Option<Recorded>> = Mutex::new(None);
 static PANICS: AtomicU64 = AtomicU64::new(0);
 static RECENT_PANICS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+/// The report directories this process wrote, which wait for the next start rather than being
+/// sent now. Kept by name, not told apart by time: a file's modified time on Windows comes from
+/// a coarser clock than `SystemTime::now`, so a report written just after sending was
+/// configured could read as older than that and be taken for an earlier run's.
+static WRITTEN_THIS_RUN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Whether this process wrote the report directory `dir` (see [`WRITTEN_THIS_RUN`]).
+pub(crate) fn written_this_run(dir: &std::path::Path) -> bool {
+    WRITTEN_THIS_RUN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .any(|written| written == dir)
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -185,7 +199,13 @@ fn write(kind: ReportKind, panic: Option<PanicInfo>, detail: Option<String>) -> 
         Ok(dir)
     });
     match written {
-        Ok(dir) => Some(dir),
+        Ok(dir) => {
+            WRITTEN_THIS_RUN
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(dir.clone());
+            Some(dir)
+        }
         Err(error) => {
             eprintln!(
                 "could not write a crash report under `{}`: {error}",

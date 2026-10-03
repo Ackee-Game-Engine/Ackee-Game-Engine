@@ -192,9 +192,10 @@ pub fn pending_reports() -> u32 {
     };
     let count = entries
         .filter_map(Result::ok)
-        .map(|entry| entry.path().join(REPORT_FILE))
-        .filter(|report| {
-            std::fs::metadata(report)
+        .map(|entry| entry.path())
+        .filter(|dir| !crate::hook::written_this_run(dir))
+        .filter(|dir| {
+            std::fs::metadata(dir.join(REPORT_FILE))
                 .and_then(|meta| meta.modified())
                 .is_ok_and(|written| written < since)
         })
@@ -275,8 +276,9 @@ pub fn send_pending() -> Sent {
         let written = std::fs::metadata(dir.join(REPORT_FILE))
             .and_then(|meta| meta.modified())
             .unwrap_or(now);
-        // This run's own reports wait for the next start.
-        if written >= since {
+        // This run's own reports wait for the next start: the ones this process wrote, and
+        // any another process (the crash monitor) wrote after sending began.
+        if crate::hook::written_this_run(&dir) || written >= since {
             continue;
         }
         if now.duration_since(written).unwrap_or_default() > EXPIRES_AFTER {

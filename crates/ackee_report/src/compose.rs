@@ -68,15 +68,22 @@ pub(crate) fn compose(
 
 /// A new directory for one crash under `root`, named by the time.
 pub(crate) fn crash_dir(root: &Path, time: SystemTime) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(root)?;
     let stamp = ackee_core::log::file_stamp(time);
     let mut dir = root.join(&stamp);
     let mut n = 1;
-    while dir.exists() {
-        dir = root.join(format!("{stamp}-{n}"));
-        n += 1;
+    // Claimed with `create_dir`, which fails if the name is taken: the game and its crash
+    // monitor are two processes, and a check before creating would let both take one name.
+    loop {
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                dir = root.join(format!("{stamp}-{n}"));
+                n += 1;
+            }
+            Err(e) => return Err(e),
+        }
     }
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
 }
 
 /// Writes `report.json` into `dir`.

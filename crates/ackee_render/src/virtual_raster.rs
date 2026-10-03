@@ -1347,12 +1347,12 @@ impl MeshRecipe {
             task: task.map(|entry| wgpu::TaskState {
                 module: &self.module,
                 entry_point: Some(entry),
-                compilation_options: crate::shader::mesh_stage_options(),
+                compilation_options: Default::default(),
             }),
             mesh: wgpu::MeshState {
                 module: &self.module,
                 entry_point: Some(mesh),
-                compilation_options: crate::shader::mesh_stage_options(),
+                compilation_options: mesh_options(task.is_some()),
             },
             // Back faces dropped, as the vertex raster drops them.
             primitive: wgpu::PrimitiveState {
@@ -1392,12 +1392,12 @@ impl MeshRecipe {
             task: task.map(|entry| wgpu::TaskState {
                 module: &self.module,
                 entry_point: Some(entry),
-                compilation_options: crate::shader::mesh_stage_options(),
+                compilation_options: Default::default(),
             }),
             mesh: wgpu::MeshState {
                 module: &self.module,
                 entry_point: Some(mesh),
-                compilation_options: crate::shader::mesh_stage_options(),
+                compilation_options: mesh_options(task.is_some()),
             },
             primitive: wgpu::PrimitiveState {
                 cull_mode: None,
@@ -1420,6 +1420,19 @@ impl MeshRecipe {
             multiview: None,
             cache: self.cache.as_ref(),
         })
+    }
+}
+
+/// How a mesh pipeline's mesh stage is compiled: without zeroing its workgroup memory
+/// ([`crate::shader::mesh_stage_options`]), unless a task stage comes first. wgpu 30 compiles the
+/// task stage with the *mesh* stage's `zero_initialize_workgroup_memory`, and naga 30's HLSL for
+/// a task entry point that is not zeroed hands its inner function a `local_invocation_index` the
+/// wrapper never declared, which DXC refuses. So the amplified pipelines keep the zeroing, on
+/// both stages.
+fn mesh_options<'a>(amplified: bool) -> wgpu::PipelineCompilationOptions<'a> {
+    match amplified {
+        true => Default::default(),
+        false => crate::shader::mesh_stage_options(),
     }
 }
 

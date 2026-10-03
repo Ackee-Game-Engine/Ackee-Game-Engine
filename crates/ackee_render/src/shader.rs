@@ -498,7 +498,7 @@ impl State<'_> {
     }
 }
 
-/// How every task and mesh stage is compiled: without zeroing its workgroup memory first.
+/// How every mesh stage is compiled: without zeroing its workgroup memory first.
 ///
 /// wgpu zeroes a workgroup's memory before the entry point runs unless told not to, and naga's
 /// HLSL does it with the first lane alone (`if (local_invocation_index == 0) out = (T)0;`): a

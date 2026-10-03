@@ -166,6 +166,11 @@ fn measure(
         raster,
         ..renderer.virtual_geometry_settings()
     });
+    // A pipeline that failed to build draws nothing and times as fast as anything: a validation
+    // error anywhere in the measurement fails it rather than printing a number.
+    let scope = renderer
+        .device()
+        .push_error_scope(wgpu::ErrorFilter::Validation);
     let frame = |renderer: &mut Renderer| {
         let start = Instant::now();
         renderer.render_world(world).expect("the frame renders");
@@ -193,6 +198,9 @@ fn measure(
         frame(renderer);
     }
     profile::set_enabled(false);
+    if let Some(error) = pollster::block_on(scope.pop()) {
+        panic!("{raster:?} raised a validation error: {error}");
+    }
     let stats = renderer.stats();
     assert_eq!(
         stats.vg_raster_mesh,

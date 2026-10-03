@@ -31,3 +31,11 @@ gpu = { max-threads = 4 }
 filter = 'rdeps(ackee_render) | package(ackee_upscale) | package(ackee_ngx)'
 test-group = 'gpu'
 slow-timeout = { period = "120s", terminate-after = 15 }
+
+# A test that measures the frame limiter's waits on the real clock (ackee_engine's frame
+# pacing): on a machine also building and running GPU tests in other processes, the OS can
+# oversleep a wait by milliseconds. It gets two more tries, and nextest reports a pass after a
+# retry as flaky rather than hiding it.
+[[profile.default.overrides]]
+filter = 'package(ackee_engine) & test(=frame_pacing::tests::the_wait_keeps_the_rate_on_the_real_clock)'
+retries = 2

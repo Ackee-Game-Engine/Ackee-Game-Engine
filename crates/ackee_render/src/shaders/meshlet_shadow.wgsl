@@ -28,6 +28,7 @@ struct Light {
 // Which bucket this draw is; see `MeshletDrawInfo` in meshlet_draw.wgsl.
 struct MeshletDrawInfo {
     base: vec4<u32>,
+    tasks: vec4<u32>,
 };
 
 @group(3) @binding(0) var<uniform> meshlet_draw: MeshletDrawInfo;
@@ -105,6 +106,14 @@ struct ShadowMeshOutput {
 
 var<workgroup> shadow_mesh_out: ShadowMeshOutput;
 
+// Which slot of the bucket's block a mesh workgroup draws (x), and 1 in y when that is inside
+// the block: the cull lays a bucket's meshlets out in rows of `tasks.x` workgroups, because one
+// dimension of a dispatch counts only so many, and the last row's tail is past the end.
+fn meshlet_slot(group: vec3<u32>) -> vec2<u32> {
+    let slot = group.y * meshlet_draw.tasks.x + group.x;
+    return vec2<u32>(select(0u, slot, slot < meshlet_draw.tasks.w), u32(slot < meshlet_draw.tasks.w));
+}
+
 @mesh(shadow_mesh_out) @workgroup_size(64)
 fn ms_meshlet_shadow(
     @builtin(workgroup_id) group: vec3<u32>,
@@ -113,14 +122,17 @@ fn ms_meshlet_shadow(
     @builtin(local_invocation_id) local_id: vec3<u32>,
 ) {
     let lane = local_id.x;
-    let pair = meshlet_visible[meshlet_draw.base.x + group.x];
+    let slot = meshlet_slot(group);
+    let pair = meshlet_visible[meshlet_draw.base.x + slot.x];
     let instance = meshlet_instances[pair.x];
     let meshlet = meshlet_table[instance.data.z + pair.y];
     // Every lane writes the same counts, so the control flow that sets them is uniform.
-    shadow_mesh_out.vertex_count = meshlet.vertex_count;
-    shadow_mesh_out.primitive_count = meshlet.triangle_count;
+    let vertices = select(0u, meshlet.vertex_count, slot.y == 1u);
+    let triangles = select(0u, meshlet.triangle_count, slot.y == 1u);
+    shadow_mesh_out.vertex_count = vertices;
+    shadow_mesh_out.primitive_count = triangles;
 
-    if lane < meshlet.vertex_count {
+    if lane < vertices {
         let index = meshlet_vertex_table[meshlet.vertex_offset + lane] * MESHLET_VERTEX_FLOATS;
         let object = objects[instance.data.x];
         var out: ShadowOut;
@@ -129,7 +141,7 @@ fn ms_meshlet_shadow(
         out.uv1 = vec2<f32>(meshlet_vertices[index + 12u], meshlet_vertices[index + 13u]);
         shadow_mesh_out.vertices[lane] = out;
     }
-    for (var t = lane; t < meshlet.triangle_count; t += 64u) {
+    for (var t = lane; t < triangles; t += 64u) {
         let corner = meshlet.triangle_offset + t * 3u;
         shadow_mesh_out.primitives[t].indices = vec3<u32>(
             meshlet_local_index(meshlet_triangle_table[corner / 4u], corner),

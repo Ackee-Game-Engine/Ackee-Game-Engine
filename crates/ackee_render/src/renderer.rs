@@ -12779,14 +12779,18 @@ impl Renderer {
             .read_visibility(&frame.device, &frame.queue)
     }
 
-    /// Lays the mesh raster's grids out in rows of `width` workgroups instead of the device's
-    /// widest, so a test can make a bin span several rows with a few hundred clusters; `None`
+    /// Lays every mesh-shader draw's grid — virtual geometry's bins and its task batches, the
+    /// meshlet path's buckets — out in rows of `width` workgroups instead of the device's
+    /// widest, so a test can make one span several rows with a few hundred clusters; `None`
     /// puts the device's back. Nothing without mesh shaders.
     #[doc(hidden)]
-    pub fn set_virtual_mesh_row_width(&mut self, width: Option<u32>) {
+    pub fn set_mesh_row_width(&mut self, width: Option<u32>) {
         let frame = self.frame.sync_mut();
         if let Some(rasterer) = frame.virtual_rasterer.as_mut() {
             rasterer.set_mesh_row_width(&frame.device, width);
+        }
+        if let Some(meshlets) = frame.meshlets.as_mut() {
+            meshlets.set_mesh_row_width(&frame.device, width);
         }
     }
 }

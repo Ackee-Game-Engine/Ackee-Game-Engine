@@ -804,7 +804,7 @@ fn the_pre_pass_sees_a_virtual_model() {
 fn pre_pass_sees(
     renderer: &mut Renderer,
     asset: ackee_core::Handle<VirtualMesh>,
-    floor: ackee_core::Handle<ackee_render::Mesh>,
+    floor: ackee_core::Handle<ackee_render::GpuMesh>,
     material: ackee_core::Handle<ackee_render::Material>,
     raster: VirtualRasterPath,
 ) {
@@ -1194,12 +1194,14 @@ fn a_bin_wider_than_one_dispatch_row_is_drawn_whole() {
     set_raster(&mut renderer, VirtualRasterPath::Mesh);
     settle(&mut renderer, &world);
     let (_, _, whole) = renderer.read_visibility().expect("a visibility buffer");
-    let clusters = renderer.stats().vg_clusters_hardware;
+    // Both bins: a cluster of this sphere is small on the screen, and the small bin is drawn
+    // by the same raster when the compute rasterizer is off.
+    let clusters = renderer.stats().vg_clusters;
     assert!(
         clusters > 3 * 64 * 2,
         "{clusters} clusters do not span three rows of task batches"
     );
-    renderer.set_virtual_mesh_row_width(Some(3));
+    renderer.set_mesh_row_width(Some(3));
     for raster in [VirtualRasterPath::Mesh, VirtualRasterPath::MeshAmplified] {
         set_raster(&mut renderer, raster);
         settle(&mut renderer, &world);
@@ -1218,7 +1220,7 @@ fn a_bin_wider_than_one_dispatch_row_is_drawn_whole() {
             same * 100.0
         );
     }
-    renderer.set_virtual_mesh_row_width(None);
+    renderer.set_mesh_row_width(None);
 }
 
 /// A virtual model under an appearance override's opacity dithers the same on both rasters:

@@ -190,8 +190,8 @@ cluster's vertices once and emits exactly its triangles. Without them it draws e
 indirect draw of a fixed 124 triangles a cluster through a vertex shader, which fetches every
 corner of every triangle. The two write the same visibility buffer bit for bit, so the choice is
 a cost and never a picture; `virtual_geometry: (raster: Vertex)` forces the vertex path for
-measuring, and `MeshAmplified` puts a task stage in front of the mesh one, which measured slower
-on every scene it was tried on ([`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)).
+measuring, and `MeshAmplified` puts a task stage in front of the mesh one, which measured no faster
+than none on every scene it was tried on ([`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)).
 The frame's statistics say which drew: `vg_raster_mesh` and `vg_raster_amplified`.
 
 ## Further reading

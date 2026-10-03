@@ -1,6 +1,6 @@
 # ADR 0036: A cluster DAG, streamed by the page and cut by the GPU
 
-- **Status:** Accepted
+- **Status:** Accepted; amended 2026-10-03 (Phase 28g: mesh shaders for the hardware raster)
 - **Date:** 2026-09-18
 
 ## Context
@@ -201,3 +201,67 @@ describes the project and the window.
 - **Skinned virtual models.** A cluster's bounds describe the rest pose, and the DAG is built
   from static positions; `ackee_asset::virtual_geometry` refuses a skinned primitive rather than
   producing something that culls the character wherever the animation put it.
+
+## Amendment: mesh shaders for the hardware raster (Phase 28g, 2026-10-03)
+
+**The hardware raster draws its bins with mesh shaders wherever the GPU has them, and as before
+everywhere else.** `VirtualSettings::raster` (`VirtualRasterPath`, the scene's
+`virtual_geometry: (raster: ...)`) is `Auto`, `Vertex`, `Mesh` or `MeshAmplified`; `Auto`
+resolves to `Mesh` where `RenderCaps::mesh_shaders` and to `Vertex` everywhere else, and so does
+any request on a device without them. `RenderStats::vg_raster_mesh` and `vg_raster_amplified`
+say which drew.
+
+- **One mesh workgroup a cluster** (`virtual_mesh.wgsl`, 64 lanes): each of the cluster's
+  vertices is fetched by the same `vg_vertex` and placed by the same product of the same
+  matrices as the vertex path's (`common/virtual_raster.wgsl` holds what the two share), and
+  exactly its triangles are emitted. The vertex path's 372 vertex invocations a cluster — every
+  corner of 124 triangles, the missing ones folded to a point — become at most 64. The camera's
+  raster, its dithered variant and the cascades' depth-only pipelines (and theirs) all have mesh
+  versions; the resolve and the pre-pass read the visibility buffer and do not change.
+- **The same bits.** The mesh raster's visibility buffer and frame are byte-identical to the
+  vertex raster's on Vulkan and on D3D12 (the RTX 4070), with and without an appearance
+  override's dither, and the tests hold them to it rather than to a tolerance. A tie between two
+  triangles at exactly one depth could in principle resolve differently, since the order a bin's
+  clusters are drawn in is the traversal's arrival order on either path; none of the test scenes
+  has one.
+- **The ids travel as builtins.** The packed cluster and triangle is the triangle's
+  `primitive_index`, which a mesh shader writes and the fragment stage reads back as written; the
+  instance and the appearance coverage, being the whole cluster's, are flat vertex outputs. Not
+  `@per_primitive` locations: naga 30 writes those into HLSL as `LOCn : primitive`, which DXC
+  takes for a second semantic named `primitive` and refuses as soon as there are two. The mesh
+  path therefore needs `PRIMITIVE_INDEX`, which `RenderCaps::MESH_SHADER_FEATURES` now includes
+  (the geometry-shader feature on Vulkan, always there on D3D12; every GPU with mesh shaders has
+  it).
+- **The grid is two-dimensional.** A bin can hold more clusters than one dimension of a mesh
+  dispatch may count — 65,535 on D3D12, and wgpu's recommended floor, which the device used to be
+  created with, is 1,024 in all — so a small compute pass after the traversal
+  (`cs_vg_mesh_args`) lays each bin's count out as rows of up to 32,768 workgroups, clamped to the
+  device's per-dimension limit and its total; a workgroup in the last row's tail emits nothing.
+  The renderer now asks the adapter for its real mesh and task workgroup limits rather than the
+  floor. The meshlet path had the same 1-D count, unprotected; its buckets are laid out the same
+  way, the grid written into the per-draw uniform the mesh shaders already bind, so their storage
+  bindings stay within the eight the Full tier promises. A test-only knob
+  (`Renderer::set_mesh_row_width`) narrows the rows so both are tested on many rows.
+- **Workgroup memory is not zeroed for mesh and task stages** (`shader::mesh_stage_options`).
+  naga's HLSL zeroes it with the first lane alone, and a mesh shader's outputs live there until
+  the end: on D3D12 that serial store made the mesh raster slower than the vertex path it
+  replaces. Every engine mesh shader writes all the outputs below the counts it sets, which is all
+  the copy to the real outputs reads.
+
+**Amplification was measured and does not pay.** The task variant never decides visibility —
+the traversal has, for every view, and a task shader that culled on its own would starve the
+depth pyramid as Phase 17's did — so all it can do is expand: a task workgroup launches the mesh
+workgroups of 64 of the bin's clusters. On the stress scene (`examples/virtual_raster_bench.rs`:
+52,111 clusters in the camera's cut and 24,726 in four cascades, 1920×1080) the camera's raster
+and the cascades together took 0.565 ms (1,771 fps) on Vulkan with the mesh path, 0.605 ms
+(1,653 fps) with the task stage and 1.305 ms (766 fps) with the vertex path; on D3D12 0.620,
+0.641 and 1.176 ms (1,613, 1,560 and 850 fps). On the gallery the task stage was 2% slower on
+Vulkan and 10% on D3D12. The bar for `Auto` to take it was 10% and 0.05 ms *faster*; so `Auto`
+never does, and `MeshAmplified` remains a setting for measuring. A richer payload — each
+cluster's view-model matrix, multiplied once in the task stage so the mesh lanes need not — was
+49% slower than the plain mesh path on Vulkan and does not build on D3D12 at all: naga 30's HLSL
+copies the payload into the mesh entry point's inner function by value, and DXC cannot lower the
+copy of an array. The payload is the batch's first slot, a scalar. A second task variant that
+expanded whole instances into their runs of clusters (the traversal writing one entry an
+instance run) was not built: it needed the first to show something to build on, and it did not.
+Numbers: [`docs/perf.md`](../perf.md), *Virtual geometry through mesh shaders*.

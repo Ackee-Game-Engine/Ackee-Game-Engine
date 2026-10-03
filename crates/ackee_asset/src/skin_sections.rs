@@ -66,6 +66,25 @@ pub fn split(mesh: &MeshData, limit: usize) -> Vec<SkinSection> {
     if !mesh.is_skinned() || limit == 0 {
         return Vec::new();
     }
+    // Most meshes fit, and saying so needs no list per vertex: where every weighted joint of
+    // all twelve influences is below the limit, so is every one the Downlevel tier keeps (the
+    // folded influences are some of the weighted ones). This is what a skinned mesh's upload
+    // asks of every mesh without sections, and building the lists took a 40,000-vertex
+    // creature about 2 ms (Phase 32b's first spawns).
+    let below = |joints: &[[u16; 4]], weights: &[[f32; 4]]| {
+        joints.iter().zip(weights).all(|(joints, weights)| {
+            joints
+                .iter()
+                .zip(weights)
+                .all(|(&joint, &weight)| weight <= 0.0 || usize::from(joint) < limit)
+        })
+    };
+    if below(&mesh.joints, &mesh.weights)
+        && below(&mesh.joints1, &mesh.weights1)
+        && below(&mesh.joints2, &mesh.weights2)
+    {
+        return Vec::new();
+    }
     let named = vertex_joints(mesh);
     let fits = named.iter().flatten().all(|&j| usize::from(j) < limit);
     if fits {
@@ -204,6 +223,29 @@ mod tests {
                 assert_eq!(section.joints[usize::from(local)], mesh.joints[source][0]);
             }
         }
+    }
+
+    /// The quick answer (every weighted joint below the limit) and the full one (the folded
+    /// influences' joints below it) agree: a joint past the limit that carries no weight, or that
+    /// folding drops, still leaves a mesh with no sections.
+    #[test]
+    fn joints_past_the_limit_that_draw_nothing_need_no_sections() {
+        let mut mesh = strip(4);
+        mesh.joints[0] = [0, 500, 0, 0];
+        mesh.weights[0] = [1.0, 0.0, 0.0, 0.0];
+        assert!(split(&mesh, 192).is_empty());
+        // Twelve influences, the weakest of them past the limit: folded away on Downlevel.
+        let mut folded = strip(1);
+        folded.joints = vec![[0, 1, 2, 3]; 4];
+        folded.weights = vec![[0.3, 0.02, 0.1, 0.1]; 4];
+        folded.joints1 = vec![[4, 5, 6, 7]; 4];
+        folded.weights1 = vec![[0.1, 0.1, 0.05, 0.05]; 4];
+        folded.joints2 = vec![[8, 300, 10, 11]; 4];
+        folded.weights2 = vec![[0.1, 0.01, 0.03, 0.02]; 4];
+        assert!(split(&folded, 192).is_empty());
+        // And one it keeps does need them.
+        folded.weights2 = vec![[0.1, 0.2, 0.03, 0.02]; 4];
+        assert!(!split(&folded, 12).is_empty());
     }
 
     #[test]

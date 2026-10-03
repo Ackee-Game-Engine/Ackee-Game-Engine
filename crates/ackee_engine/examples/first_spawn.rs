@@ -31,6 +31,7 @@ use ackee_engine::scene::{AssetPreloads, EngineRequests, PrefabRequest, PreloadS
 
 const SPAWN_FRAME: u64 = 120;
 const PRELOAD_FRAME: u64 = 10;
+const WARM_FRAME: u64 = 5;
 
 #[derive(Default)]
 struct Log {
@@ -50,12 +51,14 @@ fn main() {
     let mut frames = 400u64;
     let (mut width, mut height) = (1280u32, 720u32);
     let mut prefabs: Vec<String> = Vec::new();
+    let mut warm: Vec<String> = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--root" => root = args.next().map(PathBuf::from),
             "--scene" => scene = args.next().map(PathBuf::from),
             "--pack" => pack = args.next().map(PathBuf::from),
             "--preload" => preload = true,
+            "--warm" => warm.extend(args.next()),
             "--frames" => frames = args.next().and_then(|n| n.parse().ok()).unwrap_or(frames),
             "--size" => {
                 let size = args.next().unwrap_or_default();
@@ -74,6 +77,9 @@ fn main() {
         ackee_engine::vfs::mount(&root, opened);
     }
     let log = Arc::new(Mutex::new(Log::default()));
+    // The profiler's scopes for the spawn frame, printed below.
+    ackee_engine::core::profile::set_enabled(true);
+    ackee_engine::core::profile::set_capacity(1024);
     let mut app = App::new();
     app.add_plugin(GamePlugin {
         assets: GameAssets {
@@ -118,9 +124,15 @@ fn main() {
                 .ready_frame
                 .is_some_and(|ready| frame == SPAWN_FRAME.max(ready + 10)),
         };
-        if due && log.spawn_frame.is_none() {
+        // Something of the same kind already in the scene, the way a boss comes into a level
+        // full of enemies: the pipelines a skinned, morphing creature draws with are made.
+        let warming = (frame == WARM_FRAME).then_some(&warm);
+        let spawning = (due && log.spawn_frame.is_none()).then_some(&wanted);
+        if spawning.is_some() {
             log.spawn_frame = Some(frame);
-            for (index, prefab) in wanted.iter().enumerate() {
+        }
+        if let Some(list) = warming.or(spawning) {
+            for (index, prefab) in list.iter().enumerate() {
                 let transform = Transform::from_translation(Vec3::new(index as f32 * 6.0 - 3.0, 0.0, 0.0));
                 let entity = world.spawn_bundle(transform);
                 if world.resource::<EngineRequests>().is_none() {
@@ -193,6 +205,14 @@ fn main() {
             ms(*requests),
             spawned - ms(*requests)
         );
+    }
+    if let Some(record) = ackee_engine::core::profile::frames()
+        .into_iter()
+        .find(|record| record.index == spawn)
+    {
+        for (name, total, count) in record.totals().into_iter().take(40) {
+            println!("    {name}: {:.1} ms ({count})", ms(total));
+        }
     }
     if let Some(ready) = log.ready_frame {
         let start = PRELOAD_FRAME as usize;

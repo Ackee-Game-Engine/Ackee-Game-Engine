@@ -210,6 +210,13 @@ Command-line options still work on a packaged game, for example
 `blaster_rust.exe --replay run.ron --report report.json --simulate`. The engine's tests use
 this to check that a packaged game plays and renders exactly like the loose files.
 
+A packaged game loads models already cooked, so the first spawn of a prefab costs what reading
+and decoding its files costs, then uploading them -- for a 40 MB boss about 100 ms of decoding and
+70 ms of uploading and drawing it the first time (see `docs/perf.md`, *Preloading*). Preloading
+the prefab (`preload` in either SDK) takes the decoding off that frame. A loose run imports each
+model at load as well (its meshlets, levels of detail and skin sections), so measure first
+spawns in a packaged build.
+
 ## The pack format
 
 An `.ackpak` file is a header, an index, and the file contents:

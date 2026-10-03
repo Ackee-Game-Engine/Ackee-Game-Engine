@@ -1138,7 +1138,7 @@ impl VirtualRasterer {
         for y in 0..height as usize {
             let start = y * padded as usize;
             let words: &[u32] = bytemuck::cast_slice(&bytes[start..start + row as usize]);
-            ids.extend(words.chunks_exact(2).map(|pair| [pair[0], pair[1]]));
+            ids.extend(words.as_chunks::<2>().0.iter().copied());
         }
         drop(bytes);
         buffer.unmap();

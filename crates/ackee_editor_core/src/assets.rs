@@ -79,8 +79,9 @@ impl AssetKind {
         matches!(self, Self::Prefab | Self::Model | Self::VirtualMesh)
     }
 
-    /// Whether dropping this asset into a scene makes a [`MeshDesc::Virtual`] rather than a
-    /// [`MeshDesc::Gltf`].
+    /// Whether dropping this asset into a scene makes a
+    /// [`MeshDesc::Virtual`](ackee_scene::format::MeshDesc::Virtual) rather than a
+    /// [`MeshDesc::Gltf`](ackee_scene::format::MeshDesc::Gltf).
     pub fn is_virtual_mesh(self) -> bool {
         matches!(self, Self::VirtualMesh)
     }

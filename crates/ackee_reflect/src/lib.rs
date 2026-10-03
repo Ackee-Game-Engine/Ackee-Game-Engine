@@ -2,7 +2,7 @@
 //!
 //! A component type describes its reflected properties as a list of [`FieldDesc`]s
 //! (name, [`TypeDesc`], byte offset, [`FieldMeta`]). The engine reads and writes property
-//! values through them ([`read`], [`write`]): to keep values across hot reloads, for the
+//! values through them ([`read`], [`fn@write`]): to keep values across hot reloads, for the
 //! inspector, scenes and saves, and later for replication. Functions and events that
 //! modules and the engine expose are described by [`FunctionDesc`] and [`EventDesc`].
 //!

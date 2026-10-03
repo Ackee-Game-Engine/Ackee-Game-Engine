@@ -558,7 +558,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// "24 files (1 model, 5 textures, 4 sounds; 312 meshlets, 37k triangles;
-/// 18k clusters 9 deep in 44 pages): 1.2 MB -> 0.9 MB in <pack>"
+/// 18k clusters 9 deep in 44 pages): 1.2 MB -> 0.9 MB in `<pack>`"
 ///
 /// The meshlet counts are what the GPU-driven path will have to cull and the cluster counts
 /// what the virtual geometry path will have to traverse. Both are only here when there are

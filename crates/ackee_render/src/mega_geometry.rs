@@ -26,7 +26,7 @@
 //!   same mesh and of its proxy. [`reference_trace`] is the CPU answer on the full-resolution
 //!   clusters that the hits are checked against.
 //!
-//! - **The ray scene's clusters** ([`ClusterRays`], in the frame half): a CLAS for every
+//! - **The ray scene's clusters** (`ClusterRays`, in the frame half): a CLAS for every
 //!   cluster of every resident page, sized first and built into a pool as its page lands; a
 //!   cluster BLAS per virtual model from a ray cut of the pages that are there; and the ray
 //!   scene's TLAS built with raw Vulkan in an encoder of its own, naming ordinary BLAS and
@@ -35,7 +35,7 @@
 //!   and switched by [`crate::Renderer::set_mega_geometry`].
 //!
 //! Vulkan only, and compiled for Windows only for now (where `ash` is already in the build for
-//! DLSS); everywhere else every function here answers "not available" and [`ClusterRays`]
+//! DLSS); everywhere else every function here answers "not available" and `ClusterRays`
 //! cannot be made.
 
 use std::sync::atomic::{AtomicBool, Ordering};

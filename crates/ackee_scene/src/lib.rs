@@ -1,7 +1,7 @@
 //! Transforms and the transform hierarchy, and scene/prefab serialization.
 //!
 //! Provides [`Transform`], parenting ([`hierarchy`]), [`Name`], and the scene/prefab
-//! file format ([`format`]). Spawning scenes into a world lives in `ackee_engine`, which
+//! file format ([`mod@format`]). Spawning scenes into a world lives in `ackee_engine`, which
 //! knows every subsystem.
 
 pub mod character;

@@ -250,11 +250,12 @@ pub fn feed_precipitation(world: &mut World) {
 /// of it the weather has put there today.
 ///
 /// Two halves that arrive together. The scene's `volumetric_clouds` section says how high the
-/// deck is, how dense, how fine its billows and how fast it travels; the [`Weather`] says how
-/// much of the sky is covered, how hard it is raining through it, what wind is carrying it and
-/// whether a bolt is lighting it from inside. A scene with no section, or a world with no
-/// weather, or a coverage that has faded to nothing, is fed `None` -- which is the renderer's
-/// whole feature switched off and the frame it drew before there were clouds.
+/// deck is, how dense, how fine its billows and how fast it travels; the
+/// [`Weather`](crate::weather::Weather) says how much of the sky is covered, how hard it is
+/// raining through it, what wind is carrying it and whether a bolt is lighting it from inside.
+/// A scene with no section, or a world with no weather, or a coverage that has faded to
+/// nothing, is fed `None` -- which is the renderer's whole feature switched off and the frame
+/// it drew before there were clouds.
 ///
 /// The deck is placed from the weather's own fixed tick, as the precipitation is: the same
 /// tick puts every billow back where it was, so a replay of a sky is the sky it recorded.

@@ -26,7 +26,7 @@ use crate::noise::{cells2, noise2_tiling};
 /// aliasing into a grid.
 const THREADS: i32 = 16;
 
-/// What a thread's pitch comes out at, in metres, at the tiling [`crate::bake`] uses. Here to
+/// What a thread's pitch comes out at, in metres, at the tiling [`fn@crate::bake`] uses. Here to
 /// be quoted rather than to be read.
 pub const THREAD_PITCH: f32 = 0.0020;
 

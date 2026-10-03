@@ -22,7 +22,7 @@
 //! along the view. After the surfaces, the shafts of the spot lights are drawn per pixel
 //! instead of through the froxels, which are ten pixels across and draw a narrow cone's edge as
 //! a staircase: every spot light in the frame whose cone the camera can see and that has fog
-//! along it ([`select_beams`]), binned into 32-pixel screen tiles by a compute pass so that a
+//! along it (`select_beams`), binned into 32-pixel screen tiles by a compute pass so that a
 //! pixel walks only the beams that reach its tile. `fog.wgsl`'s head says why each pass is
 //! there, ADR 0054 why the spot lights went that way and ADR 0061 why there is no count.
 

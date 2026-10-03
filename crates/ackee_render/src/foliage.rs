@@ -133,7 +133,7 @@ struct LayerGpu {
 }
 
 /// A foliage set: what it is and the instances its patches hold. The buffers a frame culls
-/// them into are the frame's ([`FoliageLayers`]), so a set is only ever read by the draw.
+/// them into are the frame's (`FoliageLayers`), so a set is only ever read by the draw.
 #[derive(Debug, Clone)]
 pub struct GpuFoliage {
     desc: FoliageDesc,

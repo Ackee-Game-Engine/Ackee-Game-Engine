@@ -131,11 +131,12 @@ pub fn load_texture(path: impl AsRef<std::path::Path>) -> Result<TextureData, As
 pub fn decode_texture(path: &std::path::Path, bytes: &[u8]) -> Result<TextureData, AssetError> {
     if cooked::is_cooked_texture(bytes) {
         // A streamed texture's levels are side entries named from its own.
-        return cooked::decode_texture_data(bytes, &path.to_string_lossy())
-            .map_err(|reason| AssetError::Unsupported {
+        return cooked::decode_texture_data(bytes, &path.to_string_lossy()).map_err(|reason| {
+            AssetError::Unsupported {
                 path: path.to_owned(),
                 reason,
-            });
+            }
+        });
     }
     decode_image(path, bytes).map(TextureData::Image)
 }

@@ -121,7 +121,8 @@ fn texture(size: u32, encoding: TextureEncoding, seed: u32) -> StreamedTexture {
                 let mut bytes = Vec::with_capacity((blocks * blocks * 16) as usize);
                 for by in 0..blocks {
                     for bx in 0..blocks {
-                        let v = ((bx / 4 * 7 + by / 4 * 13 + seed * 31 + level * 17) % 160 + 48) as u8;
+                        let v =
+                            ((bx / 4 * 7 + by / 4 * 13 + seed * 31 + level * 17) % 160 + 48) as u8;
                         bytes.extend_from_slice(&match encoding {
                             TextureEncoding::Bc5 => bc5_solid(128 + v / 8, 128 - v / 8),
                             _ => bc7_solid([v, v / 2 + 60, 255 - v, 255]),
@@ -164,8 +165,18 @@ fn field(renderer: &mut Renderer, options: &Options) -> Field {
             )
         };
         let base = upload(renderer, TextureEncoding::Bc7, i * 3, ColorSpace::Srgb);
-        let normal = upload(renderer, TextureEncoding::Bc5, i * 3 + 1, ColorSpace::Linear);
-        let roughness = upload(renderer, TextureEncoding::Bc7, i * 3 + 2, ColorSpace::Linear);
+        let normal = upload(
+            renderer,
+            TextureEncoding::Bc5,
+            i * 3 + 1,
+            ColorSpace::Linear,
+        );
+        let roughness = upload(
+            renderer,
+            TextureEncoding::Bc7,
+            i * 3 + 2,
+            ColorSpace::Linear,
+        );
         let material = renderer.create_material(MaterialDesc {
             base_color_texture: Some(base.into()),
             normal_texture: Some(normal.into()),
@@ -177,7 +188,11 @@ fn field(renderer: &mut Renderer, options: &Options) -> Field {
         // the forward pass from shading, as long as nothing stops early depth testing.
         for layer in 0..options.layers {
             world.spawn_bundle((
-                Transform::from_xyz((x - side as f32 / 2.0) * 4.0, -0.25 * layer as f32, -z * 4.0),
+                Transform::from_xyz(
+                    (x - side as f32 / 2.0) * 4.0,
+                    -0.25 * layer as f32,
+                    -z * 4.0,
+                ),
                 MeshRenderer {
                     mesh: tile,
                     material,
@@ -190,7 +205,10 @@ fn field(renderer: &mut Renderer, options: &Options) -> Field {
 
 fn place(field: &mut Field, t: f32) {
     let at = Vec3::new(-6.0 + 12.0 * t, 1.6, 6.0 - 20.0 * t);
-    *field.world.get_mut::<Transform>(field.camera).expect("camera") =
+    *field
+        .world
+        .get_mut::<Transform>(field.camera)
+        .expect("camera") =
         Transform::from_translation(at).looking_at(at + Vec3::new(0.2, -0.35, -1.0), Vec3::Y);
 }
 
@@ -260,7 +278,11 @@ fn percentile(values: &mut [f64], p: f64) -> f64 {
 /// GPU's own timed passes -- all of them, and the forward pass -- from the profiler, which a
 /// busy machine's CPU does not move.
 fn report(block: &Block) {
-    let mut wall: Vec<f64> = block.times.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
+    let mut wall: Vec<f64> = block
+        .times
+        .iter()
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .collect();
     let records = ackee_core::profile::frames();
     let mut gpu = Vec::new();
     let mut forward = Vec::new();
@@ -311,11 +333,7 @@ fn report(block: &Block) {
 }
 
 /// Runs `count` frames through `step` and keeps them as a block.
-fn measure(
-    label: &'static str,
-    count: usize,
-    mut step: impl FnMut(usize) -> Duration,
-) -> Block {
+fn measure(label: &'static str, count: usize, mut step: impl FnMut(usize) -> Duration) -> Block {
     let first = mark();
     let times = (0..count).map(&mut step).collect();
     Block {
@@ -351,7 +369,10 @@ fn main() {
     blocks.push(measure("whole, camera still", options.frames, |_| {
         frame(&mut whole, &scene.world)
     }));
-    println!("whole (texture_budget_mb 0): textures {:.1} MiB on the GPU", mib(whole.texture_bytes()));
+    println!(
+        "whole (texture_budget_mb 0): textures {:.1} MiB on the GPU",
+        mib(whole.texture_bytes())
+    );
     blocks.push(measure("whole, camera moving", options.frames, |i| {
         place(&mut scene, i as f32 / options.frames as f32);
         frame(&mut whole, &scene.world)
@@ -399,9 +420,11 @@ fn main() {
     for _ in 0..60 {
         frame(&mut streamed, &scene.world);
     }
-    blocks.push(measure("streamed, camera still, settled", options.frames, |_| {
-        frame(&mut streamed, &scene.world)
-    }));
+    blocks.push(measure(
+        "streamed, camera still, settled",
+        options.frames,
+        |_| frame(&mut streamed, &scene.world),
+    ));
     let before = streamed.texture_streaming_stats();
     blocks.push(measure("streamed, camera moving", options.frames, |i| {
         place(&mut scene, i as f32 / options.frames as f32);

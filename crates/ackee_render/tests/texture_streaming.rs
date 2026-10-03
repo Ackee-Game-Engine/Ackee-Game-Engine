@@ -16,7 +16,9 @@
 
 use std::path::PathBuf;
 
-use ackee_asset::{CookedTexture, ImageData, MeshData, StreamedTexture, TextureData, TextureEncoding};
+use ackee_asset::{
+    CookedTexture, ImageData, MeshData, StreamedTexture, TextureData, TextureEncoding,
+};
 use ackee_core::Handle;
 use ackee_core::math::Vec3;
 use ackee_ecs::World;
@@ -142,7 +144,12 @@ struct Scene {
     camera: ackee_ecs::Entity,
 }
 
-fn scene(renderer: &mut Renderer, textures: &[StreamedTexture], quads: &[Quad], height: f32) -> Scene {
+fn scene(
+    renderer: &mut Renderer,
+    textures: &[StreamedTexture],
+    quads: &[Quad],
+    height: f32,
+) -> Scene {
     scene_of(renderer, textures, quads, height, MaterialTemplate::Unlit)
 }
 
@@ -305,7 +312,10 @@ fn a_budget_of_zero_draws_what_the_renderer_always_drew() {
                 base_color_texture: Some(handle.into()),
                 ..Default::default()
             });
-            world.spawn_bundle((Transform::from_translation(quad.centre), MeshRenderer { mesh, material }));
+            world.spawn_bundle((
+                Transform::from_translation(quad.centre),
+                MeshRenderer { mesh, material },
+            ));
         }
         for frame in 0..4 {
             let a = render(&mut streamed, &streamed_scene.world);
@@ -313,7 +323,10 @@ fn a_budget_of_zero_draws_what_the_renderer_always_drew() {
             assert_eq!(a, b, "{tier:?} frame {frame}");
         }
         assert!(!streamed.texture_streaming_active());
-        assert!(!streamed.caps().texture_feedback, "{tier:?}: no feedback built");
+        assert!(
+            !streamed.caps().texture_feedback,
+            "{tier:?}: no feedback built"
+        );
         assert_eq!(streamed.texture_streaming_stats().streamed_textures, 0);
         for handle in &streamed_scene.textures {
             assert_eq!(streamed.texture_resident_level(*handle), None);
@@ -358,7 +371,10 @@ fn the_feedback_asks_for_the_level_the_geometry_says() {
     assert!(renderer.texture_streaming_active());
     let (image, frames) = settle(&mut renderer, &scene.world, 60);
     save(&image, "texture_streaming_analytic.png");
-    assert!(renderer.caps().texture_feedback, "the shaders write feedback");
+    assert!(
+        renderer.caps().texture_feedback,
+        "the shaders write feedback"
+    );
     for ((handle, (_, lod)), quad) in scene.textures.iter().zip(cases).zip(&quads) {
         let expected = (lod - 0.25).floor() as u32;
         assert_eq!(
@@ -408,8 +424,10 @@ fn sixty_four_large_textures_settle_under_a_small_budget() {
     );
     // The scene wants more than fits: something is coarser than it asked for.
     assert!(
-        scene.textures.iter().any(|t| renderer.texture_resident_level(*t)
-            > renderer.texture_wanted_level(*t)),
+        scene
+            .textures
+            .iter()
+            .any(|t| renderer.texture_resident_level(*t) > renderer.texture_wanted_level(*t)),
         "the budget binds"
     );
     // Settled stays settled: more frames read nothing and swap nothing.
@@ -488,7 +506,10 @@ fn settled_scene_draws_the_fully_resident_frame(over_the_pre_pass: bool) {
     save(&expected, &name("resident"));
     save(&image, &name("settled"));
     if over_the_pre_pass && renderer.caps().early_depth_test {
-        assert!(renderer.stats().depth_reused, "the forward pass drew over the pre-pass");
+        assert!(
+            renderer.stats().depth_reused,
+            "the forward pass drew over the pre-pass"
+        );
     }
     let stats = renderer.texture_streaming_stats();
     assert!(
@@ -646,7 +667,11 @@ fn deterministic_streaming_is_the_same_across_worker_counts() {
             .env(CHILD, threads)
             .output()
             .unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         String::from_utf8_lossy(&output.stdout)
             .lines()
             .find_map(|line| line.strip_prefix("digest ").map(str::to_owned))
@@ -681,8 +706,8 @@ fn traced_reflections_draw_with_streamed_textures() {
         *scene
             .world
             .get_mut::<Transform>(scene.camera)
-            .expect("the camera") = Transform::from_xyz(0.0, 2.5, 4.0)
-            .looking_at(Vec3::new(0.0, 0.5, -1.0), Vec3::Y);
+            .expect("the camera") =
+            Transform::from_xyz(0.0, 2.5, 4.0).looking_at(Vec3::new(0.0, 0.5, -1.0), Vec3::Y);
         let floor = renderer.upload_mesh(&MeshData::plane(30.0, 1.0));
         let mirror = renderer.create_material(MaterialDesc {
             base_color: [0.9, 0.9, 0.9, 1.0],
@@ -740,7 +765,10 @@ fn traced_reflections_draw_with_streamed_textures() {
         .map(|(a, b)| u64::from(a.abs_diff(*b)))
         .sum::<u64>() as f64
         / image.rgba8.len() as f64;
-    assert!(mean < 2.0, "mean difference {mean} from the fully resident frame");
+    assert!(
+        mean < 2.0,
+        "mean difference {mean} from the fully resident frame"
+    );
 }
 
 /// The Downlevel tier does not stream: with a budget set, a streamed texture loads every level,
@@ -754,7 +782,8 @@ fn the_downlevel_tier_loads_every_level() {
     budget(&mut renderer, 8);
     assert!(!renderer.texture_streaming_active());
     let texture = texture(512, 3);
-    let handle = renderer.upload_texture_data(&TextureData::Streamed(texture), TextureOptions::COLOR);
+    let handle =
+        renderer.upload_texture_data(&TextureData::Streamed(texture), TextureOptions::COLOR);
     assert_eq!(renderer.texture_resident_level(handle), None);
     assert_eq!(renderer.texture_size(handle), Some((512, 512)));
     assert_eq!(renderer.texture_streaming_stats().streamed_textures, 0);

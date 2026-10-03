@@ -613,8 +613,7 @@ impl StreamedTexture {
     /// none of its levels would stream (see [`Self::streamed_count`]) or its chain is not
     /// whole.
     pub fn from_cooked(texture: &CookedTexture, min_size: u32) -> Option<Self> {
-        if texture.levels.len() != crate::mip_level_count(texture.width, texture.height) as usize
-        {
+        if texture.levels.len() != crate::mip_level_count(texture.width, texture.height) as usize {
             return None;
         }
         let streamed =

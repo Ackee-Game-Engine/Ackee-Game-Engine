@@ -63,6 +63,8 @@ max_clients = 16           # 1 to 1024
 compress_textures = true   # BC7/BC5 material textures in packs; false keeps RGBA8 mips
 quantize_meshes = true     # snap character meshes onto the cooked format's 16-bit grids
 compress_animations = false # drop animation keys nobody can see; off by default, see below
+stream_textures = true     # split material textures of stream_min_size and up for streaming
+stream_min_size = 256      # texels on the larger side
 
 [demo]                     # projects without [game]: components for the demo cube
 components = ["Rotator"]

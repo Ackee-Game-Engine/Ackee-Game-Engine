@@ -111,9 +111,10 @@ moves to, and drops a change only when a release does the same thing. In either 
 - **Reason:** texture streaming's feedback (Phase 28i, [ADR 0068](../docs/adr/0068-texture-streaming.md))
   writes a storage buffer from the forward pass's fragment shaders. A pixel shader with a UAV
   write has its depth test moved after it unless it says otherwise, so the forward pass drawn
-  over the pre-pass's depth (`depth_reuse`) would shade every fragment the pre-pass hid and
-  write feedback for them: +52% on the frame of a scene with six layers of overdraw, and the
-  textures of hidden surfaces read in. WGSL's `@early_depth_test(force)` says otherwise; Vulkan
+  over the pre-pass's depth (`depth_reuse`) may shade fragments the pre-pass hid, and writes
+  feedback for them: the textures of hidden surfaces are read in (in the bench's six stacked
+  layers, 80.6 MiB resident against the top layer's 74.6), and a GPU that runs the depth test
+  after such a shader shades them all. WGSL's `@early_depth_test(force)` says otherwise; Vulkan
   has it (`EarlyFragmentTests`, wgpu's `SHADER_EARLY_DEPTH_TEST`), and wgpu 30's D3D12 back end
   neither reports the feature nor carries the attribute into HLSL (naga's HLSL writer drops
   it). Every D3D12 pixel shader may carry `[earlydepthstencil]`, so the adapter reports the

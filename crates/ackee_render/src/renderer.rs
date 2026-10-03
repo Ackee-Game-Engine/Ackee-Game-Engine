@@ -17,7 +17,6 @@ use wgpu::util::DeviceExt;
 use crate::caps::{RenderCaps, Tier};
 
 mod texture_residency;
-pub use texture_residency::TextureStreamingStats;
 use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_layout};
 use crate::clustered::{BoundsInputs, CLUSTER_DIMS, CullLight, LightClusters};
 use crate::components::{
@@ -57,6 +56,7 @@ use crate::voxel::{
     VoxelSnapshot, VoxelView,
 };
 pub use ackee_scene::format::MaterialTemplate;
+pub use texture_residency::TextureStreamingStats;
 
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -10628,8 +10628,10 @@ impl Renderer {
         color_space: ColorSpace,
     ) -> Handle<GpuTexture> {
         if self.texture_streaming_active()
-            && let Some(streamed) =
-                ackee_asset::StreamedTexture::from_cooked(texture, ackee_asset::DEFAULT_STREAM_MIN_SIZE)
+            && let Some(streamed) = ackee_asset::StreamedTexture::from_cooked(
+                texture,
+                ackee_asset::DEFAULT_STREAM_MIN_SIZE,
+            )
             && let Some(handle) = self.upload_streamed(std::sync::Arc::new(streamed), color_space)
         {
             return handle;
@@ -18698,9 +18700,12 @@ async fn request_device(
     // streaming's feedback buffer is a ninth in the fragment stage of every material pass,
     // beside the visibility resolve's eight (Phase 28i). An adapter with eight keeps eight and
     // does not stream.
-    limits.max_storage_buffers_per_shader_stage = limits
-        .max_storage_buffers_per_shader_stage
-        .max(adapter.limits().max_storage_buffers_per_shader_stage.min(16));
+    limits.max_storage_buffers_per_shader_stage = limits.max_storage_buffers_per_shader_stage.max(
+        adapter
+            .limits()
+            .max_storage_buffers_per_shader_stage
+            .min(16),
+    );
     // Seven colour targets and 44 bytes of them a sample for the pre-pass that also writes
     // DLSS Ray Reconstruction's guides (`ray_reconstruction.rs`), where the downlevel defaults
     // are four and 32. Raised to what the adapter offers, up to eight and 64: an adapter with

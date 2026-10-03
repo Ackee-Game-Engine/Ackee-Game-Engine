@@ -1942,7 +1942,10 @@ mod tests {
             header.len() < texture.levels[2..].iter().map(Vec::len).sum::<usize>() + 128,
             "the header holds the tail and two hashes, nothing more"
         );
-        assert!(decode_texture(&header).is_err(), "a v2 texture needs its name");
+        assert!(
+            decode_texture(&header).is_err(),
+            "a v2 texture needs its name"
+        );
 
         let dir = std::env::temp_dir().join(format!("ackee_streamed_{}", std::process::id()));
         let mut pack = ackee_vfs::PackWriter::new();
@@ -1973,7 +1976,10 @@ mod tests {
 
         // Truncated headers are errors, never panics.
         for cut in [0, 7, 12, 30, header.len() - 1] {
-            assert!(decode_texture_data(&header[..cut], "x").is_err(), "cut at {cut}");
+            assert!(
+                decode_texture_data(&header[..cut], "x").is_err(),
+                "cut at {cut}"
+            );
         }
         // Version 1 is untouched by all of this.
         let v1 = encode_texture(&texture);
@@ -2034,7 +2040,11 @@ mod tests {
         }
         assert_eq!(decoded, model, "the same images by content");
         model.images.truncate(1);
-        assert_eq!(bytes[8..12], encode_model(&model)[8..12], "the same version");
+        assert_eq!(
+            bytes[8..12],
+            encode_model(&model)[8..12],
+            "the same version"
+        );
     }
 
     #[test]

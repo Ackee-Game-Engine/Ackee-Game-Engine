@@ -26,12 +26,23 @@ const RING: usize = 4;
 enum SlotState {
     Free,
     /// Copied into by frame `frame`'s commands, which have not been submitted yet.
-    Recorded { frame: u64, words: u32 },
+    Recorded {
+        frame: u64,
+        words: u32,
+    },
     /// Submitted and asked to map.
-    Mapping { frame: u64, words: u32 },
-    Ready { frame: u64, words: u32 },
+    Mapping {
+        frame: u64,
+        words: u32,
+    },
+    Ready {
+        frame: u64,
+        words: u32,
+    },
     /// The map failed (a lost device): the frame's feedback is gone.
-    Failed { frame: u64 },
+    Failed {
+        frame: u64,
+    },
 }
 
 struct Slot {
@@ -41,7 +52,9 @@ struct Slot {
 
 impl Slot {
     fn lock(&self) -> std::sync::MutexGuard<'_, SlotState> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -197,7 +210,6 @@ impl FeedbackRing {
             });
         }
     }
-
 }
 
 #[cfg(test)]

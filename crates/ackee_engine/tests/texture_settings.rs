@@ -75,7 +75,9 @@ fn a_large_texture_cooks_to_side_entries_that_read_back_whole() {
     let image = picture(512);
     image.save_png(root.join("textures/wall.png")).unwrap();
     image.save_png(root.join("textures/wall_copy.png")).unwrap();
-    picture(128).save_png(root.join("textures/small.png")).unwrap();
+    picture(128)
+        .save_png(root.join("textures/small.png"))
+        .unwrap();
     for name in ["wall", "wall_copy", "small"] {
         material(
             &root,
@@ -102,26 +104,43 @@ fn a_large_texture_cooks_to_side_entries_that_read_back_whole() {
         ..Default::default()
     })
     .unwrap();
-    assert_eq!(report.count(CookKind::TextureLevel), 4, "two levels each, two textures");
+    assert_eq!(
+        report.count(CookKind::TextureLevel),
+        4,
+        "two levels each, two textures"
+    );
     let bytes = writer.to_bytes();
     let pack = vfs::Pack::from_bytes(bytes.clone()).unwrap();
     for name in ["textures/wall.png.m0", "textures/wall.png.m1"] {
         assert!(pack.contains(name), "{name}");
     }
-    assert!(!pack.contains("textures/wall.png.m2"), "the 128² level is the tail");
-    assert!(!pack.contains("textures/small.png.m0"), "a 128² texture is all tail");
+    assert!(
+        !pack.contains("textures/wall.png.m2"),
+        "the 128² level is the tail"
+    );
+    assert!(
+        !pack.contains("textures/small.png.m0"),
+        "a 128² texture is all tail"
+    );
     assert!(cooked::decode_texture(&pack.read("textures/small.png").unwrap().unwrap()).is_ok());
     // The copy's levels are the same bytes, stored once.
     for level in ["m0", "m1"] {
-        let entry = |texture: &str| pack.entry(&format!("textures/{texture}.png.{level}")).unwrap();
-        assert_eq!(entry("wall").offset(), entry("wall_copy").offset(), "{level}");
+        let entry = |texture: &str| {
+            pack.entry(&format!("textures/{texture}.png.{level}"))
+                .unwrap()
+        };
+        assert_eq!(
+            entry("wall").offset(),
+            entry("wall_copy").offset(),
+            "{level}"
+        );
     }
 
     // Mounted, the texture loads as streamed and reads back whole.
     let mounted = root.join("mounted");
     vfs::mount(&mounted, pack);
-    let loaded = load_material_texture(&mounted.join("textures/wall.png"), ColorSpace::Srgb, false)
-        .unwrap();
+    let loaded =
+        load_material_texture(&mounted.join("textures/wall.png"), ColorSpace::Srgb, false).unwrap();
     let TextureData::Streamed(streamed) = &loaded.data else {
         panic!("a streamed texture loads as one");
     };

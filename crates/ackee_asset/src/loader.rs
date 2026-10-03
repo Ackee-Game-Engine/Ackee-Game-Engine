@@ -40,10 +40,12 @@ impl Decode for ModelData {
     /// external buffers and images resolve relative to the file.
     fn decode(path: &Path, bytes: Vec<u8>) -> Result<Self, AssetError> {
         if crate::cooked::is_cooked_model(&bytes) {
-            return crate::cooked::decode_model_at(&bytes, &path.to_string_lossy()).map_err(|reason| AssetError::Unsupported {
-                path: path.to_owned(),
-                reason,
-            });
+            return crate::cooked::decode_model_at(&bytes, &path.to_string_lossy()).map_err(
+                |reason| AssetError::Unsupported {
+                    path: path.to_owned(),
+                    reason,
+                },
+            );
         }
         crate::load_gltf(path)
     }

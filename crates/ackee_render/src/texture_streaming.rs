@@ -307,7 +307,10 @@ impl TextureStreamer {
 
     /// Reads in flight.
     pub fn pending_reads(&self) -> usize {
-        self.entries.values().filter(|e| e.reading.is_some()).count()
+        self.entries
+            .values()
+            .filter(|e| e.reading.is_some())
+            .count()
     }
 
     /// Whether anything is in flight or waiting: a read, a read's swap, or an eviction's swap.
@@ -722,8 +725,17 @@ mod tests {
         assert_eq!(swaps.len(), 1);
         assert_eq!((swaps[0].slot, swaps[0].top), (slot, 0));
         let levels: Vec<u32> = swaps[0].levels.iter().map(|(l, _)| *l).collect();
-        assert_eq!(levels, [0, 1, 2, 3], "the levels it did not have, finest first");
-        assert!(swaps[0].levels.iter().all(|(l, bytes)| bytes[0] == *l as u8));
+        assert_eq!(
+            levels,
+            [0, 1, 2, 3],
+            "the levels it did not have, finest first"
+        );
+        assert!(
+            swaps[0]
+                .levels
+                .iter()
+                .all(|(l, bytes)| bytes[0] == *l as u8)
+        );
         assert_eq!(s.resident_top(slot), Some(0));
         assert_eq!(s.resident_bytes(), info(&texture(2048), 0).bytes_from(0));
         assert!(s.is_settled());
@@ -740,10 +752,17 @@ mod tests {
         let slots: Vec<Slot> = (0..4).map(|_| add(&mut s, 1024)).collect();
         run(&mut s, &[Some(0); 4], 6);
         for slot in &slots {
-            assert_eq!(s.resident_top(*slot), Some(3), "nothing above the tail fits");
+            assert_eq!(
+                s.resident_top(*slot),
+                Some(3),
+                "nothing above the tail fits"
+            );
         }
         assert_eq!(s.resident_bytes(), tails);
-        assert!(s.is_settled(), "wanting more than fits is settled, not stuck");
+        assert!(
+            s.is_settled(),
+            "wanting more than fits is settled, not stuck"
+        );
         // A budget of nothing still keeps every tail.
         s.set_settings(TextureStreamingSettings::with_budget(0));
         assert!(run(&mut s, &[Some(0); 4], 3).is_empty());
@@ -776,7 +795,11 @@ mod tests {
         run(&mut s, &[Some(0), None], 3);
         run(&mut s, &[None, Some(1)], 6);
         assert_eq!(s.resident_top(b), Some(1));
-        assert_eq!(s.resident_top(a), Some(1), "a lost one level, not its whole chain");
+        assert_eq!(
+            s.resident_top(a),
+            Some(1),
+            "a lost one level, not its whole chain"
+        );
     }
 
     #[test]
@@ -810,7 +833,11 @@ mod tests {
         let words = feedback(&[Some(0), Some(3)]);
         s.update(Some(&words), false);
         s.update(Some(&words), true);
-        assert_eq!(s.resident_top(near), Some(0), "the larger deficit went first");
+        assert_eq!(
+            s.resident_top(near),
+            Some(0),
+            "the larger deficit went first"
+        );
         assert_eq!(s.resident_top(far), Some(4));
         s.update(Some(&words), true);
         assert_eq!(s.resident_top(far), Some(3));
@@ -859,7 +886,12 @@ mod tests {
         for slot in slots {
             assert_eq!(s.resident_top(slot), Some(0));
         }
-        let order: Vec<Slot> = first.iter().chain(&second).chain(&rest).map(|s| s.slot).collect();
+        let order: Vec<Slot> = first
+            .iter()
+            .chain(&second)
+            .chain(&rest)
+            .map(|s| s.slot)
+            .collect();
         assert_eq!(order, [0, 1, 2, 3, 4, 5, 6, 7], "slot order");
     }
 

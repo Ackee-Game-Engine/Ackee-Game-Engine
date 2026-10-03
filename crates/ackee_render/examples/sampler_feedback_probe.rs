@@ -245,8 +245,8 @@ float4 ps_main(VsOut input) : SV_Target {
     fn compile(entry: &str, profile: &str) -> Result<Vec<u8>> {
         // SAFETY: DXC's COM objects, used as its documentation describes.
         unsafe {
-            let compiler: IDxcCompiler3 =
-                DxcCreateInstance(&CLSID_DxcCompiler).map_err(hr("DXC (dxcompiler.dll on the PATH?)"))?;
+            let compiler: IDxcCompiler3 = DxcCreateInstance(&CLSID_DxcCompiler)
+                .map_err(hr("DXC (dxcompiler.dll on the PATH?)"))?;
             let source = DxcBuffer {
                 Ptr: SHADER.as_ptr().cast(),
                 Size: SHADER.len(),
@@ -349,7 +349,14 @@ float4 ps_main(VsOut input) : SV_Target {
         // SAFETY: the descriptions are complete; the resource is returned through `resource`.
         unsafe {
             device
-                .CreateCommittedResource(&heap(kind), D3D12_HEAP_FLAG_NONE, desc, state, None, &mut resource)
+                .CreateCommittedResource(
+                    &heap(kind),
+                    D3D12_HEAP_FLAG_NONE,
+                    desc,
+                    state,
+                    None,
+                    &mut resource,
+                )
                 .map_err(hr("CreateCommittedResource"))?;
         }
         resource.ok_or_else(|| "no resource".into())
@@ -426,7 +433,10 @@ float4 ps_main(VsOut input) : SV_Target {
         }
     }
 
-    fn copy_location_subresource(resource: &ID3D12Resource, index: u32) -> D3D12_TEXTURE_COPY_LOCATION {
+    fn copy_location_subresource(
+        resource: &ID3D12Resource,
+        index: u32,
+    ) -> D3D12_TEXTURE_COPY_LOCATION {
         D3D12_TEXTURE_COPY_LOCATION {
             pResource: ManuallyDrop::new(Some(resource.clone())),
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
@@ -569,7 +579,12 @@ float4 ps_main(VsOut input) : SV_Target {
     }
 
     impl Descriptors {
-        fn new(device: &ID3D12Device8, kind: D3D12_DESCRIPTOR_HEAP_TYPE, count: u32, visible: bool) -> Result<Self> {
+        fn new(
+            device: &ID3D12Device8,
+            kind: D3D12_DESCRIPTOR_HEAP_TYPE,
+            count: u32,
+            visible: bool,
+        ) -> Result<Self> {
             // SAFETY: plain heap creation.
             unsafe {
                 let heap: ID3D12DescriptorHeap = device
@@ -582,7 +597,9 @@ float4 ps_main(VsOut input) : SV_Target {
                         },
                         NodeMask: 0,
                     })
-                    .map_err(|e| format!("descriptor heap {kind:?} ({count}, visible {visible}): {e}"))?;
+                    .map_err(|e| {
+                        format!("descriptor heap {kind:?} ({count}, visible {visible}): {e}")
+                    })?;
                 let step = device.GetDescriptorHandleIncrementSize(kind) as usize;
                 Ok(Self { heap, step })
             }
@@ -651,7 +668,8 @@ float4 ps_main(VsOut input) : SV_Target {
                 DXGI_FORMAT_R8G8B8A8_UNORM,
                 D3D12_RESOURCE_FLAG_NONE,
             );
-            let mut footprints = vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); levels as usize];
+            let mut footprints =
+                vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); levels as usize];
             let mut rows = vec![0u32; levels as usize];
             let mut total = 0u64;
             device.GetCopyableFootprints(
@@ -665,7 +683,12 @@ float4 ps_main(VsOut input) : SV_Target {
                 Some(&mut total),
             );
             for index in 0..n {
-                let texture = committed(&device, D3D12_HEAP_TYPE_DEFAULT, &chain_desc, D3D12_RESOURCE_STATE_COPY_DEST)?;
+                let texture = committed(
+                    &device,
+                    D3D12_HEAP_TYPE_DEFAULT,
+                    &chain_desc,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                )?;
                 let upload = committed(
                     &device,
                     D3D12_HEAP_TYPE_UPLOAD,
@@ -677,9 +700,9 @@ float4 ps_main(VsOut input) : SV_Target {
                 for (level, footprint) in footprints.iter().enumerate() {
                     let side = (options.size >> level).max(1);
                     for y in 0..side {
-                        let row = mapped
-                            .cast::<u8>()
-                            .add(footprint.Offset as usize + (y * footprint.Footprint.RowPitch) as usize);
+                        let row = mapped.cast::<u8>().add(
+                            footprint.Offset as usize + (y * footprint.Footprint.RowPitch) as usize,
+                        );
                         for x in 0..side {
                             let check = ((x / 8 + y / 8) & 1) as u8 * 40;
                             let texel = [
@@ -688,7 +711,11 @@ float4 ps_main(VsOut input) : SV_Target {
                                 (level as u32 * 29) as u8 ^ check,
                                 255,
                             ];
-                            std::ptr::copy_nonoverlapping(texel.as_ptr(), row.add(x as usize * 4), 4);
+                            std::ptr::copy_nonoverlapping(
+                                texel.as_ptr(),
+                                row.add(x as usize * 4),
+                                4,
+                            );
                         }
                     }
                 }
@@ -758,7 +785,12 @@ float4 ps_main(VsOut input) : SV_Target {
 
             // What each map decodes into, and one readback buffer for all of them.
             let side = options.decoded();
-            let decoded_desc = texture_desc((side, side), 1, DXGI_FORMAT_R8_UINT, D3D12_RESOURCE_FLAG_NONE);
+            let decoded_desc = texture_desc(
+                (side, side),
+                1,
+                DXGI_FORMAT_R8_UINT,
+                D3D12_RESOURCE_FLAG_NONE,
+            );
             let mut decoded_footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
             let mut decoded_bytes = 0u64;
             device.GetCopyableFootprints(
@@ -773,7 +805,14 @@ float4 ps_main(VsOut input) : SV_Target {
             );
             let decoded_stride = decoded_bytes.next_multiple_of(512);
             let decoded = (0..n)
-                .map(|_| committed(&device, D3D12_HEAP_TYPE_DEFAULT, &decoded_desc, D3D12_RESOURCE_STATE_RESOLVE_DEST))
+                .map(|_| {
+                    committed(
+                        &device,
+                        D3D12_HEAP_TYPE_DEFAULT,
+                        &decoded_desc,
+                        D3D12_RESOURCE_STATE_RESOLVE_DEST,
+                    )
+                })
                 .collect::<Result<Vec<_>>>()?;
             check(&device, "the decoded maps")?;
             let decoded_readback = committed(
@@ -813,9 +852,19 @@ float4 ps_main(VsOut input) : SV_Target {
 
             check(&device, "the render target")?;
             // Views: the shader-visible heap the draw binds, and a CPU heap for the clears.
-            let views = Descriptors::new(&device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, n * 2 + 1, true)
-                .map_err(|e| format!("{e} {}", debug_messages(&device)))?;
-            let cpu_views = Descriptors::new(&device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, n * 2 + 1, false)?;
+            let views = Descriptors::new(
+                &device,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                n * 2 + 1,
+                true,
+            )
+            .map_err(|e| format!("{e} {}", debug_messages(&device)))?;
+            let cpu_views = Descriptors::new(
+                &device,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                n * 2 + 1,
+                false,
+            )?;
             for (i, texture) in textures.iter().enumerate() {
                 device.CreateShaderResourceView(texture, None, views.cpu(i as u32));
             }
@@ -844,7 +893,12 @@ float4 ps_main(VsOut input) : SV_Target {
                 },
             };
             for heap in [&views, &cpu_views] {
-                device.CreateUnorderedAccessView(&words, None, Some(&words_view), heap.cpu(words_slot(options)));
+                device.CreateUnorderedAccessView(
+                    &words,
+                    None,
+                    Some(&words_view),
+                    heap.cpu(words_slot(options)),
+                );
             }
             check(&device, "the words' view")?;
             let samplers = Descriptors::new(&device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, true)?;
@@ -957,7 +1011,10 @@ float4 ps_main(VsOut input) : SV_Target {
             let root: ID3D12RootSignature = device
                 .CreateRootSignature(
                     0,
-                    std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()),
+                    std::slice::from_raw_parts(
+                        blob.GetBufferPointer().cast::<u8>(),
+                        blob.GetBufferSize(),
+                    ),
                 )
                 .map_err(hr("root signature"))?;
 
@@ -989,7 +1046,8 @@ float4 ps_main(VsOut input) : SV_Target {
                 ..Default::default()
             };
             pso.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
-            pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
+            pso.BlendState.RenderTarget[0].RenderTargetWriteMask =
+                D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
             let pipeline: std::result::Result<ID3D12PipelineState, _> =
                 device.CreateGraphicsPipelineState(&pso);
             drop(ManuallyDrop::into_inner(pso.pRootSignature));
@@ -1051,7 +1109,14 @@ float4 ps_main(VsOut input) : SV_Target {
         sampler: Vec<Option<u32>>,
     }
 
-    fn frame(gpu: &mut Gpu, scene: &Scene, options: &Options, mode: u32, index: u32, scale: f32) -> Result<Frame> {
+    fn frame(
+        gpu: &mut Gpu,
+        scene: &Scene,
+        options: &Options,
+        mode: u32,
+        index: u32,
+        scale: f32,
+    ) -> Result<Frame> {
         let n = options.textures as usize;
         gpu.begin()?;
         let list = gpu.list.clone();
@@ -1059,7 +1124,10 @@ float4 ps_main(VsOut input) : SV_Target {
         // SAFETY: recording into the list `begin` reset, against live resources in the states
         // the barriers say.
         unsafe {
-            list.SetDescriptorHeaps(&[Some(scene.views.heap.clone()), Some(scene.samplers.heap.clone())]);
+            list.SetDescriptorHeaps(&[
+                Some(scene.views.heap.clone()),
+                Some(scene.samplers.heap.clone()),
+            ]);
             let recording = Instant::now();
             // Clear what this mode's feedback writes.
             if mode & PORTABLE != 0 {
@@ -1212,10 +1280,18 @@ float4 ps_main(VsOut input) : SV_Target {
             }
             cpu += recording.elapsed().as_secs_f64() * 1000.0;
             list.EndQuery(&scene.queries, D3D12_QUERY_TYPE_TIMESTAMP, 2);
-            list.ResolveQueryData(&scene.queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, &scene.query_readback, 0);
+            list.ResolveQueryData(
+                &scene.queries,
+                D3D12_QUERY_TYPE_TIMESTAMP,
+                0,
+                3,
+                &scene.query_readback,
+                0,
+            );
         }
         gpu.finish()?;
-        let frequency = unsafe { gpu.queue.GetTimestampFrequency() }.map_err(hr("frequency"))? as f64;
+        let frequency =
+            unsafe { gpu.queue.GetTimestampFrequency() }.map_err(hr("frequency"))? as f64;
         // SAFETY: the GPU finished the frame, so the readback buffers hold what it copied.
         unsafe {
             let mut mapped = std::ptr::null_mut();
@@ -1232,7 +1308,10 @@ float4 ps_main(VsOut input) : SV_Target {
             let mut portable = vec![None; n];
             let mut margined = vec![None; n];
             if mode & PORTABLE != 0 {
-                scene.words_readback.Map(0, None, Some(&mut mapped)).map_err(hr("map"))?;
+                scene
+                    .words_readback
+                    .Map(0, None, Some(&mut mapped))
+                    .map_err(hr("map"))?;
                 let words = std::slice::from_raw_parts(mapped.cast::<u32>(), 32);
                 for (slot, word) in portable.iter_mut().zip(&words[..n]) {
                     *slot = (*word != 0).then(|| 32 - word);
@@ -1362,7 +1441,14 @@ float4 ps_main(VsOut input) : SV_Target {
         };
         for i in 0..sweep {
             let scale = 2f32.powf(-4.0 + 8.0 * i as f32 / (sweep - 1) as f32);
-            let f = frame(&mut gpu, &scene, &both, PORTABLE | SAMPLER_FEEDBACK, i, scale)?;
+            let f = frame(
+                &mut gpu,
+                &scene,
+                &both,
+                PORTABLE | SAMPLER_FEEDBACK,
+                i,
+                scale,
+            )?;
             for ((p, s), m) in f.portable.iter().zip(&f.sampler).zip(&f.margined) {
                 if let (Some(m), Some(s)) = (m, s)
                     && m > s

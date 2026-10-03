@@ -19,6 +19,7 @@
 - [3D rendering](rendering.md)
 - [Tints, fades and ghosts](appearance.md)
 - [Graphics presets](scalability.md)
+- [Texture streaming](texture-streaming.md)
 - [Upscaling and frame generation](upscaling.md)
 - [GPU-driven rendering](gpu-driven.md)
 - [Virtual geometry](virtual-geometry.md)

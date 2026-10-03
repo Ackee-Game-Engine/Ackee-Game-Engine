@@ -160,7 +160,10 @@ pub const TOOLS: &[ToolDesc] = &[
                  (D3D12's feature level, shader model, raytracing, variable-rate shading, mesh \
                  shader and sampler feedback tiers, or Vulkan's equivalents; descriptive only); \
                  the meshes drawn and culled, the draw calls, the shadow and light counts, the \
-                 particles, and the terrain and foliage counts.",
+                 particles, and the terrain and foliage counts; what every texture takes on \
+                 the GPU (`textureBytes`), and under `textureStreaming` what texture streaming \
+                 is doing: its budget, what is resident, the reads, swaps and evictions so far, \
+                 and whether it has settled.",
         read_only: true,
         long_running: false,
     },

@@ -19,7 +19,7 @@ use ackee_asset::{ColorSpace, StreamedTexture, TextureEncoding};
 use ackee_core::Handle;
 
 use super::{
-    GpuTexture, Material, MaterialDesc, Renderer, RenderFrame, TextureOptions, fits_texture_limit,
+    GpuTexture, Material, MaterialDesc, RenderFrame, Renderer, TextureOptions, fits_texture_limit,
     levels_over_limit, mip_size, rgba8_format,
 };
 use crate::caps::Tier;

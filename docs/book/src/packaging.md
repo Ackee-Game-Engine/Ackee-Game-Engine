@@ -179,7 +179,15 @@ uncompressed textures, which render exactly like the loose files, set this in `a
 compress_textures = false
 quantize_meshes = true      # snap character meshes onto the cooked format's 16-bit grids
 compress_animations = false # drop animation keys nobody can see; lossy, so off by default
+stream_textures = true      # split large textures so a texture budget can stream them
+stream_min_size = 256       # the smallest texture split, on its larger side
 ```
+
+`stream_textures` writes every material texture at least `stream_min_size` texels on its larger
+side as its small levels plus one pack entry per level above them, which a game with a texture
+budget reads as its frames need them ([Texture streaming](texture-streaming.md)); without a budget
+the game reads every level as the texture loads, and draws what it always drew. The pack stores
+identical entries once, however many textures or models name them.
 
 `quantize_meshes` touches only character meshes — those with morph targets or more than four
 influences — and is most of what makes a character small. `compress_animations` is lossy in the

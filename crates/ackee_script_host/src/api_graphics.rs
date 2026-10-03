@@ -515,10 +515,8 @@ fn scalability_with(
         "fog_beams" => out.fog_beams = whole(0.0, budget)?,
         "shadow_filter" => out.shadow_filter = whole(0.0, 2.0)?,
         "texture_budget_mb" => {
-            out.texture_budget_mb = whole(
-                0.0,
-                ackee_render::scalability::MAX_TEXTURE_BUDGET_MB as f32,
-            )?;
+            out.texture_budget_mb =
+                whole(0.0, ackee_render::scalability::MAX_TEXTURE_BUDGET_MB as f32)?;
         }
         _ => return None,
     }

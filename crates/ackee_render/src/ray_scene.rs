@@ -703,6 +703,8 @@ pub(crate) struct RayScene {
     micromap_failed: HashSet<Handle<GpuMesh>>,
     /// Meshes whose micromap BLAS this frame builds, through the raw encoder.
     pending_micromap: Vec<Handle<GpuMesh>>,
+    /// Masked meshes this frame traces through their micromaps.
+    micromap_meshes: HashSet<Handle<GpuMesh>>,
     skinned: HashMap<SkinnedKey, SkinnedInstance>,
     terrain: HashMap<(u64, u32, u32), TerrainBlas>,
     /// The index range every terrain tile's grid shares, written the first time one appears.
@@ -801,6 +803,7 @@ impl RayScene {
             micromaps: HashMap::new(),
             micromap_failed: HashSet::new(),
             pending_micromap: Vec::new(),
+            micromap_meshes: HashSet::new(),
             skinned: HashMap::new(),
             terrain: HashMap::new(),
             terrain_indices: None,
@@ -990,9 +993,12 @@ impl RayScene {
 
     /// What the frame's micromaps came to.
     pub fn micromap_stats(&self) -> MicromapStats {
-        self.micromap_builder
+        let mut stats = self
+            .micromap_builder
             .as_ref()
-            .map_or_else(Default::default, Micromaps::stats)
+            .map_or_else(Default::default, Micromaps::stats);
+        stats.meshes = u32::try_from(self.micromap_meshes.len()).unwrap_or(u32::MAX);
+        stats
     }
 
     /// After the frame's submission: the micromap builder lets go of what finished frames held.
@@ -1069,6 +1075,7 @@ impl RayScene {
         self.frame = frame.frame;
         self.pending.clear();
         self.pending_micromap.clear();
+        self.micromap_meshes.clear();
         self.pending_skinned.clear();
         self.pending_terrain.clear();
         self.dispatches.clear();
@@ -1149,6 +1156,9 @@ impl RayScene {
                 }
             }
             let key = (instance.mesh, kind);
+            if kind == BlasKind::Micromap {
+                self.micromap_meshes.insert(instance.mesh);
+            }
             let mesh = self.blas.get_mut(&key).expect("inserted above");
             if !mesh.built {
                 mesh.built = true;

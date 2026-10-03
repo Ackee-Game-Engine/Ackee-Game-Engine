@@ -844,7 +844,6 @@ mod vulkan {
                     }
                 }
             }
-            self.stats.meshes = builds.len() as u32;
             self.stats.micromaps_built = micromaps.len() as u32;
             self.stats.blas_built = builds.len() as u32;
             self.stats.bytes = self
@@ -1616,7 +1615,6 @@ mod dx12 {
                     Err(error) => tracing::error!(%error, "opacity micromaps have no scratch"),
                 }
             }
-            self.stats.meshes = builds.len() as u32;
             self.stats.micromaps_built = micromaps.len() as u32;
             self.stats.blas_built = builds.len() as u32;
             self.stats.bytes = self

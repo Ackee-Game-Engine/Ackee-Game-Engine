@@ -3717,7 +3717,7 @@ pub fn reload_changed_render_assets(world: &mut World) {
 /// detail, a foliage layer — and its base colour maps when its material is made, so rather than
 /// in each of those this looks over what the cache holds once a frame, and does the work once a
 /// mesh: a mesh is done when its micromap is attached or found to need none.
-fn attach_opacity_micromaps(world: &mut World) {
+pub fn attach_opacity_micromaps(world: &mut World) {
     let traces = world
         .resource::<Renderer>()
         .is_some_and(|renderer| renderer.caps().opacity_micromaps);

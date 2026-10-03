@@ -137,3 +137,73 @@ fn the_micromap_cache_gives_back_what_a_bake_would() {
     cook(&assets, &once, None, false);
     assert_eq!(std::fs::read(&cold).unwrap(), std::fs::read(&once).unwrap());
 }
+
+/// A loose run has no pack, so the micromaps are baked when the model loads and attached to its
+/// mesh; a frame that traces then traces the masked mesh through them.
+#[test]
+fn a_loose_masked_model_traces_through_micromaps_baked_at_load() {
+    use ackee_engine::game::{attach_opacity_micromaps, spawn_scene};
+    use ackee_engine::prelude::*;
+    use ackee_engine::render::{
+        PostSettings, ReflectionMode, Reflections, RenderError, allow_opacity_micromaps,
+    };
+    use ackee_engine::scene::format::SceneFile;
+
+    allow_opacity_micromaps(true);
+    let made = pollster::block_on(Renderer::headless(96, 64));
+    allow_opacity_micromaps(false);
+    let renderer = match made {
+        Ok(renderer) => renderer,
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            return;
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    };
+    if !renderer.caps().opacity_micromaps {
+        eprintln!(
+            "skipping: {}",
+            renderer
+                .why_no_opacity_micromaps()
+                .unwrap_or("no micromaps")
+        );
+        return;
+    }
+    let scratch = support::scratch("opacity_micromaps", "loose");
+    let assets = assets(&scratch);
+    let file = SceneFile::parse(LEVEL, &assets.join("level.ron")).unwrap();
+    let mut world = World::new();
+    ackee_engine::render::insert_renderer(&mut world, renderer);
+    spawn_scene(&mut world, &file, &assets).unwrap();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 2.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Camera::default(),
+    ));
+    // After the scene, whose environment sets the post settings.
+    world
+        .resource_mut::<Renderer>()
+        .unwrap()
+        .set_post_settings(PostSettings {
+            reflections: Some(Reflections {
+                mode: ReflectionMode::RayTraced,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    attach_opacity_micromaps(&mut world);
+    // The micromap the attachment queued reaches the frame with the next one.
+    for _ in 0..3 {
+        world.resource_scope::<Renderer, _>(|world, renderer| {
+            renderer.render_world(world).unwrap();
+        });
+    }
+    let stats = world.resource::<Renderer>().unwrap().stats();
+    eprintln!(
+        "{} ray instances, micromaps {:?}",
+        stats.ray_instances, stats.opacity_micromaps
+    );
+    assert_eq!(
+        stats.opacity_micromaps.meshes, 1,
+        "the masked card traces through its micromap"
+    );
+}

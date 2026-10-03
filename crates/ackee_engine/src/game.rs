@@ -3827,7 +3827,10 @@ fn attach_terrain_renderer(
             std::array::from_fn(|kind| {
                 let path = asset_root.join(files[kind]?);
                 crate::texture_settings::load_material_texture(&path, spaces[kind], false)
-                    .map(|texture| texture.data)
+                    .map_err(|error| error.to_string())
+                    // A layer is one slice of an array every layer shares, all of it resident:
+                    // a streamed texture's levels are read now (Phase 28i).
+                    .and_then(|texture| texture.data.resolved().map(|data| data.into_owned()))
                     .inspect_err(|error| {
                         ackee_core::log::warn!(%error, "cannot load a terrain layer texture");
                     })
@@ -5381,6 +5384,20 @@ fn texture_fingerprint(texture: &ackee_asset::TextureData) -> u64 {
             fold(&cooked.height.to_le_bytes());
             fold(format!("{:?}", cooked.encoding).as_bytes());
             for level in &cooked.levels {
+                fold(level);
+            }
+        }
+        // By what the cook recorded of its streamed levels, which are not read to compare
+        // them, and by its tail (Phase 28i).
+        ackee_asset::TextureData::Streamed(streamed) => {
+            fold(&streamed.width.to_le_bytes());
+            fold(&streamed.height.to_le_bytes());
+            fold(format!("{:?} streamed", streamed.encoding).as_bytes());
+            for (hash, size) in &streamed.streamed_levels {
+                fold(&hash.to_le_bytes());
+                fold(&size.to_le_bytes());
+            }
+            for level in &streamed.tail {
                 fold(level);
             }
         }

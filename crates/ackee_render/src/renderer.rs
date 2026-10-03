@@ -15,6 +15,9 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::caps::{RenderCaps, Tier};
+
+mod texture_residency;
+pub use texture_residency::TextureStreamingStats;
 use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_layout};
 use crate::clustered::{BoundsInputs, CLUSTER_DIMS, CullLight, LightClusters};
 use crate::components::{
@@ -166,6 +169,11 @@ pub struct GpuTexture {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
     options: TextureOptions,
+    /// What its levels take on the GPU ([`Renderer::texture_bytes`]).
+    bytes: u64,
+    /// A streamed texture (Phase 28i): its slot in the streamer and the level of the whole
+    /// chain this texture's first level is.
+    stream: Option<(crate::texture_streaming::Slot, u32)>,
 }
 
 impl GpuTexture {
@@ -1406,6 +1414,10 @@ struct MaterialUniform {
     /// x and y: where along the second UV the teeth's darkening begins and is complete,
     /// z: the pupil radius the iris texture was painted with, as a fraction of the iris radius
     character_extra: [f32; 4],
+    /// Texture streaming (Phase 28i): per map in [`MaterialDesc::maps`] order, 0 for a map
+    /// that does not stream, else `(slot + 1) << 5 | top`, where `top` is the level of the
+    /// whole chain the bound texture's first level is. What `texture_feedback_map` reads.
+    streams: [[u32; 4]; 3],
 }
 
 /// Maps a material binds: the five core ones plus clearcoat, sheen and the packed layer map.
@@ -1769,6 +1781,9 @@ pub(crate) struct FrameSettings {
     /// The scalability settings ([`Renderer::set_scalability`]): read by extraction (the level
     /// of detail bias) and by the draw (foliage, the light list, the fog shafts).
     scalability: crate::scalability::Scalability,
+    /// Texture streaming's feedback this frame writes (Phase 28i): the frame's number, which
+    /// its readback is taken by, and the words in use. `None` while nothing streams.
+    texture_feedback: Option<(u64, u32)>,
 }
 
 /// The render scales a renderer is asked to draw at: `scale` without an upscaler, `upscale`
@@ -2411,6 +2426,9 @@ pub(crate) enum FrameCommand {
     ReloadShaders,
     /// [`Renderer::resize`]: the window or the offscreen target has a new size.
     Resize { width: u32, height: u32 },
+    /// The material shaders are built with texture streaming's feedback, or without it
+    /// (Phase 28i): every pipeline is built again.
+    SetTextureFeedback(bool),
 }
 
 /// A command can go to another thread with the packet (not on the web, where there is no
@@ -3808,6 +3826,7 @@ impl RenderFrame {
                 self.resize(width, height);
                 Ok(())
             }
+            FrameCommand::SetTextureFeedback(on) => self.set_texture_feedback(on),
         }
     }
 }
@@ -3937,6 +3956,9 @@ pub(crate) struct RenderAssets {
     /// a change it sees is a reload command to the frame half (Phase 23, step 4).
     shader_sources: ShaderSources,
     shader_stamp: Option<std::time::SystemTime>,
+    /// Texture streaming (Phase 28i): the streamer, which texture each slot is, the materials
+    /// each texture is sampled by, and the feedback ring the frame half fills.
+    streaming: texture_residency::TextureStreaming,
 }
 
 /// The half of the renderer that draws (see [`Renderer`]).
@@ -4306,6 +4328,11 @@ pub(crate) struct RenderFrame {
     hair_step: Option<f32>,
     /// The photometric profiles' array, which the assets half writes a layer of per profile.
     photometric_view: wgpu::TextureView,
+    /// Texture streaming's feedback buffer and readback ring (Phase 28i), on the tier whose
+    /// material layout binds it.
+    texture_feedback: Option<std::sync::Arc<crate::texture_feedback::FeedbackRing>>,
+    /// The frame number and the words of feedback this frame writes, where it asked for any.
+    texture_feedback_frame: Option<(u64, u32)>,
 }
 
 impl Drop for Renderer {
@@ -4722,6 +4749,14 @@ impl Renderer {
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee material layout"),
             entries: &material_entries,
+        });
+        // Texture streaming's feedback words (Phase 28i), which every material of the layout
+        // that has binding 13 binds, whether or not anything ever streams.
+        let feedback_ring = material_surface_maps.then(|| {
+            crate::texture_feedback::FeedbackRing::new(
+                &device,
+                crate::texture_streaming::MAX_STREAMED_TEXTURES,
+            )
         });
         // What a mesh shader reads is visible to that stage as well, where the adapter has
         // one: the GPU-driven path emits its vertices there rather than in a vertex shader,
@@ -5283,6 +5318,7 @@ impl Renderer {
             mega_geometry: true,
             depth_reuse: false,
             scalability: Default::default(),
+            texture_feedback: None,
         };
         let photometric_view = photometric_profiles.view.clone();
         let mut renderer = Self {
@@ -5340,6 +5376,7 @@ impl Renderer {
                 virtual_placer: Default::default(),
                 shader_sources: ShaderSources::Builtin,
                 shader_stamp: None,
+                streaming: texture_residency::TextureStreaming::new(feedback_ring.clone()),
             },
             frame: FrameHalf::new(RenderFrame {
                 post,
@@ -5512,6 +5549,8 @@ impl Renderer {
                 drawn: FramePools::default(),
                 cloth_step: None,
                 photometric_view,
+                texture_feedback: feedback_ring,
+                texture_feedback_frame: None,
             }),
         };
         renderer.assets.white_texture = renderer.upload_texture(&ImageData {
@@ -5553,7 +5592,8 @@ impl Renderer {
     pub fn set_tier(&mut self, tier: Tier) -> Result<(), String> {
         // What an upload makes follows the tier, so the main thread works the caps out as the
         // frame half does rather than wait to read them back.
-        let caps = tier_caps(self.assets.detected_caps, tier)?;
+        let mut caps = tier_caps(self.assets.detected_caps, tier)?;
+        caps.texture_feedback = self.assets.caps.texture_feedback;
         self.frame.command(FrameCommand::SetTier(tier))?;
         // A frame half that is here has switched, and its caps are what it found it can do.
         let caps = match self.frame.is_here() {
@@ -5571,6 +5611,8 @@ impl RenderFrame {
     fn set_tier(&mut self, tier: Tier) -> Result<(), String> {
         let previous = self.caps;
         self.caps = tier_caps(self.detected_caps, tier)?;
+        // Not a capability: whether something streams, which a tier does not change.
+        self.caps.texture_feedback = previous.texture_feedback;
         if let Err(error) = self.reload_shaders() {
             self.caps = previous;
             return Err(error);
@@ -9224,6 +9266,7 @@ impl Renderer {
         self.assets.settings.scalability = scalability;
         let scene = self.assets.scene_shadows;
         self.set_shadow_settings(scene);
+        self.apply_texture_budget();
     }
 
     pub fn scalability(&self) -> crate::scalability::Scalability {
@@ -9242,11 +9285,14 @@ impl Renderer {
     /// Frees a texture. Materials still naming it sample as if the map were missing; an engine
     /// frees only what nothing it loaded uses any more ([`Renderer::textures_in_use`]).
     pub fn remove_texture(&mut self, handle: Handle<GpuTexture>) -> bool {
-        let removed = self.assets.textures.remove(handle).is_some();
-        if removed {
+        let removed = self.assets.textures.remove(handle);
+        if let Some(texture) = &removed {
             self.assets.settings.material_table_stale = true;
+            if let Some((slot, _)) = texture.stream {
+                self.assets.streaming.forget(slot);
+            }
         }
-        removed
+        removed.is_some()
     }
 
     /// How many triangles a mesh has: what a `mesh_quality` setting left resident.
@@ -10534,13 +10580,59 @@ impl Renderer {
         match texture {
             TextureData::Image(image) => self.upload_texture_with(image, options),
             TextureData::Cooked(cooked) => self.upload_cooked_texture(cooked, options.color_space),
+            TextureData::Streamed(streamed) => {
+                self.upload_streamed_texture(streamed, options.color_space)
+            }
+        }
+    }
+
+    /// Uploads a cooked texture whose top levels stream (Phase 28i): with a texture budget
+    /// ([`Renderer::texture_streaming_active`]) its tail now and the rest as the frames ask for
+    /// it; without one, every level read now, which is exactly the texture it was split from.
+    pub fn upload_streamed_texture(
+        &mut self,
+        texture: &ackee_asset::StreamedTexture,
+        color_space: ColorSpace,
+    ) -> Handle<GpuTexture> {
+        if self.texture_streaming_active()
+            && let Some(handle) =
+                self.upload_streamed(std::sync::Arc::new(texture.clone()), color_space)
+        {
+            return handle;
+        }
+        match texture.to_cooked() {
+            Ok(cooked) => self.upload_cooked_whole(&cooked, color_space),
+            Err(error) => {
+                tracing::warn!(%error, "a streamed texture's levels cannot be read; its tail is drawn");
+                self.upload_cooked_whole(&texture.tail_texture(), color_space)
+            }
         }
     }
 
     /// Uploads a cooked texture with its mip chain. Block-compressed levels upload as they
     /// are when the GPU supports BC textures ([`RenderCaps::compressed_textures`]), and are
     /// decoded to RGBA8 otherwise.
+    ///
+    /// With a texture budget ([`Renderer::texture_streaming_active`]), a texture large enough
+    /// streams from memory: its tail resident and its top levels kept here until the frames
+    /// ask for them.
     pub fn upload_cooked_texture(
+        &mut self,
+        texture: &CookedTexture,
+        color_space: ColorSpace,
+    ) -> Handle<GpuTexture> {
+        if self.texture_streaming_active()
+            && let Some(streamed) =
+                ackee_asset::StreamedTexture::from_cooked(texture, ackee_asset::DEFAULT_STREAM_MIN_SIZE)
+            && let Some(handle) = self.upload_streamed(std::sync::Arc::new(streamed), color_space)
+        {
+            return handle;
+        }
+        self.upload_cooked_whole(texture, color_space)
+    }
+
+    /// [`Renderer::upload_cooked_texture`] with every level resident.
+    fn upload_cooked_whole(
         &mut self,
         texture: &CookedTexture,
         color_space: ColorSpace,
@@ -10581,7 +10673,7 @@ impl Renderer {
                 encoding: texture.encoding,
                 levels: texture.levels[dropped..].to_vec(),
             };
-            return self.upload_cooked_texture(&trimmed, color_space);
+            return self.upload_cooked_whole(&trimmed, color_space);
         }
         let srgb = color_space == ColorSpace::Srgb;
         let compressed = self.assets.caps.compressed_textures;
@@ -10666,6 +10758,27 @@ impl Renderer {
         } else {
             vec![image.clone()]
         };
+        // With a texture budget a material map large enough streams from memory, its chain
+        // built here as it would have been uploaded (Phase 28i).
+        if options.mipmaps
+            && self.texture_streaming_active()
+            && image.width.max(image.height) >= ackee_asset::DEFAULT_STREAM_MIN_SIZE
+        {
+            let cooked = CookedTexture {
+                width: image.width,
+                height: image.height,
+                encoding: TextureEncoding::Rgba8,
+                levels: levels.iter().map(|level| level.rgba8.clone()).collect(),
+            };
+            if let Some(streamed) = ackee_asset::StreamedTexture::from_cooked(
+                &cooked,
+                ackee_asset::DEFAULT_STREAM_MIN_SIZE,
+            ) && let Some(handle) =
+                self.upload_streamed(std::sync::Arc::new(streamed), options.color_space)
+            {
+                return handle;
+            }
+        }
         let data: Vec<u8> = levels
             .iter()
             .flat_map(|l| l.rgba8.iter().copied())
@@ -10704,6 +10817,27 @@ impl Renderer {
         format: wgpu::TextureFormat,
         data: &[u8],
     ) -> Handle<GpuTexture> {
+        self.create_texture_with_usage(
+            width,
+            height,
+            mip_level_count,
+            format,
+            data,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        )
+    }
+
+    /// [`Self::create_texture`] with the usages a streamed texture also needs: it is copied
+    /// from when its residency changes.
+    fn create_texture_with_usage(
+        &mut self,
+        width: u32,
+        height: u32,
+        mip_level_count: u32,
+        format: wgpu::TextureFormat,
+        data: &[u8],
+        usage: wgpu::TextureUsages,
+    ) -> Handle<GpuTexture> {
         let texture = self.assets.device.create_texture_with_data(
             &self.assets.queue,
             &wgpu::TextureDescriptor {
@@ -10717,7 +10851,7 @@ impl Renderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                usage,
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
@@ -10730,6 +10864,8 @@ impl Renderer {
             _texture: texture,
             view,
             options: TextureOptions::SPRITE,
+            bytes: data.len() as u64,
+            stream: None,
         })
     }
 
@@ -10764,7 +10900,9 @@ impl Renderer {
         let profile = self.subsurface_index(&desc);
         let material = self.build_material(desc, profile);
         self.assets.settings.material_table_stale = true;
-        self.assets.materials.insert(material)
+        let handle = self.assets.materials.insert(material);
+        self.assets.streaming.users.add(handle, &desc);
+        handle
     }
 
     /// Changes a material in place (material file hot reload); entities using the handle draw
@@ -10780,6 +10918,8 @@ impl Renderer {
             .materials
             .get_mut(handle)
             .expect("checked above");
+        self.assets.streaming.users.remove(handle, &slot.desc);
+        self.assets.streaming.users.add(handle, &desc);
         // A hot reload replaces what the file said and not what the model did: the wrinkle
         // names were resolved against a model this material never mentions, and resolving them
         // again would need it back.
@@ -11017,7 +11157,11 @@ impl Renderer {
 
     /// Frees a material. Entities still referencing it are skipped when drawing.
     pub fn remove_material(&mut self, handle: Handle<Material>) -> bool {
-        let removed = self.assets.materials.remove(handle).is_some();
+        let removed = self.assets.materials.remove(handle);
+        if let Some(material) = &removed {
+            self.assets.streaming.users.remove(handle, &material.desc);
+        }
+        let removed = removed.is_some();
         // The table keeps a slot per material handle, so a freed one is zeroed rather than
         // shifting every material after it: entries must stay where the handles point.
         self.assets.settings.material_table_stale |= removed;
@@ -11059,6 +11203,16 @@ impl Renderer {
             .enumerate()
             .filter(|(_, m)| m.is_some_and(|m| m.uv_set == 1))
             .fold(0, |bits, (i, _)| bits | (1 << i));
+        // Which maps stream, and from which level (texture streaming's feedback, Phase 28i).
+        let mut streams = [[0u32; 4]; 3];
+        for (i, map) in maps.iter().enumerate() {
+            let stream = map
+                .and_then(|m| self.assets.textures.get(m.texture))
+                .and_then(|texture| texture.stream);
+            if let Some((slot, top)) = stream {
+                streams[i / 4][i % 4] = (slot + 1) << 5 | top.min(31);
+            }
+        }
         let e = &desc.extensions;
         let attenuation = e.attenuation();
         let transform = desc.texture_transform;
@@ -11276,6 +11430,7 @@ impl Renderer {
                         // zero, as it always was, for one that follows the scene.
                         f32::from(u8::from(!desc.toon)),
                     ],
+                    streams,
                     transform_extra: [
                         transform.rotation.sin(),
                         transform.rotation.cos(),
@@ -11338,6 +11493,13 @@ impl Renderer {
                 binding,
                 resource: wgpu::BindingResource::TextureView(views[binding as usize - 3]),
             }));
+        }
+        // Texture streaming's feedback buffer, which the layout of the same tier binds.
+        if let Some(ring) = self.assets.streaming.ring() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 13,
+                resource: ring.words().as_entire_binding(),
+            });
         }
         let bind_group = self
             .assets
@@ -11419,29 +11581,48 @@ impl Renderer {
             .textures
             .remove(uploaded)
             .expect("just uploaded");
-        self.assets
+        let replaced = self
+            .assets
             .textures
             .replace(handle, new_texture)
             .expect("checked above");
-        let affected: Vec<_> = self
-            .assets
-            .materials
-            .iter()
-            .filter(|(_, m)| m.desc.uses_texture(handle))
-            .map(|(h, m)| (h, m.desc))
-            .collect();
-        for (material_handle, desc) in affected {
+        // What streamed under the old texture stops; what streams under the new one follows
+        // it to this handle.
+        if let Some((slot, _)) = replaced.stream {
+            self.assets.streaming.forget(slot);
+        }
+        if let Some((slot, _)) = self.assets.textures.get(handle).and_then(|t| t.stream) {
+            self.assets.streaming.rebind(slot, handle);
+        }
+        self.rebuild_texture_users(handle);
+        true
+    }
+
+    /// Builds again every material that samples `texture`, whose view is a different texture
+    /// now (a hot reload, or a streamed texture's new residency), keeping each material's
+    /// resolved wrinkle drives.
+    fn rebuild_texture_users(&mut self, texture: Handle<GpuTexture>) {
+        for material_handle in self.assets.streaming.users.of(texture) {
+            let Some(desc) = self
+                .assets
+                .materials
+                .get(material_handle)
+                .map(|material| material.desc)
+            else {
+                continue;
+            };
             let profile = self.subsurface_index(&desc);
-            let rebuilt = self.build_material(desc, profile);
-            *self
+            let mut rebuilt = self.build_material(desc, profile);
+            let material = self
                 .assets
                 .materials
                 .get_mut(material_handle)
-                .expect("iterated above") = rebuilt;
+                .expect("looked up above");
+            rebuilt.wrinkles = material.wrinkles;
+            *material = rebuilt;
         }
         // The texture kept its slot, but the view behind it is a different texture now.
         self.assets.settings.material_table_stale = true;
-        true
     }
 
     // ----- Rendering ---------------------------------------------------------------------
@@ -11473,6 +11654,10 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         // A lost device draws nothing more; the caller stops on the error (`device_health.rs`).
         self.assets.health.check()?;
+        // Texture streaming's reads and evictions for this frame, from the feedback two frames
+        // back (Phase 28i): before the frame's settings and changes are taken, so the swaps'
+        // rebuilt materials and queued copies travel with this frame.
+        self.update_texture_streaming();
         // What adapts over time adapts by the world's step, so a fixed-step replay repeats.
         let frame_delta = world
             .resource::<ackee_core::Time>()
@@ -11509,6 +11694,7 @@ impl Renderer {
             cloth_step: self.assets.settings.cloth_step.take(),
             material_table_stale: std::mem::take(&mut self.assets.settings.material_table_stale),
             pupil_reset: std::mem::take(&mut self.assets.settings.pupil_reset),
+            texture_feedback: self.assets.settings.texture_feedback.take(),
             frame_delta,
             physical_camera,
             profiler_frame: ackee_core::profile::current_frame(),
@@ -11568,7 +11754,9 @@ impl RenderFrame {
             mega_geometry,
             depth_reuse,
             scalability,
+            texture_feedback,
         } = settings;
+        self.texture_feedback_frame = texture_feedback.filter(|_| self.texture_feedback.is_some());
         if dlss != self.dlss_enabled {
             // What `Renderer::set_dlss` does as it sets the switch.
             self.info.dlss = dlss && self.caps.dlss;
@@ -12885,7 +13073,13 @@ impl RenderFrame {
         }
         // The uploads' writes into what already existed, before anything is recorded: they
         // land with this frame's first submit, after the last frame's last (Phase 23, step 4).
-        changes.writes.apply(&self.queue);
+        changes.writes.apply(&self.device, &self.queue);
+        // Texture streaming's feedback starts the frame empty (Phase 28i).
+        if let (Some(ring), Some((_, words))) =
+            (self.texture_feedback.as_ref(), self.texture_feedback_frame)
+        {
+            ring.clear(&self.queue, words);
+        }
         // And what else changed, into what the frame built from it.
         self.apply_asset_changes(changes.changes);
         // Earlier frames' GPU timings, if the GPU has reported them.
@@ -13470,7 +13664,16 @@ impl RenderFrame {
             probe_min: self.light_probes.min,
             probe_cell: self.light_probes.cell,
             probe_counts: self.light_probes.counts,
-            debug: [self.debug_view.code(), dither_phase, 0, 0],
+            debug: [
+                self.debug_view.code(),
+                dither_phase,
+                // Texture streaming's feedback (Phase 28i): on for this view, and the frame's
+                // phase among the sixteen pixels of a block that write it.
+                self.texture_feedback_frame
+                    .filter(|_| self.caps.texture_feedback)
+                    .map_or(0, |(frame, _)| 0x8000_0000 | (frame % 16) as u32),
+                0,
+            ],
             screen: [
                 1.0 / self.width as f32,
                 1.0 / self.height as f32,
@@ -17775,6 +17978,13 @@ impl RenderFrame {
         // it and mapped after the submit: the CPU field culls against whichever copy has
         // arrived, and never waits for one that has not.
         self.precipitation.record_occlusion_readback(&mut encoder);
+        // Texture streaming's feedback, after every pass that writes it, for the assets half to
+        // take two frames from now (Phase 28i).
+        if let (Some(ring), Some((frame, words))) =
+            (self.texture_feedback.as_ref(), self.texture_feedback_frame)
+        {
+            ring.record(&self.device, &mut encoder, frame, words);
+        }
         // A generating frame presents the generated frame now and leaves the real one waiting
         // ([`Renderer::present_pending`]), unless the generator started over -- its frame is
         // then a copy of this one -- or failed: the real frame is then drawn over the window's
@@ -17836,6 +18046,9 @@ impl RenderFrame {
             culler.start_readback();
         }
         self.precipitation.start_occlusion_readback();
+        if let Some(ring) = self.texture_feedback.as_ref() {
+            ring.submitted();
+        }
         if let (Some(timer), Some(timestamps)) = (self.gpu_timer.as_mut(), timestamps) {
             timer.submitted(timestamps, self.profiler_frame);
         }
@@ -19100,6 +19313,11 @@ fn shader_defines(caps: &RenderCaps) -> Vec<&'static str> {
     // one thing about it that is not the same on both tiers.
     if caps.compute_shaders {
         define_list.push("EXPOSURE_COMPUTE");
+    }
+    // Texture streaming's feedback in the material shaders (Phase 28i), only once something
+    // streams: a renderer that streams nothing builds the shaders it always did.
+    if caps.texture_feedback && caps.tier == Tier::Full {
+        define_list.push("TEXTURE_FEEDBACK");
     }
     define_list
 }
@@ -20871,6 +21089,18 @@ pub(crate) fn material_layout_entries(full: bool) -> Vec<wgpu::BindGroupLayoutEn
             material_texture_entry(11),
             material_texture_entry(12),
         ]);
+        // Texture streaming's feedback (Phase 28i): one buffer every material binds, which
+        // only shaders built with `TEXTURE_FEEDBACK` write.
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 13,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        });
     }
     entries
 }

@@ -147,6 +147,14 @@ pub struct CookSection {
     /// slightly different pose, which would fail that comparison for every sample that ships.
     /// A project with an hour of animation and a size budget turns it on knowingly.
     pub compress_animations: bool,
+    /// Split material textures for streaming (Phase 28i, ADR 0068): the levels above 128
+    /// texels a side become side entries a renderer with a texture budget
+    /// (`texture_budget_mb`) reads as its frames ask for them. On by default; a renderer
+    /// without a budget reads every level as the texture loads and draws what it always drew.
+    pub stream_textures: bool,
+    /// The smallest texture that streams, on its larger side (256 by default; a texture of
+    /// 128 or under is all tail).
+    pub stream_min_size: u32,
 }
 
 impl Default for CookSection {
@@ -155,6 +163,8 @@ impl Default for CookSection {
             compress_textures: true,
             quantize_meshes: true,
             compress_animations: false,
+            stream_textures: true,
+            stream_min_size: 256,
         }
     }
 }

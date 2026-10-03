@@ -218,9 +218,19 @@ fn scene_behind(
 #endif
 }
 
+// Texture streaming's feedback for this pixel (Phase 28i, common/material.wgsl). Built only
+// into a renderer that streams textures, and written only by the main camera's view: every
+// other frame uniform leaves `debug.z` at zero.
+fn texture_feedback(pixel: vec2<f32>) {
+#ifdef TEXTURE_FEEDBACK
+    texture_feedback_maps(pixel, frame.debug.z);
+#endif
+}
+
 // Lit shading. Back faces (of double-sided materials) shade with the normal flipped.
 // `screen_ao` darkens ambient light (screen-space ambient occlusion; 1 for none).
 fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
+    texture_feedback(in.clip_position.xy);
     // The surface's own frame, before any map has touched it. Parallax needs it to know which
     // way the eye is going across the relief, and it has to happen before anything is sampled
     // because it decides where.
@@ -763,6 +773,7 @@ fn fs_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 @fragment
 fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
     material_screen_gradients(in.uv, in.uv1);
+    texture_feedback(in.clip_position.xy);
     let albedo = material_albedo(in.uv, in.uv1);
     let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, in.uv, in.uv1).rgb;
     if frame.debug.x == 24u || frame.debug.x == 25u {

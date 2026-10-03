@@ -118,6 +118,12 @@ pub struct RenderCaps {
     /// `ACKEE_MEGA_GEOMETRY=on`). The adapter cannot answer it; the renderer sets it from its
     /// device. [`crate::Renderer::set_mega_geometry`] turns its use off and on.
     pub mega_geometry: bool,
+    /// Not a capability but a build choice the caps carry to the shader builder, as
+    /// [`RenderCaps::float_render_targets`] is: whether the material shaders write texture
+    /// streaming's feedback (Phase 28i, `TEXTURE_FEEDBACK`). The renderer turns it on when its
+    /// first texture streams, on the Full tier, and every pipeline is built again; a renderer
+    /// that streams nothing never builds it.
+    pub texture_feedback: bool,
     /// What the driver reports underneath wgpu: D3D12's feature level, shader model and
     /// raytracing, variable-rate shading, mesh shader and sampler feedback tiers, or Vulkan's
     /// equivalents (Phase 28d). Asked once when a renderer's device is made; **descriptive
@@ -510,6 +516,7 @@ impl RenderCaps {
             dlss: false,
             ray_reconstruction: false,
             mega_geometry: false,
+            texture_feedback: false,
             // Asked of the device, not the adapter, by the renderer that makes one.
             native: crate::native_caps::NativeCaps::default(),
         }

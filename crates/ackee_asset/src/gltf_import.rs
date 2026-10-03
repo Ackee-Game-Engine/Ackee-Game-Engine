@@ -40,7 +40,7 @@ pub fn load_gltf(path: impl AsRef<Path>) -> Result<ModelData, AssetError> {
                 source,
             })?;
             if crate::cooked::is_cooked_model(&bytes) {
-                return crate::cooked::decode_model(&bytes).map_err(|reason| {
+                return crate::cooked::decode_model_at(&bytes, &path.to_string_lossy()).map_err(|reason| {
                     AssetError::Unsupported {
                         path: path.to_owned(),
                         reason,

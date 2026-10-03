@@ -9,7 +9,7 @@
 //!
 //! All integers are little-endian. Offsets count from the start of the file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -85,11 +85,38 @@ impl PackWriter {
     }
 
     /// Serializes the pack. Entries are sorted by name, so equal inputs give identical bytes.
+    ///
+    /// Two entries with the same contents and the same compression are stored once, both
+    /// index entries pointing at the one copy (Phase 28i): a streamed texture's levels are side
+    /// entries of their own, and a kit's shared atlas cooked into every model that carries it,
+    /// or a level of detail beside its model, would otherwise store the same megabytes again
+    /// under each name. Readers see no difference: an entry is an offset and a size, and two
+    /// of them may name the same bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
+        /// Where a stored copy is: offset, stored size, flags, and the data it holds.
+        type Copy<'a> = (u64, u64, u32, &'a [u8]);
         let mut blobs = Vec::with_capacity(self.files.len());
         let mut entries = Vec::with_capacity(self.files.len());
         let mut offset = 0u64;
+        // Stored copies by (hash, size, compression).
+        let mut copies: HashMap<(u64, u64, bool), Vec<Copy<'_>>> = HashMap::new();
         for (name, (data, compress)) in &self.files {
+            let hash = content_hash(data);
+            let key = (hash, data.len() as u64, *compress);
+            if let Some(&(at, stored_size, flags, _)) = copies
+                .get(&key)
+                .and_then(|found| found.iter().find(|copy| copy.3 == data.as_slice()))
+            {
+                entries.push(PackEntry {
+                    name: name.clone(),
+                    offset: at,
+                    stored_size,
+                    size: data.len() as u64,
+                    flags,
+                    hash,
+                });
+                continue;
+            }
             let packed = (*compress && data.len() >= MIN_COMPRESS_SIZE)
                 .then(|| lz4_flex::compress(data))
                 .filter(|packed| packed.len() < data.len());
@@ -103,8 +130,14 @@ impl PackWriter {
                 stored_size: stored.len() as u64,
                 size: data.len() as u64,
                 flags,
-                hash: content_hash(data),
+                hash,
             });
+            copies.entry(key).or_default().push((
+                offset,
+                stored.len() as u64,
+                flags,
+                data.as_slice(),
+            ));
             offset += stored.len() as u64;
             blobs.push(stored);
         }
@@ -390,6 +423,48 @@ mod tests {
         assert_eq!(pack.read("textures/grid.png").unwrap().unwrap().len(), 1000);
         drop(pack);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// Identical contents are stored once; every name still reads them, and different
+    /// contents, or the same contents stored differently, are never merged.
+    #[test]
+    fn identical_entries_share_one_copy() {
+        let level: Vec<u8> = (0..4096u32).map(|i| (i * 31 % 251) as u8).collect();
+        let mut once = PackWriter::new();
+        once.add("a.png.m0", level.clone(), true).unwrap();
+        let mut twice = PackWriter::new();
+        twice.add("a.png.m0", level.clone(), true).unwrap();
+        twice.add("b.png.m0", level.clone(), true).unwrap();
+        let mut other = level.clone();
+        other[100] ^= 1;
+        twice.add("c.png.m0", other.clone(), true).unwrap();
+        twice.add("d.raw", level.clone(), false).unwrap();
+        let bytes = twice.to_bytes();
+        let pack = Pack::from_bytes(bytes.clone()).unwrap();
+        for name in ["a.png.m0", "b.png.m0", "d.raw"] {
+            assert_eq!(pack.read(name).unwrap().unwrap(), level, "{name}");
+        }
+        assert_eq!(pack.read("c.png.m0").unwrap().unwrap(), other);
+        let (a, b) = (
+            pack.entry("a.png.m0").unwrap(),
+            pack.entry("b.png.m0").unwrap(),
+        );
+        assert_eq!(a.offset, b.offset, "one copy");
+        assert_ne!(a.offset, pack.entry("c.png.m0").unwrap().offset);
+        assert_ne!(a.offset, pack.entry("d.raw").unwrap().offset);
+        // The data region is exactly the three distinct copies: the second name costs its
+        // index entry and nothing more.
+        let copies: BTreeMap<u64, u64> = pack
+            .entries()
+            .map(|entry| (entry.offset, entry.stored_size))
+            .collect();
+        assert_eq!(copies.len(), 3);
+        let start = *copies.keys().next().unwrap();
+        assert_eq!(start + copies.values().sum::<u64>(), bytes.len() as u64);
+        assert_eq!(bytes, twice.to_bytes(), "still deterministic");
+        // A pack with nothing to share is the bytes it always was: one entry, one copy.
+        let single = Pack::from_bytes(once.to_bytes()).unwrap();
+        assert_eq!(single.entries().count(), 1);
     }
 
     #[test]

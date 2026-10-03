@@ -95,6 +95,8 @@ pub fn cook(project: &Project, out: &Path) -> Result<CookReport, String> {
             quantize_meshes: project.manifest.cook.quantize_meshes,
             compress_animations: project.manifest.cook.compress_animations,
             cache: Some(cook_cache(project)),
+            stream_textures: project.manifest.cook.stream_textures,
+            stream_min_size: project.manifest.cook.stream_min_size,
         },
         out,
     )
@@ -161,6 +163,8 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             quantize_meshes: project.manifest.cook.quantize_meshes,
             compress_animations: project.manifest.cook.compress_animations,
             cache: Some(cook_cache(project)),
+            stream_textures: project.manifest.cook.stream_textures,
+            stream_min_size: project.manifest.cook.stream_min_size,
         },
         &pack,
     )?;

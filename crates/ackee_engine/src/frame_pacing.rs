@@ -8,7 +8,7 @@
 //! arithmetic is kept apart from the clock so it can be tested without waiting.
 //!
 //! **Where the limiter waits.** After the frame is presented and before the next one reads its
-//! input: the runner calls [`FramePacer::limit_frame_rate`] at the end of a redraw, and the
+//! input: the runner calls `FramePacer::limit_frame_rate` at the end of a redraw, and the
 //! window's events that arrive while it waits are handled before the next redraw reads the pads
 //! and advances the clock. A frame is then simulated, drawn and presented straight after its
 //! input was read, so the limit costs no latency beyond the frame's own work. Waiting anywhere
@@ -98,7 +98,7 @@ impl FrameLimiter {
 /// limiter's wait left out. Without a limit the hold is half of it: the generated frame is
 /// shown for half a frame and the real one for the rest of the frame's own time, which is the
 /// even split a frame that cannot overlap its successor allows (see
-/// [`FramePacer::present_real_frame`]).
+/// `FramePacer::present_real_frame`).
 ///
 /// Under a limit of `interval` a frame repeats every interval as long as its work and hold fit
 /// in it, so the real frame belongs halfway between two generated ones: half the interval

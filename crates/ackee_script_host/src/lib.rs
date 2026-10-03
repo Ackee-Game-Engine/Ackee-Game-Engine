@@ -5,7 +5,7 @@
 //!
 //! # Object model
 //! Script components live on the heap. The host allocates each object and the
-//! module constructs it in place; the ECS stores only a small [`ScriptSlot`]
+//! module constructs it in place; the ECS stores only a small `ScriptSlot`
 //! (object pointer + type record). Objects are therefore never moved by byte
 //! copies, which keeps C++ classes with vtables or self-referential members safe,
 //! and lets a reload replace an object's code while its entity stays put.

@@ -363,7 +363,7 @@ pub struct MaterialDesc {
     ///
     /// The vertex stage does it, in the forward, shadow and pre-pass paths alike, so a banner
     /// waves, its shadow waves with it and its motion vector is the waving. The amplitude is
-    /// [`SWAY_AMPLITUDE`] scaled by the frame's wind ([`Renderer::set_wind`]); what a scene
+    /// `SWAY_AMPLITUDE` scaled by the frame's wind ([`Renderer::set_wind`]); what a scene
     /// chooses is which surfaces move, not how far.
     ///
     /// Only the unskinned, unmorphed paths sway: a character's cloak is already being moved by
@@ -2031,7 +2031,7 @@ impl ActiveUpscaler {
 /// timer, and the caches it builds from assets (the ray scene's structures, the bindless
 /// table, the morph groups, the posed and cloth copies, hair and cloth state, the virtual
 /// geometry streamer, the geometry arena), which hear about asset changes by message
-/// ([`crate::asset_changes`]). Both hold the device and the queue, which are shared handles.
+/// (`crate::asset_changes`). Both hold the device and the queue, which are shared handles.
 /// This type owns both and is synchronous: a frame is read and drawn in one call, and a
 /// setting reaches the frame half as it is set.
 pub struct Renderer {
@@ -6548,7 +6548,7 @@ impl Renderer {
     /// Rebuilds every pipeline from the current shader sources. If a shader doesn't
     /// preprocess or compile, the old pipelines stay and the error is returned.
     ///
-    /// A command for the frame half ([`FrameCommand::ReloadShaders`]), which builds the
+    /// A command for the frame half (`FrameCommand::ReloadShaders`), which builds the
     /// pipelines: with a render thread, the next frame is drawn with the new ones.
     pub fn reload_shaders(&mut self) -> Result<(), String> {
         self.frame.command(FrameCommand::ReloadShaders)
@@ -8026,7 +8026,7 @@ impl Renderer {
     /// Resizes the render target. Zero sizes (minimized windows) are ignored.
     ///
     /// The main thread knows the new size at once; the target itself is the frame half's and
-    /// is resized by command ([`FrameCommand::Resize`]).
+    /// is resized by command (`FrameCommand::Resize`).
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 || (width, height) == self.assets.output_size {
             return;
@@ -8089,7 +8089,7 @@ impl Renderer {
     /// name). It takes effect on a renderer that presents -- a window's -- on the Full tier; any
     /// other renderer (headless runs, replays, screenshots, `ackee render`, the editor)
     /// stores it, reads it back, and draws exactly what it draws without it. See
-    /// [`crate::frame_generation`] (in the crate's source) for what a generating frame does.
+    /// `crate::frame_generation` (in the crate's source) for what a generating frame does.
     pub fn set_frame_generation(&mut self, enabled: bool) {
         self.assets.settings.frame_generation = enabled;
         if let Some(frame) = self.frame.eager() {
@@ -8914,8 +8914,8 @@ impl Renderer {
     /// uniforms. Nothing is read back and nothing here decides anything.
     ///
     /// It is cheap to call every frame and cheaper to call every fourth: the upload happens
-    /// only where [`SurfaceStateFrame::version`] or the window has moved, which is why the
-    /// frame carries a version at all, and
+    /// only where [`SurfaceStateFrame::version`](crate::SurfaceStateFrame::version) or the
+    /// window has moved, which is why the frame carries a version at all, and
     /// [`SURFACE_UPLOAD_PERIOD`](crate::surface_state::SURFACE_UPLOAD_PERIOD) is the period
     /// `ackee_engine::terrain_foliage::feed_surface_state` keeps to. A refresh is a quarter of
     /// a megabyte (256 × 256 × 4), plus another quarter the first time the exposure plane
@@ -8972,8 +8972,8 @@ impl Renderer {
     ///
     /// The list the surface state reads for its ripples and its wetness, exposed here for the
     /// CPU as well because a test has to be able to count what landed. A slot nothing has
-    /// landed in has [`PrecipitationHit::kind`] of `None`. Empty on a tier with no hit buffer
-    /// (Downlevel) and where nothing is falling.
+    /// landed in has [`PrecipitationHit::kind`](crate::PrecipitationHit::kind) of `None`. Empty
+    /// on a tier with no hit buffer (Downlevel) and where nothing is falling.
     ///
     /// This copies a buffer off the GPU and waits for it, so it is for tools and tests rather
     /// than for a frame.

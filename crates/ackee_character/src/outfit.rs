@@ -75,7 +75,7 @@ impl OutfitPiece {
         mesh
     }
 
-    /// How many particles the piece would weld to, counted the way [`ackee_render::build_cloth`]
+    /// How many particles the piece would weld to, counted the way `ackee_render::build_cloth`
     /// counts them: one per distinct rest position, by the bits of its three floats.
     ///
     /// The creator cannot ask the renderer -- the dependency would run the wrong way -- so it

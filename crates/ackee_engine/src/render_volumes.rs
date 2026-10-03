@@ -55,7 +55,7 @@ pub fn update_render_volumes(world: &mut World) {
 pub const GRAPHICS_ENV: &str = "ACKEE_GRAPHICS";
 
 /// The names [`GRAPHICS_ENV`] takes: the settings by name the blend's last layer knows
-/// ([`apply_overrides`]), and `render_scale` and `dlss_model`, which go to the renderer.
+/// (`apply_overrides`), and `render_scale` and `dlss_model`, which go to the renderer.
 /// `dynamic_gi` is not among them: by name it also switches the voxel clipmap, which only
 /// gameplay's own call does.
 pub const GRAPHICS_ENV_NAMES: [&str; 15] = [

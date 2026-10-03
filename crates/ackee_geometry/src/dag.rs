@@ -16,7 +16,7 @@
 //!    barely simplifies at all. Clusters that share no edge with anything left — a mesh in
 //!    disconnected pieces — are each a group of one, which is where the levels stop.
 //! 2. **Simplify.** The group's triangles become one mesh, the vertices on its outer boundary
-//!    are locked, and [`crate::simplify`] halves the triangles.
+//!    are locked, and [`fn@crate::simplify`] halves the triangles.
 //! 3. **Re-split.** The simplified mesh is cut into clusters again, which is the next level.
 //!    Halving a group of four to eight clusters gives two to four, so the cluster count halves
 //!    per level and a mesh of two million triangles is about fourteen levels deep.
@@ -84,7 +84,7 @@ pub struct Cluster {
     pub center: [f32; 3],
     pub radius: f32,
     /// The cone containing every triangle normal, as [`crate::Mesh`]-space axis and cutoff —
-    /// the same test a meshlet's cone is ([`meshlet_cone_culled`] in `common/meshlet.wgsl`).
+    /// the same test a meshlet's cone is (`meshlet_cone_culled` in `common/meshlet.wgsl`).
     pub cone_axis: [f32; 3],
     pub cone_cutoff: f32,
     /// The sphere the cluster's **error** is measured against, which is the sphere of the

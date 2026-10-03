@@ -449,7 +449,7 @@ fn guide_spacing(roots: &[Vec3]) -> f32 {
 /// Grows a groom: guides resampled, children generated around them, cards built over a subset.
 ///
 /// A child is a disc of offsets around its guide that tapers towards it by `clump` and wanders
-/// by `frizz`, everything drawn from [`hash_u32`] of the indices. Guides come first in the
+/// by `frizz`, everything drawn from `hash_u32` of the indices. Guides come first in the
 /// strand list, so a pass that wants only the guides -- the deep opacity maps do -- draws a
 /// prefix of it rather than a filtered copy.
 pub fn build_groom(groom: &GroomData) -> BuiltGroom {

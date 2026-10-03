@@ -8,7 +8,7 @@
 //! and ozone absorbs in the middle of the spectrum, which is what keeps a twilight sky blue
 //! rather than letting it go grey.
 //!
-//! The renderer has the same model in WGSL ([`crates/ackee_render/src/shaders/atmosphere.wgsl`])
+//! The renderer has the same model in WGSL (`crates/ackee_render/src/shaders/atmosphere.wgsl`)
 //! and builds its tables on the GPU. This copy exists for two reasons: the light baker needs a
 //! sky to bake under without a GPU, and the tests need something to check the GPU against that
 //! is not the GPU. The two agree to about a percent -- they are the same integral with the same

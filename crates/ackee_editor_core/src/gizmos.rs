@@ -170,7 +170,7 @@ pub fn spot_light_lines(transform: &Transform, light: &SpotLight) -> Vec<GizmoLi
 /// The day's arc: where the sun and the moon go over twenty-four hours at this latitude and
 /// date, with a marker on each at `time_of_day` and the horizon they rise over.
 ///
-/// Both bodies are sampled every [`DAY_ARC_STEP_HOURS`] and placed on a sphere of `radius`
+/// Both bodies are sampled every `DAY_ARC_STEP_HOURS` and placed on a sphere of `radius`
 /// around `center`, which is a picture of a direction rather than of a distance: the sun is
 /// not twenty metres away, but the only thing the scene can be told about it is which way it
 /// lies, and an arc the size of the view is how that is said. Half of each arc is below the

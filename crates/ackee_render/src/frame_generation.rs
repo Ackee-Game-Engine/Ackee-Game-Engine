@@ -91,7 +91,7 @@ pub struct PresentRecord {
     pub generated: bool,
     /// When the GPU finished drawing it, on the GPU's own clock (only differences between two
     /// of these mean anything), where it was timed: a render thread's generating window
-    /// times its presents, a frame or two after they are made ([`crate::present_timing`]).
+    /// times its presents, a frame or two after they are made (`crate::present_timing`).
     /// A present is shown no earlier than this, however early `present` was called.
     pub ready: Option<Duration>,
 }

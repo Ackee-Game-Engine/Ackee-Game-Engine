@@ -310,7 +310,7 @@ pub fn write(data: &NavData) -> Vec<u8> {
     w.0
 }
 
-/// Reads a file written by [`write`]. The meshes still need [`NavData::connect`].
+/// Reads a file written by [`fn@write`]. The meshes still need [`NavData::connect`].
 pub fn read(bytes: &[u8]) -> Result<NavData, String> {
     let mut r = Reader { bytes, at: 0 };
     if r.take(8)? != MAGIC {

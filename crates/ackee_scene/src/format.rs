@@ -885,7 +885,7 @@ impl Default for EnvironmentDesc {
 /// `cloud_cover`, which walks between presets; these are the numbers a level designer sets
 /// once and a storm does not change. The Full tier ray-marches the deck and the Downlevel tier
 /// draws a flat layer out of the same weather map, and both of them throw the same shadow on
-/// the ground (see the rendering chapter and [`ackee_render::clouds`]).
+/// the ground (see the rendering chapter and `ackee_render::clouds`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct VolumetricCloudsDesc {

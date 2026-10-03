@@ -20,13 +20,13 @@
 //! the guide's own root direction — put half of itself *inside* the head, where the depth buffer
 //! threw it away. Half the hair was never drawn, the scalp showed between what was left, and the
 //! silhouette was the skull's own. A strand now leaves at an angle and arcs over, and by the time
-//! it is travelling it is riding on [`Shape::lift`] of hair beneath it — a couple of centimetres
+//! it is travelling it is riding on `Shape::lift` of hair beneath it — a couple of centimetres
 //! at the crown. Every child is then outside the skin, the head of hair is twice as dense for
 //! nothing, and the outline stands off the bone the way hair does.
 //!
-//! What breaks the remaining evenness is written down in [`Wisp`]: a ragged cut, a broad wave, a
+//! What breaks the remaining evenness is written down in `Wisp`: a ragged cut, a broad wave, a
 //! drift of its own and, for a few strands in twenty, a flyaway that leaves the mass. Locks pull
-//! their tips together on top of that ([`locks`]), so the silhouette is a handful of tapering
+//! their tips together on top of that (`locks`), so the silhouette is a handful of tapering
 //! hanks rather than one curtain. The hairline is ragged by a fine noise and carries a fringe of
 //! **baby hairs** — short wisps rooted a few millimetres below where the hairline proper stops.
 //!
@@ -256,7 +256,7 @@ impl Scalp {
 /// a darkened scalp and the hair standing on it are the same hairline rather than two drawings
 /// of one. The point is in the **character's own space** — the armature's, the space the skin
 /// and the `.ackhair` positions are both in — and the answer is carried into the generated
-/// figure's head space first where a mesh head has been measured (see [`MEASURED`]).
+/// figure's head space first where a mesh head has been measured (see `MEASURED`).
 ///
 /// It is the hairline and not one style's roots: every scalp style of the library roots itself
 /// along the same curve and differs only in where it is cut, so there is one answer rather than

@@ -351,7 +351,7 @@ pub enum NodeOp {
         library: String,
         name: String,
     },
-    /// A pose node: one host call with the node's id first (see [`animation`]).
+    /// A pose node: one host call with the node's id first (see the `animation` module).
     Anim(AnimOp),
     /// The rest pose, handle 0. It needs no host call at all.
     RestPose,

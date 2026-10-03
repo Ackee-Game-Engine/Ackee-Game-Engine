@@ -40,6 +40,9 @@
 #                 Vulkan's within a tolerance (SSIM and mean error; reports byte for byte), with
 #                 DXC named by path (ACKEE_DXC_DIR, beside the binaries or the Windows SDK); and
 #                 virtual geometry's tests again with ACKEE_MESH_SHADERS=off (Phase 28g)
+#   dlss          Windows with an NVIDIA RTX GPU and DLSS_SDK set: the NGX shim and NVIDIA's
+#                 libraries beside the tests, and the DLSS, Ray Reconstruction and Frame
+#                 Generation suites on Vulkan and D3D12 with DLSS required (ACKEE_REQUIRE_DLSS)
 #
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
@@ -62,7 +65,7 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
 
-all_steps=(editions notices fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12)
+all_steps=(editions notices fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss)
 steps=()
 for arg in "$@"; do
     case $arg in
@@ -349,25 +352,15 @@ step_downlevel_gl() {
         tr -d '\r'
 }
 
-# Phase 28a: Direct3D 12 tested like Vulkan. The renderer names DXC itself (beside the binary,
-# ACKEE_DXC_DIR, then the Windows SDK); the upscaler's tests make their own wgpu instances, whose
-# default compiler looks on PATH, so the same directory goes there too. Parity compares C++ with
-# Rust on D3D12 as it does on Vulkan; D3D12 against Vulkan is two compilers and two drivers, so
-# those frames are held to a tolerance (`compare_frames`: SSIM over 8x8 luminance windows and the
-# mean error in 8-bit levels) and only the reports, which the GPU must not change, byte for byte.
-# A second D3D12 run must match the first byte for byte: the backend's own output is deterministic.
-step_d3d12() {
-    if ! is_windows; then
-        echo "Direct3D 12 is Windows only; nothing to do here"
-        return 0
-    fi
-    local ackee
-    ackee=${CARGO_TARGET_DIR:-target}/debug/$(exe ackee)
+# The DXC and Agility SDK a D3D12 run uses, exported for the renderer, and `path_without_dxc`
+# (global) for the one test that wants DXC's directory off PATH. Fails without a DXC.
+use_dxc() {
     # DXC: ACKEE_DXC_DIR, else what scripts/fetch-dxc.ps1 put beside the tools (DXC 1.9), else
     # the Windows SDK's (1.8). The Agility SDK the same way: ACKEE_AGILITY_DIR, else a `D3D12\`
     # beside that DXC (scripts/fetch-agility.ps1), else the system's runtime.
     # Exported absolute and in Windows form: the test binaries run from their crate's directory.
-    local tools dxc path_without_dxc=$PATH
+    local tools dxc
+    path_without_dxc=$PATH
     tools=$(cd "${CARGO_TARGET_DIR:-target}/debug" 2>/dev/null && pwd || echo .)
     if [[ -n "${ACKEE_DXC_DIR:-}" ]]; then
         dxc=$ACKEE_DXC_DIR
@@ -396,6 +389,23 @@ step_d3d12() {
     fi
     echo "DXC from '$dxc'; Agility SDK from '${ACKEE_AGILITY_DIR:-the system}'; DXC cache in" \
         "'$ACKEE_DXC_CACHE_DIR'"
+}
+
+# Phase 28a: Direct3D 12 tested like Vulkan. The renderer names DXC itself (beside the binary,
+# ACKEE_DXC_DIR, then the Windows SDK); the upscaler's tests make their own wgpu instances, whose
+# default compiler looks on PATH, so the same directory goes there too. Parity compares C++ with
+# Rust on D3D12 as it does on Vulkan; D3D12 against Vulkan is two compilers and two drivers, so
+# those frames are held to a tolerance (`compare_frames`: SSIM over 8x8 luminance windows and the
+# mean error in 8-bit levels) and only the reports, which the GPU must not change, byte for byte.
+# A second D3D12 run must match the first byte for byte: the backend's own output is deterministic.
+step_d3d12() {
+    if ! is_windows; then
+        echo "Direct3D 12 is Windows only; nothing to do here"
+        return 0
+    fi
+    local ackee
+    ackee=${CARGO_TARGET_DIR:-target}/debug/$(exe ackee)
+    use_dxc || return 1
     cargo build -p ackee_cli -p ackee_player || return 1
 
     local status=0
@@ -424,6 +434,37 @@ step_d3d12() {
         status=1
     echo "--- D3D12 against Vulkan"
     cargo run -q -p ackee_render --example compare_frames -- "$vulkan" "$d3d12" || status=1
+    return $status
+}
+
+# DLSS (Phase 22, 28e): NVIDIA's upscaler, Ray Reconstruction and Frame Generation, tested where
+# the other steps skip them -- the NGX shim is built against the DLSS SDK (`DLSS_SDK`), NVIDIA's
+# libraries go beside the binaries (scripts/fetch-dlss.ps1) and beside the test executables in
+# deps/ (where NGX looks for them from a test), and the suites run with `ACKEE_REQUIRE_DLSS=1`,
+# so a machine that should run DLSS and does not is a failure rather than a skip. Both backends:
+# the tests name Vulkan and D3D12 themselves. Needs an NVIDIA RTX GPU.
+step_dlss() {
+    if ! is_windows; then
+        echo "DLSS's NGX libraries are Windows ones here; nothing to do"
+        return 0
+    fi
+    if [[ -z "${DLSS_SDK:-}" ]]; then
+        echo "DLSS_SDK is not set: point it at NVIDIA's DLSS SDK (https://github.com/NVIDIA/DLSS)"
+        return 1
+    fi
+    need_nextest || return 1
+    use_dxc || return 1
+    local debug=${CARGO_TARGET_DIR:-target}/debug shell=pwsh
+    command -v pwsh > /dev/null || shell=powershell.exe
+    cargo build -p ackee_ngx -p ackee_cli -p ackee_player || return 1
+    "$shell" -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-dlss.ps1         -Destination "$(cygpath -w "$debug")" || return 1
+    mkdir -p "$debug/deps"
+    cp "$debug"/nvngx_dlss*.dll "$debug/deps/" || return 1
+    local status=0
+    export ACKEE_REQUIRE_DLSS=1
+    ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_upscale --no-fail-fast || status=1
+    ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_render --no-fail-fast         --test upscaling --test ray_reconstruction --test frame_generation || status=1
+    ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_editor --test screenshot --no-fail-fast         -E 'test(upscaling)' || status=1
     return $status
 }
 

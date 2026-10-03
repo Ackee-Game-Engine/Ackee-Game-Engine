@@ -74,6 +74,15 @@ struct Seen {
 
 fn main() {
     let asked = std::env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored");
+    // Listed as libtest lists an ignored test (`--list --format terse`), which is how
+    // cargo-nextest asks a target what it holds: nothing among the tests it runs by default,
+    // and `window_pacing` among the ignored ones.
+    if std::env::args().any(|arg| arg == "--list") {
+        if asked {
+            println!("window_pacing: test");
+        }
+        return;
+    }
     if !asked {
         println!(
             "window_pacing: ignored (opens a window); run it with \

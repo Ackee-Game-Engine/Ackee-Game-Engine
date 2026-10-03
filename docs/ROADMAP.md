@@ -1662,13 +1662,11 @@ to people outside this repository.
   - *NuGet, `Microsoft.Direct3D.DXC` 1.9.2609.5* (needed for Shader Model 6.9, 28h). The package
     calls itself the "Redistributable Package", its nuspec names `LICENSE-LLVM.txt` as the
     licence, and its README's table applies `LICENSE-LLVM.txt` (University of Illinois/NCSA:
-    redistribution with the notice kept) to every file but `d3d12shader.h` (MIT). **Open
-    question:** the package also carries a `LICENSE-MS.txt` the table maps to nothing. If it
-    applied, its "Distributable Code" grant covers only files on "the distributables file list
-    in the software", and the package has no such list — so before a public release, confirm
-    with Microsoft (or the DirectXShaderCompiler maintainers) that the table is the whole
-    answer, or ship the SDK's 1.8 and give up Shader Model 6.9 on D3D12. The script copies all
-    three licences into `DXC-LICENSE.txt` so the question travels with the files.
+    redistribution with the notice kept) to every file but `d3d12shader.h` (MIT). The
+    package also carries a `LICENSE-MS.txt` the table maps to nothing. *Decided 2026-10-03 by
+    the owner: DXC 1.9 from this package is fine to ship*, and a game ships exactly two of its
+    files, `dxcompiler.dll` and `dxil.dll` (no `dxc.exe`, `dxv.exe`, headers or PDBs), with
+    `DXC-LICENSE.txt` carrying all three licences beside them.
   - *The Windows SDK.* The files there are redistributable under the SDK licence's "Distributable Code" section, which names
   both files on [its REDIST list](https://aka.ms/WindowsSDKRedistList) — **but the grant has
   conditions, and two of them reach our own paperwork:**

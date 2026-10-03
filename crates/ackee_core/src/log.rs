@@ -282,6 +282,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "writes files, which Miri's isolation refuses")]
     fn a_run_file_keeps_the_newest_and_never_overwrites() {
         let dir = std::env::temp_dir().join(format!("ackee-log-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -344,6 +345,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "writes files, which Miri's isolation refuses")]
     fn tee_writer_captures_whole_events() {
         let buffer = LogBuffer::new(8);
         let path = std::env::temp_dir().join(format!("ackee-tee-{}.log", std::process::id()));

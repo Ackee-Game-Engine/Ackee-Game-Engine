@@ -504,7 +504,8 @@ fn splices_and_draws_what_submitting_draws(backends: Backends, name: &str) {
         .filter(|(a, b)| a != b)
         .count();
     eprintln!(
-        "{name}: two submitting runs {}; spliced against submitting: {differing} of {} frames          differ",
+        "{name}: two submitting runs {}; spliced against submitting: {differing} of {} \
+         frames differ",
         if deterministic {
             "are byte-identical"
         } else {
@@ -541,6 +542,7 @@ fn moving_eye(frame: u32) -> Transform {
 /// it converged, so the reconstruction follows the reflections rather than smearing them.
 /// Super Resolution with the engine's denoiser is measured beside it for the record.
 fn follows_a_moving_camera(backends: Backends, name: &str) {
+    ackee_core::log::init();
     let _gpu = gpu();
     let Some((instance, mut renderer)) = rr_renderer(backends, name) else {
         return;

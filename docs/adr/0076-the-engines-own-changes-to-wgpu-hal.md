@@ -72,8 +72,11 @@ Variable-rate shading, the third of 28e's changes, is deferred with 28f.
   drawn from cached DXIL is byte-identical to one drawn from DXC's (`tests/dxc_cache.rs`).
 - **The cold start.** On the RTX 4070 (a busy machine), a D3D12 renderer from instance to its first
   frame read back took 71.4 s with an empty cache and 4.06 s from a warm one, 208 shaders
-  compiled the first time and none the second (`tests/dxc_cache.rs`).
-  What is left of the warm start is naga's HLSL and the driver's pipeline creation, which a
+  compiled the first time and none the second (`tests/dxc_cache.rs`). The villa's start to its
+  first frame (`--frames 1`, the process's wall clock, `dev` profile, runs swinging tenfold on
+  that machine): a median of 51.5 s cold (fastest 22.5 s) and 9.4 s warm (fastest 3.9 s), against
+  Vulkan's 9.2 s (fastest 7.4 s) in the same session, every warm screenshot byte-identical to the
+  cold one (`docs/perf.md`, *D3D12's start with DXC's output cached*). What is left of the warm start is naga's HLSL and the driver's pipeline creation, which a
   follow-up (an `ID3D12PipelineLibrary`, or Phase 33b's startup pipelines in parallel) can take
   on; whether D3D12 becomes the Windows default is ADR 0066's rule, measured again on a quiet
   machine.

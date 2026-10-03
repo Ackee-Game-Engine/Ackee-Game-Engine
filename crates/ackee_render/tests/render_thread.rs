@@ -21,9 +21,8 @@ use ackee_core::math::{Quat, Vec3};
 use ackee_core::profile;
 use ackee_ecs::{Entity, World};
 use ackee_render::{
-    AntiAliasing, Camera, DebugLine, DirectionalLight, MaterialDesc,
-    MaterialTexture, MeshRenderer, PointLight, PostSettings, PresentedImage, RenderError,
-    Renderer, TextureOptions, Tier,
+    AntiAliasing, Camera, DebugLine, DirectionalLight, MaterialDesc, MaterialTexture, MeshRenderer,
+    PointLight, PostSettings, PresentedImage, RenderError, Renderer, TextureOptions, Tier,
 };
 use ackee_scene::Transform;
 use ackee_scene::ui::UiCanvas;
@@ -251,7 +250,11 @@ fn busy(work: Duration) {
 
 /// Draws `FRAMES` frames of the scene, pipelined or not, each preceded by its simulation (in a
 /// profiler scope, "simulate"), and returns what was presented.
-fn run(pipelined: bool, anti_aliasing: AntiAliasing, generate: bool) -> Option<Vec<PresentedImage>> {
+fn run(
+    pipelined: bool,
+    anti_aliasing: AntiAliasing,
+    generate: bool,
+) -> Option<Vec<PresentedImage>> {
     let mut renderer = recording()?;
     if generate && renderer.caps().tier != Tier::Full {
         eprintln!("skipping: frame generation needs the Full tier");
@@ -298,7 +301,10 @@ fn same_presents(synchronous: &[PresentedImage], pipelined: &[PresentedImage], n
     for (i, (a, b)) in synchronous.iter().zip(pipelined).enumerate() {
         assert_eq!(a.generated, b.generated, "{name}: present {i}'s kind");
         if a.image.rgba8 != b.image.rgba8 {
-            save(&a.image, &format!("render_thread_{name}_{i}_synchronous.png"));
+            save(
+                &a.image,
+                &format!("render_thread_{name}_{i}_synchronous.png"),
+            );
             save(&b.image, &format!("render_thread_{name}_{i}_pipelined.png"));
             panic!("{name}: present {i} differs pipelined");
         }
@@ -375,9 +381,10 @@ fn a_pipelined_renderer_presents_what_a_synchronous_one_does_while_the_next_fram
 
     // Synchronous: nothing on the render thread's track, so nothing overlaps.
     assert!(
-        unthreaded
+        unthreaded.iter().all(|frame| frame
+            .scopes
             .iter()
-            .all(|frame| frame.scopes.iter().all(|scope| scope.name != "render thread")),
+            .all(|scope| scope.name != "render thread")),
         "a synchronous renderer draws on the caller's thread"
     );
     let (overlapped, compared, total) = overlaps(&threaded);
@@ -431,9 +438,17 @@ fn what_the_frame_half_publishes_is_a_frame_late_and_commands_follow_the_packet(
     // the next packet.
     renderer.resize(320, 180);
     assert_eq!(renderer.size(), (320, 180));
-    assert_eq!(renderer.render_size(), OUTPUT, "published before the resize");
+    assert_eq!(
+        renderer.render_size(),
+        OUTPUT,
+        "published before the resize"
+    );
     renderer.set_render_scale(0.5);
-    assert_eq!(renderer.render_size(), OUTPUT, "a setting waits for the packet too");
+    assert_eq!(
+        renderer.render_size(),
+        OUTPUT,
+        "a setting waits for the packet too"
+    );
     scene.simulate(&mut renderer, 3);
     // The next frame is read at the size the last draw left, and the resize goes with it.
     renderer.render_world(&scene.world).unwrap();

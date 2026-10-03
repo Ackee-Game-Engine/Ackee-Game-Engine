@@ -1177,10 +1177,16 @@ impl Screener {
         let monitors = ctx.monitors();
         self.monitors = monitors.len() as i32;
         self.name_ok = monitors.first().is_some_and(|first| first.name == name);
-        self.primary = monitors.first().is_some_and(|first| first.primary && first.has_window);
+        self.primary = monitors
+            .first()
+            .is_some_and(|first| first.primary && first.has_window);
         let modes = ctx.display_modes(0);
         self.modes = modes.len() as i32;
-        self.fastest = modes.iter().map(|m| m.refresh_millihertz as i32).max().unwrap_or(0);
+        self.fastest = modes
+            .iter()
+            .map(|m| m.refresh_millihertz as i32)
+            .max()
+            .unwrap_or(0);
     }
 
     #[function]

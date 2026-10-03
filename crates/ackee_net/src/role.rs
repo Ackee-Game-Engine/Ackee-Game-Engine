@@ -77,43 +77,6 @@ impl fmt::Display for NetRole {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn roles_answer_the_questions_the_engine_asks() {
-        assert!(NetRole::Standalone.has_authority());
-        assert!(!NetRole::Standalone.is_server());
-        assert!(!NetRole::Standalone.is_client());
-        assert!(!NetRole::Standalone.is_networked());
-        assert!(NetRole::DedicatedServer.is_server());
-        assert!(!NetRole::DedicatedServer.is_client());
-        assert!(!NetRole::DedicatedServer.has_local_player());
-        assert!(NetRole::ListenServer.is_server());
-        assert!(NetRole::ListenServer.is_client());
-        assert!(NetRole::ListenServer.has_authority());
-        assert!(!NetRole::Client.has_authority());
-        assert!(NetRole::Client.is_client());
-        assert!(NetRole::Client.has_local_player());
-    }
-
-    #[test]
-    fn names_round_trip() {
-        for role in [
-            NetRole::Standalone,
-            NetRole::DedicatedServer,
-            NetRole::ListenServer,
-            NetRole::Client,
-        ] {
-            assert_eq!(NetRole::from_name(role.name()), Some(role));
-            assert_eq!(role.to_string(), role.name());
-        }
-        assert_eq!(NetRole::from_name("host"), None);
-        assert_eq!(NetRole::default(), NetRole::Standalone);
-    }
-}
-
 /// Pauses or unpauses the game's clock ([`ackee_core::Time::set_paused`], Phase 32a), unless a
 /// network session is running: there every peer steps the same ticks in the same time, so the
 /// clock is the session's and the call is refused (false).
@@ -151,4 +114,65 @@ pub fn set_time_scale(world: &mut ackee_ecs::World, scale: f32) -> bool {
         .resource_mut::<ackee_core::Time>()
         .expect("inserted above")
         .set_scale(scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roles_answer_the_questions_the_engine_asks() {
+        assert!(NetRole::Standalone.has_authority());
+        assert!(!NetRole::Standalone.is_server());
+        assert!(!NetRole::Standalone.is_client());
+        assert!(!NetRole::Standalone.is_networked());
+        assert!(NetRole::DedicatedServer.is_server());
+        assert!(!NetRole::DedicatedServer.is_client());
+        assert!(!NetRole::DedicatedServer.has_local_player());
+        assert!(NetRole::ListenServer.is_server());
+        assert!(NetRole::ListenServer.is_client());
+        assert!(NetRole::ListenServer.has_authority());
+        assert!(!NetRole::Client.has_authority());
+        assert!(NetRole::Client.is_client());
+        assert!(NetRole::Client.has_local_player());
+    }
+
+    #[test]
+    fn names_round_trip() {
+        for role in [
+            NetRole::Standalone,
+            NetRole::DedicatedServer,
+            NetRole::ListenServer,
+            NetRole::Client,
+        ] {
+            assert_eq!(NetRole::from_name(role.name()), Some(role));
+            assert_eq!(role.to_string(), role.name());
+        }
+        assert_eq!(NetRole::from_name("host"), None);
+        assert_eq!(NetRole::default(), NetRole::Standalone);
+    }
+
+    /// Phase 32a: standalone, the clock is the game's to pause and scale; in a session it is the
+    /// session's, and both are refused, leaving it as it was.
+    #[test]
+    fn a_network_session_refuses_the_pause_and_the_scale() {
+        let mut world = ackee_ecs::World::new();
+        assert!(set_time_paused(&mut world, true));
+        assert!(set_time_scale(&mut world, 0.25));
+        assert!(!set_time_scale(&mut world, f32::NAN));
+        for role in [
+            NetRole::Client,
+            NetRole::ListenServer,
+            NetRole::DedicatedServer,
+        ] {
+            world.insert_resource(role);
+            assert!(!set_time_paused(&mut world, false), "{role}");
+            assert!(!set_time_scale(&mut world, 1.0), "{role}");
+        }
+        let time = world.resource::<ackee_core::Time>().unwrap();
+        assert!(time.paused());
+        assert_eq!(time.scale(), 0.25);
+        world.insert_resource(NetRole::Standalone);
+        assert!(set_time_paused(&mut world, false));
+    }
 }

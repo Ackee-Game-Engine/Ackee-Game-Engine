@@ -60,7 +60,8 @@ pub(crate) enum Dependency {
 
 /// What a dependency's job hands back.
 pub(crate) enum Decoded {
-    Model(Result<ModelData, ackee_asset::AssetError>),
+    /// Boxed: a model's data is most of a kilobyte of vectors' headers, the others a few words.
+    Model(Result<Box<ModelData>, ackee_asset::AssetError>),
     Texture(Result<LoadedTexture, ackee_asset::AssetError>),
     Image(Result<ImageData, ackee_asset::AssetError>),
 }
@@ -330,7 +331,7 @@ fn sort_key(dependency: &Dependency) -> (u8, PathBuf, u8) {
 fn store(world: &mut World, dependency: &Dependency, decoded: Decoded) -> bool {
     match (dependency, decoded) {
         (Dependency::Model(path), Decoded::Model(model)) => {
-            crate::game::store_preloaded_model(world, path, model)
+            crate::game::store_preloaded_model(world, path, model.map(|model| *model))
         }
         (Dependency::Texture(path, space, downlevel), Decoded::Texture(texture)) => {
             crate::game::store_preloaded_texture(world, path, *space, *downlevel, texture)
@@ -345,7 +346,7 @@ fn store(world: &mut World, dependency: &Dependency, decoded: Decoded) -> bool {
 /// Decodes one dependency, on an I/O worker.
 fn decode(dependency: &Dependency) -> Decoded {
     match dependency {
-        Dependency::Model(path) => Decoded::Model(ackee_asset::load_gltf(path)),
+        Dependency::Model(path) => Decoded::Model(ackee_asset::load_gltf(path).map(Box::new)),
         Dependency::Texture(path, space, downlevel) => Decoded::Texture(
             crate::texture_settings::load_material_texture(path, *space, *downlevel),
         ),

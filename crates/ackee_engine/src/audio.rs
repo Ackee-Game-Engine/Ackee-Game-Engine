@@ -675,6 +675,141 @@ mod tests {
         world
     }
 
+    /// A camera at the origin looking down -Z, and a walker at `x` that a loop is attached to.
+    fn scene_with_walker(world: &mut World, x: f32) -> Entity {
+        world.spawn_bundle((
+            Transform::default(),
+            ackee_render::Camera {
+                active: true,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::from_xyz(x, 0.0, -1.0),
+            Name("Walker".to_owned()),
+        ))
+    }
+
+    /// Runs `frames` frames of a walker moving 0.5 m to the right a frame with a loop on it,
+    /// and a shot played to the left; returns the report lines and the loop's mix each frame.
+    fn walk(frames: usize) -> (Vec<String>, Vec<SpatialMix>) {
+        let mut world = world_with_requests();
+        let walker = scene_with_walker(&mut world, -6.0);
+        let steps = play_at(
+            &mut world,
+            Bus::Sfx,
+            "sounds/steps.ogg",
+            Vec3::ZERO,
+            1.0,
+            Spatial::default(),
+            true,
+        );
+        attach(&mut world, steps, walker);
+        play_at(
+            &mut world,
+            Bus::Sfx,
+            "sounds/shot.wav",
+            Vec3::new(-3.0, 0.0, 0.0),
+            0.8,
+            Spatial::default(),
+            false,
+        );
+        let mut mixes = Vec::new();
+        for _ in 0..frames {
+            let requests = std::mem::take(world.resource_mut::<EngineRequests>().unwrap());
+            apply_requests(&mut world, Path::new("assets"), requests.audio);
+            update_spatial_audio(&mut world);
+            let audio = world.resource::<Audio>().unwrap();
+            mixes.push(audio.spatial_mix(steps).unwrap());
+            world.get_mut::<Transform>(walker).unwrap().translation.x += 0.5;
+        }
+        let lines = world
+            .resource::<Audio>()
+            .unwrap()
+            .event_lines(Path::new("assets"));
+        (lines, mixes)
+    }
+
+    #[test]
+    fn an_attached_sound_follows_its_entity() {
+        let (lines, mixes) = walk(25);
+        // From well to the left, through the middle, to the right: the pan follows the walker.
+        assert!(mixes[0].left > mixes[0].right, "{:?}", mixes[0]);
+        assert!(
+            mixes[24].right > mixes[24].left,
+            "{:?}",
+            mixes[24]
+        );
+        let mut world = world_with_requests();
+        let walker = scene_with_walker(&mut world, 2.0);
+        let handle = play_at(
+            &mut world,
+            Bus::Sfx,
+            "sounds/steps.ogg",
+            Vec3::ZERO,
+            1.0,
+            Spatial::default(),
+            true,
+        );
+        attach(&mut world, handle, walker);
+        let requests = std::mem::take(world.resource_mut::<EngineRequests>().unwrap());
+        apply_requests(&mut world, Path::new("assets"), requests.audio);
+        let at = |world: &World| world.resource::<Audio>().unwrap().spatial_sound(handle).unwrap().position;
+        assert_eq!(at(&world), Vec3::new(2.0, 0.0, -1.0), "placed on its entity at once");
+        world.get_mut::<Transform>(walker).unwrap().translation = Vec3::new(5.0, 1.0, 3.0);
+        update_spatial_audio(&mut world);
+        assert_eq!(at(&world), Vec3::new(5.0, 1.0, 3.0), "and moved with it");
+        // Gone, the entity leaves its sound where it last was.
+        world.despawn(walker);
+        update_spatial_audio(&mut world);
+        assert_eq!(at(&world), Vec3::new(5.0, 1.0, 3.0));
+        assert!(world.resource::<SoundAttachments>().unwrap().0.is_empty());
+        // The report says where each sound started and what it follows, nothing per frame.
+        assert_eq!(
+            lines,
+            [
+                "spatial 1 loop sfx sounds/steps.ogg 1 at 0 0 0 range 1 50 inverse",
+                "spatial 1 attach Walker",
+                "spatial 2 once sfx sounds/shot.wav 0.8 at -3 0 0 range 1 50 inverse",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_replay_s_sound_lines_are_byte_identical() {
+        let (first, first_mixes) = walk(40);
+        let (second, second_mixes) = walk(40);
+        assert_eq!(first, second);
+        let bits = |mixes: &[SpatialMix]| -> Vec<[u32; 2]> {
+            mixes
+                .iter()
+                .map(|m| [m.left.to_bits(), m.right.to_bits()])
+                .collect()
+        };
+        assert_eq!(bits(&first_mixes), bits(&second_mixes));
+    }
+
+    #[test]
+    fn the_listener_is_the_active_camera() {
+        let mut world = world_with_requests();
+        world.spawn_bundle((
+            Transform {
+                translation: Vec3::new(1.0, 2.0, 3.0),
+                rotation: ackee_core::math::Quat::from_rotation_y(std::f32::consts::PI),
+                scale: Vec3::ONE,
+            },
+            ackee_render::Camera {
+                active: true,
+                ..Default::default()
+            },
+        ));
+        update_spatial_audio(&mut world);
+        let listener = world.resource::<Audio>().unwrap().listener();
+        assert_eq!(listener.position, Vec3::new(1.0, 2.0, 3.0));
+        // Turned round, its right is the world's left.
+        assert!((listener.right - Vec3::NEG_X).length() < 1e-6, "{listener:?}");
+    }
+
     #[test]
     fn a_thunder_a_kilometre_away_is_due_three_seconds_later() {
         let mut world = world_with_requests();

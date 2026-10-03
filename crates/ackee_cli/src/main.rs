@@ -385,6 +385,10 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if let Some(dsn) = &project.manifest.crash.dsn {
         command.args(["--crash-dsn", dsn]);
     }
+    // Where opt-in telemetry goes (Phase 29d); sent only with the player's consent.
+    if let Some(endpoint) = &project.manifest.telemetry.endpoint {
+        command.args(["--telemetry-endpoint", endpoint]);
+    }
     if !project.manifest.physics.layers.is_empty()
         || project.manifest.net != ackee_project::NetSection::default()
         || project.manifest.project.dlss_project_id.is_some()

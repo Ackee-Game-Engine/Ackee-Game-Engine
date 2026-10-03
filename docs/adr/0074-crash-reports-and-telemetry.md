@@ -1,7 +1,7 @@
 # ADR 0074: Crash reports and telemetry
 
-- **Status:** Accepted for the log files, panic reports, native crashes and sending (Phases 29a to
-  29c); telemetry and the consent ABI (29d and 29e) are planned under it
+- **Status:** Accepted for the log files, panic reports, native crashes, sending and telemetry
+  (Phases 29a to 29d); the consent ABI and the engine's prompt (29e) are planned under it
 - **Date:** 2026-10-03
 
 ## Context
@@ -72,6 +72,18 @@ deleted unsent. Consent is the player setting `privacy.crash_reports` (1, 0 or u
 the settings load and whenever gameplay saves them, so a game's own screens ask and the engine
 needs no ABI for it; 29e's calls are a convenience over the same setting. Sends are serialized,
 so a report is never posted twice.
+
+### Telemetry is opt-in, queued, and sent on the next start
+`[telemetry] endpoint` names the game's own HTTPS endpoint. With the player setting
+`privacy.telemetry` at 1, and only in a player's windowed run (never a replay), the engine queues
+three events in `telemetry/queue.jsonl` — a session's start (machine, GPU, versions), each scene
+load (its path in the assets, the time), a session's end (length, frame time and fps at the 50th,
+95th and 99th percentiles from a 0.1 ms histogram of wall-clock frame times, frames over 50 ms,
+panics caught, devices lost) — each stamped with a random install id, a session id and the time.
+The next start posts what earlier sessions queued as one batch and removes it on acceptance.
+Withdrawing consent deletes the queue and the install id, so agreeing again starts a new one.
+The frame histogram is measured by the wall clock, not the engine's `Time`, whose delta is
+clamped and would hide the very hitches worth counting.
 
 ### The user's decisions (2026-10-03)
 The **Sentry protocol** to an endpoint each game names, so sentry.io, a self-hosted Sentry and

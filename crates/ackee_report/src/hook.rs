@@ -156,6 +156,10 @@ pub fn run_guarded<R>(run: impl FnOnce() -> R) -> Result<R, Crash> {
 /// Writes a report of something other than a panic — a lost device — and returns its
 /// directory, or `None` if [`install`] has not run or the disk refused.
 pub fn write_report(kind: ReportKind, detail: Option<&str>) -> Option<PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if kind == ReportKind::DeviceLost {
+        crate::telemetry::telemetry_device_lost();
+    }
     write(kind, None, detail.map(str::to_owned))
 }
 

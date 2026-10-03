@@ -113,6 +113,9 @@ pub struct LauncherGame {
     /// The project's `[crash] dsn`: where crash reports are sent, with the player's consent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crash_dsn: Option<String>,
+    /// The project's `[telemetry] endpoint`: where opt-in telemetry is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_endpoint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -296,6 +299,7 @@ mod tests {
                 input: None,
                 dlss_project_id: None,
                 crash_dsn: None,
+                telemetry_endpoint: None,
             },
             window: LauncherWindow {
                 title: "Ackee \"Blaster\"".into(),

@@ -20,6 +20,9 @@
 //! **Sending.** With a DSN (`configure_sending`) and the player's consent
 //! (`set_crash_consent`), the reports earlier runs left are sent on a background thread
 //! through the Sentry protocol (see the `send` module).
+//!
+//! **Telemetry.** Opt-in and separate: how the game runs on players' machines, queued beside
+//! the logs and sent on the next start (see the `telemetry` module).
 
 mod compose;
 mod context;
@@ -30,6 +33,8 @@ mod report;
 #[cfg(not(target_arch = "wasm32"))]
 mod send;
 mod system;
+#[cfg(not(target_arch = "wasm32"))]
+mod telemetry;
 
 pub use context::{
     GpuInfo, reset_for_tests, set_abi_minor, set_frame, set_game, set_gpu, set_modules, set_scene,
@@ -48,6 +53,12 @@ pub use report::{
     EngineInfo, GameInfo, PanicInfo, REPORT_FILE, Report, ReportKind, RunInfo, SCHEMA,
 };
 pub use system::SystemInfo;
+#[cfg(not(target_arch = "wasm32"))]
+pub use telemetry::{
+    TELEMETRY_CONSENT_SETTING, TELEMETRY_SCHEMA, enable_telemetry, end_telemetry_session,
+    send_queued, set_telemetry_consent, telemetry_consent, telemetry_frame,
+    telemetry_scene_loaded,
+};
 
 /// The engine's version, as its crates are numbered.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");

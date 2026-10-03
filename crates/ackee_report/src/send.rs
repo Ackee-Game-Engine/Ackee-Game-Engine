@@ -282,9 +282,9 @@ fn send_one(agent: &ureq::Agent, dsn: &Dsn, dir: &Path) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", dsn.envelope_url()))
 }
 
-/// A random event id: 32 hexadecimal digits from the standard library's per-process random
-/// hash keys and the clock.
-fn event_id() -> String {
+/// A random id: 32 hexadecimal digits from the standard library's per-process random hash keys
+/// and the clock. Event ids, and telemetry's install and session ids.
+pub(crate) fn random_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut id = String::with_capacity(32);
     for salt in 0..2u8 {
@@ -388,7 +388,7 @@ fn envelope(
     report_json: &[u8],
     minidump: Option<&[u8]>,
 ) -> Result<Vec<u8>, String> {
-    let id = event_id();
+    let id = random_id();
     let mut body = Vec::new();
     let mut item = |header: serde_json::Value, payload: &[u8]| -> Result<(), String> {
         serde_json::to_writer(&mut body, &header).map_err(|e| e.to_string())?;
@@ -488,8 +488,8 @@ mod tests {
     }
 
     #[test]
-    fn event_ids_are_32_hex_digits_and_differ() {
-        let (a, b) = (event_id(), event_id());
+    fn random_ids_are_32_hex_digits_and_differ() {
+        let (a, b) = (random_id(), random_id());
         assert_eq!(a.len(), 32);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);

@@ -371,6 +371,7 @@ impl App {
         }
         ackee_core::profile::begin_frame(time.frame());
         ackee_report::set_frame(time.frame());
+        ackee_report::telemetry_frame();
         let frame_scope = ackee_core::profile::scope("frame");
 
         self.schedule.run(&mut self.world);

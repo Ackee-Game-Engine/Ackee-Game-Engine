@@ -1,4 +1,4 @@
-# Logs and crash reports
+# Logs, crash reports and telemetry
 
 Every game the player runs keeps a log, and a game that crashes leaves a report behind
 ([ADR 0074](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0074-crash-reports-and-telemetry.md)).
@@ -73,6 +73,36 @@ minidumps.
 Nothing is sent until it is 1. A game asks in its own first-launch screen or options and writes the
 setting by name (`setting_set`, ABI 1.13); the engine sees the change when the settings are saved.
 A refusal keeps the reports on the player's disk.
+
+## Telemetry
+With the player's agreement, and only then, a game can learn how it runs on players' machines.
+Name an HTTPS endpoint in the project's [`[telemetry]`](reference/project-files.md#telemetry)
+section; the endpoint is the game's own (a small web service, a data pipeline) and takes POSTed
+JSON. **Consent** is the player setting `privacy.telemetry` (1, 0 or not set), asked separately
+from crash reports. Until it is 1 nothing is recorded at all; withdrawing it deletes what is
+queued and the install id. Telemetry is collected only by a player's windowed run, never by a
+headless, parity, replay or test run.
+
+Events are queued in `telemetry/queue.jsonl` beside the logs and sent, as one batch, on the next
+start: `{"schema": 1, "events": [...]}`. Every event carries `install_id` (32 random hexadecimal
+digits, made the first time and kept in `telemetry/install_id`), `session_id` (random, per run)
+and `time` (UTC), and one of:
+
+| `event` | Fields |
+|---|---|
+| `session_start` | `game` (name, version), `engine` (version, commit, ABI minor), `system` (OS and version, architecture, CPU, logical cores, memory in MiB), `gpu` (adapter, backend, device type, driver, tier) |
+| `scene_load` | `scene` (its path in the game's assets; a loaded save is `(a saved game)`), `load_ms` |
+| `session_end` | `duration_secs`, `frames`, `frame_time_ms` and `fps` at the 50th, 95th and 99th percentiles, `hitches_over_50ms`, `module_panics`, `device_losses` |
+
+Nothing else is recorded: no names, no paths outside the game's assets, no input, nothing from
+the game's own state. The simulation never reads any of it.
+
+## What to tell players
+A game that names a DSN or an endpoint should say so in its privacy policy and on its store page:
+what is sent (the tables above), where (the service the game names), that each is asked for
+separately and can be refused or withdrawn in the options, and that refusing keeps crash reports
+on the player's own disk. This is not legal advice; a game sold in the EU should have its policy
+read by someone who gives it.
 
 ## Debug symbols
 A minidump names code by address. `ackee package` keeps each build's debug symbols (`.pdb`) and

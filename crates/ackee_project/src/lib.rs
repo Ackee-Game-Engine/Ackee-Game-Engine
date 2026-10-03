@@ -79,6 +79,8 @@ pub struct Manifest {
     pub mcp: McpSection,
     #[serde(default)]
     pub crash: CrashSection,
+    #[serde(default)]
+    pub telemetry: TelemetrySection,
     /// `[[graphs]]`: directories of graph assets loaded as modules after the project's
     /// module, in order.
     #[serde(default)]
@@ -289,6 +291,15 @@ pub struct CrashSection {
     /// GlitchTip. Reports are sent there on the next start, and only with the player's
     /// consent; without a DSN they stay on the player's disk.
     pub dsn: Option<String>,
+}
+
+/// `[telemetry]`: where a game's opt-in telemetry goes (Phase 29d, ADR 0074).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelemetrySection {
+    /// An HTTPS URL that takes a POSTed JSON batch of events (the schema is in the book's
+    /// "Logs and crash reports"). Sent on the next start, and only with the player's consent.
+    pub endpoint: Option<String>,
 }
 
 impl Default for McpSection {

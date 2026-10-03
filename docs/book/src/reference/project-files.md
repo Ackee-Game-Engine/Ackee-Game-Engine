@@ -120,6 +120,17 @@ they stay on the player's disk. See [Logs and crash reports](../crash-reports.md
 dsn = "https://<public key>@o123456.ingest.sentry.io/7654321"
 ```
 
+### `[telemetry]`
+
+Where the game's opt-in telemetry goes: an HTTPS endpoint of the game's own that takes a POSTed
+JSON batch. Sent on the next start, and only if the player agreed. See
+[Logs, crash reports and telemetry](../crash-reports.md#telemetry) for every field.
+
+```toml
+[telemetry]
+endpoint = "https://stats.example.com/ackee"
+```
+
 ## `game.toml`
 
 Written by `ackee package` next to the player. The player reads it when started without
@@ -135,6 +146,7 @@ scene = "level.ron"                   # a name in the pack (or a file, without a
 input = "input.ron"
 dlss_project_id = "3b1f9a52-7c4e-4d0b-9e8a-5f2c6d1e0a47"  # the project's, when it has one
 crash_dsn = "https://<key>@o123456.ingest.sentry.io/7654321"  # the project's [crash] dsn
+telemetry_endpoint = "https://stats.example.com/ackee"  # the project's [telemetry] endpoint
 
 [window]
 title = "Ackee Blaster (Rust)"

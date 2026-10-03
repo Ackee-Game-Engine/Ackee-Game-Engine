@@ -281,6 +281,7 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
              [--listen addr:port | --connect host:port]
              [--crash-test panic|native|stack-overflow] [--crash-dsn DSN]
+             [--telemetry-endpoint URL]
 ackee_player [--game game.toml] [options]
 ackee_player --build-features
 ```
@@ -297,8 +298,9 @@ with.
 `--physics-debug` starts with collider outlines and joints drawn over the game; **F3** toggles
 them in any running game.
 
-`--crash-dsn` names where crash reports are sent (`ackee run` passes the project's `[crash] dsn`);
-they go only with the player's consent. `--crash-test panic|native|stack-overflow` crashes on purpose as soon as the crash reporter is set
+`--crash-dsn` names where crash reports are sent and `--telemetry-endpoint` where telemetry is
+(`ackee run` passes the project's `[crash] dsn` and `[telemetry] endpoint`); each goes only with
+the player's consent. `--crash-test panic|native|stack-overflow` crashes on purpose as soon as the crash reporter is set
 up — a panic, a write through a null pointer or a stack overflow — so a packaged game's crash
 reports can be checked end to end (see [Logs and crash reports](../crash-reports.md)).
 

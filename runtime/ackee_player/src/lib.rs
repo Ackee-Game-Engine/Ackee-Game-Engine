@@ -63,7 +63,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -76,6 +76,8 @@ struct Args {
     packaged: bool,
     /// `--crash-dsn`: where crash reports are sent, with the player's consent (Phase 29c).
     crash_dsn: Option<String>,
+    /// `--telemetry-endpoint`: where opt-in telemetry is sent (Phase 29d).
+    telemetry_endpoint: Option<String>,
     /// `--crash-test panic|native|stack-overflow`: crash on purpose once the crash reporter is
     /// set up, to check that a game's reports arrive.
     crash_test: Option<String>,
@@ -202,6 +204,9 @@ fn parse_args() -> Result<Args, String> {
             "--simulate" => args.simulate = true,
             "--crash-test" => args.crash_test = Some(value("--crash-test")?),
             "--crash-dsn" => args.crash_dsn = Some(value("--crash-dsn")?),
+            "--telemetry-endpoint" => {
+                args.telemetry_endpoint = Some(value("--telemetry-endpoint")?);
+            }
             "--mute" => args.mute = true,
             "--title" => args.title = Some(value("--title")?),
             "--window-size" => {
@@ -349,6 +354,10 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     args.packaged = true;
     if args.crash_dsn.is_none() {
         args.crash_dsn.clone_from(&config.game.crash_dsn);
+    }
+    if args.telemetry_endpoint.is_none() {
+        args.telemetry_endpoint
+            .clone_from(&config.game.telemetry_endpoint);
     }
     args.linked.clone_from(&config.game.linked);
     if args.physics_layers.is_empty() {
@@ -1189,7 +1198,9 @@ pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
             }
         };
     }
-    match ackee_engine::report::run_guarded(|| run(static_modules)) {
+    let finished = ackee_engine::report::run_guarded(|| run(static_modules));
+    ackee_engine::report::end_telemetry_session();
+    match finished {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(message)) => {
             eprintln!("error: {message}");
@@ -1267,6 +1278,13 @@ fn start_reporting(args: &Args) {
         && let Err(error) = ackee_engine::report::configure_sending(dsn)
     {
         ackee_engine::core::log::warn!(%error, "crash reports will stay on disk");
+    }
+    // Telemetry, with the player's consent, from a player's run only: never a replay.
+    if windowed && args.replay.is_none() {
+        ackee_engine::report::enable_telemetry(
+            &home.join("telemetry"),
+            args.telemetry_endpoint.as_deref(),
+        );
     }
     // Native faults are reported by a second process. A windowed run is a player's; the
     // headless runs tests and parity make by the hundred do without one.

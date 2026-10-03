@@ -112,11 +112,16 @@ impl Plugin for GamePlugin {
         let asset_root = self.assets.root.clone();
         app.add_startup_system(move |world| {
             note_scene(&scene_path, &asset_root);
+            let started = std::time::Instant::now();
             let loaded = SceneFile::load(&scene_path)
                 .map_err(|e| e.to_string())
                 .and_then(|scene| spawn_scene(world, &scene, &asset_root));
-            if let Err(error) = loaded {
-                ackee_core::log::error!(%error, "failed to load the startup scene");
+            match loaded {
+                Ok(_) => ackee_report::telemetry_scene_loaded(
+                    &scene_label(&scene_path, &asset_root),
+                    started.elapsed(),
+                ),
+                Err(error) => ackee_core::log::error!(%error, "failed to load the startup scene"),
             }
         });
         add_game_systems(app.schedule_mut(), self.hot_reload);
@@ -1087,6 +1092,11 @@ fn apply_privacy(settings: &ackee_scene::PlayerSettings) {
         .get(ackee_report::CRASH_CONSENT_SETTING)
         .copied();
     ackee_report::set_crash_consent(ackee_report::Consent::from_setting(crash));
+    let telemetry = settings
+        .values
+        .get(ackee_report::TELEMETRY_CONSENT_SETTING)
+        .copied();
+    ackee_report::set_telemetry_consent(ackee_report::Consent::from_setting(telemetry));
 }
 
 /// Writes the player settings if gameplay changed them this frame.
@@ -1216,10 +1226,15 @@ pub fn process_requests(world: &mut World) {
                             .collect()
                     })
                     .unwrap_or_default();
+                let started = std::time::Instant::now();
                 clear_scene(world);
                 match spawn_scene(world, &scene, &assets.root) {
                     Ok(_) => {
-                        ackee_core::log::info!(path = %assets.scene.display(), "scene reloaded")
+                        ackee_core::log::info!(path = %assets.scene.display(), "scene reloaded");
+                        ackee_report::telemetry_scene_loaded(
+                            &scene_label(&assets.scene, &assets.root),
+                            started.elapsed(),
+                        );
                     }
                     Err(error) => ackee_core::log::error!(%error, "reload failed"),
                 }
@@ -1242,11 +1257,14 @@ pub fn process_requests(world: &mut World) {
         let path = assets.save_path(&slot);
         match SceneFile::load(&path) {
             Ok(scene) => {
+                let started = std::time::Instant::now();
                 clear_scene(world);
                 if let Err(error) = spawn_scene(world, &scene, &assets.root) {
                     ackee_core::log::error!(%error, "load failed");
                 } else {
                     ackee_core::log::info!(path = %path.display(), "game loaded");
+                    // A save lives in the player's save directory: named as one, not by path.
+                    ackee_report::telemetry_scene_loaded("(a saved game)", started.elapsed());
                 }
                 free_unused_render_assets(world);
             }
@@ -1255,15 +1273,20 @@ pub fn process_requests(world: &mut World) {
     }
 }
 
-/// Tells a crash report which scene is being played, by its path in the assets (never the
-/// absolute path, which on a player's machine can name them).
-fn note_scene(scene: &Path, asset_root: &Path) {
+/// A scene as crash reports and telemetry name it: by its path in the assets, never the
+/// absolute path, which on a player's machine can name them.
+fn scene_label(scene: &Path, asset_root: &Path) -> String {
     let shown = scene
         .strip_prefix(asset_root)
         .ok()
         .or_else(|| scene.file_name().map(Path::new))
         .unwrap_or(scene);
-    ackee_report::set_scene(Some(&shown.to_string_lossy().replace('\\', "/")));
+    shown.to_string_lossy().replace('\\', "/")
+}
+
+/// Tells a crash report which scene is being played.
+fn note_scene(scene: &Path, asset_root: &Path) {
+    ackee_report::set_scene(Some(&scene_label(scene, asset_root)));
 }
 
 /// Loads a scene file (resolving prefabs relative to it) and spawns it.

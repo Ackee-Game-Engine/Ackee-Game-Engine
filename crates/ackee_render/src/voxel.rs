@@ -534,8 +534,10 @@ impl VoxelClipmap {
         view: VoxelView,
         objects: &[VoxelObject],
         grounds: &[VoxelGround<'_>],
-        meshes: crate::frame_meshes::Meshes<'_>,
-        arena: Option<&crate::geometry::GeometryArena>,
+        (meshes, arena): (
+            crate::frame_meshes::Meshes<'_>,
+            Option<&crate::geometry::GeometryArena>,
+        ),
     ) {
         let VoxelView {
             camera,

@@ -348,6 +348,8 @@ pub(crate) struct MeshletRenderer {
     /// The bind group for a cull pass, rebuilt when the arena or a buffer moves.
     cull_group: Option<wgpu::BindGroup>,
     draw_group: Option<wgpu::BindGroup>,
+    /// EXPERIMENT 33d: the draw group with the shadow stream in place of the vertices.
+    shadow_draw_group: Option<wgpu::BindGroup>,
     /// What the groups above were built for.
     built_for: BuiltFor,
 }
@@ -615,6 +617,7 @@ impl MeshletRenderer {
             draw_layout,
             cull_group: None,
             draw_group: None,
+            shadow_draw_group: None,
             built_for: BuiltFor::default(),
         }
     }
@@ -1111,6 +1114,15 @@ impl MeshletRenderer {
             layout: &self.draw_layout,
             entries: &tables,
         }));
+        self.shadow_draw_group = arena.shadow_stream().map(|stream| {
+            let mut entries = tables.clone();
+            entries[6].resource = entire(stream);
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ackee meshlet shadow draw"),
+                layout: &self.draw_layout,
+                entries: &entries,
+            })
+        });
     }
 
     /// Records the frustum and cone culling: the instance pass, then the meshlet pass over
@@ -1341,6 +1353,14 @@ impl MeshletRenderer {
     /// compute path, because a task shader cannot be re-run half way through a frame.
     pub fn draw_bucket(&self, pass: &mut wgpu::RenderPass<'_>, entry: u32, tasks: bool) {
         self.draw_entry(pass, entry, tasks, &self.draw_group);
+    }
+
+    /// EXPERIMENT 33d: a shadow view's bucket, from the shadow stream where it is kept.
+    pub fn draw_shadow_bucket(&self, pass: &mut wgpu::RenderPass<'_>, entry: u32, tasks: bool) {
+        match self.shadow_draw_group.is_some() {
+            true => self.draw_entry(pass, entry, tasks, &self.shadow_draw_group),
+            false => self.draw_entry(pass, entry, tasks, &self.draw_group),
+        }
     }
 
     /// Lays the mesh-shader path's grids out in rows of `width` workgroups rather than the

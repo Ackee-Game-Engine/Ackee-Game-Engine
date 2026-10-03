@@ -64,13 +64,32 @@ fn vs_meshlet_shadow(
     }
     let at = meshlet.triangle_offset + vertex;
     let local = meshlet_local_index(meshlet_triangle_table[at / 4u], at);
-    let index = meshlet_vertex_table[meshlet.vertex_offset + local] * MESHLET_VERTEX_FLOATS;
+    let index = meshlet_vertex_table[meshlet.vertex_offset + local] * SHADOW_VERTEX_FLOATS;
     let object = objects[instance.data.x];
     out.clip_position = light.view_proj * object.model * vec4<f32>(position_at(index), 1.0);
-    out.uv = vec2<f32>(meshlet_vertices[index + 6u], meshlet_vertices[index + 7u]);
-    out.uv1 = vec2<f32>(meshlet_vertices[index + 12u], meshlet_vertices[index + 13u]);
+    out.uv = uv_at(index);
+    out.uv1 = uv1_at(index);
     return out;
 }
+
+#ifdef SHADOW_STREAM
+// EXPERIMENT 33d: positions and UVs in a stream of their own, eight floats a vertex.
+const SHADOW_VERTEX_FLOATS: u32 = 8u;
+fn uv_at(index: u32) -> vec2<f32> {
+    return vec2<f32>(meshlet_vertices[index + 3u], meshlet_vertices[index + 4u]);
+}
+fn uv1_at(index: u32) -> vec2<f32> {
+    return vec2<f32>(meshlet_vertices[index + 5u], meshlet_vertices[index + 6u]);
+}
+#else
+const SHADOW_VERTEX_FLOATS: u32 = MESHLET_VERTEX_FLOATS;
+fn uv_at(index: u32) -> vec2<f32> {
+    return vec2<f32>(meshlet_vertices[index + 6u], meshlet_vertices[index + 7u]);
+}
+fn uv1_at(index: u32) -> vec2<f32> {
+    return vec2<f32>(meshlet_vertices[index + 12u], meshlet_vertices[index + 13u]);
+}
+#endif
 
 // The position of an arena vertex, `index` floats in. A depth-only pass wants nothing else.
 fn position_at(index: u32) -> vec3<f32> {
@@ -133,12 +152,12 @@ fn ms_meshlet_shadow(
     shadow_mesh_out.primitive_count = triangles;
 
     if lane < vertices {
-        let index = meshlet_vertex_table[meshlet.vertex_offset + lane] * MESHLET_VERTEX_FLOATS;
+        let index = meshlet_vertex_table[meshlet.vertex_offset + lane] * SHADOW_VERTEX_FLOATS;
         let object = objects[instance.data.x];
         var out: ShadowOut;
         out.clip_position = light.view_proj * object.model * vec4<f32>(position_at(index), 1.0);
-        out.uv = vec2<f32>(meshlet_vertices[index + 6u], meshlet_vertices[index + 7u]);
-        out.uv1 = vec2<f32>(meshlet_vertices[index + 12u], meshlet_vertices[index + 13u]);
+        out.uv = uv_at(index);
+        out.uv1 = uv1_at(index);
         shadow_mesh_out.vertices[lane] = out;
     }
     for (var t = lane; t < triangles; t += 64u) {

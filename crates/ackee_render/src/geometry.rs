@@ -358,6 +358,29 @@ pub(crate) struct GeometryArena {
     placements: HashMap<Handle<GpuMesh>, MeshPlacement>,
     /// The meshes past the ceiling, in buffers of their own (Phase 33a).
     overflow: HashMap<Handle<GpuMesh>, Overflow>,
+    /// EXPERIMENT 33d: positions and UVs again, eight floats a vertex, at the vertices' own
+    /// offsets, for the meshlet shadow pass to fetch (`ACKEE_SHADOW_STREAM=on`).
+    shadow_stream: Option<(wgpu::Buffer, u32)>,
+}
+
+/// EXPERIMENT 33d: floats per vertex in the shadow stream.
+pub(crate) const SHADOW_STREAM_FLOATS: u32 = 8;
+
+/// EXPERIMENT 33d: whether the shadow stream is kept.
+pub(crate) fn shadow_stream_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("ACKEE_SHADOW_STREAM").is_ok_and(|v| v == "on"))
+}
+
+fn shadow_stream_buffer(device: &wgpu::Device, vertices: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee arena shadow stream"),
+        size: (u64::from(vertices) * u64::from(SHADOW_STREAM_FLOATS) * 4).max(4),
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    })
 }
 
 /// A mesh the arena could not place, in buffers of its own.
@@ -460,7 +483,55 @@ impl GeometryArena {
             unplaced: 0,
             placements: HashMap::new(),
             overflow: HashMap::new(),
+            shadow_stream: shadow_stream_on().then(|| {
+                (
+                    shadow_stream_buffer(device, ARENA_MIN_VERTICES),
+                    ARENA_MIN_VERTICES,
+                )
+            }),
         }
+    }
+
+    /// EXPERIMENT 33d: the shadow stream, where it is kept.
+    pub fn shadow_stream(&self) -> Option<&wgpu::Buffer> {
+        self.shadow_stream.as_ref().map(|(buffer, _)| buffer)
+    }
+
+    /// EXPERIMENT 33d: a placed mesh's positions and UVs into the shadow stream.
+    fn write_shadow_stream(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        range: &ArenaRange,
+        vertices: &[u8],
+    ) {
+        let Some((buffer, capacity)) = self.shadow_stream.as_mut() else {
+            return;
+        };
+        let needed = range.vertex_offset + range.vertex_count;
+        if needed > *capacity {
+            tracing::info!(vertices = needed, "EXPERIMENT 33d: the shadow stream grows");
+            let grown = needed.next_power_of_two();
+            let bigger = shadow_stream_buffer(device, grown);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(buffer, 0, &bigger, 0, buffer.size());
+            queue.submit([encoder.finish()]);
+            *buffer = bigger;
+            *capacity = grown;
+            self.generation += 1;
+        }
+        let floats: &[f32] = bytemuck::cast_slice(vertices);
+        let stream: Vec<f32> = floats
+            .as_chunks::<{ ARENA_VERTEX_FLOATS as usize }>()
+            .0
+            .iter()
+            .flat_map(|v| [v[0], v[1], v[2], v[6], v[7], v[12], v[13], 0.0])
+            .collect();
+        queue.write_buffer(
+            buffer,
+            u64::from(range.vertex_offset) * u64::from(SHADOW_STREAM_FLOATS) * 4,
+            bytemuck::cast_slice(&stream),
+        );
     }
 
     /// Where the vertex path finds `mesh`'s vertices and indices: its slices of the arena, or
@@ -496,6 +567,20 @@ impl GeometryArena {
             .map(|own| own.vertices.size() + own.indices.size())
             .sum();
         (self.overflow.len() as u32, bytes)
+    }
+
+    /// The bytes the regions hold: everything handed out, holes included.
+    pub fn held_bytes(&self) -> u64 {
+        [
+            &self.vertices,
+            &self.indices,
+            &self.meshlets,
+            &self.meshlet_vertices,
+            &self.meshlet_triangles,
+        ]
+        .iter()
+        .map(|region| u64::from(region.slots.used) * region.element_size)
+        .sum()
     }
 
     /// The bytes every region's buffer takes on the GPU, held or not: what the arena costs.
@@ -796,6 +881,7 @@ impl GeometryArena {
                         continue;
                     }
                     let range = self.insert(device, queue, &upload.vertices, &upload.indices);
+                    self.write_shadow_stream(device, queue, &range, &upload.vertices);
                     let meshlets = upload
                         .meshlets
                         .as_ref()

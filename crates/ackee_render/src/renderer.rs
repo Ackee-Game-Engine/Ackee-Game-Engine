@@ -72,6 +72,9 @@ const SHADOW_FOCUS_DISTANCE: f32 = 10.0;
 pub struct GeometryMemoryReport {
     /// Every region of the geometry arena, as allocated (held or not); 0 without an arena.
     pub arena_bytes: u64,
+    /// What the arena's regions hold of that: the rest is room each region grew into (they
+    /// double) and has not filled.
+    pub arena_held_bytes: u64,
     /// Meshes past the arena's ceiling, given buffers of their own by the frame, and their
     /// bytes.
     pub overflow_meshes: u32,
@@ -9283,12 +9286,17 @@ impl Renderer {
             .map(|(_, mesh)| mesh.own_buffer_bytes())
             .sum();
         let frame = self.frame.sync();
-        let (arena_bytes, (overflow_meshes, overflow_bytes)) =
-            frame.geometry.as_ref().map_or((0, (0, 0)), |arena| {
-                (arena.allocated_bytes(), arena.overflow_report())
+        let (arena_bytes, arena_held_bytes, (overflow_meshes, overflow_bytes)) =
+            frame.geometry.as_ref().map_or((0, 0, (0, 0)), |arena| {
+                (
+                    arena.allocated_bytes(),
+                    arena.held_bytes(),
+                    arena.overflow_report(),
+                )
             });
         GeometryMemoryReport {
             arena_bytes,
+            arena_held_bytes,
             overflow_meshes,
             overflow_bytes,
             mesh_buffer_bytes,
@@ -15955,8 +15963,10 @@ impl RenderFrame {
                 },
                 &voxel_objects,
                 &voxel_grounds,
-                crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes),
-                self.geometry.as_ref(),
+                (
+                    crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes),
+                    self.geometry.as_ref(),
+                ),
             );
         }
         // Foliage: the trees of every layer that casts shadows, as ordinary instances of their
@@ -16585,7 +16595,7 @@ impl RenderFrame {
                         0,
                         bucket as u32,
                     );
-                    meshlets.draw_bucket(&mut pass, entry, tasks);
+                    meshlets.draw_shadow_bucket(&mut pass, entry, tasks);
                 }
             }
             // The cascade's own clusters, which the traversal selected for this very
@@ -19810,7 +19820,14 @@ impl BuiltShaders {
                 .transpose()?,
             meshlet_shadow: caps
                 .gpu_driven
-                .then(|| sources.build("meshlet_shadow.wgsl", defines))
+                .then(|| {
+                    // EXPERIMENT 33d: fetch from the shadow stream.
+                    let mut defines = defines.to_vec();
+                    if crate::geometry::shadow_stream_on() {
+                        defines.push("SHADOW_STREAM");
+                    }
+                    sources.build("meshlet_shadow.wgsl", &defines)
+                })
                 .transpose()?,
             virtual_cull: caps
                 .gpu_driven

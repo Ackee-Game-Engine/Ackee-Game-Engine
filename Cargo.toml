@@ -201,8 +201,9 @@ missing_debug_implementations = "warn"
 undocumented_unsafe_blocks = "warn"
 
 # wgpu-hal 30.0.1 with the raw acceleration-structure handle wgpu 31 adds (gfx-rs/wgpu#10187),
-# which RTX Mega Geometry builds the ray scene's TLAS through (ADR 0063). Drop this when
-# the engine moves to wgpu 31. What changed is listed in third_party/PATCHES.md.
+# which RTX Mega Geometry builds the ray scene's TLAS through (ADR 0063), and the engine's own
+# D3D12 changes (28e, ADR 0076): the raw command list DLSS records into and a cache of DXC's
+# output across runs. What changed, and when each change can go, is in third_party/PATCHES.md.
 [patch.crates-io]
 wgpu-hal = { path = "third_party/wgpu-hal" }
 

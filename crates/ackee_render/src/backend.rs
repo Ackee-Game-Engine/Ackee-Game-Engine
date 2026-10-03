@@ -54,7 +54,7 @@
 //! no frame: a hit is the bytes DXC wrote for the same input.
 //!
 //! [ADR 0066]: ../../../docs/adr/0066-direct3d-12-as-a-first-class-backend.md
-//! [ADR 0076]: ../../../docs/adr/0076-dxc-output-cached-in-the-patched-wgpu-hal.md
+//! [ADR 0076]: ../../../docs/adr/0076-the-engines-own-changes-to-wgpu-hal.md
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};

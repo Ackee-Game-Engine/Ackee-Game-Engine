@@ -187,9 +187,8 @@ pub(super) fn raw_commands(
     label: &'static str,
     record: impl FnOnce(*mut c_void) -> Result<(), UpscaleError>,
 ) -> Result<wgpu::CommandBuffer, UpscaleError> {
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some(label),
-    });
+    let mut encoder =
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
     let not = |what: &str| UpscaleError::Failed(format!("{label}: the encoder is not {what}"));
     // SAFETY: the encoder is fresh and used only raw; NGX records into its list or command
     // buffer, which wgpu ends at `finish`, and nothing else touches it meanwhile. The caller
@@ -199,9 +198,7 @@ pub(super) fn raw_commands(
         match api {
             Api::D3d12 => encoder.as_hal_mut::<Dx12, _, _>(|encoder| {
                 let encoder = encoder.ok_or_else(|| not("a D3D12 encoder"))?;
-                let list = encoder
-                    .raw_command_list()
-                    .ok_or_else(|| not("recording"))?;
+                let list = encoder.raw_command_list().ok_or_else(|| not("recording"))?;
                 record(list.as_raw())
             }),
             Api::Vulkan => encoder.as_hal_mut::<Vulkan, _, _>(|encoder| {
@@ -850,10 +847,11 @@ impl Inner {
                         )
                     }
                 }
-                SrImages::Vulkan(_) => raw_commands(device, api, "ackee dlss", evaluate)
-                    .map(|commands| {
+                SrImages::Vulkan(_) => {
+                    raw_commands(device, api, "ackee dlss", evaluate).map(|commands| {
                         queue.submit([commands]);
-                    }),
+                    })
+                }
             }
         };
 

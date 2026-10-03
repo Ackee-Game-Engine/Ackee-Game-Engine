@@ -259,9 +259,8 @@ impl CommandSequence {
         Self {
             device: device.clone(),
             label,
-            encoder: device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some(label),
-            }),
+            encoder: device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) }),
             finished: Vec::new(),
             spliced: 0,
         }

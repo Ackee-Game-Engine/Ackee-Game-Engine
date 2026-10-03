@@ -126,7 +126,10 @@ fn dxc_output_is_kept_across_instances() {
     // 2. Warm: nothing compiled, the same frame.
     let (warm_frame, warm, warm_ms) = draw(SIZE).expect("the adapter is still there");
     eprintln!("warm: {warm:?}, {warm_ms:.0} ms from the instance to the first frame");
-    assert_eq!(warm.misses, 0, "the second instance compiles nothing: {warm:?}");
+    assert_eq!(
+        warm.misses, 0,
+        "the second instance compiles nothing: {warm:?}"
+    );
     assert_eq!(warm.hits, total, "{warm:?}");
     assert_eq!(warm.rejected, 0, "{warm:?}");
     assert!(
@@ -153,7 +156,10 @@ fn dxc_output_is_kept_across_instances() {
     bytes[last] ^= 0x5a;
     std::fs::write(victim, &bytes).unwrap();
     let (damaged_frame, damaged, _) = draw(SIZE).expect("the adapter is still there");
-    assert_eq!(damaged.rejected, 1, "the flipped byte is caught: {damaged:?}");
+    assert_eq!(
+        damaged.rejected, 1,
+        "the flipped byte is caught: {damaged:?}"
+    );
     assert_eq!(damaged.misses, 0, "{damaged:?}");
     assert_eq!(damaged.hits, total - 1, "{damaged:?}");
     assert_eq!(damaged.write_failures, 0, "{damaged:?}");

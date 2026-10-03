@@ -944,9 +944,19 @@ fn splicing_matches_submitting(gpu: &Gpu) {
             return;
         }
         let frame_count = frames.len();
-        let (after, splices) =
-            run_with(gpu, &scene, &mut spliced, render, AS_DOCUMENTED, frames, true);
-        assert_eq!(splices, frame_count, "one splice a frame, no early submission");
+        let (after, splices) = run_with(
+            gpu,
+            &scene,
+            &mut spliced,
+            render,
+            AS_DOCUMENTED,
+            frames,
+            true,
+        );
+        assert_eq!(
+            splices, frame_count,
+            "one splice a frame, no early submission"
+        );
         assert!(after.iter().flatten().all(|v| v.is_finite()));
         let same = after == before;
         let differing = after.iter().zip(&before).filter(|(a, b)| a != b).count();
@@ -956,7 +966,10 @@ fn splicing_matches_submitting(gpu: &Gpu) {
             after.len()
         );
         if deterministic {
-            assert!(same, "the spliced path draws what the submitting path draws");
+            assert!(
+                same,
+                "the spliced path draws what the submitting path draws"
+            );
         }
     }
 }

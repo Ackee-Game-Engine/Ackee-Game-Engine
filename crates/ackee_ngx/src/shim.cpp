@@ -411,6 +411,53 @@ bool release_device(void *device) {
 
 // ---- D3D12 ----------------------------------------------------------------------------------
 
+// With the Agility SDK, D3D12 hands each device request a device of its own (independent
+// devices) where the system runtime hands back the one device an adapter already has. NGX
+// keeps state across D3D12 devices, so shutting it down on one device while another still
+// uses it leaves the other with NVSDK_NGX_Result_FAIL_NotInitialized. A D3D12 device whose
+// last context goes while another D3D12 device still has NGX is therefore parked, with its
+// reference and its NGX still held, and shut down with the last one. Called with the lock held.
+unsigned g_d3d12_live = 0;
+ID3D12Device *g_d3d12_parked[kMaxDevices] = {};
+
+// Takes a parked device back for a new context: NGX is still initialised on it. False when
+// it is not parked.
+bool unpark_d3d12(ID3D12Device *device) {
+    for (ID3D12Device *&parked : g_d3d12_parked) {
+        if (parked == device) {
+            parked = nullptr;
+            device->Release();
+            return true;
+        }
+    }
+    return false;
+}
+
+// The last context of a live D3D12 device has gone: shut NGX down on it, or park it while
+// another D3D12 device still has NGX. Takes over one reference to the device.
+void retire_d3d12(ID3D12Device *device) {
+    g_d3d12_live -= 1;
+    if (g_d3d12_live > 0) {
+        for (ID3D12Device *&parked : g_d3d12_parked) {
+            if (parked == nullptr) {
+                parked = device;
+                return;
+            }
+        }
+    }
+    NVSDK_NGX_D3D12_Shutdown1(device);
+    device->Release();
+    if (g_d3d12_live == 0) {
+        for (ID3D12Device *&parked : g_d3d12_parked) {
+            if (parked != nullptr) {
+                NVSDK_NGX_D3D12_Shutdown1(parked);
+                parked->Release();
+                parked = nullptr;
+            }
+        }
+    }
+}
+
 struct D3d12Context : Context {
     ID3D12Device *device = nullptr;
     ID3D12CommandQueue *queue = nullptr;
@@ -503,9 +550,10 @@ void d3d12_free(D3d12Context *ctx) {
     if (ctx->device != nullptr) {
         DevicesLock guard;
         if (release_device(ctx->device)) {
-            NVSDK_NGX_D3D12_Shutdown1(ctx->device);
+            retire_d3d12(ctx->device);
+        } else {
+            ctx->device->Release();
         }
-        ctx->device->Release();
     }
     delete ctx;
 }
@@ -983,16 +1031,19 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_create_context(void *device, void *queue,
                 write_error(err, err_len, "NGX is already initialised on %u devices", kMaxDevices);
                 return ACKEE_NGX_FAILED;
             }
-            const ProjectId project = current_project_id();
-            NVSDK_NGX_Result result = NVSDK_NGX_D3D12_Init_with_ProjectID(
-                project.text, NVSDK_NGX_ENGINE_TYPE_CUSTOM, engine_version, data_path, d3d_device,
-                &common_info().info, NVSDK_NGX_Version_API);
-            if (NVSDK_NGX_FAILED(result)) {
-                write_error(err, err_len, "NVSDK_NGX_D3D12_Init_with_ProjectID failed: %s",
-                            result_name(result).c_str());
-                release_device(device);
-                return ngx_status(result);
+            if (!unpark_d3d12(d3d_device)) {
+                const ProjectId project = current_project_id();
+                NVSDK_NGX_Result result = NVSDK_NGX_D3D12_Init_with_ProjectID(
+                    project.text, NVSDK_NGX_ENGINE_TYPE_CUSTOM, engine_version, data_path,
+                    d3d_device, &common_info().info, NVSDK_NGX_Version_API);
+                if (NVSDK_NGX_FAILED(result)) {
+                    write_error(err, err_len, "NVSDK_NGX_D3D12_Init_with_ProjectID failed: %s",
+                                result_name(result).c_str());
+                    release_device(device);
+                    return ngx_status(result);
+                }
             }
+            g_d3d12_live += 1;
         }
     }
 

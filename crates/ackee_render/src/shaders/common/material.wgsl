@@ -325,10 +325,13 @@ fn material_map(
 //
 // `dims` is the size of the texture as bound -- its resident first level, which is level `top`
 // of the whole chain -- and `scale` what the UVs are multiplied by on the way to the sample
-// (the detail normal's tiling, skin's pores). The level is the one the sampler picks with 16×
-// anisotropy: log2 of the longer footprint axis over the anisotropy, or of the shorter one,
-// whichever is larger, from the same biased gradients `material_map` samples with. A quarter of
-// a level finer than that is asked for, so a level the trilinear filter just reaches is there.
+// (the detail normal's tiling, skin's pores). The level is the one a sampler with 16×
+// anisotropy picks, from the same biased gradients `material_map` samples with: it takes as many
+// taps as the footprint's longer axis is longer than its shorter one, rounded up (a twentieth
+// is forgiven, so float noise on a square footprint is not a second tap) and at most sixteen,
+// and the level is the longer axis over the taps. A quarter of a level finer than that is asked
+// for. Measured against D3D12's own sampler feedback (`examples/sampler_feedback_probe.rs`), this
+// is never coarser than what the sampler reads, and the same level nine times in ten.
 fn texture_feedback_map(index: u32, dims: vec2<u32>, scale: f32) {
     let stream = material.streams[index / 4u][index % 4u];
     if stream == 0u {
@@ -340,10 +343,10 @@ fn texture_feedback_map(index: u32, dims: vec2<u32>, scale: f32) {
     let size = vec2<f32>(dims) * scale;
     let ddx = material_bias_gradient(select(material_uv_ddx, material_uv1_ddx, second)) * size;
     let ddy = material_bias_gradient(select(material_uv_ddy, material_uv1_ddy, second)) * size;
-    let lx = length(ddx);
-    let ly = length(ddy);
-    let footprint = max(max(lx, ly) / 16.0, min(lx, ly));
-    let lod = log2(max(footprint, 1e-8));
+    let major = max(length(ddx), length(ddy));
+    let minor = max(min(length(ddx), length(ddy)), 1e-8);
+    let taps = clamp(ceil(major / minor - 0.05), 1.0, 16.0);
+    let lod = log2(max(major / taps, 1e-8));
     let level = clamp(top + i32(floor(lod - 0.25)), 0, 31);
     let word = 32u - u32(level);
     // Most pixels of a texture ask for what an earlier one already asked for: a read first

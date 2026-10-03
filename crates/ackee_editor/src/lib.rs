@@ -69,7 +69,10 @@ pub fn screenshot(
     log: LogBuffer,
     setup: impl FnOnce(&mut EditorApp),
 ) -> Result<ImageData, String> {
-    let renderer = pollster::block_on(Renderer::headless(640, 360)).map_err(|e| e.to_string())?;
+    let mut renderer =
+        pollster::block_on(Renderer::headless(640, 360)).map_err(|e| e.to_string())?;
+    // The editor shows every texture whole, whatever a game's budget says (Phase 28i).
+    renderer.set_texture_streaming_allowed(false);
     // egui writes gamma-encoded colors into non-sRGB targets, so the bytes are ready for PNG.
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
     let mut painter = gpu::UiPainter::new(&renderer, FORMAT);

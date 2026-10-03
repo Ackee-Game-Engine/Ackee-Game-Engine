@@ -112,6 +112,8 @@ pub(super) struct TextureStreaming {
     ring: Option<Arc<FeedbackRing>>,
     /// Frames read since the renderer was made: what feedback is numbered by.
     frame: u64,
+    /// Whether textures may stream at all ([`Renderer::set_texture_streaming_allowed`]).
+    allowed: bool,
 }
 
 impl std::fmt::Debug for TextureStreaming {
@@ -131,6 +133,7 @@ impl TextureStreaming {
             users: TextureUsers::default(),
             ring,
             frame: 0,
+            allowed: true,
         }
     }
 
@@ -226,6 +229,14 @@ impl Renderer {
         self.assets.settings.scalability.texture_budget_mb > 0
             && self.assets.caps.tier == Tier::Full
             && self.assets.streaming.ring.is_some()
+            && self.assets.streaming.allowed
+    }
+
+    /// Whether this renderer may stream textures at all (on by default). The editor turns it
+    /// off: a level being built shows every texture whole, whatever budget a game's preset or a
+    /// script in play mode sets.
+    pub fn set_texture_streaming_allowed(&mut self, allowed: bool) {
+        self.assets.streaming.allowed = allowed;
     }
 
     /// Bytes every texture the renderer holds takes on the GPU: material maps, sprites, the

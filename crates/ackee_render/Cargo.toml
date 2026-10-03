@@ -37,6 +37,11 @@ libloading.workspace = true
 # so it adds nothing to the build.
 windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi"] }
 
+# The sampler feedback probe (Phase 28i, `examples/sampler_feedback_probe.rs`) compiles its HLSL
+# with DXC and reads the DXGI adapter list itself: features wgpu-hal 30 already enables.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D_Dxc", "Win32_Graphics_Dxgi_Common"] }
+
 [dev-dependencies]
 # The hair tests compare the compute simulation against the CPU one. The renderer itself does
 # not depend on `ackee_anim`: the deterministic path is the engine's, and the engine is what

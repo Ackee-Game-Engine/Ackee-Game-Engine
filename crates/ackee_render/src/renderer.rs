@@ -16595,7 +16595,7 @@ impl RenderFrame {
                         0,
                         bucket as u32,
                     );
-                    meshlets.draw_shadow_bucket(&mut pass, entry, tasks);
+                    meshlets.draw_bucket(&mut pass, entry, tasks);
                 }
             }
             // The cascade's own clusters, which the traversal selected for this very
@@ -19820,14 +19820,7 @@ impl BuiltShaders {
                 .transpose()?,
             meshlet_shadow: caps
                 .gpu_driven
-                .then(|| {
-                    // EXPERIMENT 33d: fetch from the shadow stream.
-                    let mut defines = defines.to_vec();
-                    if crate::geometry::shadow_stream_on() {
-                        defines.push("SHADOW_STREAM");
-                    }
-                    sources.build("meshlet_shadow.wgsl", &defines)
-                })
+                .then(|| sources.build("meshlet_shadow.wgsl", defines))
                 .transpose()?,
             virtual_cull: caps
                 .gpu_driven

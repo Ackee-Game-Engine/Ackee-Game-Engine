@@ -8,9 +8,12 @@
 //! shadow reads the UVs and the base colour's alpha as well as the position.
 //!
 //! The cascades' GPU time is what to read (`GPU shadow cascades`), printed as frame time and
-//! frame rate. Run it as the arena is, and with `ACKEE_SHADOW_STREAM=on`, which keeps the
-//! positions and UVs again in a stream of eight floats a vertex and has the shadow pass fetch
-//! from that instead: if the pass were bound by the fetch, the stream would be faster.
+//! frame rate. Phase 33d ran it as the arena is and with `ACKEE_SHADOW_STREAM=on`, which keeps
+//! the positions and UVs again in a stream of eight floats a vertex and has the shadow pass fetch
+//! from that instead: if the pass were bound by the fetch, the stream would be faster. It was 6%
+//! faster here and 2-3% on the Veilwood, for 32 more bytes a vertex, so the stream was not kept
+//! (`docs/perf.md`, *Shadow vertex fetch*); it is on the branch `scratch/33d-shadow-stream` for
+//! a later measurement, and this bench stays to measure the cascades.
 //!
 //! ```text
 //! cargo run -p ackee_render --example shadow_fetch_bench -- [--meshes 96] [--rings 128]

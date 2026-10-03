@@ -3,6 +3,7 @@
 
 pub mod handle;
 pub mod log;
+pub mod ease;
 pub mod profile;
 pub mod spatial;
 pub mod tasks;

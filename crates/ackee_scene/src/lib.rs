@@ -134,6 +134,54 @@ pub enum AudioRequest {
     /// Hand a bus's reverb back to the scene's reverb zones, easing to what they give it over
     /// a time.
     ClearBusReverb { bus: u8, seconds: f32 },
+    /// Play a sound at a point, heard from the active camera (ABI 1.22): a one-shot, or a loop
+    /// stopped like any other. `rolloff` is `ackee_audio::Rolloff`'s index.
+    PlayAt {
+        handle: u32,
+        bus: u8,
+        path: String,
+        position: [f32; 3],
+        volume: f32,
+        min_distance: f32,
+        max_distance: f32,
+        rolloff: u8,
+        looping: bool,
+    },
+    /// Make a positional sound follow an entity from the end of this frame (ABI 1.22).
+    Attach {
+        handle: u32,
+        entity: ackee_ecs::Entity,
+    },
+}
+
+/// A line segment gameplay drew for this frame only (ABI 1.22's `debug_line`), in world space
+/// and linear RGBA, hidden behind the scene or drawn over it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DebugLineRequest {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub color: [f32; 4],
+    pub on_top: bool,
+}
+
+/// The debug lines gameplay drew this frame, drained into the renderer's debug lines beside
+/// the physics ones at the end of the frame (Phase 31d).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DebugLines {
+    pub lines: Vec<DebugLineRequest>,
+}
+
+/// Whether gameplay's debug lines are drawn: `[debug] lines` in a project or a packaged game's
+/// settings, on unless it says otherwise. Off, a frame's lines are dropped instead of drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DebugLineSettings {
+    pub enabled: bool,
+}
+
+impl Default for DebugLineSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Numbers a game keeps between runs, apart from any save (ABI 1.13): its options.

@@ -8,14 +8,16 @@ mod actions;
 mod backend;
 pub mod display;
 mod gamepad;
+pub mod text_input;
 
 use std::collections::HashSet;
 
 use ackee_core::math::Vec2;
 pub use actions::{
     AnalogBinding, AxisBinding, Binding, INPUT_RECORDING_VERSION, InputMap, InputRecording,
-    KeyEvent, MouseEvent, MouseInput, PadEvent, PadInput, WheelDirection,
+    KeyEvent, MouseEvent, MouseInput, PadEvent, PadInput, TextEvent, WheelDirection,
 };
+pub use text_input::{KeyboardLayout, TextCapture};
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::GamepadBackend;
 pub use display::{DisplayInfo, DisplayMode, MonitorInfo, PendingWindowMode, WindowMode};
@@ -134,6 +136,8 @@ pub struct Input {
     scale_factor: f32,
     /// Gamepads (`gamepad.rs`).
     pads: gamepad::Pads,
+    /// Text typed this frame, from key presses and the IME, without control characters.
+    text: String,
 }
 
 impl Input {
@@ -236,6 +240,22 @@ impl Input {
         keys
     }
 
+    /// The text the player typed this frame, from the keyboard and the IME (ABI 1.22): what a
+    /// text field adds. Control characters are not text (Backspace and Enter are keys).
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Adds typed text (the window, a replay or a test), leaving out control characters.
+    pub fn add_text(&mut self, text: &str) {
+        let before = self.text.len();
+        self.text
+            .extend(text.chars().filter(|character| !character.is_control()));
+        if self.text.len() != before {
+            self.keyboard_mouse_used();
+        }
+    }
+
     /// Records a key press or release (also used by tests and input replays).
     pub fn set_key(&mut self, key: KeyCode, down: bool) {
         if down {
@@ -280,7 +300,15 @@ impl Input {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     self.set_key(code, event.state == ElementState::Pressed);
                 }
+                if event.state == ElementState::Pressed
+                    && let Some(text) = &event.text
+                {
+                    self.add_text(text);
+                }
             }
+            // What an IME composed, once the player commits it. Composition itself waits for a
+            // game that draws it.
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) => self.add_text(text),
             WindowEvent::MouseInput { state, button, .. } => {
                 self.set_mouse_button(*button, *state == ElementState::Pressed);
             }
@@ -337,6 +365,7 @@ impl Input {
         self.cursor_delta = Vec2::ZERO;
         self.mouse_motion = Vec2::ZERO;
         self.scroll_delta = Vec2::ZERO;
+        self.text.clear();
         self.end_pad_frame();
     }
 }

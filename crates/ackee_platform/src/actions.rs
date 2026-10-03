@@ -368,10 +368,18 @@ pub struct PadEvent {
     pub input: PadInput,
 }
 
-/// The newest recording format; 2 added pads. A file names its version only from 2 on, and
-/// only when it has pads in it, so that a recording without any is written exactly as
-/// version 1 wrote it.
-pub const INPUT_RECORDING_VERSION: u32 = 2;
+/// Text the player typed in a frame (format 3): what `input_text` reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextEvent {
+    pub frame: u64,
+    pub text: String,
+}
+
+/// The newest recording format; 2 added pads and 3 typed text. A file names its version only
+/// from 2 on, and only when it has what that version added in it (2 for pads, 3 for text), so
+/// that a recording without either is written exactly as version 1 wrote it, and one with pads
+/// and no text exactly as version 2 did.
+pub const INPUT_RECORDING_VERSION: u32 = 3;
 
 /// What a recording file holds: the fields of [`InputRecording`] that are saved.
 #[derive(Default, Serialize, Deserialize)]
@@ -385,6 +393,8 @@ struct RecordingFile {
     mouse: Vec<MouseEvent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pads: Vec<PadEvent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    text: Vec<TextEvent>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -394,14 +404,17 @@ fn is_zero(value: &u32) -> bool {
 impl From<InputRecording> for RecordingFile {
     fn from(recording: InputRecording) -> Self {
         Self {
-            version: if recording.pads.is_empty() {
-                0
+            version: if !recording.text.is_empty() {
+                3
+            } else if !recording.pads.is_empty() {
+                2
             } else {
-                INPUT_RECORDING_VERSION
+                0
             },
             events: recording.events,
             mouse: recording.mouse,
             pads: recording.pads,
+            text: recording.text,
         }
     }
 }
@@ -421,6 +434,7 @@ impl TryFrom<RecordingFile> for InputRecording {
             events: file.events,
             mouse: file.mouse,
             pads: file.pads,
+            text: file.text,
             ..Default::default()
         })
     }
@@ -436,8 +450,11 @@ pub struct InputRecording {
     /// load, and still say the same thing.
     pub mouse: Vec<MouseEvent>,
     /// Left out of a file, there are no pads in it (format version 1). A file with pads in it
-    /// says `version: 2` ([`INPUT_RECORDING_VERSION`]).
+    /// says `version: 2`.
     pub pads: Vec<PadEvent>,
+    /// Text typed, by frame (format 3): left out of a file, nothing was typed. A file with text
+    /// in it says `version: 3`.
+    pub text: Vec<TextEvent>,
     /// Where the cursor was when it was last recorded, so that only its moves are. Public so
     /// that a recording can still be written as a literal with `..Default::default()`; it is
     /// not part of what a recording says, and is neither saved nor compared.
@@ -461,7 +478,10 @@ pub struct RecordedPad {
 /// saw the cursor while it was being made is not part of what it says.
 impl PartialEq for InputRecording {
     fn eq(&self, other: &Self) -> bool {
-        self.events == other.events && self.mouse == other.mouse && self.pads == other.pads
+        self.events == other.events
+            && self.mouse == other.mouse
+            && self.pads == other.pads
+            && self.text == other.text
     }
 }
 
@@ -475,6 +495,7 @@ impl InputRecording {
         // Stable, so that a press and a release written on the same frame stay in that order.
         recording.mouse.sort_by_key(|e| e.frame);
         recording.pads.sort_by_key(|e| e.frame);
+        recording.text.sort_by_key(|e| e.frame);
         Ok(recording)
     }
 
@@ -518,6 +539,10 @@ impl InputRecording {
                 PadInput::Button { button, down } => input.set_pad_button(slot, button, down),
                 PadInput::Axis { axis, value } => input.set_pad_axis(slot, axis, value),
             }
+        }
+        let start = self.text.partition_point(|e| e.frame < frame);
+        for event in self.text[start..].iter().take_while(|e| e.frame == frame) {
+            input.add_text(&event.text);
         }
     }
 
@@ -576,6 +601,12 @@ impl InputRecording {
         }
         self.last_cursor = cursor;
         self.record_pads(frame, input);
+        if !input.text().is_empty() {
+            self.text.push(TextEvent {
+                frame,
+                text: input.text().to_owned(),
+            });
+        }
     }
 
     /// Records what each pad did this frame: arrivals and departures, the axes that moved,
@@ -645,6 +676,7 @@ impl InputRecording {
         let keys = self.events.iter().map(|e| e.frame);
         keys.chain(self.mouse.iter().map(|e| e.frame))
             .chain(self.pads.iter().map(|e| e.frame))
+            .chain(self.text.iter().map(|e| e.frame))
             .max()
     }
 }
@@ -1062,7 +1094,58 @@ mod tests {
         );
         assert!(ron::from_str::<InputRecording>("(version: 1, events: [])").is_ok());
         // A format from a newer engine is refused rather than half read.
-        let newer = ron::from_str::<InputRecording>("(version: 3, events: [])");
-        assert!(newer.unwrap_err().to_string().contains("version 3"));
+        let newer = ron::from_str::<InputRecording>("(version: 4, events: [])");
+        assert!(newer.unwrap_err().to_string().contains("version 4"));
+        // Version 2 files, with pads, still load.
+        let pads: InputRecording = ron::from_str(
+            "(version: 2, events: [], pads: [(frame: 1, pad: 0, input: Connected(family: Xbox, rumble: true))])",
+        )
+        .unwrap();
+        assert_eq!(pads.pads.len(), 1);
+    }
+
+    #[test]
+    fn recorded_text_replays_exactly() {
+        // Typed text, as the window delivers it: a key's text, an IME's committed text, and
+        // control characters, which are keys and not text.
+        let mut input = Input::default();
+        let mut recording = InputRecording::default();
+        let typed = ["", "Ad", "", "\u{8}", "a l\u{e9}gende", "\u{65e5}\u{672c}\r", ""];
+        for (frame, text) in typed.iter().enumerate() {
+            input.add_text(text);
+            recording.record(frame as u64, &input);
+            input.end_frame();
+        }
+        assert_eq!(
+            recording.text,
+            [
+                TextEvent {
+                    frame: 1,
+                    text: "Ad".into()
+                },
+                TextEvent {
+                    frame: 4,
+                    text: "a l\u{e9}gende".into()
+                },
+                TextEvent {
+                    frame: 5,
+                    text: "\u{65e5}\u{672c}".into()
+                },
+            ]
+        );
+        // Saved, it says format 3; loaded and replayed, every frame reads what was typed.
+        let saved = ron::ser::to_string_pretty(&recording, ron::ser::PrettyConfig::new().depth_limit(2))
+            .unwrap();
+        assert!(saved.contains("version: 3"), "{saved}");
+        let loaded: InputRecording = ron::from_str(&saved).unwrap();
+        assert_eq!(loaded, recording);
+        let mut input = Input::default();
+        let mut read = Vec::new();
+        for frame in 0..typed.len() as u64 {
+            loaded.apply(frame, &mut input);
+            read.push(input.text().to_owned());
+            input.end_frame();
+        }
+        assert_eq!(read, ["", "Ad", "", "", "a l\u{e9}gende", "\u{65e5}\u{672c}", ""]);
     }
 }

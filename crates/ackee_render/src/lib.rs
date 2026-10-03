@@ -74,6 +74,7 @@ mod skinning;
 mod subsurface;
 pub mod surface_state;
 pub mod terrain;
+pub mod text;
 pub mod testing;
 pub mod toon;
 pub mod ui;

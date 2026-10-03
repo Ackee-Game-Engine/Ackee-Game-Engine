@@ -28,24 +28,55 @@
 //! everything (one-shots included, for their order) goes into [`Audio::events`], which the
 //! report appends as lines after the one-shots. Handles come from a counter, so the third loop
 //! of a run is handle 3 on every machine and a replay compares.
+//!
+//! # Positional sounds
+//!
+//! [`Audio::play_at`] plays a sound at a point, heard from the [`Listener`]
+//! ([`Audio::set_listener`], which the engine moves to the active camera every frame): panned by
+//! which side of the listener it is on and quieter with distance, as [`spatial`] works out. It
+//! plays on a bus like any other sound, so the bus's volume and reverb apply to it. The record
+//! keeps where each one is ([`Audio::set_position`] moves it), so what a positional sound
+//! sounds like is known without a device ([`Audio::spatial_mix`]).
 
 mod cache;
 pub mod reverb;
+pub mod spatial;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
 
+use ackee_core::math::Vec3;
 use kira::sound::PlaybackState;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
 use kira::track::{TrackBuilder, TrackHandle};
-use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, PlaybackRate, Tween};
+use kira::{
+    AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Panning, PlaybackRate, Tween,
+};
 
 pub use cache::DEFAULT_CACHE_BUDGET;
 use cache::SoundCache;
 use reverb::{ReverbControl, ReverbEffectBuilder};
 pub use reverb::{ReverbPreset, ReverbSettings};
+pub use spatial::{Listener, Rolloff, Spatial, SpatialMix};
+
+/// Positional one-shots the record keeps at most without a device to say when they end; the
+/// oldest goes first. A device reports each one's end, so with one this is never reached.
+const MAX_TRACKED_ONE_SHOTS: usize = 256;
+
+/// A positional sound, as the record keeps it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpatialSound {
+    pub bus: Bus,
+    /// Where it is now.
+    pub position: Vec3,
+    /// Its own volume, before distance.
+    pub volume: f32,
+    pub spatial: Spatial,
+    /// A loop, kept until it is stopped; a one-shot is kept until it ends.
+    pub looping: bool,
+}
 
 /// A sound that was requested, in order (useful for tests and replays).
 #[derive(Debug, Clone, PartialEq)]
@@ -161,6 +192,18 @@ pub enum AudioEvent {
         reverb: ReverbSettings,
         seconds: f32,
     },
+    /// A positional sound started, a one-shot or a loop (Phase 31a).
+    Spatial {
+        handle: SoundHandle,
+        bus: Bus,
+        path: PathBuf,
+        volume: f32,
+        position: Vec3,
+        spatial: Spatial,
+        looping: bool,
+    },
+    /// A positional sound was made to follow an entity, named as the engine names it.
+    Attach { handle: SoundHandle, entity: String },
 }
 
 impl AudioEvent {
@@ -230,6 +273,27 @@ impl AudioEvent {
                 number(reverb.pre_delay),
                 number(*seconds)
             ),
+            AudioEvent::Spatial {
+                handle,
+                bus,
+                path,
+                volume,
+                position,
+                spatial,
+                looping,
+            } => format!(
+                "spatial {handle} {} {bus} {} {} at {} {} {} range {} {} {}",
+                if *looping { "loop" } else { "once" },
+                file(path),
+                number(*volume),
+                number(position.x),
+                number(position.y),
+                number(position.z),
+                number(spatial.min_distance),
+                number(spatial.max_distance),
+                spatial.rolloff.name()
+            ),
+            AudioEvent::Attach { handle, entity } => format!("spatial {handle} attach {entity}"),
         })
     }
 }
@@ -276,6 +340,20 @@ enum Command {
         reverb: ReverbSettings,
         seconds: f32,
     },
+    PlayAt {
+        handle: SoundHandle,
+        bus: Bus,
+        path: PathBuf,
+        volume: f32,
+        position: Vec3,
+        spatial: Spatial,
+        looping: bool,
+    },
+    Position {
+        handle: SoundHandle,
+        position: Vec3,
+    },
+    Listener(Listener),
     Shutdown,
 }
 
@@ -291,6 +369,14 @@ pub struct Audio {
     live: HashSet<SoundHandle>,
     /// Where each bus's reverb was last sent, by [`Bus::index`].
     reverbs: [ReverbSettings; 4],
+    /// Where positional sounds are heard from.
+    listener: Listener,
+    /// The positional sounds the record still has: loops until they are stopped, one-shots
+    /// until the device says they ended.
+    spatial: BTreeMap<SoundHandle, SpatialSound>,
+    /// The positional sounds the device finished, sent back from the audio thread (behind a
+    /// lock only so that the resource is `Sync`).
+    finished: Option<std::sync::Mutex<Receiver<SoundHandle>>>,
 }
 
 impl std::fmt::Debug for Audio {
@@ -314,20 +400,19 @@ impl Audio {
     pub fn with_cache_budget(budget: usize) -> Self {
         let (sender, receiver) = channel();
         let (ready_send, ready_recv) = channel();
+        let (finished_send, finished_recv) = channel();
         let thread = std::thread::Builder::new()
             .name("ackee-audio".into())
-            .spawn(move || audio_thread(receiver, ready_send, budget))
+            .spawn(move || audio_thread(receiver, ready_send, finished_send, budget))
             .ok();
         match (thread, ready_recv.recv()) {
-            (Some(thread), Ok(true)) => Self {
-                sender: Some(sender),
-                thread: Some(thread),
-                played: Vec::new(),
-                events: Vec::new(),
-                next_handle: 1,
-                live: HashSet::new(),
-                reverbs: [ReverbSettings::OFF; 4],
-            },
+            (Some(thread), Ok(true)) => {
+                let mut audio = Self::silent();
+                audio.sender = Some(sender);
+                audio.thread = Some(thread);
+                audio.finished = Some(std::sync::Mutex::new(finished_recv));
+                audio
+            }
             (thread, _) => {
                 if let Some(thread) = thread {
                     let _ = thread.join();
@@ -347,6 +432,9 @@ impl Audio {
             next_handle: 1,
             live: HashSet::new(),
             reverbs: [ReverbSettings::OFF; 4],
+            listener: Listener::default(),
+            spatial: BTreeMap::new(),
+            finished: None,
         }
     }
 
@@ -422,8 +510,152 @@ impl Audio {
         });
     }
 
+    /// Plays a sound at `position` on `bus` under an id taken from [`Audio::next_handle`],
+    /// heard from the [`Listener`] as `spatial` says; a loop when `looping`, stopped like any
+    /// other with [`Audio::stop`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_at(
+        &mut self,
+        handle: SoundHandle,
+        bus: Bus,
+        path: impl AsRef<Path>,
+        position: Vec3,
+        volume: f32,
+        spatial: Spatial,
+        looping: bool,
+    ) {
+        let path = path.as_ref().to_path_buf();
+        let spatial = spatial.clamped();
+        self.events.push(AudioEvent::Spatial {
+            handle,
+            bus,
+            path: path.clone(),
+            volume,
+            position,
+            spatial,
+            looping,
+        });
+        if looping {
+            self.live.insert(handle);
+        }
+        self.spatial.insert(
+            handle,
+            SpatialSound {
+                bus,
+                position,
+                volume,
+                spatial,
+                looping,
+            },
+        );
+        self.forget_old_one_shots();
+        self.send(Command::PlayAt {
+            handle,
+            bus,
+            path,
+            volume,
+            position,
+            spatial,
+            looping,
+        });
+    }
+
+    /// Moves a positional sound. A handle that names none is ignored, and the move is not a
+    /// report line: a sound on a moving entity moves every frame.
+    pub fn set_position(&mut self, handle: SoundHandle, position: Vec3) {
+        let Some(sound) = self.spatial.get_mut(&handle) else {
+            return;
+        };
+        if sound.position == position {
+            return;
+        }
+        sound.position = position;
+        self.send(Command::Position { handle, position });
+    }
+
+    /// Records that a positional sound follows an entity, named as the report names it.
+    pub fn note_attached(&mut self, handle: SoundHandle, entity: impl Into<String>) {
+        self.events.push(AudioEvent::Attach {
+            handle,
+            entity: entity.into(),
+        });
+    }
+
+    /// Moves the listener, which every positional sound is heard from.
+    pub fn set_listener(&mut self, listener: Listener) {
+        if self.listener == listener {
+            return;
+        }
+        self.listener = listener;
+        self.send(Command::Listener(listener));
+    }
+
+    /// Where positional sounds are heard from.
+    pub fn listener(&self) -> Listener {
+        self.listener
+    }
+
+    /// A positional sound the record still has.
+    pub fn spatial_sound(&self, handle: SoundHandle) -> Option<&SpatialSound> {
+        self.spatial.get(&handle)
+    }
+
+    /// The positional sounds the record still has, oldest first.
+    pub fn spatial_handles(&self) -> impl Iterator<Item = SoundHandle> + '_ {
+        self.spatial.keys().copied()
+    }
+
+    /// What a positional sound sounds like from the listener now: the gains the device plays.
+    pub fn spatial_mix(&self, handle: SoundHandle) -> Option<SpatialMix> {
+        let sound = self.spatial.get(&handle)?;
+        Some(spatial::mix(
+            &self.listener,
+            sound.position,
+            sound.volume,
+            &sound.spatial,
+        ))
+    }
+
+    /// Forgets the positional one-shots the device has finished. The engine calls it once a
+    /// frame; without a device, one-shots are forgotten oldest first past a limit instead.
+    pub fn poll(&mut self) {
+        let Some(finished) = &self.finished else {
+            return;
+        };
+        let done: Vec<SoundHandle> = finished
+            .lock()
+            .map(|finished| finished.try_iter().collect())
+            .unwrap_or_default();
+        for handle in done {
+            if self.spatial.get(&handle).is_some_and(|sound| !sound.looping) {
+                self.spatial.remove(&handle);
+            }
+        }
+    }
+
+    fn forget_old_one_shots(&mut self) {
+        let one_shots = self.spatial.values().filter(|s| !s.looping).count();
+        if one_shots <= MAX_TRACKED_ONE_SHOTS {
+            return;
+        }
+        let excess = one_shots - MAX_TRACKED_ONE_SHOTS;
+        let oldest: Vec<SoundHandle> = self
+            .spatial
+            .iter()
+            .filter(|(_, sound)| !sound.looping)
+            .map(|(handle, _)| *handle)
+            .take(excess)
+            .collect();
+        for handle in oldest {
+            self.spatial.remove(&handle);
+        }
+    }
+
     /// Sets a loop's volume at once.
     pub fn set_volume(&mut self, handle: SoundHandle, volume: f32) {
+        if let Some(sound) = self.spatial.get_mut(&handle) {
+            sound.volume = volume;
+        }
         self.events.push(AudioEvent::Volume { handle, volume });
         self.send(Command::SetVolume {
             handle,
@@ -434,6 +666,10 @@ impl Audio {
 
     /// Sends a loop's volume towards `volume` over `seconds`.
     pub fn fade_to(&mut self, handle: SoundHandle, volume: f32, seconds: f32) {
+        // The record takes the target at once: it has no clock to fade by.
+        if let Some(sound) = self.spatial.get_mut(&handle) {
+            sound.volume = volume;
+        }
         self.events.push(AudioEvent::Fade {
             handle,
             volume,
@@ -457,6 +693,7 @@ impl Audio {
     pub fn stop(&mut self, handle: SoundHandle, seconds: f32) {
         self.events.push(AudioEvent::Stop { handle, seconds });
         self.live.remove(&handle);
+        self.spatial.remove(&handle);
         self.send(Command::Stop { handle, seconds });
     }
 
@@ -621,13 +858,72 @@ impl Mixer {
     }
 }
 
-/// A loop the device is playing, and the file it came from (so the cache knows not to drop it).
+/// A loop or a positional sound the device is playing, and the file it came from (so the cache
+/// knows not to drop it).
 struct Voice {
     sound: StaticSoundHandle,
     path: PathBuf,
+    /// Where a positional sound is, and its own volume and fade.
+    spatial: Option<VoiceSpatial>,
 }
 
-fn audio_thread(commands: Receiver<Command>, ready: Sender<bool>, budget: usize) {
+/// A fade of a positional sound's own volume, worked out here: its volume is the fade times the
+/// distance, and kira's tween would be cut short by the next move.
+#[derive(Debug, Clone, Copy)]
+struct Fade {
+    from: f32,
+    to: f32,
+    start: Instant,
+    seconds: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VoiceSpatial {
+    position: Vec3,
+    spatial: Spatial,
+    volume: f32,
+    fade: Option<Fade>,
+}
+
+impl VoiceSpatial {
+    /// Its own volume now, part way through any fade (which ends when it arrives).
+    fn volume(&mut self, now: Instant) -> f32 {
+        if let Some(fade) = self.fade {
+            let t = now.duration_since(fade.start).as_secs_f32() / fade.seconds.max(1e-3);
+            if t >= 1.0 {
+                self.fade = None;
+                self.volume = fade.to;
+            } else {
+                return fade.from + (fade.to - fade.from) * t;
+            }
+        }
+        self.volume
+    }
+
+    fn mix(&mut self, listener: &Listener, now: Instant) -> SpatialMix {
+        let volume = self.volume(now);
+        spatial::mix(listener, self.position, volume, &self.spatial)
+    }
+}
+
+/// Sets a positional voice's volume and pan from where the listener is.
+fn apply_spatial(voice: &mut Voice, listener: &Listener, now: Instant) {
+    let Some(state) = voice.spatial.as_mut() else {
+        return;
+    };
+    let mix = state.mix(listener, now);
+    voice
+        .sound
+        .set_volume(linear_to_decibels(mix.gain), tween(0.0));
+    voice.sound.set_panning(Panning(mix.pan), tween(0.0));
+}
+
+fn audio_thread(
+    commands: Receiver<Command>,
+    ready: Sender<bool>,
+    finished: Sender<SoundHandle>,
+    budget: usize,
+) {
     let mut settings = AudioManagerSettings::<DefaultBackend>::default();
     let master_reverb = settings.main_track_builder.add_effect(ReverbEffectBuilder);
     let manager = match AudioManager::<DefaultBackend>::new(settings) {
@@ -649,7 +945,33 @@ fn audio_thread(commands: Receiver<Command>, ready: Sender<bool>, budget: usize)
     let _ = ready.send(true);
     let mut cache = SoundCache::new(budget);
     let mut voices: HashMap<SoundHandle, Voice> = HashMap::new();
-    while let Ok(command) = commands.recv() {
+    let mut listener = Listener::default();
+    loop {
+        // While a positional sound is fading, wake often enough to move its volume along.
+        let fading = voices
+            .values()
+            .any(|voice| voice.spatial.is_some_and(|s| s.fade.is_some()));
+        let command = if fading {
+            match commands.recv_timeout(Duration::from_millis(15)) {
+                Ok(command) => Some(command),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match commands.recv() {
+                Ok(command) => Some(command),
+                Err(_) => break,
+            }
+        };
+        let now = Instant::now();
+        let Some(command) = command else {
+            for voice in voices.values_mut() {
+                if voice.spatial.is_some_and(|s| s.fade.is_some()) {
+                    apply_spatial(voice, &listener, now);
+                }
+            }
+            continue;
+        };
         // A file a loop is playing is never evicted: it is in use, and a volume change would
         // have to decode it again.
         let pinned: HashSet<PathBuf> = voices.values().map(|voice| voice.path.clone()).collect();
@@ -675,9 +997,74 @@ fn audio_thread(commands: Receiver<Command>, ready: Sender<bool>, budget: usize)
                 let data = data.volume(linear_to_decibels(volume)).loop_region(..);
                 match mixer.play(bus, data) {
                     Ok(sound) => {
-                        voices.insert(handle, Voice { sound, path });
+                        voices.insert(
+                            handle,
+                            Voice {
+                                sound,
+                                path,
+                                spatial: None,
+                            },
+                        );
                     }
                     Err(error) => ackee_core::log::warn!(%error, "cannot play looping sound"),
+                }
+            }
+            Command::PlayAt {
+                handle,
+                bus,
+                path,
+                volume,
+                position,
+                spatial,
+                looping,
+            } => {
+                let Some(data) = decode(&mut cache, &pinned, &path) else {
+                    // Nothing will play, so nothing will end: say so now.
+                    let _ = finished.send(handle);
+                    continue;
+                };
+                let mut state = VoiceSpatial {
+                    position,
+                    spatial,
+                    volume,
+                    fade: None,
+                };
+                let mix = state.mix(&listener, now);
+                let mut data = data
+                    .volume(linear_to_decibels(mix.gain))
+                    .panning(Panning(mix.pan));
+                if looping {
+                    data = data.loop_region(..);
+                }
+                match mixer.play(bus, data) {
+                    Ok(sound) => {
+                        voices.insert(
+                            handle,
+                            Voice {
+                                sound,
+                                path,
+                                spatial: Some(state),
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        ackee_core::log::warn!(%error, "cannot play positional sound");
+                        let _ = finished.send(handle);
+                    }
+                }
+            }
+            Command::Position { handle, position } => {
+                if let Some(voice) = voices.get_mut(&handle)
+                    && let Some(state) = voice.spatial.as_mut()
+                {
+                    state.position = position;
+                    apply_spatial(voice, &listener, now);
+                }
+            }
+            Command::Listener(moved) => {
+                listener = moved;
+                for voice in voices.values_mut() {
+                    apply_spatial(voice, &listener, now);
                 }
             }
             Command::SetVolume {
@@ -686,9 +1073,21 @@ fn audio_thread(commands: Receiver<Command>, ready: Sender<bool>, budget: usize)
                 seconds,
             } => {
                 if let Some(voice) = voices.get_mut(&handle) {
-                    voice
-                        .sound
-                        .set_volume(linear_to_decibels(volume), tween(seconds));
+                    if let Some(state) = voice.spatial.as_mut() {
+                        let from = state.volume(now);
+                        state.fade = (seconds > 0.0).then_some(Fade {
+                            from,
+                            to: volume,
+                            start: now,
+                            seconds,
+                        });
+                        state.volume = volume;
+                        apply_spatial(voice, &listener, now);
+                    } else {
+                        voice
+                            .sound
+                            .set_volume(linear_to_decibels(volume), tween(seconds));
+                    }
                 }
             }
             Command::SetPitch { handle, rate } => {
@@ -714,8 +1113,15 @@ fn audio_thread(commands: Receiver<Command>, ready: Sender<bool>, budget: usize)
             Command::Shutdown => break,
         }
         // A loop that stopped itself (the device went away, the file was a single frame) is no
-        // longer holding its file in the cache.
-        voices.retain(|_, voice| voice.sound.state() != PlaybackState::Stopped);
+        // longer holding its file in the cache, and a positional one-shot that ended is told to
+        // the record.
+        voices.retain(|handle, voice| {
+            let playing = voice.sound.state() != PlaybackState::Stopped;
+            if !playing && voice.spatial.is_some() {
+                let _ = finished.send(*handle);
+            }
+            playing
+        });
     }
 }
 
@@ -782,6 +1188,67 @@ pub fn write_wav(path: &Path, sample_rate: u32, samples: &[f32]) -> std::io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_positional_sound_is_a_report_line_with_its_place() {
+        let mut audio = Audio::silent();
+        let shot = audio.next_handle();
+        audio.play_at(
+            shot,
+            Bus::Sfx,
+            "assets/sounds/shot.wav",
+            Vec3::new(1.5, 0.0, -3.25),
+            0.8,
+            Spatial::default(),
+            false,
+        );
+        let hum = audio.next_handle();
+        audio.play_at(
+            hum,
+            Bus::Ambience,
+            "assets/sounds/hum.ogg",
+            Vec3::new(0.0, 2.0, 0.0),
+            0.5,
+            Spatial {
+                min_distance: 2.0,
+                max_distance: 12.0,
+                rolloff: Rolloff::Linear,
+            },
+            true,
+        );
+        audio.note_attached(hum, "Generator");
+        audio.stop(hum, 0.0);
+        assert_eq!(
+            audio.event_lines(Path::new("assets")),
+            [
+                "spatial 1 once sfx sounds/shot.wav 0.8 at 1.5 0 -3.25 range 1 50 inverse",
+                "spatial 2 loop ambience sounds/hum.ogg 0.5 at 0 2 0 range 2 12 linear",
+                "spatial 2 attach Generator",
+                "loop 2 stop",
+            ]
+        );
+        // The one-shots list the report has always printed is unchanged.
+        assert!(audio.played().is_empty());
+        // Moving and stopping are kept straight: the loop is gone, the one-shot still there.
+        assert!(audio.spatial_sound(hum).is_none() && !audio.is_playing(hum));
+        audio.set_position(shot, Vec3::new(-4.0, 0.0, 0.0));
+        let mix = audio.spatial_mix(shot).unwrap();
+        assert!(mix.left > mix.right, "{mix:?}");
+    }
+
+    #[test]
+    fn without_a_device_old_positional_one_shots_are_forgotten_first() {
+        let mut audio = Audio::silent();
+        let looped = audio.next_handle();
+        audio.play_at(looped, Bus::Sfx, "a.wav", Vec3::ZERO, 1.0, Spatial::default(), true);
+        for _ in 0..MAX_TRACKED_ONE_SHOTS + 10 {
+            let handle = audio.next_handle();
+            audio.play_at(handle, Bus::Sfx, "b.wav", Vec3::ZERO, 1.0, Spatial::default(), false);
+        }
+        assert_eq!(audio.spatial_handles().count(), MAX_TRACKED_ONE_SHOTS + 1);
+        assert!(audio.spatial_sound(looped).is_some(), "loops stay until stopped");
+        assert!(audio.spatial_sound(SoundHandle(2)).is_none());
+    }
 
     #[test]
     fn silent_audio_records_requests() {

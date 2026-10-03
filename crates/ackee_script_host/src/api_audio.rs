@@ -1,4 +1,4 @@
-//! ABI 1.19 engine functions: reverb on a mixer bus.
+//! ABI 1.19 engine functions: reverb on a mixer bus; and ABI 1.22's positional sounds.
 //!
 //! Both calls post an [`AudioRequest`] into the frame's [`EngineRequests`], which the engine
 //! applies at the end of the frame with every other audio change, in the order they were asked
@@ -6,13 +6,14 @@
 //! off a bus gameplay holds. They change state the whole world hears, so they are refused in a
 //! parallel tick, as loops are.
 
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 
 use ackee_scene::{AudioRequest, EngineRequests};
 use ackee_script_api::*;
 
 use crate::api::with_host;
-use crate::api_gameplay::requests;
+use crate::api_gameplay::{requests, text};
+use crate::from_abi_entity;
 
 /// The bus index the engine's audio uses (`ackee_audio::Bus::index`), or `None` for a number
 /// that names no bus. The ABI's `ACKEE_BUS_*` values are those indices.
@@ -65,6 +66,83 @@ pub(crate) unsafe extern "C" fn sound_clear_reverb(
         host,
         bus(bus_index).map(|bus| AudioRequest::ClearBusReverb { bus, seconds }),
     )
+}
+
+/// The spatial settings a module passed, or the defaults for null: 1 m to 50 m, inverse, the
+/// effects bus, a one-shot.
+fn spatial_or_default(spatial: Option<&AckeeSoundSpatial>) -> AckeeSoundSpatial {
+    spatial.copied().unwrap_or(AckeeSoundSpatial {
+        min_distance: 1.0,
+        max_distance: 50.0,
+        rolloff: ACKEE_ROLLOFF_INVERSE,
+        bus: ACKEE_BUS_SFX,
+        flags: 0,
+    })
+}
+
+pub(crate) unsafe extern "C" fn sound_play_at(
+    host: *mut c_void,
+    path: *const c_char,
+    length: usize,
+    position: *const AckeeVec3,
+    volume: f32,
+    spatial: *const AckeeSoundSpatial,
+) -> u32 {
+    // SAFETY: the module passes a valid string, and null or readable values.
+    let (Some(path), Some(position)) = (unsafe { text(path, length) }, unsafe {
+        position.as_ref()
+    }) else {
+        return 0;
+    };
+    // SAFETY: as above.
+    let spatial = spatial_or_default(unsafe { spatial.as_ref() });
+    let position = [position.x, position.y, position.z];
+    let Some(bus) = bus(spatial.bus) else {
+        return 0;
+    };
+    if !position.iter().all(|v| v.is_finite()) || !volume.is_finite() {
+        return 0;
+    }
+    with_host(host, 0, |_, world| {
+        // The handle comes from the audio's own counter, as a loop's does, so that ids stay one
+        // run of numbers.
+        let Some(audio) = world.resource_mut::<ackee_audio::Audio>() else {
+            return 0;
+        };
+        let handle = audio.next_handle().0;
+        requests(world).audio.push(AudioRequest::PlayAt {
+            handle,
+            bus,
+            path: path.to_owned(),
+            position,
+            volume,
+            min_distance: spatial.min_distance,
+            max_distance: spatial.max_distance,
+            rolloff: u8::from(spatial.rolloff == ACKEE_ROLLOFF_LINEAR),
+            looping: spatial.flags & ACKEE_SOUND_LOOP != 0,
+        });
+        handle
+    })
+}
+
+pub(crate) unsafe extern "C" fn sound_attach(
+    host: *mut c_void,
+    handle: u32,
+    entity: AckeeEntity,
+) -> AckeeStatus {
+    if handle == 0 {
+        return ACKEE_ERROR;
+    }
+    let entity = from_abi_entity(entity);
+    with_host(host, ACKEE_ERROR, |_, world| {
+        if !world.is_alive(entity) {
+            return ACKEE_ERROR;
+        }
+        requests(world)
+            .audio
+            .push(AudioRequest::Attach { handle, entity });
+        ACKEE_OK
+    })
 }
 
 #[cfg(test)]

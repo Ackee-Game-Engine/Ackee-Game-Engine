@@ -239,6 +239,8 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             layers: project.manifest.physics.layers.clone(),
         },
         net: project.manifest.net.clone(),
+        ui: project.manifest.ui.clone(),
+        debug: project.manifest.debug.clone(),
         server: None,
     };
     let config_path = out.join(LAUNCHER_FILE);

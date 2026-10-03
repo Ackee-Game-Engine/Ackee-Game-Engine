@@ -1867,6 +1867,8 @@ pub(crate) struct FrameContent {
     ui: Option<ackee_scene::ui::UiCanvas>,
     /// The images the UI names, resolved to their views while the texture pool was at hand.
     ui_images: std::collections::HashMap<String, wgpu::TextureView>,
+    /// The fonts the UI's text is drawn in (Hack alone where the world has none of its own).
+    ui_fonts: crate::text::UiFonts,
     /// Directional lights besides the main one.
     extra_directional: Vec<(Transform, DirectionalLight)>,
     local_lights: Vec<LocalLight>,
@@ -11952,10 +11954,11 @@ impl Renderer {
                     up: Vec3::Y,
                     clear_color: Camera::default().clear_color,
                 };
-                let (ui, ui_images) = self.extract_ui(world);
+                let (ui, ui_images, ui_fonts) = self.extract_ui(world);
                 let content = FrameContent {
                     ui,
                     ui_images,
+                    ui_fonts,
                     ..Default::default()
                 };
                 return FramePacket {
@@ -12033,7 +12036,7 @@ impl Renderer {
         let keeps = |bounds: Option<Aabb>| bounds.is_none_or(|bounds| rooms.keeps(graph, &bounds));
         let keeps_near =
             |at: Vec3, reach: f32| rooms.keeps(graph, &crate::rooms::sphere_bounds(at, reach));
-        let (ui, ui_images) = self.extract_ui(world);
+        let (ui, ui_images, ui_fonts) = self.extract_ui(world);
         let skinned: Vec<SkinnedEntry> = world
             .query_ref::<(
                 Entity,
@@ -12310,6 +12313,7 @@ impl Renderer {
                 .collect(),
             ui,
             ui_images,
+            ui_fonts,
             extra_directional: directional,
             local_lights,
             terrains: world
@@ -12464,18 +12468,27 @@ impl Renderer {
         self.assets.pending.writes.len()
     }
 
-    /// The UI's commands and the views of the images they name, or nothing where the world has
-    /// no canvas.
+    /// The UI's commands, the views of the images they name and the fonts its text is in, or
+    /// nothing where the world has no canvas.
     fn extract_ui(
         &self,
         world: &World,
     ) -> (
         Option<ackee_scene::ui::UiCanvas>,
         std::collections::HashMap<String, wgpu::TextureView>,
+        crate::text::UiFonts,
     ) {
         let Some(canvas) = world.resource::<ackee_scene::ui::UiCanvas>() else {
-            return (None, std::collections::HashMap::new());
+            return (
+                None,
+                std::collections::HashMap::new(),
+                crate::text::UiFonts::default(),
+            );
         };
+        let fonts = world
+            .resource::<crate::text::UiFonts>()
+            .cloned()
+            .unwrap_or_default();
         let images = world
             .resource::<crate::ui::UiTextures>()
             .map(|textures| {
@@ -12491,7 +12504,7 @@ impl Renderer {
                     .collect()
             })
             .unwrap_or_default();
-        (Some(canvas.clone()), images)
+        (Some(canvas.clone()), images, fonts)
     }
 }
 
@@ -15423,6 +15436,7 @@ impl RenderFrame {
         };
 
         let ui_images = std::mem::take(&mut content.ui_images);
+        let ui_fonts = std::mem::take(&mut content.ui_fonts);
         // The terrain's ground goes into the clipmap from its height samples, not from the
         // draw list: it has no vertex buffer for the voxelizer to read.
         let voxel_tiles: Vec<(usize, Vec<crate::voxel::TileSlot>)> = match voxelize {
@@ -17648,6 +17662,7 @@ impl RenderFrame {
                 let layer = graph.import("ui layer", targets.ui_view());
                 let canvas = content.ui.as_ref();
                 let ui_images = &ui_images;
+                let ui_fonts = &ui_fonts;
                 graph.add_pass("ui", &[], &[layer], move |ctx| {
                     let target = ctx.view(layer);
                     ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -17667,7 +17682,9 @@ impl RenderFrame {
                         multiview_mask: None,
                     });
                     if let Some(canvas) = canvas {
-                        ui.draw(device, queue, ctx.encoder, target, canvas, ui_images, size);
+                        ui.draw(
+                            device, queue, ctx.encoder, target, canvas, ui_fonts, ui_images, size,
+                        );
                     }
                 });
                 if let (Some((scene_depth, velocity, _, _)), Some(view), Some(acquired)) = (
@@ -17710,7 +17727,10 @@ impl RenderFrame {
                     graph.begin_group(RecordingGroup::in_order("record ui"));
                     graph.add_pass("ui", &[], &[output], |ctx| {
                         let target = ctx.view(output);
-                        ui.draw(device, queue, ctx.encoder, target, canvas, &ui_images, size);
+                        ui.draw(
+                            device, queue, ctx.encoder, target, canvas, &ui_fonts, &ui_images,
+                            size,
+                        );
                     });
                 }
             }

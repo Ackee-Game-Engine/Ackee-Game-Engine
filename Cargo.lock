@@ -448,6 +448,7 @@ version = "0.1.0"
 dependencies = [
  "ackee",
  "ackee_asset",
+ "ackee_audio",
  "ackee_core",
  "ackee_ecs",
  "ackee_engine",

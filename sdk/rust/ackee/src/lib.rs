@@ -42,7 +42,9 @@
 mod audio;
 mod characters;
 mod context;
+mod debug;
 mod display;
+pub mod ease;
 mod functions;
 mod hierarchy;
 mod key;
@@ -54,7 +56,9 @@ mod physics;
 mod privacy;
 mod ragdoll;
 mod reflect;
+mod sound;
 mod terrain;
+mod text;
 mod transform;
 mod weather;
 
@@ -65,6 +69,7 @@ pub use audio::{Bus, Reverb};
 pub use characters::{AnimationEvent, AnimationParameter, IntoAnimationParameter};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
+pub use ease::Ease;
 pub use functions::OwnedValue;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use key::Key;
@@ -79,7 +84,9 @@ pub use reflect::{
     AArray, AString, ArgValue, ArrayElement, AssetPath, FunctionArg, FunctionReturn, Property,
     Value,
 };
+pub use sound::{Rolloff, Spatial};
 pub use terrain::TerrainLayer;
+pub use text::Font;
 pub use transform::Transform;
 pub use weather::{Precipitation, Sound, Weather, WeatherEvent};
 
@@ -92,12 +99,12 @@ pub mod ffi {
 pub mod prelude {
     pub use crate::{
         AArray, AString, Align, AnimationParameter, AssetPath, Behaviour, Bus, CharacterMove,
-        Color, Component, Consent, Context, DisplayMode, Entity, InputDevice,
+        Color, Component, Consent, Context, DisplayMode, Ease, Entity, Font, InputDevice,
         IntoAnimationParameter, JointAxis, Key, LayerMask, LogLevel, Mat4, Monitor, MouseButton,
         NavAgent, NavHit, NavLinkKind, NavPath, NavPoint, NetMode, NetOwner, Pad, PadAxis,
         PadButton, PadFamily, PadStick, Precipitation, Quat, RagdollMode, RayHit, Rect, Reverb,
-        Shape, ShapeHit, Sharing, Sound, TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, Weather,
-        WeatherEvent, WindowMode, WindowState,
+        Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial, TerrainLayer, Transform, Value, Vec2,
+        Vec3, Vec4, Weather, WeatherEvent, WindowMode, WindowState,
     };
 }
 

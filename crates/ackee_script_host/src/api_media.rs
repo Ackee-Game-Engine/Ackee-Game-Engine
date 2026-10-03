@@ -11,7 +11,9 @@ use ackee_scene::ui::{TextAlign, UiCanvas};
 use ackee_scene::{EngineRequests, GameRandom, Rng};
 use ackee_script_api::*;
 
-use crate::api::with_host;
+use ackee_render::text::{UiFonts, measure};
+
+use crate::api::{with_host, with_host_parallel_safe};
 use crate::api_gameplay::text;
 use crate::from_abi_entity;
 
@@ -146,6 +148,102 @@ pub(crate) unsafe extern "C" fn ui_text(
     with_host(host, (), |_, world| {
         canvas(world).text([x, y], size, tint, TextAlign::from_raw(align), value);
     });
+}
+
+// ----- ABI 1.22: fonts, wrapped and measured text, the clip ---------------------------------
+
+/// The world's fonts, made (Hack alone) where there are none yet.
+fn fonts(world: &mut World) -> &mut UiFonts {
+    if world.resource::<UiFonts>().is_none() {
+        world.insert_resource(UiFonts::default());
+    }
+    world.resource_mut::<UiFonts>().expect("inserted above")
+}
+
+pub(crate) unsafe extern "C" fn ui_font(
+    host: *mut c_void,
+    path: *const c_char,
+    length: usize,
+) -> u32 {
+    // SAFETY: the module passes a valid string.
+    let Some(path) = (unsafe { text(path, length) }) else {
+        return ACKEE_FONT_DEFAULT;
+    };
+    with_host(host, ACKEE_FONT_DEFAULT, |_, world| {
+        match fonts(world).load(path) {
+            Ok(id) => id,
+            Err(error) => {
+                ackee_core::log::warn!(target: "script", %error, "the default font is used instead");
+                ACKEE_FONT_DEFAULT
+            }
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe extern "C" fn ui_text_box(
+    host: *mut c_void,
+    font: u32,
+    x: f32,
+    y: f32,
+    size: f32,
+    max_width: f32,
+    tint: *const AckeeColor,
+    align: u32,
+    value: *const c_char,
+    length: usize,
+) {
+    // SAFETY: the module passes a valid string and null or a readable color.
+    let (Some(value), tint) = (unsafe { text(value, length) }, unsafe { color(tint) }) else {
+        return;
+    };
+    with_host(host, (), |_, world| {
+        canvas(world).text_box(
+            [x, y],
+            size,
+            tint,
+            TextAlign::from_raw(align),
+            font,
+            max_width,
+            value,
+        );
+    });
+}
+
+pub(crate) unsafe extern "C" fn ui_measure_text(
+    host: *mut c_void,
+    font: u32,
+    size: f32,
+    value: *const c_char,
+    length: usize,
+    max_width: f32,
+    out: *mut AckeeVec2,
+) {
+    // SAFETY: the module passes a valid string.
+    let measured = match unsafe { text(value, length) } {
+        Some(value) => with_host_parallel_safe(host, [0.0, 0.0], |_, world| match world
+            .resource::<UiFonts>()
+        {
+            Some(fonts) => measure(fonts, font, size, value, max_width),
+            None => measure(&UiFonts::default(), font, size, value, max_width),
+        }),
+        None => [0.0, 0.0],
+    };
+    if !out.is_null() {
+        // SAFETY: the module passes a writable `AckeeVec2`.
+        unsafe {
+            *out = AckeeVec2 {
+                x: measured[0],
+                y: measured[1],
+            }
+        };
+    }
+}
+
+pub(crate) unsafe extern "C" fn ui_set_clip(host: *mut c_void, area: *const AckeeRect) {
+    // SAFETY: the module passes null or a readable rectangle.
+    let area = unsafe { rect(area) };
+    with_host(host, (), |_, world| canvas(world).set_clip(area));
 }
 
 pub(crate) unsafe extern "C" fn ui_image(

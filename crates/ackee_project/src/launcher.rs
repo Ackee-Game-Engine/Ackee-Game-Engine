@@ -57,6 +57,12 @@ pub struct LauncherConfig {
     /// The project's `[net]` settings; left out when they are the defaults.
     #[serde(default, skip_serializing_if = "is_default_net")]
     pub net: crate::NetSection,
+    /// The project's `[ui]` settings (its fallback fonts); left out when there are none.
+    #[serde(default, skip_serializing_if = "crate::UiSection::is_empty")]
+    pub ui: crate::UiSection,
+    /// The project's `[debug]` settings; left out when they are the defaults.
+    #[serde(default, skip_serializing_if = "crate::DebugSection::is_default")]
+    pub debug: crate::DebugSection,
     /// For the dedicated server only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<LauncherServer>,
@@ -312,15 +318,33 @@ mod tests {
             },
             physics: LauncherPhysics::default(),
             net: crate::NetSection::default(),
+            ui: crate::UiSection::default(),
+            debug: crate::DebugSection::default(),
             server: None,
         };
         let text = config.to_toml();
         assert!(text.starts_with("# Written by"));
         assert!(
-            !text.contains("physics") && !text.contains("[net]") && !text.contains("[server]"),
+            !text.contains("physics")
+                && !text.contains("[net]")
+                && !text.contains("[server]")
+                && !text.contains("[ui]")
+                && !text.contains("[debug]"),
             "empty sections are left out: {text}"
         );
         assert_eq!(LauncherConfig::parse(&text).unwrap(), config);
+
+        // A packaged game with its debug lines switched off and fallback fonts says so.
+        let mut shipped = config.clone();
+        shipped.debug.lines = false;
+        shipped.ui.fonts = vec!["fonts/NotoSansJP.otf".into()];
+        let text = shipped.to_toml();
+        assert!(
+            text.contains("[debug]") && text.contains("lines = false"),
+            "{text}"
+        );
+        assert!(text.contains("[ui]"), "{text}");
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), shipped);
 
         let mut layered = config.clone();
         layered.physics.layers = crate::PhysicsLayersSection {

@@ -266,7 +266,8 @@ fn cpp_timekeeping_from_gameplay_code() {
     let rust = {
         let mut world = World::new();
         let mut host = ScriptHost::new();
-        host.load_module(&mut world, common::probe_rust("a")).unwrap();
+        host.load_module(&mut world, common::probe_rust("a"))
+            .unwrap();
         let run = common::check_timekeeper(&mut host, &mut world, "probe_rust.Timekeeper");
         host.unload_all(&mut world);
         run

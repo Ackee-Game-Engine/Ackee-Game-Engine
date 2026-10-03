@@ -3323,7 +3323,8 @@ struct RenderAssetCache {
     /// Material textures a preload decoded (Phase 32b) and no material has uploaded yet, by
     /// file, the colour space their slot reads them in and whether they were decoded for the
     /// Downlevel tier. Taken by the first material that wants one; dropped with the preload.
-    preloaded_textures: HashMap<(PathBuf, ColorSpace, bool), crate::texture_settings::LoadedTexture>,
+    preloaded_textures:
+        HashMap<(PathBuf, ColorSpace, bool), crate::texture_settings::LoadedTexture>,
     /// Sprite, particle and UI images a preload decoded and nothing has uploaded yet.
     preloaded_images: HashMap<PathBuf, ackee_asset::ImageData>,
     /// Skeletons and clips of skinned glTF models, shared by their animators.
@@ -3509,7 +3510,9 @@ const SWEEP_IN_FRAME: usize = 64;
 
 fn asset_watch(world: &mut World) -> (&mut AssetWatch, f32) {
     // Real time: a paused game still picks up an edited file.
-    let now = world.resource::<Time>().map_or(0.0, Time::real_elapsed_secs);
+    let now = world
+        .resource::<Time>()
+        .map_or(0.0, Time::real_elapsed_secs);
     if world.resource::<AssetWatch>().is_none() {
         let scene_modified = world
             .resource::<GameAssets>()
@@ -5631,7 +5634,9 @@ pub(crate) fn is_cached(world: &World, dependency: &crate::preload::Dependency) 
     match dependency {
         Dependency::Model(path) => cache.models.contains_key(path),
         Dependency::Texture(path, space, downlevel) => {
-            cache.material_textures.contains_key(&(path.clone(), *space))
+            cache
+                .material_textures
+                .contains_key(&(path.clone(), *space))
                 || cache
                     .preloaded_textures
                     .contains_key(&(path.clone(), *space, *downlevel))
@@ -5667,7 +5672,10 @@ pub(crate) fn store_preloaded_texture(
     match decoded {
         Ok(texture) => {
             let cache = render_cache(world);
-            if !cache.material_textures.contains_key(&(path.to_owned(), space)) {
+            if !cache
+                .material_textures
+                .contains_key(&(path.to_owned(), space))
+            {
                 cache
                     .preloaded_textures
                     .insert((path.to_owned(), space, downlevel), texture);

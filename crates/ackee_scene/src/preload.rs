@@ -61,7 +61,9 @@ impl AssetPreloads {
 
     /// How far a preload got; `None` for an asset nothing asked for.
     pub fn state(&self, path: &str) -> Option<PreloadState> {
-        self.entries.get(&preload_key(path)).map(|entry| entry.state)
+        self.entries
+            .get(&preload_key(path))
+            .map(|entry| entry.state)
     }
 
     /// The requests made since the last call, in the order they were made.
@@ -78,7 +80,9 @@ impl AssetPreloads {
 
     /// Every preload asked for, by key.
     pub fn entries(&self) -> impl Iterator<Item = (&str, &Preload)> {
-        self.entries.iter().map(|(key, entry)| (key.as_str(), entry))
+        self.entries
+            .iter()
+            .map(|(key, entry)| (key.as_str(), entry))
     }
 
     /// The scene now playing, as preloads count them.
@@ -132,7 +136,10 @@ mod tests {
         assert_eq!(preloads.take_requests(), vec!["prefabs/boss.ron"]);
         assert!(preloads.take_requests().is_empty());
         preloads.set_state("prefabs/boss.ron", PreloadState::Ready);
-        assert_eq!(preloads.state("prefabs/boss.ron"), Some(PreloadState::Ready));
+        assert_eq!(
+            preloads.state("prefabs/boss.ron"),
+            Some(PreloadState::Ready)
+        );
         assert_eq!(preloads.state("prefabs/other.ron"), None);
     }
 

@@ -434,7 +434,10 @@ fn a_paused_cape_holds_its_pose() {
     assert_eq!(held, swinging, "the paused cape moved");
     assert_ne!(
         held,
-        mesh.positions.iter().map(|p| Vec3::from(*p)).collect::<Vec<_>>(),
+        mesh.positions
+            .iter()
+            .map(|p| Vec3::from(*p))
+            .collect::<Vec<_>>(),
         "the cape was still at rest when the game paused"
     );
     world

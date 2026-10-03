@@ -303,7 +303,10 @@ fn accept_listing(
         }
         if !decoding.contains_key(&dependency) {
             let job = dependency.clone();
-            decoding.insert(dependency.clone(), ackee_vfs::spawn_blocking(move || decode(&job)));
+            decoding.insert(
+                dependency.clone(),
+                ackee_vfs::spawn_blocking(move || decode(&job)),
+            );
         }
         if !entry.waiting.contains(&dependency) {
             entry.waiting.push(dependency);
@@ -436,8 +439,7 @@ impl Listing<'_> {
     }
 
     fn character(&mut self, file: &str) {
-        let Ok(character) =
-            ackee_scene::character::CharacterAsset::load(&self.root.join(file))
+        let Ok(character) = ackee_scene::character::CharacterAsset::load(&self.root.join(file))
         else {
             // A spawn says why; the preload leaves it to it.
             return;

@@ -22,12 +22,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ackee_engine::game::labels::ENGINE_REQUESTS;
 use ackee_engine::game::{GameAssets, GamePlugin};
 use ackee_engine::preload::BackgroundPreloads;
 use ackee_engine::prelude::*;
-use ackee_engine::game::labels::ENGINE_REQUESTS;
-use ackee_engine::schedule::{Stage, system};
 use ackee_engine::scene::{AssetPreloads, EngineRequests, PrefabRequest, PreloadState};
+use ackee_engine::schedule::{Stage, system};
 
 const SPAWN_FRAME: u64 = 120;
 const PRELOAD_FRAME: u64 = 10;
@@ -69,7 +69,9 @@ fn main() {
         }
     }
     let (Some(root), Some(scene)) = (root, scene) else {
-        eprintln!("usage: first_spawn --root <dir> --scene <scene.ron> [--pack <file>] [--preload] <prefab>...");
+        eprintln!(
+            "usage: first_spawn --root <dir> --scene <scene.ron> [--pack <file>] [--preload] <prefab>..."
+        );
         std::process::exit(2);
     };
     if let Some(pack) = &pack {
@@ -133,7 +135,8 @@ fn main() {
         }
         if let Some(list) = warming.or(spawning) {
             for (index, prefab) in list.iter().enumerate() {
-                let transform = Transform::from_translation(Vec3::new(index as f32 * 6.0 - 3.0, 0.0, 0.0));
+                let transform =
+                    Transform::from_translation(Vec3::new(index as f32 * 6.0 - 3.0, 0.0, 0.0));
                 let entity = world.spawn_bundle(transform);
                 if world.resource::<EngineRequests>().is_none() {
                     world.insert_resource(EngineRequests::default());

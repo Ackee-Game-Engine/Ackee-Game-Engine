@@ -179,18 +179,20 @@ unsafe extern "C" fn on_tick(object: *mut c_void, context: *const Context, _: f3
                 *const Vec3,
                 *const [f32; 4],
                 bool,
-            ) = table
-                .add(DEBUG_LINE)
-                .cast::<unsafe extern "C" fn(
-                    *mut c_void,
-                    *const Vec3,
-                    *const Vec3,
-                    *const [f32; 4],
-                    bool,
-                )>()
-                .read();
+            ) =
+                table
+                    .add(DEBUG_LINE)
+                    .cast::<unsafe extern "C" fn(
+                        *mut c_void,
+                        *const Vec3,
+                        *const Vec3,
+                        *const [f32; 4],
+                        bool,
+                    )>()
+                    .read();
             let mut label = [0 as c_char; 16];
-            this.label_length = key_label(context.host, KEY_W, label.as_mut_ptr(), label.len()) as i32;
+            this.label_length =
+                key_label(context.host, KEY_W, label.as_mut_ptr(), label.len()) as i32;
             let from = Vec3 {
                 x: 0.0,
                 y: this.height,
@@ -241,7 +243,11 @@ pub unsafe extern "C" fn ackee_module_init(_api: *const c_void) -> *const Module
                     1,
                     std::mem::offset_of!(Keeper, table_holds_1_22),
                 ),
-                field(c"label_length", 2, std::mem::offset_of!(Keeper, label_length)),
+                field(
+                    c"label_length",
+                    2,
+                    std::mem::offset_of!(Keeper, label_length),
+                ),
                 field(c"lines", 2, std::mem::offset_of!(Keeper, lines)),
             ],
             components: [ComponentInfo {

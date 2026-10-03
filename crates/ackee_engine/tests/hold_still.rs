@@ -152,7 +152,10 @@ fn paused_the_world_holds_still_and_the_run_repeats() {
             );
         }
         let time = sim.world().resource::<Time>().unwrap();
-        assert_eq!(time.real_elapsed() - real, Duration::from_secs_f64(1.0 / 60.0) * 90);
+        assert_eq!(
+            time.real_elapsed() - real,
+            Duration::from_secs_f64(1.0 / 60.0) * 90
+        );
         assert!(set_time_paused(sim.world_mut(), false));
         sim.step().unwrap();
         let resumed = state(sim.world());
@@ -218,8 +221,14 @@ fn at_half_speed_a_second_is_half_a_second_of_fixed_ticks() {
     };
     assert_eq!(fixed(&slow), fixed(&plain));
     let time = slow.world().resource::<Time>().unwrap();
-    assert_eq!(time.elapsed(), plain.world().resource::<Time>().unwrap().elapsed());
-    assert_eq!(time.real_elapsed(), Duration::from_secs_f64(1.0 / 60.0) * 60);
+    assert_eq!(
+        time.elapsed(),
+        plain.world().resource::<Time>().unwrap().elapsed()
+    );
+    assert_eq!(
+        time.real_elapsed(),
+        Duration::from_secs_f64(1.0 / 60.0) * 60
+    );
     let fixed_time = slow.world().resource::<FixedTime>().unwrap();
     assert_eq!(fixed_time.rate(), 1.0);
     // And a scale the clock does not take is refused, leaving it as it was.

@@ -16,21 +16,25 @@ use crate::api::{with_host, with_host_parallel_safe};
 use crate::api_gameplay::text;
 
 pub(crate) unsafe extern "C" fn time_set_paused(host: *mut c_void, paused: bool) -> AckeeStatus {
-    with_host(host, ACKEE_ERROR, |_, world| {
-        match ackee_net::role::set_time_paused(world, paused) {
+    with_host(
+        host,
+        ACKEE_ERROR,
+        |_, world| match ackee_net::role::set_time_paused(world, paused) {
             true => ACKEE_OK,
             false => ACKEE_ERROR,
-        }
-    })
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn time_set_scale(host: *mut c_void, scale: f32) -> AckeeStatus {
-    with_host(host, ACKEE_ERROR, |_, world| {
-        match ackee_net::role::set_time_scale(world, scale) {
+    with_host(
+        host,
+        ACKEE_ERROR,
+        |_, world| match ackee_net::role::set_time_scale(world, scale) {
             true => ACKEE_OK,
             false => ACKEE_ERROR,
-        }
-    })
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn time_real_delta(host: *mut c_void) -> f32 {

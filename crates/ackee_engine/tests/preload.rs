@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use ackee_engine::core::Time;
 use ackee_engine::game::{GameAssets, GamePlugin};
-use ackee_engine::prelude::*;
 use ackee_engine::preload::BackgroundPreloads;
+use ackee_engine::prelude::*;
 use ackee_engine::render::animation::Animator;
 use ackee_engine::scene::{AssetPreloads, EngineRequests, PrefabRequest, PreloadState};
 use ackee_engine::{App, Simulation};
@@ -178,7 +178,10 @@ fn a_spawn_during_its_preload_waits_and_the_run_is_the_run_without_it() {
     for (frame, (a, b)) in preloaded.iter().zip(&plain).enumerate() {
         assert_eq!(a, b, "frame {frame} differs with the preload");
     }
-    assert!(plain[3].contains("JointPose"), "the walker spawned in frame 3");
+    assert!(
+        plain[3].contains("JointPose"),
+        "the walker spawned in frame 3"
+    );
     let (_, again) = replay("again", true);
     assert_eq!(progress, again, "the progress is the same every run");
     assert_eq!(progress[3], Some(PreloadState::Ready));

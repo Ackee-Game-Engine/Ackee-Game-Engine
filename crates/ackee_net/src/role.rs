@@ -118,7 +118,10 @@ mod tests {
 /// network session is running: there every peer steps the same ticks in the same time, so the
 /// clock is the session's and the call is refused (false).
 pub fn set_time_paused(world: &mut ackee_ecs::World, paused: bool) -> bool {
-    if world.resource::<NetRole>().is_some_and(|role| role.is_networked()) {
+    if world
+        .resource::<NetRole>()
+        .is_some_and(|role| role.is_networked())
+    {
         return false;
     }
     if world.resource::<ackee_core::Time>().is_none() {
@@ -135,7 +138,10 @@ pub fn set_time_paused(world: &mut ackee_ecs::World, paused: bool) -> bool {
 /// running or the scale is not one `Time` takes: false, and the scale stays as it was. The fixed
 /// step's own rate ([`ackee_core::FixedTime::rate`]) belongs to netplay and is never touched.
 pub fn set_time_scale(world: &mut ackee_ecs::World, scale: f32) -> bool {
-    if world.resource::<NetRole>().is_some_and(|role| role.is_networked()) {
+    if world
+        .resource::<NetRole>()
+        .is_some_and(|role| role.is_networked())
+    {
         return false;
     }
     if world.resource::<ackee_core::Time>().is_none() {

@@ -4849,6 +4849,12 @@ impl Renderer {
                     label: Some("ackee virtual raster shader"),
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
                 });
+                let mesh_module = shaders.virtual_mesh.as_ref().map(|source| {
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("ackee virtual mesh shader"),
+                        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                    })
+                });
                 let (motion_formats, motion_depth_format) =
                     crate::screen_space::motion_formats(shaders.packed_depth);
                 Some(VirtualRasterer::new(
@@ -4862,6 +4868,7 @@ impl Renderer {
                         shadow_format: DEPTH_FORMAT,
                         motion_formats,
                         motion_depth_format,
+                        mesh_module: mesh_module.as_ref(),
                     },
                     cache,
                 ))
@@ -6610,6 +6617,13 @@ impl RenderFrame {
                     label: Some("ackee virtual raster shader"),
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
                 });
+            let mesh_module = shaders.virtual_mesh.as_ref().map(|source| {
+                self.device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("ackee virtual mesh shader"),
+                        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                    })
+            });
             let (motion_formats, motion_depth_format) =
                 crate::screen_space::motion_formats(shaders.packed_depth);
             rasterer.rebuild_pipelines(
@@ -6623,6 +6637,7 @@ impl RenderFrame {
                     shadow_format: DEPTH_FORMAT,
                     motion_formats,
                     motion_depth_format,
+                    mesh_module: mesh_module.as_ref(),
                 },
                 cache,
             );
@@ -12604,6 +12619,11 @@ impl RenderFrame {
             return RasterFrame::default();
         };
         let draws = !self.virtual_frame.is_empty() && !self.virtual_buckets.is_empty();
+        // After the dither is known: a dithering frame keeps off the task variants.
+        rasterer.set_path(
+            &self.device,
+            self.virtual_settings.raster.resolve(self.caps.mesh_shaders),
+        );
         let bins: Vec<(u32, u32)> = (0..self.virtual_frame.views)
             .map(|view| (culler.bin_offsets(view).0, culler.bin_capacity()))
             .collect();
@@ -12745,6 +12765,29 @@ impl Renderer {
             .virtual_meshes
             .get(asset)
             .map(|mesh| mesh.placed().cluster_offset)
+    }
+
+    /// The visibility buffer the last frame's virtual geometry raster wrote: width, height and
+    /// per pixel the packed cluster and triangle and the instance, zero where nothing was drawn.
+    /// Waits for the GPU. For the tests that hold the vertex and mesh rasters to the same ids.
+    #[doc(hidden)]
+    pub fn read_visibility(&mut self) -> Option<(u32, u32, Vec<[u32; 2]>)> {
+        let frame = self.frame.sync_mut();
+        frame
+            .virtual_rasterer
+            .as_ref()?
+            .read_visibility(&frame.device, &frame.queue)
+    }
+
+    /// Lays the mesh raster's grids out in rows of `width` workgroups instead of the device's
+    /// widest, so a test can make a bin span several rows with a few hundred clusters; `None`
+    /// puts the device's back. Nothing without mesh shaders.
+    #[doc(hidden)]
+    pub fn set_virtual_mesh_row_width(&mut self, width: Option<u32>) {
+        let frame = self.frame.sync_mut();
+        if let Some(rasterer) = frame.virtual_rasterer.as_mut() {
+            rasterer.set_mesh_row_width(&frame.device, width);
+        }
     }
 }
 
@@ -15122,6 +15165,11 @@ impl RenderFrame {
             },
         );
         self.virtual_software_frame = self.prepare_virtual_software(&view_proj);
+        let virtual_raster_path = self
+            .virtual_rasterer
+            .as_ref()
+            .filter(|_| !self.virtual_raster_frame.is_empty())
+            .map_or(crate::RasterPath::Vertex, VirtualRasterer::path);
         self.foliage_layers.retain_live(&self.drawn.foliage_sets);
         let foliage_frame = self.foliage.prepare(
             &self.device,
@@ -15209,6 +15257,8 @@ impl RenderFrame {
             vg_clusters_coarse: virtual_counts.wanted,
             vg_clusters_hardware: virtual_counts.hardware,
             vg_clusters_software: virtual_counts.software,
+            vg_raster_mesh: virtual_raster_path != crate::RasterPath::Vertex,
+            vg_raster_amplified: virtual_raster_path == crate::RasterPath::MeshAmplified,
             vg_shadow_clusters: virtual_counts.shadow,
             forward_draws: forward_batches.len() as u32,
             // Decided with the depth target, below.
@@ -18424,6 +18474,25 @@ async fn request_device(
     let mut limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
     if mesh_shaders {
         limits = limits.using_recommended_minimum_mesh_shader_values();
+        // The workgroup counts a draw may launch are the adapter's, not the minimum's: the
+        // minimum is Metal's 1,024 a dimension and in all, and a mesh draw launches a workgroup
+        // per meshlet or cluster — a virtual geometry bin is tens of thousands of them. Taking
+        // the adapter's (D3D12: 65,535 a dimension and 2^22 in all; Vulkan reports the same on
+        // NVIDIA and AMD) is what lets the draws be as wide as the hardware is. Never below
+        // the minimum, which `mesh_shader_limits` has already checked the adapter reaches.
+        let adapter_limits = adapter.limits();
+        limits.max_task_workgroup_total_count = limits
+            .max_task_workgroup_total_count
+            .max(adapter_limits.max_task_workgroup_total_count);
+        limits.max_task_workgroups_per_dimension = limits
+            .max_task_workgroups_per_dimension
+            .max(adapter_limits.max_task_workgroups_per_dimension);
+        limits.max_mesh_workgroup_total_count = limits
+            .max_mesh_workgroup_total_count
+            .max(adapter_limits.max_mesh_workgroup_total_count);
+        limits.max_mesh_workgroups_per_dimension = limits
+            .max_mesh_workgroups_per_dimension
+            .max(adapter_limits.max_mesh_workgroups_per_dimension);
     }
     // Eight storage buffers a stage, which is what the Full tier's own detection insists the
     // adapter has ([`RenderCaps::FULL_STORAGE_BUFFERS`]) and twice the downlevel default the
@@ -19033,6 +19102,8 @@ struct BuiltShaders {
     /// itself.
     virtual_cull: Option<String>,
     virtual_raster: Option<String>,
+    /// Its raster through mesh shaders, built only where the device has them.
+    virtual_mesh: Option<String>,
     virtual_software: Option<String>,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
@@ -19224,6 +19295,9 @@ impl BuiltShaders {
             virtual_raster: caps
                 .gpu_driven
                 .then(|| sources.build("virtual_raster.wgsl", defines))
+                .transpose()?,
+            virtual_mesh: (caps.gpu_driven && caps.mesh_shaders)
+                .then(|| sources.build("virtual_mesh.wgsl", defines))
                 .transpose()?,
             virtual_software: caps
                 .gpu_driven

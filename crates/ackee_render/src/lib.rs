@@ -176,7 +176,8 @@ pub use terrain::{
 };
 pub use toon::{OutlineSettings, ToonSettings};
 pub use virtual_geometry::{
-    PAGE_BYTES, PAGE_WORDS, StreamingSettings, VirtualMesh, VirtualSettings,
+    PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh, VirtualRasterPath,
+    VirtualSettings,
 };
 pub use visibility::Visibility;
 

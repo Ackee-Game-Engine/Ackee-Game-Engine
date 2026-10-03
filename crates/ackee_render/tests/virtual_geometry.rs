@@ -18,8 +18,8 @@ use ackee_core::math::{Mat4, Vec3};
 use ackee_ecs::World;
 use ackee_geometry::{Mesh, Part, Vertex};
 use ackee_render::{
-    Camera, DirectionalLight, MaterialDesc, RenderError, Renderer, Tier, VirtualMesh,
-    VirtualMeshRenderer, VirtualSettings,
+    Appearance, Camera, DirectionalLight, MaterialDesc, RenderError, Renderer, Tier, VirtualMesh,
+    VirtualMeshRenderer, VirtualRasterPath, VirtualSettings,
 };
 use ackee_scene::Transform;
 
@@ -58,6 +58,41 @@ fn headless_renderer() -> Option<Renderer> {
         }
         Err(e) => panic!("failed to create headless renderer: {e}"),
     }
+}
+
+/// The rasters this device draws virtual geometry with: the vertex path everywhere, and the mesh
+/// path where it has mesh shaders (Phase 28g). The tests that look at a frame run over each, so
+/// both are held to the same tolerances; `ACKEE_MESH_SHADERS=off` runs them on the vertex path
+/// alone.
+fn rasters(renderer: &Renderer) -> Vec<VirtualRasterPath> {
+    let mut rasters = vec![VirtualRasterPath::Vertex];
+    if renderer.caps().mesh_shaders {
+        rasters.push(VirtualRasterPath::Mesh);
+    }
+    rasters
+}
+
+/// Draws virtual geometry with `raster` from the next frame on, keeping every other setting.
+fn set_raster(renderer: &mut Renderer, raster: VirtualRasterPath) {
+    renderer.set_virtual_geometry(VirtualSettings {
+        raster,
+        ..renderer.virtual_geometry_settings()
+    });
+}
+
+/// That the last frame drew with `raster`, so a test of the mesh path is not quietly a second
+/// run of the vertex one.
+fn assert_drew_with(renderer: &Renderer, raster: VirtualRasterPath) {
+    let stats = renderer.stats();
+    let wanted = raster.resolve(renderer.caps().mesh_shaders);
+    assert_eq!(
+        (stats.vg_raster_mesh, stats.vg_raster_amplified),
+        (
+            wanted != ackee_render::RasterPath::Vertex,
+            wanted == ackee_render::RasterPath::MeshAmplified
+        ),
+        "the frame was drawn with {raster:?}"
+    );
 }
 
 /// A sphere of enough triangles for a DAG several levels deep, which is what makes a cut
@@ -449,8 +484,13 @@ fn level_zero_shades_like_the_vertex_path() {
         ..renderer.virtual_geometry_settings()
     });
     let world = world(&mut renderer, asset, 3.0);
-    settle(&mut renderer, &world);
-    let virtual_frame = renderer.read_pixels().unwrap();
+    let mut virtual_frames = Vec::new();
+    for raster in rasters(&renderer) {
+        set_raster(&mut renderer, raster);
+        settle(&mut renderer, &world);
+        assert_drew_with(&renderer, raster);
+        virtual_frames.push((raster, renderer.read_pixels().unwrap()));
+    }
     // The same triangles through the ordinary path.
     let data = ackee_asset::MeshData {
         positions: mesh.vertices.iter().map(|v| v.position).collect(),
@@ -480,10 +520,20 @@ fn level_zero_shades_like_the_vertex_path() {
     ));
     renderer.render_world(&vertex_world).unwrap();
     let vertex_frame = renderer.read_pixels().unwrap();
+    for (raster, virtual_frame) in &virtual_frames {
+        level_zero_matches(*raster, virtual_frame, &vertex_frame);
+    }
+}
+
+fn level_zero_matches(
+    raster: VirtualRasterPath,
+    virtual_frame: &ackee_asset::ImageData,
+    vertex_frame: &ackee_asset::ImageData,
+) {
     if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
         let dir = std::path::PathBuf::from(dir);
         virtual_frame
-            .save_png(dir.join("virtual_level0.png"))
+            .save_png(dir.join(format!("virtual_level0_{raster:?}.png")))
             .unwrap();
         vertex_frame
             .save_png(dir.join("vertex_level0.png"))
@@ -506,7 +556,7 @@ fn level_zero_shades_like_the_vertex_path() {
             height: virtual_frame.height,
             rgba8: diff,
         }
-        .save_png(dir.join("level0_diff.png"))
+        .save_png(dir.join(format!("level0_diff_{raster:?}.png")))
         .unwrap();
     }
 
@@ -525,7 +575,8 @@ fn level_zero_shades_like_the_vertex_path() {
     let error = total as f32 / (virtual_frame.rgba8.len() / 4 * 3) as f32;
     assert!(
         error < 1.0,
-        "the visibility path and the vertex path differ by {error:.3} levels per channel"
+        "{raster:?}: the visibility path and the vertex path differ by {error:.3} levels per \
+         channel"
     );
 }
 
@@ -575,17 +626,33 @@ fn a_virtual_model_casts_a_shadow() {
         world
     };
 
-    let with_statue = build(true);
-    settle(&mut renderer, &with_statue);
-    let shadowed = renderer.read_pixels().unwrap();
-    let without = build(false);
-    renderer.render_world(&without).unwrap();
-    let plain = renderer.read_pixels().unwrap();
-    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
-        let dir = std::path::PathBuf::from(dir);
-        shadowed.save_png(dir.join("virtual_shadow.png")).unwrap();
-        plain.save_png(dir.join("virtual_shadow_none.png")).unwrap();
+    for raster in rasters(&renderer) {
+        set_raster(&mut renderer, raster);
+        let with_statue = build(true);
+        settle(&mut renderer, &with_statue);
+        assert_drew_with(&renderer, raster);
+        let shadowed = renderer.read_pixels().unwrap();
+        let stats = renderer.stats();
+        let without = build(false);
+        renderer.render_world(&without).unwrap();
+        let plain = renderer.read_pixels().unwrap();
+        if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+            let dir = std::path::PathBuf::from(dir);
+            shadowed
+                .save_png(dir.join(format!("virtual_shadow_{raster:?}.png")))
+                .unwrap();
+            plain.save_png(dir.join("virtual_shadow_none.png")).unwrap();
+        }
+        shadow_falls(raster, &shadowed, &plain, &stats);
     }
+}
+
+fn shadow_falls(
+    raster: VirtualRasterPath,
+    shadowed: &ackee_asset::ImageData,
+    plain: &ackee_asset::ImageData,
+    stats: &ackee_render::RenderStats,
+) {
 
     // Pixels in the bottom third of the frame are floor: the statue itself is above them, so
     // anything that darkened there is its shadow and not the statue covering the floor.
@@ -602,14 +669,13 @@ fn a_virtual_model_casts_a_shadow() {
     }
     assert!(
         darkened > width * rows / 200,
-        "only {darkened} floor pixels darkened: the statue casts no shadow"
+        "{raster:?}: only {darkened} floor pixels darkened: the statue casts no shadow"
     );
     // The cascades pick a cut of their own, coarser than the camera's: a shadow edge is a few
     // texels of blur wide, and detail finer than that is triangles nothing can see.
-    let stats = renderer.stats();
     assert!(
         stats.vg_shadow_clusters > 0,
-        "the cascades selected no clusters"
+        "{raster:?}: the cascades selected no clusters"
     );
 }
 
@@ -639,7 +705,15 @@ fn the_compute_rasterizer_draws_what_the_hardware_draws() {
         panic!("the renderer would not take the asset on a Full tier");
     };
     let world = world(&mut renderer, asset, 3.0);
+    // The hardware half of the comparison is whichever raster draws the large bin, and the
+    // small bin too when the compute rasterizer is off: both are held to it.
+    for raster in rasters(&renderer) {
+        set_raster(&mut renderer, raster);
+        compute_matches_hardware(&mut renderer, &world, raster);
+    }
+}
 
+fn compute_matches_hardware(renderer: &mut Renderer, world: &World, raster: VirtualRasterPath) {
     let mut frames = Vec::new();
     let mut software_clusters = 0;
     for software_raster in [true, false] {
@@ -647,7 +721,8 @@ fn the_compute_rasterizer_draws_what_the_hardware_draws() {
             software_raster,
             ..renderer.virtual_geometry_settings()
         });
-        settle(&mut renderer, &world);
+        settle(renderer, world);
+        assert_drew_with(renderer, raster);
         if software_raster {
             software_clusters = renderer.stats().vg_clusters_software;
         }
@@ -656,17 +731,17 @@ fn the_compute_rasterizer_draws_what_the_hardware_draws() {
     if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
         let dir = std::path::PathBuf::from(dir);
         frames[0]
-            .save_png(dir.join("virtual_software.png"))
+            .save_png(dir.join(format!("virtual_software_{raster:?}.png")))
             .unwrap();
         frames[1]
-            .save_png(dir.join("virtual_hardware.png"))
+            .save_png(dir.join(format!("virtual_hardware_{raster:?}.png")))
             .unwrap();
     }
     // A sphere three metres away is most of a screen of clusters a few pixels across, so this
     // is not a test that quietly passes because nothing took the compute path.
     assert!(
         software_clusters > 0,
-        "no cluster came out small enough for the compute rasterizer"
+        "{raster:?}: no cluster came out small enough for the compute rasterizer"
     );
 
     let total: u64 = frames[0]
@@ -688,7 +763,8 @@ fn the_compute_rasterizer_draws_what_the_hardware_draws() {
     // the depth wrong would be tens.
     assert!(
         error < 1.0,
-        "the compute rasterizer and the hardware one differ by {error:.3} levels per channel"
+        "{raster:?}: the compute rasterizer and the hardware one differ by {error:.3} levels \
+         per channel"
     );
 }
 
@@ -719,6 +795,19 @@ fn the_pre_pass_sees_a_virtual_model() {
     };
     let floor = renderer.upload_mesh(&ackee_asset::MeshData::plane(1.0, 1.0));
     let material = renderer.create_material(MaterialDesc::default());
+    for raster in rasters(&renderer) {
+        set_raster(&mut renderer, raster);
+        pre_pass_sees(&mut renderer, asset, floor, material, raster);
+    }
+}
+
+fn pre_pass_sees(
+    renderer: &mut Renderer,
+    asset: ackee_core::Handle<VirtualMesh>,
+    floor: ackee_core::Handle<ackee_render::Mesh>,
+    material: ackee_core::Handle<ackee_render::Material>,
+    raster: VirtualRasterPath,
+) {
     let mut world = World::new();
     world.spawn_bundle((
         Transform::from_xyz(0.0, -1.0, 0.0).with_scale(Vec3::splat(12.0)),
@@ -754,22 +843,27 @@ fn the_pre_pass_sees_a_virtual_model() {
             ..Default::default()
         });
     };
-    settings(&mut renderer, None);
-    settle(&mut renderer, &world);
+    settings(renderer, None);
+    settle(renderer, &world);
+    assert_drew_with(renderer, raster);
     let plain = renderer.read_pixels().unwrap();
     settings(
-        &mut renderer,
+        renderer,
         Some(ackee_render::AmbientOcclusion {
             radius: 0.8,
             intensity: 1.5,
         }),
     );
-    settle(&mut renderer, &world);
+    settle(renderer, &world);
     let occluded = renderer.read_pixels().unwrap();
     if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
         let dir = std::path::PathBuf::from(dir);
-        plain.save_png(dir.join("virtual_ao_off.png")).unwrap();
-        occluded.save_png(dir.join("virtual_ao_on.png")).unwrap();
+        plain
+            .save_png(dir.join(format!("virtual_ao_off_{raster:?}.png")))
+            .unwrap();
+        occluded
+            .save_png(dir.join(format!("virtual_ao_on_{raster:?}.png")))
+            .unwrap();
     }
 
     // The bottom quarter of the frame is floor, with the statue standing above it: any pixel
@@ -786,17 +880,17 @@ fn the_pre_pass_sees_a_virtual_model() {
     let shaded = darkened(&plain, &occluded);
     assert!(
         shaded > pixels / 400,
-        "only {shaded} pixels darkened: the statue is not in the pre-pass"
+        "{raster:?}: only {shaded} pixels darkened: the statue is not in the pre-pass"
     );
 
     // And it is the statue doing it. The same floor on its own is open ground, which ambient
     // occlusion has nothing to darken — so what darkened above was occluded by geometry the
     // pre-pass knows about only through the visibility buffer.
     world.despawn(statue);
-    settle(&mut renderer, &world);
+    settle(renderer, &world);
     let floor_occluded = renderer.read_pixels().unwrap();
-    settings(&mut renderer, None);
-    settle(&mut renderer, &world);
+    settings(renderer, None);
+    settle(renderer, &world);
     let floor_plain = renderer.read_pixels().unwrap();
     let alone = darkened(&floor_plain, &floor_occluded);
     assert!(
@@ -871,12 +965,20 @@ fn the_cut_changes_without_popping() {
         changes
     };
 
-    let coarse = walk(&mut renderer, 1.0);
-    let fine = walk(&mut renderer, 1e-4);
+    for raster in rasters(&renderer) {
+        set_raster(&mut renderer, raster);
+        let coarse = walk(&mut renderer, 1.0);
+        assert_drew_with(&renderer, raster);
+        let fine = walk(&mut renderer, 1e-4);
+        no_pops(raster, &coarse, &fine);
+    }
+}
+
+fn no_pops(raster: VirtualRasterPath, coarse: &[f32], fine: &[f32]) {
     assert_eq!(coarse.len(), fine.len());
     let (excess, step) = coarse
         .iter()
-        .zip(&fine)
+        .zip(fine)
         .enumerate()
         .map(|(step, (a, b))| (a - b, step))
         .fold(
@@ -892,7 +994,8 @@ fn the_cut_changes_without_popping() {
     // of levels there, in one step and nowhere else.
     assert!(
         excess < 1.0,
-        "step {step} of closing in changed by {excess:.2} levels per channel more than the same          step of a cut that never moves"
+        "{raster:?}: step {step} of closing in changed by {excess:.2} levels per channel more \
+         than the same step of a cut that never moves"
     );
 }
 
@@ -921,4 +1024,329 @@ fn a_downlevel_device_has_no_cluster_path() {
         upload(&mut renderer, "downlevel", sphere(40, 56)).is_none(),
         "a Downlevel device has no resident page buffer and must refuse the asset"
     );
+}
+
+/// How alike two visibility buffers are: the share of pixels holding the same cluster, triangle
+/// and instance, and how many pixels one drew and the other left empty.
+fn compare_visibility(a: &[[u32; 2]], b: &[[u32; 2]]) -> (f64, usize) {
+    assert_eq!(a.len(), b.len(), "the visibility buffers are the same size");
+    let same = a.iter().zip(b).filter(|(p, q)| p == q).count();
+    let coverage = a
+        .iter()
+        .zip(b)
+        .filter(|(p, q)| (p[0] == 0) != (q[0] == 0))
+        .count();
+    (same as f64 / a.len() as f64, coverage)
+}
+
+/// The mean absolute difference between two frames, in 8-bit levels per colour channel.
+fn mean_error(a: &ackee_asset::ImageData, b: &ackee_asset::ImageData) -> f32 {
+    let total: u64 = a
+        .rgba8
+        .chunks(4)
+        .zip(b.rgba8.chunks(4))
+        .map(|(p, q)| {
+            p[..3]
+                .iter()
+                .zip(&q[..3])
+                .map(|(x, y)| u64::from(x.abs_diff(*y)))
+                .sum::<u64>()
+        })
+        .sum();
+    total as f32 / (a.rgba8.len() / 4 * 3) as f32
+}
+
+/// A statue over a floor under a shadowing sun: the camera's raster and the cascades both draw
+/// clusters, so a frame compared between two rasters compares both.
+fn lit_world(
+    renderer: &mut Renderer,
+    asset: ackee_core::Handle<VirtualMesh>,
+) -> (World, ackee_ecs::Entity) {
+    let floor = renderer.upload_mesh(&ackee_asset::MeshData::plane(1.0, 1.0));
+    let material = renderer.create_material(MaterialDesc::default());
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, -1.2, 0.0).with_scale(Vec3::splat(12.0)),
+        ackee_render::MeshRenderer {
+            mesh: floor,
+            material,
+        },
+    ));
+    let statue = world.spawn_bundle((
+        Transform::default(),
+        VirtualMeshRenderer { asset, material },
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 1.0, 3.6).looking_at(Vec3::new(0.0, -0.3, 0.0), Vec3::Y),
+        Camera::default(),
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_at(Vec3::new(-0.3, -1.0, 0.6), Vec3::Y),
+        DirectionalLight::default(),
+    ));
+    (world, statue)
+}
+
+/// The mesh raster writes the visibility buffer the vertex raster writes.
+///
+/// Both fetch a vertex with the same `vg_vertex` and place it with the same product of the same
+/// matrices, emit the same triangles in the same winding, and write the same ids — so the
+/// rasterizer should be handed the same thing and resolve every pixel the same way. What could
+/// still differ is a tie: two triangles at exactly one depth at one pixel, drawn in a different
+/// order. The traversal appends a bin's clusters in whatever order its threads arrive, so the
+/// vertex path itself does not promise the order from one frame to the next either.
+///
+/// The frames are compared too, shadows included, because the cascades are drawn by the same
+/// two paths and the visibility buffer says nothing about them.
+#[test]
+fn the_mesh_raster_draws_what_the_vertex_raster_draws() {
+    let _gpu = one_at_a_time();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full || !renderer.caps().mesh_shaders {
+        eprintln!("skipping: the mesh raster needs the Full tier and mesh shaders");
+        return;
+    }
+    let Some(asset) = upload(&mut renderer, "mesh_raster", sphere(56, 72)) else {
+        panic!("the renderer would not take the asset on a Full tier");
+    };
+    let (world, _) = lit_world(&mut renderer, asset);
+    let mut drawn = Vec::new();
+    for raster in [
+        VirtualRasterPath::Vertex,
+        VirtualRasterPath::Mesh,
+        VirtualRasterPath::MeshAmplified,
+    ] {
+        set_raster(&mut renderer, raster);
+        settle(&mut renderer, &world);
+        assert_drew_with(&renderer, raster);
+        let frame = renderer.read_pixels().unwrap();
+        let (_, _, ids) = renderer.read_visibility().expect("a visibility buffer");
+        if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+            frame
+                .save_png(std::path::PathBuf::from(dir).join(format!("raster_{raster:?}.png")))
+                .unwrap();
+        }
+        drawn.push((raster, frame, ids, renderer.stats()));
+    }
+    let (_, vertex_frame, vertex_ids, vertex_stats) = &drawn[0];
+    let covered = vertex_ids.iter().filter(|id| id[0] != 0).count();
+    assert!(
+        covered * 10 > vertex_ids.len(),
+        "the statue covers only {covered} of {} pixels",
+        vertex_ids.len()
+    );
+    assert!(
+        vertex_stats.vg_shadow_clusters > 0,
+        "the cascades drew no clusters"
+    );
+    for (raster, frame, ids, _) in &drawn[1..] {
+        let (same, coverage) = compare_visibility(vertex_ids, ids);
+        let error = mean_error(vertex_frame, frame);
+        eprintln!(
+            "{raster:?} against Vertex: {:.4}% of ids identical, {coverage} pixels covered by one \
+             and not the other, frames {error:.4} levels apart",
+            same * 100.0
+        );
+        assert!(
+            same >= 0.999,
+            "{raster:?}: only {:.3}% of the visibility buffer matches the vertex raster's",
+            same * 100.0
+        );
+        assert!(
+            coverage * 10_000 <= ids.len(),
+            "{raster:?}: {coverage} pixels are drawn by one raster and empty in the other"
+        );
+        assert!(
+            error < 0.05,
+            "{raster:?}: the frame is {error:.4} levels from the vertex raster's"
+        );
+    }
+}
+
+/// A bin wider than one row of the mesh grid is drawn whole.
+///
+/// A mesh dispatch counts at most `max_mesh_workgroups_per_dimension` workgroups a dimension,
+/// and a bin can hold more clusters than that, so `cs_vg_mesh_args` lays a bin out in rows and
+/// a workgroup finds its cluster by its row and column. Rows of three make the statue's bin a
+/// grid of many rows with a partial last one, which is the arithmetic that has to be right —
+/// and rows of three task batches (192 clusters each) do the same for the amplified path.
+#[test]
+fn a_bin_wider_than_one_dispatch_row_is_drawn_whole() {
+    let _gpu = one_at_a_time();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full || !renderer.caps().mesh_shaders {
+        eprintln!("skipping: the mesh raster needs the Full tier and mesh shaders");
+        return;
+    }
+    let Some(asset) = upload(&mut renderer, "wide_bin", sphere(160, 200)) else {
+        panic!("the renderer would not take the asset on a Full tier");
+    };
+    // The source mesh, so the bin is every level-zero cluster facing the camera.
+    renderer.set_virtual_geometry(VirtualSettings {
+        error: 1e-4,
+        ..renderer.virtual_geometry_settings()
+    });
+    let world = world(&mut renderer, asset, 3.0);
+    set_raster(&mut renderer, VirtualRasterPath::Mesh);
+    settle(&mut renderer, &world);
+    let (_, _, whole) = renderer.read_visibility().expect("a visibility buffer");
+    let clusters = renderer.stats().vg_clusters_hardware;
+    assert!(
+        clusters > 3 * 64 * 2,
+        "{clusters} clusters do not span three rows of task batches"
+    );
+    renderer.set_virtual_mesh_row_width(Some(3));
+    for raster in [VirtualRasterPath::Mesh, VirtualRasterPath::MeshAmplified] {
+        set_raster(&mut renderer, raster);
+        settle(&mut renderer, &world);
+        assert_drew_with(&renderer, raster);
+        let (_, _, rows) = renderer.read_visibility().expect("a visibility buffer");
+        let (same, coverage) = compare_visibility(&whole, &rows);
+        eprintln!(
+            "{raster:?} in rows of 3 against one row: {:.4}% identical, {coverage} pixels \
+             covered by one and not the other",
+            same * 100.0
+        );
+        assert!(
+            coverage * 10_000 <= rows.len() && same >= 0.999,
+            "{raster:?} in rows of three drew a different statue: {:.3}% identical, {coverage} \
+             pixels covered by one alone",
+            same * 100.0
+        );
+    }
+    renderer.set_virtual_mesh_row_width(None);
+}
+
+/// A virtual model under an appearance override's opacity dithers the same on both rasters:
+/// the visibility buffer keeps the cells the override keeps, and its shadow thins with it.
+#[test]
+fn a_dithered_virtual_model_looks_the_same_on_both_rasters() {
+    let _gpu = one_at_a_time();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: virtual geometry needs the Full tier");
+        return;
+    }
+    let Some(asset) = upload(&mut renderer, "dithered", sphere(48, 64)) else {
+        panic!("the renderer would not take the asset on a Full tier");
+    };
+    let (mut world, statue) = lit_world(&mut renderer, asset);
+    let whole = {
+        settle(&mut renderer, &world);
+        renderer.read_pixels().unwrap()
+    };
+    world
+        .insert(
+            statue,
+            Appearance {
+                opacity: 0.5,
+                ..Appearance::PLAIN
+            },
+        )
+        .unwrap();
+    let mut rasters = rasters(&renderer);
+    if renderer.caps().mesh_shaders {
+        // A dithering frame keeps off the task variants and draws through the plain mesh path.
+        rasters.push(VirtualRasterPath::MeshAmplified);
+    }
+    let mut frames = Vec::new();
+    for raster in rasters {
+        set_raster(&mut renderer, raster);
+        settle(&mut renderer, &world);
+        let stats = renderer.stats();
+        assert_eq!(
+            stats.vg_raster_mesh,
+            raster != VirtualRasterPath::Vertex && renderer.caps().mesh_shaders,
+            "{raster:?}"
+        );
+        assert!(
+            !stats.vg_raster_amplified,
+            "{raster:?}: a dithering frame drew through the task stage"
+        );
+        let frame = renderer.read_pixels().unwrap();
+        let (_, _, ids) = renderer.read_visibility().expect("a visibility buffer");
+        if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+            frame
+                .save_png(std::path::PathBuf::from(dir).join(format!("dithered_{raster:?}.png")))
+                .unwrap();
+        }
+        frames.push((raster, frame, ids));
+    }
+    let (_, vertex_frame, vertex_ids) = &frames[0];
+    // Half the statue's pixels show the floor through it: the dither is there at all.
+    let through = mean_error(&whole, vertex_frame);
+    assert!(
+        through > 1.0,
+        "the dithered statue is {through:.3} levels from the whole one: no dither"
+    );
+    for (raster, frame, ids) in &frames[1..] {
+        let (same, coverage) = compare_visibility(vertex_ids, ids);
+        let error = mean_error(vertex_frame, frame);
+        eprintln!(
+            "dithered {raster:?} against Vertex: {:.4}% of ids identical, {coverage} pixels \
+             covered by one alone, frames {error:.4} levels apart",
+            same * 100.0
+        );
+        assert!(
+            same >= 0.999 && error < 0.05,
+            "dithered {raster:?}: {:.3}% of ids identical, frames {error:.4} levels apart",
+            same * 100.0
+        );
+    }
+}
+
+/// `VirtualRasterPath` picks the mesh raster where the device has mesh shaders and the vertex
+/// raster where it has not, whatever it asks for — and the frame's statistics say which drew.
+#[test]
+fn the_raster_path_follows_the_caps() {
+    use ackee_render::RasterPath;
+    for (asked, with, without) in [
+        (VirtualRasterPath::Auto, RasterPath::Mesh, RasterPath::Vertex),
+        (VirtualRasterPath::Vertex, RasterPath::Vertex, RasterPath::Vertex),
+        (VirtualRasterPath::Mesh, RasterPath::Mesh, RasterPath::Vertex),
+        (
+            VirtualRasterPath::MeshAmplified,
+            RasterPath::MeshAmplified,
+            RasterPath::Vertex,
+        ),
+    ] {
+        assert_eq!(asked.resolve(true), with, "{asked:?} with mesh shaders");
+        assert_eq!(asked.resolve(false), without, "{asked:?} without");
+    }
+    assert_eq!(
+        VirtualSettings::default().raster,
+        VirtualRasterPath::Auto,
+        "the default follows the device"
+    );
+
+    let _gpu = one_at_a_time();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: virtual geometry needs the Full tier");
+        return;
+    }
+    let Some(asset) = upload(&mut renderer, "caps", sphere(40, 56)) else {
+        panic!("the renderer would not take the asset on a Full tier");
+    };
+    let world = world(&mut renderer, asset, 3.0);
+    eprintln!("mesh shaders: {}", renderer.caps().mesh_shaders);
+    for raster in [
+        VirtualRasterPath::Auto,
+        VirtualRasterPath::Vertex,
+        VirtualRasterPath::Mesh,
+        VirtualRasterPath::MeshAmplified,
+    ] {
+        set_raster(&mut renderer, raster);
+        settle(&mut renderer, &world);
+        assert_drew_with(&renderer, raster);
+        assert!(renderer.stats().vg_clusters > 0, "{raster:?} drew nothing");
+    }
 }

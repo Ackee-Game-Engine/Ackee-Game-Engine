@@ -229,6 +229,12 @@ pub struct VirtualGeometryDesc {
     /// draws` holds them to.
     #[reflect(label = "Compute rasterizer")]
     pub software_raster: bool,
+    /// How the hardware raster draws its clusters: through mesh shaders where the GPU has them
+    /// (`Auto`, the default), or always as indirect draws through a vertex shader. The two draw
+    /// the same picture — `the_mesh_raster_draws_what_the_vertex_raster_draws` holds them to
+    /// it — so this is for measuring, and for narrowing down a frame that looks wrong.
+    #[reflect(label = "Raster")]
+    pub raster: VirtualRasterDesc,
 }
 
 impl Default for VirtualGeometryDesc {
@@ -238,8 +244,24 @@ impl Default for VirtualGeometryDesc {
             page_budget_mib: 512,
             max_pending_reads: 8,
             software_raster: false,
+            raster: VirtualRasterDesc::Auto,
         }
     }
+}
+
+/// Which pipeline draws virtual geometry's clusters ([`VirtualGeometryDesc::raster`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum VirtualRasterDesc {
+    /// Mesh shaders where the GPU has them, and the vertex path everywhere else.
+    #[default]
+    Auto,
+    /// Indirect draws through a vertex shader, on every GPU.
+    Vertex,
+    /// Mesh shaders, where the GPU has them; the vertex path where it has not.
+    Mesh,
+    /// Mesh shaders behind a task (amplification) stage, where the GPU has them. Measured
+    /// slower than `Mesh` on the scenes in `docs/perf.md`; kept for measuring on others.
+    MeshAmplified,
 }
 
 /// How reflections are traced.

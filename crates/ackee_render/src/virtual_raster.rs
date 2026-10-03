@@ -17,11 +17,22 @@
 //! two paths share one depth buffer and the hardware sorts them out. The clears move rather
 //! than being repeated, so a frame without virtual geometry is byte for byte the frame it was
 //! before this phase.
+//!
+//! # Two ways to draw a bin
+//!
+//! The raster and the shadow cascades draw their bins one of two ways, by
+//! [`RasterPath`]: as an indirect draw of a fixed 124 triangles a cluster through a vertex
+//! shader (`virtual_raster.wgsl`), which every device can, or with one mesh workgroup a cluster
+//! (`virtual_mesh.wgsl`), where the device has mesh shaders — optionally behind a task stage.
+//! Both write the same visibility buffer. The mesh path's arguments are a grid rather than a
+//! count, because a bin can hold more clusters than one dimension of a dispatch may launch:
+//! `cs_vg_mesh_args` turns each bin's count into rows once a frame, after the traversal.
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::renderer::Material;
 use crate::shared_pool::PoolSnapshot;
+use crate::virtual_geometry::RasterPath;
 use ackee_core::Handle;
 use ackee_core::math::Mat4;
 
@@ -34,6 +45,26 @@ const BINS: u32 = 2;
 /// Triangles a draw covers per cluster. Must match `MAX_CLUSTER_TRIANGLES` in
 /// `ackee_geometry::dag`, which is also a meshlet's limit.
 const MAX_TRIANGLES: u32 = 124;
+
+/// Bytes of one mesh-argument record: the grid's x, y and z, and the clusters it draws.
+const MESH_ARGS_BYTES: u64 = 16;
+
+/// The widest row a bin's mesh or task grid is laid out in. Any width at or under the device's
+/// per-dimension limit is correct; this one keeps a bin of a million clusters to a few dozen
+/// rows, and is a power of two so a slot is a shift and an add on the hardware that cares.
+const MAX_GRID_WIDTH: u32 = 32768;
+
+/// What `cs_vg_mesh_args` lays the bins out by. Must match `VgMeshArgsParams` in
+/// `virtual_mesh.wgsl`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct MeshArgsUniform {
+    /// x: bins, y: the mesh grid's width, z: the most clusters a bin holds, w: the most mesh
+    /// workgroups one draw may launch.
+    mesh: [u32; 4],
+    /// x: the task grid's width, y: the most task workgroups one draw may launch.
+    task: [u32; 4],
+}
 
 /// What one raster or resolve pass is told. Must match `VirtualRaster` in
 /// `virtual_raster.wgsl`.
@@ -95,7 +126,7 @@ impl RasterFrame {
 /// The visibility target, remade when the screen resizes.
 #[derive(Debug)]
 struct Visibility {
-    _texture: wgpu::Texture,
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     size: (u32, u32),
 }
@@ -146,6 +177,56 @@ pub(crate) struct VirtualRasterer {
     resolve_group: Option<wgpu::BindGroup>,
     motion_group: Option<wgpu::BindGroup>,
     built_for: BuiltFor,
+    /// The mesh-shader raster, on a device that has mesh shaders.
+    mesh: Option<MeshRaster>,
+    /// What this frame draws with ([`VirtualRasterer::set_path`]).
+    path: RasterPath,
+}
+
+/// Virtual geometry's raster and shadow pipelines through mesh shaders, and the arguments
+/// they are launched with.
+#[derive(Debug)]
+struct MeshRaster {
+    /// The raster's bindings again, visible to the mesh and task stages, with the arguments
+    /// on the end: a mesh workgroup reads its bin's count to know whether it is past the end.
+    layout: wgpu::BindGroupLayout,
+    raster: wgpu::RenderPipeline,
+    raster_dithered: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+    shadow_dithered: wgpu::RenderPipeline,
+    /// The raster and shadow pipelines behind a task stage, built the first time a frame asks
+    /// for them: most devices never will, and a pipeline DXC compiles costs D3D12's cold start.
+    amplified: Option<[wgpu::RenderPipeline; 2]>,
+    /// What those are built from.
+    recipe: MeshRecipe,
+    args_pipeline: wgpu::ComputePipeline,
+    args_layout: wgpu::BindGroupLayout,
+    args_uniform: wgpu::Buffer,
+    /// Two records a (view, bin): the mesh path's grid and the task path's, each with the
+    /// clusters it draws in `w`.
+    args: wgpu::Buffer,
+    args_capacity: u32,
+    /// Bins the arguments were laid out for this frame.
+    bins: u32,
+    group: Option<wgpu::BindGroup>,
+    args_group: Option<wgpu::BindGroup>,
+    /// The grids' row widths, and the most workgroups one draw may launch, from the device's
+    /// limits.
+    width: u32,
+    task_width: u32,
+    total: u32,
+    task_total: u32,
+}
+
+/// What the task pipelines are built from, kept for when a frame first asks for them.
+#[derive(Debug)]
+struct MeshRecipe {
+    module: wgpu::ShaderModule,
+    raster_layout: wgpu::PipelineLayout,
+    shadow_layout: wgpu::PipelineLayout,
+    depth_format: wgpu::TextureFormat,
+    shadow_format: wgpu::TextureFormat,
+    cache: Option<wgpu::PipelineCache>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -169,6 +250,8 @@ pub(crate) struct RasterShaders<'a> {
     pub motion_formats: [wgpu::TextureFormat; 4],
     /// The pre-pass's own depth buffer.
     pub motion_depth_format: wgpu::TextureFormat,
+    /// `virtual_mesh.wgsl`, on a device with mesh shaders.
+    pub mesh_module: Option<&'a wgpu::ShaderModule>,
 }
 
 impl VirtualRasterer {
@@ -372,6 +455,9 @@ impl VirtualRasterer {
         };
         let shadow = shadow_with(false);
         let shadow_dithered = shadow_with(true);
+        let mesh = shaders
+            .mesh_module
+            .map(|module| MeshRaster::new(device, shaders, module, cache));
         let empty = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("ackee empty visibility"),
@@ -416,6 +502,8 @@ impl VirtualRasterer {
             resolve_group: None,
             motion_group: None,
             built_for: BuiltFor::default(),
+            mesh,
+            path: RasterPath::Vertex,
         }
     }
 
@@ -425,9 +513,49 @@ impl VirtualRasterer {
         shaders: &RasterShaders<'_>,
         cache: Option<&wgpu::PipelineCache>,
     ) {
-        let dithered = self.dithered;
+        let (dithered, path) = (self.dithered, self.path);
+        let widths = self.mesh.as_ref().map(|mesh| (mesh.width, mesh.task_width));
         *self = Self::new(device, shaders, cache);
         self.dithered = dithered;
+        if let (Some(mesh), Some((width, task_width))) = (self.mesh.as_mut(), widths) {
+            (mesh.width, mesh.task_width) = (width, task_width);
+        }
+        self.set_path(device, path);
+    }
+
+    /// Sets what this frame draws its bins with, and says what it got: a device without mesh
+    /// shaders draws through the vertex path whatever it is asked, and a frame that dithers
+    /// draws through the plain mesh path rather than the task one, whose variants do not.
+    pub fn set_path(&mut self, device: &wgpu::Device, path: RasterPath) -> RasterPath {
+        self.path = match (path, self.mesh.as_mut()) {
+            (RasterPath::Vertex, _) | (_, None) => RasterPath::Vertex,
+            (RasterPath::Mesh, Some(_)) => RasterPath::Mesh,
+            (RasterPath::MeshAmplified, Some(_)) if self.dithered => RasterPath::Mesh,
+            (RasterPath::MeshAmplified, Some(mesh)) => {
+                mesh.ensure_amplified(device);
+                RasterPath::MeshAmplified
+            }
+        };
+        self.path
+    }
+
+    /// What the frame draws its bins with.
+    pub fn path(&self) -> RasterPath {
+        self.path
+    }
+
+    /// Lays the mesh and task grids out in rows of `width` workgroups rather than the device's
+    /// widest, so a test can make a bin span rows without a scene of a hundred thousand
+    /// clusters. `None` puts the device's back.
+    pub fn set_mesh_row_width(&mut self, device: &wgpu::Device, width: Option<u32>) {
+        if let Some(mesh) = self.mesh.as_mut() {
+            mesh.width = width
+                .unwrap_or(u32::MAX)
+                .clamp(1, mesh_grid_width(device));
+            mesh.task_width = width
+                .unwrap_or(u32::MAX)
+                .clamp(1, task_grid_width(device));
+        }
     }
 
     /// Whether this frame has a virtual model under an appearance override's opacity, which
@@ -509,13 +637,14 @@ impl VirtualRasterer {
                 }
                 false => (0, 0),
             };
+            // A raster or shadow entry's own index is its bin's record in the mesh arguments;
+            // a resolve entry's is the material bucket it shades.
+            let which = match entry < views * BINS {
+                true => entry,
+                false => entry - views * BINS,
+            };
             let uniform = RasterUniform {
-                bin: [
-                    base,
-                    capacity,
-                    entry.saturating_sub(views * BINS),
-                    u32::from(buckets == 1),
-                ],
+                bin: [base, capacity, which, u32::from(buckets == 1)],
                 screen: [
                     screen.0 as f32,
                     screen.1 as f32,
@@ -553,6 +682,11 @@ impl VirtualRasterer {
             .flat_map(|_| [MAX_TRIANGLES * 3, 0, 0, 0])
             .collect();
         queue.write_buffer(&self.draw_args, 0, bytemuck::cast_slice(&args));
+        // The mesh path's grids are the GPU's to write; what it writes them by is laid out
+        // here. Only on the mesh paths, so a vertex frame does what it did before they existed.
+        if let Some(mesh) = self.mesh.as_mut().filter(|_| self.path != RasterPath::Vertex) {
+            mesh.prepare(device, queue, draws_needed, bins[0].1);
+        }
         RasterFrame {
             buckets,
             views,
@@ -585,7 +719,8 @@ impl VirtualRasterer {
             uniform: self.uniform_capacity,
             previous: previous.1,
         };
-        if self.resolve_group.is_some() && self.built_for == wanted {
+        let mesh_built = self.mesh.as_ref().is_none_or(|mesh| mesh.group.is_some());
+        if self.resolve_group.is_some() && self.built_for == wanted && mesh_built {
             return;
         }
         self.built_for = wanted;
@@ -661,6 +796,48 @@ impl VirtualRasterer {
             "ackee virtual motion",
             true,
         ));
+        if let Some(mesh) = self.mesh.as_ref() {
+            let mut entries = vec![
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.uniform,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(size_of::<RasterUniform>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&self.empty),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: entire(&mesh.args),
+                },
+            ];
+            for (binding, buffer) in [
+                (1, resident.clusters),
+                (2, resident.pages),
+                (3, resident.page_table),
+                (4, instances),
+                (5, lists),
+                (7, objects),
+            ] {
+                entries.push(wgpu::BindGroupEntry {
+                    binding,
+                    resource: entire(buffer),
+                });
+            }
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ackee virtual mesh raster"),
+                layout: &mesh.layout,
+                entries: &entries,
+            });
+            let args_group = mesh.args_group(device);
+            let mesh = self.mesh.as_mut().expect("checked above");
+            mesh.group = Some(group);
+            mesh.args_group = Some(args_group);
+        }
     }
 
     /// Draws every selected cluster into the visibility buffer, clearing the depth the rest of
@@ -705,12 +882,34 @@ impl VirtualRasterer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(self.raster_pipeline());
         pass.set_bind_group(0, frame_group, &[]);
+        if let Some((mesh, mesh_group)) = self.mesh_drawing() {
+            let amplified = self.path == RasterPath::MeshAmplified;
+            pass.set_pipeline(match (amplified, self.dithered) {
+                (true, _) => &mesh.amplified.as_ref().expect("built by set_path")[0],
+                (false, true) => &mesh.raster_dithered,
+                (false, false) => &mesh.raster,
+            });
+            for bin in 0..bins.min(BINS) {
+                pass.set_bind_group(3, mesh_group, &[self.uniform_offset(bin)]);
+                pass.draw_mesh_tasks_indirect(&mesh.args, mesh_args_offset(bin, amplified));
+            }
+            return;
+        }
+        pass.set_pipeline(self.raster_pipeline());
         for bin in 0..bins.min(BINS) {
             pass.set_bind_group(3, group, &[self.uniform_offset(bin)]);
             pass.draw_indirect(&self.draw_args, u64::from(bin) * 16);
         }
+    }
+
+    /// The mesh raster and its bind group, when this frame draws through them.
+    fn mesh_drawing(&self) -> Option<(&MeshRaster, &wgpu::BindGroup)> {
+        if self.path == RasterPath::Vertex {
+            return None;
+        }
+        let mesh = self.mesh.as_ref()?;
+        Some((mesh, mesh.group.as_ref()?))
     }
 
     /// Shades the visibility buffer, one full-screen pass per material.
@@ -778,12 +977,40 @@ impl VirtualRasterer {
     /// Recorded once, before any of the passes that issue them and outside the frame graph: a
     /// buffer a pass writes cannot also be what it draws from, and the shadow cascades and the
     /// raster both draw from this one.
+    ///
+    /// The mesh paths copy the counts into their arguments' `w` instead, and then lay each one
+    /// out as a grid in one small compute pass.
     pub fn record_counts(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         control: &wgpu::Buffer,
         counters: &[(u64, u64)],
     ) {
+        if let Some((mesh, _)) = self.mesh_drawing() {
+            for (view, &(hardware, software)) in counters.iter().enumerate() {
+                let entry = view as u32 * BINS;
+                for (bin, counter) in [(entry, hardware), (entry + 1, software)] {
+                    encoder.copy_buffer_to_buffer(
+                        control,
+                        counter,
+                        &mesh.args,
+                        mesh_args_offset(bin, false) + 12,
+                        4,
+                    );
+                }
+            }
+            let Some(args_group) = mesh.args_group.as_ref() else {
+                return;
+            };
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ackee virtual mesh arguments"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&mesh.args_pipeline);
+            pass.set_bind_group(2, args_group, &[]);
+            pass.dispatch_workgroups(mesh.bins.div_ceil(64), 1, 1);
+            return;
+        }
         for (view, &(hardware, software)) in counters.iter().enumerate() {
             let base = view as u64 * u64::from(BINS) * 16;
             encoder.copy_buffer_to_buffer(control, hardware, &self.draw_args, base + 4, 4);
@@ -797,6 +1024,20 @@ impl VirtualRasterer {
             return;
         };
         if view >= self.views {
+            return;
+        }
+        if let Some((mesh, mesh_group)) = self.mesh_drawing() {
+            let amplified = self.path == RasterPath::MeshAmplified;
+            pass.set_pipeline(match (amplified, self.dithered) {
+                (true, _) => &mesh.amplified.as_ref().expect("built by set_path")[1],
+                (false, true) => &mesh.shadow_dithered,
+                (false, false) => &mesh.shadow,
+            });
+            for bin in 0..BINS {
+                let entry = view * BINS + bin;
+                pass.set_bind_group(3, mesh_group, &[self.uniform_offset(entry)]);
+                pass.draw_mesh_tasks_indirect(&mesh.args, mesh_args_offset(entry, amplified));
+            }
             return;
         }
         pass.set_pipeline(match self.dithered {
@@ -830,18 +1071,419 @@ impl VirtualRasterer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: VISIBILITY_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            // Copied out by `read_visibility`, for the tests that compare the two rasters.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         self.visibility = Some(Visibility {
             view: texture.create_view(&Default::default()),
-            _texture: texture,
+            texture,
             size,
         });
         self.raster_group = None;
         self.resolve_group = None;
         self.motion_group = None;
+        if let Some(mesh) = self.mesh.as_mut() {
+            mesh.group = None;
+        }
     }
+
+    /// The visibility buffer as the last frame left it: the packed cluster and triangle and
+    /// the instance of every pixel, row by row. Waits for the GPU, so it is for tests only.
+    pub fn read_visibility(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Option<(u32, u32, Vec<[u32; 2]>)> {
+        let target = self.visibility.as_ref()?;
+        let (width, height) = target.size;
+        let row = u64::from(width) * 8;
+        let padded = row.div_ceil(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT))
+            * u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee visibility readback"),
+            size: padded * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ackee visibility readback"),
+        });
+        encoder.copy_texture_to_buffer(
+            target.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded as u32),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the GPU finishes the readback");
+        let bytes = slice
+            .get_mapped_range()
+            .expect("the readback maps");
+        let mut ids = Vec::with_capacity((width * height) as usize);
+        for y in 0..height as usize {
+            let start = y * padded as usize;
+            let words: &[u32] = bytemuck::cast_slice(&bytes[start..start + row as usize]);
+            ids.extend(words.chunks_exact(2).map(|pair| [pair[0], pair[1]]));
+        }
+        drop(bytes);
+        buffer.unmap();
+        Some((width, height, ids))
+    }
+}
+
+/// Where a bin's mesh record (or, `amplified`, its task record) sits in the arguments.
+fn mesh_args_offset(bin: u32, amplified: bool) -> u64 {
+    (u64::from(bin) * 2 + u64::from(amplified)) * MESH_ARGS_BYTES
+}
+
+/// The widest a mesh grid's rows may be on `device`.
+fn mesh_grid_width(device: &wgpu::Device) -> u32 {
+    device
+        .limits()
+        .max_mesh_workgroups_per_dimension
+        .clamp(1, MAX_GRID_WIDTH)
+}
+
+/// The widest a task grid's rows may be on `device`.
+fn task_grid_width(device: &wgpu::Device) -> u32 {
+    device
+        .limits()
+        .max_task_workgroups_per_dimension
+        .clamp(1, MAX_GRID_WIDTH)
+}
+
+impl MeshRaster {
+    fn new(
+        device: &wgpu::Device,
+        shaders: &RasterShaders<'_>,
+        module: &wgpu::ShaderModule,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
+        let layout = mesh_bindings(device);
+        let raster_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee virtual mesh raster"),
+            bind_group_layouts: &[Some(shaders.frame_layout), None, None, Some(&layout)],
+            immediate_size: 0,
+        });
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee virtual mesh shadow"),
+            bind_group_layouts: &[None, None, None, Some(&layout)],
+            immediate_size: 0,
+        });
+        let recipe = MeshRecipe {
+            module: module.clone(),
+            raster_layout,
+            shadow_layout,
+            depth_format: shaders.depth_format,
+            shadow_format: shaders.shadow_format,
+            cache: cache.cloned(),
+        };
+        let args_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee virtual mesh arguments"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let args_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("ackee virtual mesh arguments"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("ackee virtual mesh arguments"),
+                    bind_group_layouts: &[None, None, Some(&args_layout)],
+                    immediate_size: 0,
+                }),
+            ),
+            module,
+            entry_point: Some("cs_vg_mesh_args"),
+            compilation_options: Default::default(),
+            cache,
+        });
+        let limits = device.limits();
+        Self {
+            layout,
+            raster: recipe.pipeline(device, None, "ms_vg_raster", Some("fs_vg_mesh_raster")),
+            raster_dithered: recipe.pipeline(
+                device,
+                None,
+                "ms_vg_raster",
+                Some("fs_vg_mesh_raster_dithered"),
+            ),
+            shadow: recipe.shadow_pipeline(device, None, "ms_vg_shadow", None),
+            shadow_dithered: recipe.shadow_pipeline(
+                device,
+                None,
+                "ms_vg_shadow_dithered",
+                Some("fs_vg_mesh_shadow_dithered"),
+            ),
+            amplified: None,
+            recipe,
+            args_pipeline,
+            args_layout,
+            args_uniform: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee virtual mesh arguments"),
+                size: size_of::<MeshArgsUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            args: mesh_args_buffer(device, 8),
+            args_capacity: 8,
+            bins: 0,
+            group: None,
+            args_group: None,
+            width: mesh_grid_width(device),
+            task_width: task_grid_width(device),
+            total: limits.max_mesh_workgroup_total_count.max(1),
+            task_total: limits.max_task_workgroup_total_count.max(1),
+        }
+    }
+
+    /// Builds the task variants, the first time a frame asks for them.
+    fn ensure_amplified(&mut self, device: &wgpu::Device) {
+        if self.amplified.is_none() {
+            self.amplified = Some([
+                self.recipe.pipeline(
+                    device,
+                    Some("ts_vg_raster"),
+                    "ms_vg_raster_amplified",
+                    Some("fs_vg_mesh_raster"),
+                ),
+                self.recipe.shadow_pipeline(
+                    device,
+                    Some("ts_vg_shadow"),
+                    "ms_vg_shadow_amplified",
+                    None,
+                ),
+            ]);
+        }
+    }
+
+    /// Sizes the arguments for `bins` (view, bin) pairs and writes what the argument pass lays
+    /// them out by.
+    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bins: u32, capacity: u32) {
+        if bins > self.args_capacity {
+            self.args_capacity = bins.next_power_of_two();
+            self.args = mesh_args_buffer(device, self.args_capacity);
+            self.group = None;
+            self.args_group = None;
+        }
+        self.bins = bins;
+        let uniform = MeshArgsUniform {
+            mesh: [bins, self.width, capacity, self.total],
+            task: [self.task_width, self.task_total, 0, 0],
+        };
+        queue.write_buffer(&self.args_uniform, 0, bytemuck::bytes_of(&uniform));
+    }
+
+    fn args_group(&self, device: &wgpu::Device) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee virtual mesh arguments"),
+            layout: &self.args_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.args_uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.args.as_entire_binding(),
+                },
+            ],
+        })
+    }
+}
+
+impl MeshRecipe {
+    /// A raster pipeline: the vertex path's state, with a mesh (and perhaps a task) stage in
+    /// place of the vertex one.
+    fn pipeline(
+        &self,
+        device: &wgpu::Device,
+        task: Option<&str>,
+        mesh: &str,
+        fragment: Option<&str>,
+    ) -> wgpu::RenderPipeline {
+        let targets = [Some(wgpu::ColorTargetState {
+            format: VISIBILITY_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+            label: Some("ackee virtual mesh raster"),
+            layout: Some(&self.raster_layout),
+            task: task.map(|entry| wgpu::TaskState {
+                module: &self.module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+            }),
+            mesh: wgpu::MeshState {
+                module: &self.module,
+                entry_point: Some(mesh),
+                compilation_options: Default::default(),
+            },
+            // Back faces dropped, as the vertex raster drops them.
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: self.depth_format,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: fragment.map(|entry| wgpu::FragmentState {
+                module: &self.module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview: None,
+            cache: self.cache.as_ref(),
+        })
+    }
+
+    /// A cascade's pipeline: depth only, both faces, as the vertex path's shadow is.
+    fn shadow_pipeline(
+        &self,
+        device: &wgpu::Device,
+        task: Option<&str>,
+        mesh: &str,
+        fragment: Option<&str>,
+    ) -> wgpu::RenderPipeline {
+        device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+            label: Some("ackee virtual mesh shadow"),
+            layout: Some(&self.shadow_layout),
+            task: task.map(|entry| wgpu::TaskState {
+                module: &self.module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+            }),
+            mesh: wgpu::MeshState {
+                module: &self.module,
+                entry_point: Some(mesh),
+                compilation_options: Default::default(),
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: self.shadow_format,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: fragment.map(|entry| wgpu::FragmentState {
+                module: &self.module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview: None,
+            cache: self.cache.as_ref(),
+        })
+    }
+}
+
+fn mesh_args_buffer(device: &wgpu::Device, bins: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee virtual mesh arguments"),
+        size: u64::from(bins) * 2 * MESH_ARGS_BYTES,
+        usage: wgpu::BufferUsages::INDIRECT
+            | wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// The raster's bindings as the mesh pipelines see them: the vertex raster's, visible to the
+/// mesh and task stages, and the arguments as binding 9 — seven storage buffers in each stage,
+/// inside the eight the Full tier promises. The empty visibility stand-in stays at 6 so the
+/// group has the vertex raster's shape.
+fn mesh_bindings(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let stages = wgpu::ShaderStages::MESH | wgpu::ShaderStages::TASK;
+    let storage = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: stages,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ackee virtual mesh raster"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: stages,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            storage(1),
+            storage(2),
+            storage(3),
+            storage(4),
+            storage(5),
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            storage(7),
+            storage(9),
+        ],
+    })
 }
 
 fn uniform_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {

@@ -2439,6 +2439,29 @@ server's `render.stats` returns the same as `native`. On an RTX 4070 both backen
 DirectX 12 Ultimate feature set. It is information only: no feature switches on it, and the
 DirectX 12 Ultimate logo is Microsoft's, used only under a licence from Microsoft.
 
+### DirectX 12 Ultimate, feature by feature
+
+What each part of the feature set does in Ackee, on each backend, and what a GPU without it
+draws instead. "RTX" is NVIDIA's GeForce RTX 2000 series and later, "RDNA 2" AMD's Radeon
+RX 6000 series and later; an RX 5000 (RDNA 1) has neither ray tracing nor mesh shaders and takes
+every fallback, and still draws the same scene.
+
+| Feature | What it does here | Vulkan | D3D12 | Without it |
+|---|---|---|---|---|
+| Inline ray queries (DXR 1.1) | [Traced reflections](#traced-against-the-scene), DDGI's probe rays | yes | with DXC | screen-space reflections, the voxel clipmap |
+| Mesh shaders | Meshlets ([GPU-driven](gpu-driven.md)) and [virtual geometry](virtual-geometry.md)'s raster, 2–2.3× faster than the vertex raster and byte-identical to it | yes | with DXC | the compute cull, the vertex raster |
+| Opacity micromaps (DXR 1.2) | [Leaves and other cut-outs](#leaves-and-other-cut-outs) traced without most alpha tests | where the driver has `VK_EXT_opacity_micromap` | raytracing tier 1.2 with DXC 1.9 and the Agility SDK 1.619 | the per-hit alpha test, the same answer |
+| Texture streaming | [Texture streaming](texture-streaming.md), from a portable feedback pass | yes | yes | every level resident (`texture_budget_mb = 0`) |
+| Sampler feedback | — measured as the source of streaming's feedback, slower than the portable pass and less exact; not used | — | — | — |
+| Variable-rate shading | — deferred; planned as Phase 28f | — | — | full rate |
+| Shader execution reordering | — not now ([ADR 0075](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0075-shader-execution-reordering-not-now.md)): it needs ray-tracing pipelines, and every traced pass here is an inline query | — | — | — |
+| DLSS, Ray Reconstruction, Frame Generation | [Upscaling](upscaling.md) on an RTX GPU, recorded into the frame on both backends | yes | yes | FSR 3 |
+
+**When something is off that should not be,** the editor's **Problems** panel says so under
+*This GPU*: each feature the renderer draws without, and why — most often "the D3D12 backend
+needs DXC for Shader Model 6.5" — the same reasons the log gives once at startup
+(`Renderer::features_off`).
+
 ## Editing engine shaders
 
 When you run a debug build from an Ackee source checkout with hot reload on (`ackee run`, the

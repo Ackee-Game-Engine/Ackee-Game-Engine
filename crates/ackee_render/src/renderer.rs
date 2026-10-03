@@ -5636,6 +5636,58 @@ impl Renderer {
         &self.frame.published().caps
     }
 
+    /// The GPU features this renderer draws without, each with why (Phase 28k): what the
+    /// editor's Problems panel lists, so a card that looks as if it should trace or draw with
+    /// mesh shaders says what stopped it -- most often a missing DXC on D3D12. Asks the device
+    /// and, where DLSS was asked for, the NGX shim, so it is for a panel to ask once, not a
+    /// frame to ask every time. Empty on the Downlevel tier, whose limits are the tier's.
+    pub fn features_off(&self) -> Vec<(&'static str, String)> {
+        let caps = *self.caps();
+        if caps.tier != Tier::Full {
+            return Vec::new();
+        }
+        let adapter = self.adapter();
+        let mut off = Vec::new();
+        if adapter.get_info().backend == wgpu::Backend::Dx12 {
+            let equipment = crate::backend::d3d12_equipment();
+            if let Some(why) = equipment.why_no_dxc() {
+                off.push(("Shader Model 6.5 on D3D12", why.to_owned()));
+            }
+            if let Some(why) = &equipment.agility_problem {
+                off.push(("The Agility SDK", why.clone()));
+            }
+        }
+        if !caps.ray_query
+            && let Some(why) = RenderCaps::why_no_ray_query(adapter)
+        {
+            off.push(("Ray tracing", why.to_owned()));
+        }
+        if !caps.mesh_shaders
+            && let Some(why) = RenderCaps::why_no_mesh_shaders(adapter)
+        {
+            off.push(("Mesh shaders", why.to_owned()));
+        }
+        if caps.ray_query
+            && !caps.opacity_micromaps
+            && crate::opacity_micromap::asked_for()
+            && let Some(why) = RenderCaps::why_no_opacity_micromaps(self.device(), &caps)
+        {
+            off.push(("Opacity micromaps", why));
+        }
+        if crate::dlss_device::dlss_asked_for() {
+            if !caps.dlss {
+                if let Some(why) = RenderCaps::why_no_dlss(adapter, self.device(), caps.tier) {
+                    off.push(("DLSS", why));
+                }
+            } else if !caps.ray_reconstruction
+                && let Some(why) = RenderCaps::why_no_ray_reconstruction(adapter, &caps)
+            {
+                off.push(("DLSS Ray Reconstruction", why));
+            }
+        }
+        off
+    }
+
     /// Transient textures the frame graph holds (for tests and profiling).
     pub fn pooled_textures(&self) -> usize {
         self.frame.sync().graph_pool.len()

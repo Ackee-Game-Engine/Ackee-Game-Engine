@@ -380,6 +380,9 @@ pub struct UiState {
     /// The warnings of the imports made this session, with the asset each is about, for the
     /// Problems panel.
     pub import_warnings: Vec<(PathBuf, String)>,
+    /// The GPU features the renderer draws without and why ([`Renderer::features_off`]),
+    /// asked once, the first time the Problems panel is shown.
+    pub gpu_features_off: Option<Vec<(&'static str, String)>>,
     /// The asset clicked in the content browser, which the inspector shows while the entity
     /// selection stays what it was then.
     pub asset_selection: Option<(PathBuf, Option<Entity>)>,
@@ -618,6 +621,7 @@ impl EditorApp {
                 import: None,
                 pending_drop: None,
                 import_warnings: Vec::new(),
+                gpu_features_off: None,
                 asset_selection: None,
                 asset: Default::default(),
                 library: Default::default(),

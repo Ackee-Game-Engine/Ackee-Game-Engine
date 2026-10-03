@@ -230,9 +230,14 @@ struct RayHit {
     front_facing: bool,
 };
 
-// Whether a candidate hit on a masked material passes its alpha test. Opaque geometry always
-// does: the BLAS flags say nothing is opaque (a mesh is shared between materials), so this is
-// where the test lives.
+// Whether a candidate hit on a masked material passes its alpha test. Only a masked
+// material's geometry reaches here: every other material's BLAS is built opaque (Phase 28h),
+// and a ray commits a hit on it without a candidate. Where the masked mesh has an opacity
+// micromap, only the micro-triangles its bake could not decide do. The flag is still checked,
+// for the structures that are not marked (RTX Mega Geometry's clusters, ACKEE_RAY_OPAQUE_GEOMETRY).
+//
+// The alpha is read at mip RAY_ALPHA_MIP (8.0 below), which must match
+// `ackee_geometry::micromap::RAY_ALPHA_MIP`: the micromap is baked from that level.
 #ifdef MEGA_GEOMETRY
 fn ray_alpha_passes(object_index: u32, geometry: u32, primitive: u32, barycentrics: vec2<f32>) -> bool {
     let object = ray_objects[object_index];
@@ -265,6 +270,12 @@ fn ray_alpha_passes(object_index: u32, primitive: u32, barycentrics: vec2<f32>) 
 }
 #endif
 
+#ifdef RAY_COUNT_CANDIDATES
+// The candidate hits the traces made so far gave the shader (`trace_rays.wgsl`, for the tests
+// that count what opaque geometry and opacity micromaps take off the alpha test).
+var<private> ray_candidates: u32;
+#endif
+
 // Traces the scene. Masked materials are alpha tested at each candidate, which is why the
 // query is driven by hand rather than left to `rayQueryProceed` alone.
 fn ray_trace(origin: vec3<f32>, direction: vec3<f32>, tmin: f32, tmax: f32) -> RayHit {
@@ -275,6 +286,9 @@ fn ray_trace(origin: vec3<f32>, direction: vec3<f32>, tmin: f32, tmax: f32) -> R
             break;
         }
         let candidate = rayQueryGetCandidateIntersection(&rq);
+#ifdef RAY_COUNT_CANDIDATES
+        ray_candidates += 1u;
+#endif
 #ifdef MEGA_GEOMETRY
         if candidate.kind == RAY_QUERY_INTERSECTION_TRIANGLE
             && ray_alpha_passes(candidate.instance_custom_data, candidate.geometry_index, candidate.primitive_index, candidate.barycentrics)
@@ -304,9 +318,34 @@ fn ray_trace(origin: vec3<f32>, direction: vec3<f32>, tmin: f32, tmax: f32) -> R
 }
 
 // Whether anything at all stands between `origin` and a point `distance` away along
-// `direction`. Used for the shadow ray at a hit, where only occlusion matters.
+// `direction`. Used for the shadow ray at a hit, where only occlusion matters: so the first hit
+// that counts ends the search (RAY_FLAG_TERMINATE_ON_FIRST_HIT) rather than the closest being
+// looked for, which answers the same question sooner.
 fn ray_occluded(origin: vec3<f32>, direction: vec3<f32>, tmin: f32, distance: f32) -> bool {
-    return ray_trace(origin, direction, tmin, distance).hit;
+    var rq: ray_query;
+    rayQueryInitialize(
+        &rq,
+        ray_scene,
+        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, tmin, distance, origin, direction),
+    );
+    loop {
+        if !rayQueryProceed(&rq) {
+            break;
+        }
+        let candidate = rayQueryGetCandidateIntersection(&rq);
+#ifdef MEGA_GEOMETRY
+        if candidate.kind == RAY_QUERY_INTERSECTION_TRIANGLE
+            && ray_alpha_passes(candidate.instance_custom_data, candidate.geometry_index, candidate.primitive_index, candidate.barycentrics)
+        {
+#else
+        if candidate.kind == RAY_QUERY_INTERSECTION_TRIANGLE
+            && ray_alpha_passes(candidate.instance_custom_data, candidate.primitive_index, candidate.barycentrics)
+        {
+#endif
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    return rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_TRIANGLE;
 }
 
 // The surface at a hit, in the same terms `shade_lit` works from.

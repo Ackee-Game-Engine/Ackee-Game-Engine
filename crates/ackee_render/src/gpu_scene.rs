@@ -325,6 +325,9 @@ pub struct RenderStats {
     /// through their clusters and through their proxies, CLAS and cluster BLAS built and held,
     /// and the GPU time of their builds.
     pub mega_geometry: crate::mega_geometry::MegaGeometryStats,
+    /// What the ray scene's opacity micromaps came to this frame: masked meshes traced through
+    /// one, micromaps and BLAS built, and the bytes they hold (Phase 28h).
+    pub opacity_micromaps: crate::opacity_micromap::MicromapStats,
 }
 
 /// Where per-object data lives on the GPU.

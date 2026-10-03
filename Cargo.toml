@@ -207,9 +207,13 @@ undocumented_unsafe_blocks = "warn"
 # wgpu-hal 30.0.1 with the raw acceleration-structure handle wgpu 31 adds (gfx-rs/wgpu#10187),
 # which RTX Mega Geometry builds the ray scene's TLAS through (ADR 0063), and the engine's own
 # D3D12 changes (28e, ADR 0076): the raw command list DLSS records into and a cache of DXC's
-# output across runs. What changed, and when each change can go, is in third_party/PATCHES.md.
+# output across runs; and 28h's D3D12 opacity micromaps (the acceleration structure's resource,
+# and ray queries declared to allow micromaps). naga 30.0.1 with that declaration: Shader Model
+# 6.9's `RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS`, which naga writes no way to ask for. What
+# changed, and when each change can go, is in third_party/PATCHES.md.
 [patch.crates-io]
 wgpu-hal = { path = "third_party/wgpu-hal" }
+naga = { path = "third_party/naga" }
 
 [profile.dev]
 # Keep engine code debuggable but make dependencies (renderer, physics) fast.

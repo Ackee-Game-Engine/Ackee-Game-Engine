@@ -435,6 +435,24 @@ impl super::Adapter {
         } else {
             naga::back::hlsl::ShaderModel::V5_1
         };
+        // Ackee: opacity micromaps in ray queries need Shader Model 6.9 (whose `RayQuery` takes
+        // `RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS`) and raytracing tier 1.2 (DXR 1.2). See
+        // third_party/PATCHES.md.
+        let ray_query_opacity_micromaps = {
+            let mut options5 = Direct3D12::D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+            let queried = unsafe {
+                device.CheckFeatureSupport(
+                    Direct3D12::D3D12_FEATURE_D3D12_OPTIONS5,
+                    <*mut _>::cast(&mut options5),
+                    size_of_val(&options5) as u32,
+                )
+            }
+            .is_ok();
+            // D3D12_RAYTRACING_TIER_1_2, which the `windows` crate does not have yet.
+            queried
+                && options5.RaytracingTier.0 >= 12
+                && shader_model >= naga::back::hlsl::ShaderModel::V6_9
+        };
         let private_caps = super::PrivateCapabilities {
             instance_flags,
             workarounds,
@@ -452,6 +470,7 @@ impl super::Adapter {
             // See https://github.com/gfx-rs/wgpu/issues/3552
             suballocation_supported: !info.name.contains("Iris(R) Xe"),
             shader_model,
+            ray_query_opacity_micromaps,
             max_sampler_descriptor_heap_size,
             unrestricted_buffer_texture_copy_pitch_supported,
         };

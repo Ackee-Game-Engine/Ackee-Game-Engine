@@ -145,6 +145,10 @@ fn get(world: &World, name: &str) -> f32 {
         "mega_geometry" => f32::from(renderer.mega_geometry()),
         "mega_geometry_available" => f32::from(renderer.caps().mega_geometry),
         "mega_geometry_active" => f32::from(renderer.mega_geometry_active()),
+        // Whether masked meshes trace through their opacity micromaps where the GPU can
+        // (Phase 28h), as set; and, read only, whether this machine can at all.
+        "opacity_micromaps" => f32::from(renderer.opacity_micromaps()),
+        "opacity_micromaps_available" => f32::from(renderer.caps().opacity_micromaps),
         // Whether the forward pass tests against the pre-pass's depth instead of drawing its
         // own, as set (off by default).
         "depth_reuse" => f32::from(renderer.depth_reuse()),
@@ -432,6 +436,11 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // whatever this says.
         "mega_geometry" => {
             renderer.set_mega_geometry(on);
+            return true;
+        }
+        // Likewise: a device without micromaps alpha tests whatever this says.
+        "opacity_micromaps" => {
+            renderer.set_opacity_micromaps(on);
             return true;
         }
         // Likewise: a frame that cannot reuse the pre-pass's depth draws its own whatever this
@@ -1071,6 +1080,26 @@ mod tests {
         );
         assert!(!set(&mut world, "mega_geometry_active", 1.0));
         assert!(!set(&mut world, "mega_geometry_available", 1.0));
+    }
+
+    /// Opacity micromaps (Phase 28h) are a switch by name, on by default; whether the machine
+    /// can is read-only. A test renderer never asks for them, so they are never available here.
+    #[test]
+    fn opacity_micromaps_are_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "opacity_micromaps"), 1.0, "on by default");
+        assert!(set(&mut world, "opacity_micromaps", 0.0));
+        assert!(!world.resource::<Renderer>().unwrap().opacity_micromaps());
+        assert!(set(&mut world, "opacity_micromaps", 1.0));
+        assert!(world.resource::<Renderer>().unwrap().opacity_micromaps());
+        assert_eq!(
+            get(&world, "opacity_micromaps_available"),
+            0.0,
+            "never asked for"
+        );
+        assert!(!set(&mut world, "opacity_micromaps_available", 1.0));
     }
 
     /// Phase 22g: frame generation is written to the renderer and read back as written on

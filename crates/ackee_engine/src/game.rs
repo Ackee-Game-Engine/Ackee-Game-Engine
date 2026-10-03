@@ -251,6 +251,9 @@ pub mod labels {
     pub const SPATIAL_AUDIO: &str = "spatial audio";
     /// The performance overlay (Phase 31e), after everything gameplay drew.
     pub const PERF_OVERLAY: &str = "performance overlay";
+    /// Post-update: attaches their opacity micromaps to the masked meshes loaded so far, where
+    /// the renderer traces with them (Phase 28h).
+    pub const OPACITY_MICROMAPS: &str = "opacity micromaps";
     /// Post-update: the engine's consent prompt, over whatever the game drew (Phase 29e).
     pub const PRIVACY_PROMPT: &str = "privacy prompt";
     /// Post-update, after [`NAVIGATION`]: queues the navigation mesh's debug lines.
@@ -305,6 +308,14 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         system(crate::audio::update_spatial_audio)
             .label(SPATIAL_AUDIO)
             .after(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(|world: &mut World| {
+            attach_opacity_micromaps(world);
+        })
+        .label(OPACITY_MICROMAPS)
+        .resource_mut::<Renderer>(),
     );
     schedule.add_system(
         Stage::PostUpdate,
@@ -3315,6 +3326,11 @@ struct RenderAssetCache {
     grooms: HashMap<PathBuf, SharedGroom>,
     /// Cluster DAGs loaded from `*.ackgeo` files, by the model they belong to.
     virtual_meshes: HashMap<PathBuf, Handle<ackee_render::VirtualMesh>>,
+    /// Opacity micromaps by model (Phase 28h): the cooked side-car's, or baked at load where
+    /// there is none or it is stale; `None` where the model has no masked primitive.
+    micromaps: HashMap<PathBuf, Option<std::sync::Arc<ackee_geometry::micromap::MicromapFile>>>,
+    /// Meshes whose micromap has been attached, or which were found to need none.
+    micromapped: std::collections::HashSet<Handle<GpuMesh>>,
     models: HashMap<PathBuf, ModelData>,
     /// Skeletons and clips of skinned glTF models, shared by their animators.
     skinned: HashMap<PathBuf, SharedAnimation>,
@@ -3755,6 +3771,24 @@ pub fn reload_changed_render_assets(world: &mut World) {
                             renderer.replace_texture(texture, &image.image());
                         }
                     }
+                    // The meshes' micromaps went with their old data; they are baked again
+                    // from the new model and attached anew.
+                    cache.micromaps.remove(&path);
+                    let reloaded: Vec<Handle<GpuMesh>> = cache
+                        .model_meshes
+                        .get(&path)
+                        .into_iter()
+                        .copied()
+                        .chain(
+                            cache
+                                .primitive_meshes
+                                .get(&path)
+                                .into_iter()
+                                .flatten()
+                                .copied(),
+                        )
+                        .collect();
+                    cache.micromapped.retain(|mesh| !reloaded.contains(mesh));
                     cache.models.insert(path.clone(), model);
                     ackee_core::log::info!(path = %path.display(), "hot reloaded model");
                 }
@@ -3767,6 +3801,141 @@ pub fn reload_changed_render_assets(world: &mut World) {
         cache.watched.insert(path.clone(), modified(&path));
     }
     world.insert_resource(cache);
+}
+
+/// Attaches their opacity micromaps to the masked meshes loaded so far (Phase 28h), where the
+/// renderer traces with them ([`ackee_render::RenderCaps::opacity_micromaps`]).
+///
+/// A model's meshes are uploaded by whichever path spawned it first — a whole model, a level of
+/// detail, a foliage layer — and its base colour maps when its material is made, so rather than
+/// in each of those this looks over what the cache holds once a frame, and does the work once a
+/// mesh: a mesh is done when its micromap is attached or found to need none.
+pub fn attach_opacity_micromaps(world: &mut World) {
+    let traces = world
+        .resource::<Renderer>()
+        .is_some_and(|renderer| renderer.caps().opacity_micromaps);
+    if !traces || world.resource::<RenderAssetCache>().is_none() {
+        return;
+    }
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .expect("checked above");
+    if let Some(renderer) = world.resource_mut::<Renderer>() {
+        attach_micromaps(&mut cache, renderer);
+    }
+    world.insert_resource(cache);
+}
+
+fn attach_micromaps(cache: &mut RenderAssetCache, renderer: &mut Renderer) {
+    let mut waiting: Vec<(PathBuf, usize, Handle<GpuMesh>)> = cache
+        .model_meshes
+        .iter()
+        .map(|(path, &mesh)| (path.clone(), 0, mesh))
+        .collect();
+    for (path, parts) in &cache.primitive_meshes {
+        for (index, &mesh) in parts.iter().enumerate() {
+            waiting.push((path.clone(), index, mesh));
+        }
+    }
+    waiting.retain(|(_, _, mesh)| !cache.micromapped.contains(mesh));
+    // In a fixed order, so the bakes at load happen in the same order on every run.
+    waiting.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    waiting.dedup_by_key(|(_, _, mesh)| *mesh);
+    for (path, index, mesh) in waiting {
+        let Some(file) = model_micromaps(cache, &path) else {
+            cache.micromapped.insert(mesh);
+            continue;
+        };
+        let Some(primitive) = file.primitive(index as u32) else {
+            cache.micromapped.insert(mesh);
+            continue;
+        };
+        let Some(model) = cache.models.get(&path) else {
+            cache.micromapped.insert(mesh);
+            continue;
+        };
+        let reference = model.primitives[index]
+            .material
+            .and_then(|material| model.materials.get(material))
+            .and_then(|material| material.base_color_texture);
+        let data = model.primitives[index].mesh.clone();
+        // The base colour map as the material uploaded it: the same handle, or a material that
+        // was given another map traces without the micromap (the renderer checks).
+        let texture = match reference {
+            Some(reference) => {
+                match model_texture(cache, renderer, &path, reference, ColorSpace::Srgb) {
+                    Some(texture) => Some(texture.texture),
+                    None => {
+                        cache.micromapped.insert(mesh);
+                        continue;
+                    }
+                }
+            }
+            None => None,
+        };
+        renderer.set_opacity_micromap(
+            mesh,
+            &data,
+            Some(ackee_render::OpacityMicromapBinding {
+                micromap: std::sync::Arc::new(primitive.micromap.clone()),
+                texture,
+                key: primitive.material,
+            }),
+        );
+        cache.micromapped.insert(mesh);
+    }
+}
+
+/// A model's micromaps: the side-car beside it (`ackee cook` writes one into the pack) where it
+/// was baked from the model as it is, else baked here, once. `None` where the model has no
+/// masked primitive the ray scene could trace through one.
+fn model_micromaps(
+    cache: &mut RenderAssetCache,
+    path: &Path,
+) -> Option<std::sync::Arc<ackee_geometry::micromap::MicromapFile>> {
+    if let Some(file) = cache.micromaps.get(path) {
+        return file.clone();
+    }
+    let model = cache.models.get(path)?;
+    let masked: Vec<usize> = (0..model.primitives.len())
+        .filter(|&index| ackee_asset::micromap::is_masked_static(model, index))
+        .collect();
+    let file = if masked.is_empty() {
+        None
+    } else {
+        let side_car = ackee_geometry::micromap::micromap_name(&path.to_string_lossy());
+        let cooked = ackee_vfs::read(&side_car)
+            .ok()
+            .and_then(|bytes| ackee_geometry::micromap::decode(&bytes).ok())
+            .filter(|file| {
+                masked
+                    .iter()
+                    .all(|&index| ackee_asset::micromap::still_valid(file, model, index))
+            });
+        match cooked {
+            Some(file) => Some(file),
+            None => {
+                // Cooked, or baked here. `ackee cook` is where a micromap is meant to be baked,
+                // but a loose run and the editor have no pack, and a foliage scene that traces
+                // differently loose and packaged would not be the same scene.
+                let started = std::time::Instant::now();
+                let settings = ackee_geometry::micromap::BakeSettings::default();
+                let file = ackee_asset::micromap::bake_model(model, &settings);
+                if let Some(file) = &file {
+                    ackee_core::log::info!(
+                        model = %path.display(),
+                        primitives = file.primitives.len(),
+                        seconds = started.elapsed().as_secs_f32(),
+                        "baked opacity micromaps at load; `ackee cook` bakes them once instead",
+                    );
+                }
+                file
+            }
+        }
+    };
+    let file = file.map(std::sync::Arc::new);
+    cache.micromaps.insert(path.to_owned(), file.clone());
+    file
 }
 
 /// Loads (once) a model's cluster DAG and takes it into the renderer.

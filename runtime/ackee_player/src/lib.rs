@@ -1183,6 +1183,10 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // setting `mega_geometry` turns it off). A headless run never asks, so screenshots
             // and parity are made on the device every machine makes.
             ackee_engine::render::mega_geometry::allow_mega_geometry(true);
+            // Likewise opacity micromaps (Phase 28h): where the device builds them, masked
+            // foliage traces through its micromaps rather than alpha testing every candidate
+            // (the graphics setting `opacity_micromaps` turns it off).
+            ackee_engine::render::allow_opacity_micromaps(true);
             // The GPU backend the window renders with (Phase 28c): the player's own choice from
             // the game's options where it made one, then `--backend` or `game.toml`, then auto.
             // `WGPU_BACKEND` still overrides all three inside the renderer.

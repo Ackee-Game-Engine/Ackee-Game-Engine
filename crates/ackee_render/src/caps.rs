@@ -131,6 +131,14 @@ pub struct RenderCaps {
     /// shader and shade every hidden fragment of a pass drawn over the pre-pass's depth; with
     /// this the test still runs first there (Phase 28i).
     pub early_depth_test: bool,
+    /// Masked meshes trace through opacity micromaps baked from their alpha (Phase 28h): asked
+    /// for when the renderer was made ([`crate::opacity_micromap::allow_opacity_micromaps`] or
+    /// `ACKEE_OPACITY_MICROMAPS=on`), [`RenderCaps::ray_query`] and bindless materials, and a
+    /// Vulkan device made with `VK_EXT_opacity_micromap` or a D3D12 device of raytracing tier
+    /// 1.2 compiling Shader Model 6.9 (DXC 1.9 and the Agility SDK 1.619). The renderer sets it
+    /// from its device; [`RenderCaps::why_no_opacity_micromaps`] says why it is off.
+    /// [`crate::Renderer::set_opacity_micromaps`] turns its use off and on.
+    pub opacity_micromaps: bool,
     /// What the driver reports underneath wgpu: D3D12's feature level, shader model and
     /// raytracing, variable-rate shading, mesh shader and sampler feedback tiers, or Vulkan's
     /// equivalents (Phase 28d). Asked once when a renderer's device is made; **descriptive
@@ -233,6 +241,51 @@ impl RenderCaps {
             );
         }
         probe().err()
+    }
+
+    /// Why masked meshes trace without opacity micromaps on `device`, or `None` where they can
+    /// trace with them. `caps` are the renderer's, narrowed to the device.
+    pub fn why_no_opacity_micromaps(device: &wgpu::Device, caps: &RenderCaps) -> Option<String> {
+        Self::why_no_opacity_micromaps_from_parts(
+            crate::opacity_micromap::forced_off(),
+            crate::opacity_micromap::asked_for(),
+            caps.ray_query && caps.bindless_materials,
+            device.adapter_info().backend,
+            || crate::opacity_micromap::device_supports(device),
+        )
+    }
+
+    /// [`Self::why_no_opacity_micromaps`] over its parts, so it can be tested without a GPU: the
+    /// override, whether micromaps were asked for when the renderer was made, whether the ray
+    /// scene is there at all, the backend, and -- asked last, since it reads the device --
+    /// whether the device builds them.
+    pub fn why_no_opacity_micromaps_from_parts(
+        forced_off: bool,
+        asked_for: bool,
+        traced: bool,
+        backend: wgpu::Backend,
+        device: impl FnOnce() -> Result<(), String>,
+    ) -> Option<String> {
+        if forced_off {
+            return Some("ACKEE_OPACITY_MICROMAPS asks for the fallback".to_owned());
+        }
+        if !asked_for {
+            return Some(
+                "opacity micromaps were not asked for when the renderer was made \
+                 (ackee_render::opacity_micromap::allow_opacity_micromaps, or \
+                 ACKEE_OPACITY_MICROMAPS=on)"
+                    .to_owned(),
+            );
+        }
+        if !traced {
+            return Some("there is no ray scene: micromaps need ray queries".to_owned());
+        }
+        if !matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) {
+            return Some(format!(
+                "the {backend:?} backend has no opacity micromaps (Vulkan and D3D12 do)"
+            ));
+        }
+        device().err()
     }
 
     /// Why DLSS cannot run on a renderer's adapter and device, or `None` when it can (which is
@@ -451,6 +504,7 @@ impl RenderCaps {
             ray_reconstruction: false,
             // A property of the device the renderer makes, which it sets.
             mega_geometry: false,
+            opacity_micromaps: false,
             ..detected
         }
     }
@@ -528,6 +582,7 @@ impl RenderCaps {
             mega_geometry: false,
             texture_feedback: false,
             early_depth_test: full && features.contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST),
+            opacity_micromaps: false,
             // Asked of the device, not the adapter, by the renderer that makes one.
             native: crate::native_caps::NativeCaps::default(),
         }
@@ -741,6 +796,37 @@ mod tests {
     /// DLSS is an axis on top of Full like the others: the override and the tier come first,
     /// then what the adapter and the shim said, and the device's extensions are only asked
     /// about when everything before them is fine.
+    #[test]
+    fn opacity_micromaps_are_asked_for_and_need_the_ray_scene() {
+        fn why(
+            forced_off: bool,
+            asked_for: bool,
+            traced: bool,
+            backend: wgpu::Backend,
+            device: Result<(), String>,
+        ) -> Option<String> {
+            RenderCaps::why_no_opacity_micromaps_from_parts(
+                forced_off,
+                asked_for,
+                traced,
+                backend,
+                || device,
+            )
+        }
+        let vulkan = wgpu::Backend::Vulkan;
+        assert!(why(true, true, true, vulkan, Ok(())).is_some_and(|r| r.contains("ACKEE_")));
+        assert!(why(false, false, true, vulkan, Ok(())).is_some_and(|r| r.contains("asked")));
+        assert!(why(false, true, false, vulkan, Ok(())).is_some_and(|r| r.contains("queries")));
+        assert!(
+            why(false, true, true, wgpu::Backend::Gl, Ok(())).is_some_and(|r| r.contains("Gl"))
+        );
+        assert_eq!(why(false, true, true, wgpu::Backend::Dx12, Ok(())), None);
+        assert_eq!(
+            why(false, true, true, vulkan, Err("no extension".into())),
+            Some("no extension".to_owned())
+        );
+    }
+
     #[test]
     fn dlss_is_an_axis_on_top_of_full() {
         let fine = || Ok(());

@@ -47,6 +47,7 @@
 - [Profiling](profiling.md)
 - [Threads](threads.md)
 - [Cooking and packaging](packaging.md)
+- [Logs and crash reports](crash-reports.md)
 - [AI assistants](assistants.md)
 
 # Reference

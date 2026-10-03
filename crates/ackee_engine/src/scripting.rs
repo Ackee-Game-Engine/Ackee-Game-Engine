@@ -24,6 +24,7 @@ impl Default for ScriptPlugin {
 
 impl Plugin for ScriptPlugin {
     fn build(&self, app: &mut App) {
+        ackee_report::set_abi_minor(ackee_script_host::ffi::ACKEE_API_VERSION_MINOR);
         crate::character_api::ensure_script_host(app.world_mut());
         let hot_reload = self.hot_reload;
         app.add_system_to(

@@ -111,6 +111,7 @@ impl Plugin for GamePlugin {
         // for a test that writes a scene of its own beside a set of assets it must not touch.
         let asset_root = self.assets.root.clone();
         app.add_startup_system(move |world| {
+            note_scene(&scene_path, &asset_root);
             let loaded = SceneFile::load(&scene_path)
                 .map_err(|e| e.to_string())
                 .and_then(|scene| spawn_scene(world, &scene, &asset_root));
@@ -1172,6 +1173,7 @@ pub fn process_requests(world: &mut World) {
     if let Some(path) = &requests.load_scene {
         let path = assets.root.join(path);
         if path.is_file() {
+            note_scene(&path, &assets.root);
             assets.scene = path;
             if let Some(kept) = world.resource_mut::<GameAssets>() {
                 kept.scene = assets.scene.clone();
@@ -1237,6 +1239,17 @@ pub fn process_requests(world: &mut World) {
             Err(error) => ackee_core::log::error!(%error, "load failed"),
         }
     }
+}
+
+/// Tells a crash report which scene is being played, by its path in the assets (never the
+/// absolute path, which on a player's machine can name them).
+fn note_scene(scene: &Path, asset_root: &Path) {
+    let shown = scene
+        .strip_prefix(asset_root)
+        .ok()
+        .or_else(|| scene.file_name().map(Path::new))
+        .unwrap_or(scene);
+    ackee_report::set_scene(Some(&shown.to_string_lossy().replace('\\', "/")));
 }
 
 /// Loads a scene file (resolving prefabs relative to it) and spawns it.

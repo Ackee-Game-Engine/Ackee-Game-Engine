@@ -1,0 +1,26 @@
+[package]
+name = "ackee_report"
+description = "Crash reports for Ackee Engine games: the panic hook, what a report says about the run and the machine, and where it is written."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+build = "build.rs"
+
+[dependencies]
+ackee_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# The OS version and the machine's memory.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+] }
+
+[lints]
+workspace = true

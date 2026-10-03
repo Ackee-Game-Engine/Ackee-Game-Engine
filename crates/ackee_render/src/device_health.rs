@@ -95,7 +95,13 @@ impl DeviceHealth {
     }
 
     fn mark_lost(&self, why: String) {
-        lock(&self.lost).get_or_insert(why);
+        let mut lost = lock(&self.lost);
+        if lost.is_none() {
+            // A report on disk where the game set crash reports up (Phase 29); nothing
+            // otherwise.
+            ackee_report::write_report(ackee_report::ReportKind::DeviceLost, Some(&why));
+            *lost = Some(why);
+        }
     }
 
     /// Whether `message` is new; the first [`MAX_REPORTED`] distinct ones are.

@@ -160,6 +160,9 @@ pub enum CookKind {
     /// A scene's baked navigation (`<scene>.nav`), built by the cook rather than found on
     /// disk.
     Navigation,
+    /// A model's opacity micromaps (`<model>.omm`, Phase 28h): its masked primitives' alpha,
+    /// baked for the ray scene by the cook.
+    OpacityMicromap,
     Lut,
     InputMap,
     Font,
@@ -199,6 +202,7 @@ impl CookKind {
             Self::TerrainTile => "terrain tile",
             Self::SkyExposure => "sky exposure",
             Self::Navigation => "navigation",
+            Self::OpacityMicromap => "opacity micromap",
             Self::InputMap => "input map",
             Self::Font => "font",
             Self::Data => "data",
@@ -435,6 +439,9 @@ fn cook_one(
                 out.extend(cook_virtual_geometry(context, name, &model, &bytes)?);
             }
             ackee_asset::cooked::cook_model_textures(&mut model, context.options.compress_textures);
+            // The masked primitives' opacity micromaps, from the textures as they were just
+            // cooked: what the GPU will sample is what is baked.
+            out.extend(cook_micromaps(context, name, &model));
             // Characters are snapped onto the sixteen-bit grids the encoder can store small.
             // It leaves every other mesh exactly as it is, so the robot's cooked bytes are
             // the bytes it has always had.
@@ -821,6 +828,63 @@ fn cook_virtual_geometry(
         store_geometry(cache, &key, &entries);
     }
     Ok(entries)
+}
+
+/// A model's opacity micromaps (Phase 28h): every masked primitive's alpha test baked into a
+/// side-car beside the model, `<model>.omm`, or nothing where the model has none.
+///
+/// Cached under [`CookOptions::cache`] by [`ackee_asset::micromap::bake_key`] — the hash of
+/// everything the bake reads, the masked primitives' triangles, UVs, materials and texels at
+/// the level the shader samples, with the bake's version and settings — so a cook that changed
+/// none of those reads the side-car back rather than baking it again. A cache file that will
+/// not decode is a miss.
+fn cook_micromaps(
+    context: &CookContext<'_>,
+    name: &str,
+    model: &ackee_asset::ModelData,
+) -> Option<CookedEntry> {
+    let settings = ackee_geometry::micromap::BakeSettings::default();
+    if !(0..model.primitives.len())
+        .any(|index| ackee_asset::micromap::is_masked_static(model, index))
+    {
+        return None;
+    }
+    let key = format!(
+        "{:016x}-omm-v{}",
+        ackee_asset::micromap::bake_key(model, &settings),
+        ackee_geometry::micromap::BAKE_VERSION
+    );
+    let cached = context.options.cache.as_deref().and_then(|cache| {
+        let bytes =
+            std::fs::read(cache.join(format!("{key}{}", ackee_geometry::micromap::OMM_SUFFIX)))
+                .ok()?;
+        ackee_geometry::micromap::decode(&bytes).ok().map(|_| bytes)
+    });
+    let data = match cached {
+        Some(bytes) => bytes,
+        None => {
+            let file = ackee_asset::micromap::bake_model(model, &settings)?;
+            let bytes = ackee_geometry::micromap::encode(&file);
+            if let Some(cache) = context.options.cache.as_deref()
+                && std::fs::create_dir_all(cache).is_ok()
+            {
+                let _ = std::fs::write(
+                    cache.join(format!("{key}{}", ackee_geometry::micromap::OMM_SUFFIX)),
+                    &bytes,
+                );
+            }
+            bytes
+        }
+    };
+    Some(CookedEntry {
+        name: ackee_geometry::micromap::micromap_name(name),
+        kind: CookKind::OpacityMicromap,
+        source_size: 0,
+        data,
+        compress: true,
+        meshlets: (0, 0),
+        clusters: (0, 0),
+    })
 }
 
 /// The cached entries for a key, or `None` when there is no usable cache for it.

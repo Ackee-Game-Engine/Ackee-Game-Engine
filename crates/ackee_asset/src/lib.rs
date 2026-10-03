@@ -18,6 +18,7 @@ mod loader;
 pub mod lut;
 mod mesh;
 pub mod meshlets;
+pub mod micromap;
 pub mod probes;
 pub mod skin_sections;
 pub mod sky_exposure;

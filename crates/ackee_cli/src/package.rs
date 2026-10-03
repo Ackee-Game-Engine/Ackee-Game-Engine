@@ -212,6 +212,8 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             dlss_project_id: project.manifest.project.dlss_project_id.clone(),
             crash_dsn: project.manifest.crash.dsn.clone(),
             telemetry_endpoint: project.manifest.telemetry.endpoint.clone(),
+            game_asks_consent: project.manifest.privacy.prompt
+                == ackee_project::PrivacyPrompt::Game,
         },
         window: LauncherWindow {
             title: project.window_title(),

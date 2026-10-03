@@ -116,6 +116,10 @@ pub struct LauncherGame {
     /// The project's `[telemetry] endpoint`: where opt-in telemetry is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry_endpoint: Option<String>,
+    /// The project's `[privacy] prompt` when the game asks for consent itself; left out when
+    /// the engine asks, the default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub game_asks_consent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -300,6 +304,7 @@ mod tests {
                 dlss_project_id: None,
                 crash_dsn: None,
                 telemetry_endpoint: None,
+                game_asks_consent: false,
             },
             window: LauncherWindow {
                 title: "Ackee \"Blaster\"".into(),

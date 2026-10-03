@@ -167,6 +167,40 @@ pub fn crash_consent() -> Consent {
     sending().consent
 }
 
+/// Whether the game names somewhere to send crash reports, so asking for consent means
+/// something.
+pub fn sending_configured() -> bool {
+    sending().dsn.is_some()
+}
+
+/// How many reports earlier runs left that have not been sent: what a game's prompt can
+/// mention ("the game closed unexpectedly last time").
+pub fn pending_reports() -> u32 {
+    let since = {
+        let sending = sending();
+        match sending.since {
+            SystemTime::UNIX_EPOCH => SystemTime::now(),
+            since => since,
+        }
+    };
+    let Some(root) = crate::hook::settings().map(|settings| settings.dir.clone()) else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let count = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join(REPORT_FILE))
+        .filter(|report| {
+            std::fs::metadata(report)
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|written| written < since)
+        })
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
 fn start_if_ready() {
     let ready = {
         let sending = sending();

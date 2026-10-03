@@ -1063,7 +1063,7 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
-        Actor, Weatherman, Gamer, Navigator, Mixer, Screener
+        Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward
     ]
 );
 
@@ -1072,7 +1072,7 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
-        Weatherman, Gamer, Navigator, Mixer, Screener
+        Weatherman, Gamer, Navigator, Mixer, Screener, Steward
     ]
 );
 
@@ -1538,3 +1538,51 @@ impl Gamer {
 }
 
 impl Behaviour for Gamer {}
+
+/// Every ABI 1.21 consent call from gameplay code. `CppSteward` in the C++ probe does exactly
+/// the same, so the two read and record the same.
+#[derive(Component, Debug, Default)]
+pub struct Steward {
+    /// What `read` found: whether the host has the calls, the two answers (-1 not asked, 0
+    /// refused, 1 agreed) and the reports waiting.
+    #[property]
+    has: bool,
+    #[property]
+    crash: i32,
+    #[property]
+    telemetry: i32,
+    #[property]
+    pending: i32,
+    /// What the last `answer` answered.
+    #[property]
+    set_ok: bool,
+}
+
+fn answer_code(consent: ackee::Consent) -> i32 {
+    match consent {
+        ackee::Consent::Unset => -1,
+        ackee::Consent::Refused => 0,
+        ackee::Consent::Granted => 1,
+    }
+}
+
+#[ackee::functions]
+impl Steward {
+    #[function]
+    fn read(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_consent();
+        self.crash = answer_code(ctx.consent(ackee::Sharing::CrashReports));
+        self.telemetry = answer_code(ctx.consent(ackee::Sharing::Telemetry));
+        self.pending = ctx.crash_reports_pending() as i32;
+    }
+
+    #[function]
+    fn answer(&mut self, ctx: &mut Context<'_>, telemetry: bool, granted: bool) {
+        let kind = if telemetry {
+            ackee::Sharing::Telemetry
+        } else {
+            ackee::Sharing::CrashReports
+        };
+        self.set_ok = ctx.set_consent(kind, granted);
+    }
+}

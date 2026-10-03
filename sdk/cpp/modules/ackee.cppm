@@ -60,6 +60,10 @@ using ackee::Bus;
 using ackee::Reverb;
 using ackee::reverb_presets;
 
+// Consent to crash reports and telemetry (ABI 1.21).
+using ackee::Consent;
+using ackee::Sharing;
+
 // The window's mode and the monitors (ABI 1.20).
 using ackee::DisplayMode;
 using ackee::Monitor;

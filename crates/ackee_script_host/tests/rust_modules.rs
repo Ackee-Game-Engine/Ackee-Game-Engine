@@ -47,6 +47,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Puppet",
             "probe_rust.Rig",
             "probe_rust.Screener",
+            "probe_rust.Steward",
             "probe_rust.Surveyor",
             "probe_rust.Thruster",
             "probe_rust.Weatherman"
@@ -205,6 +206,18 @@ fn pads_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_pads(&mut host, &mut world, "probe_rust.Gamer");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.21: consent from Rust gameplay code. The C++ half is
+/// `cpp_consent_from_gameplay_code`, and both go through `common::check_consent`.
+#[test]
+fn consent_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_consent(&mut host, &mut world, "probe_rust.Steward");
     host.unload_all(&mut world);
 }
 
@@ -403,6 +416,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Puppet",
             "probe_rust.Rig",
             "probe_rust.Screener",
+            "probe_rust.Steward",
             "probe_rust.Surveyor",
             "probe_rust.Thruster",
             "probe_rust.Weatherman"

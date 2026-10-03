@@ -48,6 +48,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppPuppet",
             "probe_cpp20.CppRig",
             "probe_cpp20.CppScreener",
+            "probe_cpp20.CppSteward",
             "probe_cpp20.CppSurveyor",
             "probe_cpp20.CppThruster",
             "probe_cpp20.CppWeather",
@@ -62,6 +63,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppPuppet",
             "probe_cpp23.CppRig",
             "probe_cpp23.CppScreener",
+            "probe_cpp23.CppSteward",
             "probe_cpp23.CppSurveyor",
             "probe_cpp23.CppThruster",
             "probe_cpp23.CppWeather"
@@ -204,6 +206,20 @@ fn cpp_pads_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_pads(&mut host, &mut world, &format!("{target}.CppGamer"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.21: consent from C++ gameplay code, through the same check the Rust probe runs.
+#[test]
+fn cpp_consent_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_consent(&mut host, &mut world, &format!("{target}.CppSteward"));
         host.unload_all(&mut world);
     }
 }

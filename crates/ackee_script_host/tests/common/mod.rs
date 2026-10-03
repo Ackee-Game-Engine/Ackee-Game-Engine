@@ -1053,6 +1053,73 @@ pub fn check_navigation(
     world.remove_resource::<NavWorld>();
 }
 
+/// ABI 1.21: the consent calls from a module (`Steward` in the Rust probe, `CppSteward` in the
+/// C++ one): nothing to record without player settings, then each answer read back from the
+/// settings and written into them, marked to be saved.
+pub fn check_consent(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_reflect::PropertyValue;
+    use ackee_scene::{PlayerSettings, Transform};
+
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(world, entity, type_name).unwrap();
+    let call = |host: &mut ackee_script_host::ScriptHost,
+                world: &mut ackee_ecs::World,
+                name: &str,
+                args: Vec<PropertyValue>| {
+        host.call_function(world, entity, type_name, name, &args)
+            .unwrap_or_else(|error| panic!("{type_name}.{name}: {error}"));
+    };
+    let int = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, name: &str| {
+        match host.get_property(world, entity, type_name, name) {
+            Some(PropertyValue::I32(value)) => value,
+            other => panic!("{type_name}.{name}: {other:?} is not a number"),
+        }
+    };
+    let flag = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, name: &str| {
+        matches!(
+            host.get_property(world, entity, type_name, name),
+            Some(PropertyValue::Bool(true))
+        )
+    };
+    use PropertyValue::Bool;
+
+    // No player settings: not asked, and an answer has nowhere to go.
+    call(host, world, "read", vec![]);
+    assert!(flag(host, world, "has"), "{type_name}");
+    assert_eq!(int(host, world, "crash"), -1, "{type_name}");
+    assert_eq!(int(host, world, "telemetry"), -1, "{type_name}");
+    call(host, world, "answer", vec![Bool(false), Bool(true)]);
+    assert!(!flag(host, world, "set_ok"), "{type_name}");
+
+    // Settings with telemetry refused: read back, then crash reports agreed to.
+    let mut settings = PlayerSettings::default();
+    settings
+        .values
+        .insert("privacy.telemetry".to_owned(), 0.0);
+    world.insert_resource(settings);
+    call(host, world, "read", vec![]);
+    assert_eq!(int(host, world, "crash"), -1, "{type_name}");
+    assert_eq!(int(host, world, "telemetry"), 0, "{type_name}");
+    call(host, world, "answer", vec![Bool(false), Bool(true)]);
+    assert!(flag(host, world, "set_ok"), "{type_name}");
+    let settings = world.resource::<PlayerSettings>().unwrap();
+    assert_eq!(
+        settings.values.get("privacy.crash_reports"),
+        Some(&1.0),
+        "{type_name}"
+    );
+    assert!(settings.dirty, "{type_name}: the answer is saved at the end of the frame");
+    call(host, world, "read", vec![]);
+    assert_eq!(int(host, world, "crash"), 1, "{type_name}");
+    // Crash reports are not set up in this process: none are waiting.
+    assert_eq!(int(host, world, "pending"), 0, "{type_name}");
+    world.remove_resource::<PlayerSettings>();
+}
+
 /// ABI 1.20: the window mode and monitor calls from a module (`Screener` in the Rust probe,
 /// `CppScreener` in the C++ one): nothing without a window, then the window and monitors as the
 /// runner left them, and each request left for the runner as asked, or refused.

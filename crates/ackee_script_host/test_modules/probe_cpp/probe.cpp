@@ -655,6 +655,44 @@ private:
 };
 ACKEE_REGISTER(CppScreener);
 
+// Every ABI 1.21 consent call, like `Steward` in the Rust probe.
+class CppSteward : public ackee::Component {
+    ACKEE_COMPONENT(CppSteward)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(std::int32_t, crash) = 0;
+    ACKEE_PROPERTY(std::int32_t, telemetry) = 0;
+    ACKEE_PROPERTY(std::int32_t, pending) = 0;
+    ACKEE_PROPERTY(bool, set_ok) = false;
+
+    void read() {
+        has = has_consent();
+        crash = code(consent(ackee::Sharing::CrashReports));
+        telemetry = code(consent(ackee::Sharing::Telemetry));
+        pending = static_cast<std::int32_t>(crash_reports_pending());
+    }
+
+    void answer(bool for_telemetry, bool granted) {
+        set_ok = set_consent(for_telemetry ? ackee::Sharing::Telemetry : ackee::Sharing::CrashReports, granted);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(read),
+                    ACKEE_FUNCTION(answer, ackee::params("telemetry", "granted")))
+
+private:
+    [[nodiscard]] static std::int32_t code(ackee::Consent consent) {
+        switch (consent) {
+        case ackee::Consent::Granted:
+            return 1;
+        case ackee::Consent::Refused:
+            return 0;
+        default:
+            return -1;
+        }
+    }
+};
+ACKEE_REGISTER(CppSteward);
+
 // A type whose ticks run on several threads at once (ABI 1.9), like `Parallel` in the Rust
 // probe. Must give the same report as it does, and the same on any thread count.
 class CppParallel : public ackee::Component {

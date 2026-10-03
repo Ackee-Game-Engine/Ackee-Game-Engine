@@ -46,8 +46,8 @@ pub use native::MONITOR_FLAG;
 pub use native::{run_monitor, start_monitor};
 #[cfg(not(target_arch = "wasm32"))]
 pub use send::{
-    CRASH_CONSENT_SETTING, Consent, Dsn, Sent, configure_sending, crash_consent, send_pending,
-    set_crash_consent,
+    CRASH_CONSENT_SETTING, Consent, Dsn, Sent, configure_sending, crash_consent, pending_reports,
+    send_pending, sending_configured, set_crash_consent,
 };
 pub use report::{
     EngineInfo, GameInfo, PanicInfo, REPORT_FILE, Report, ReportKind, RunInfo, SCHEMA,
@@ -56,7 +56,7 @@ pub use system::SystemInfo;
 #[cfg(not(target_arch = "wasm32"))]
 pub use telemetry::{
     TELEMETRY_CONSENT_SETTING, TELEMETRY_SCHEMA, enable_telemetry, end_telemetry_session,
-    send_queued, set_telemetry_consent, telemetry_consent, telemetry_frame,
+    send_queued, set_telemetry_consent, telemetry_configured, telemetry_consent, telemetry_frame,
     telemetry_scene_loaded,
 };
 

@@ -603,6 +603,22 @@ struct Monitor {
     bool has_window = false;
 };
 
+/// What the player is asked to share (ABI 1.21), each asked for separately.
+enum class Sharing : std::uint32_t {
+    /// Crash reports, sent to the game's crash service on the next start.
+    CrashReports = ACKEE_CONSENT_CRASH_REPORTS,
+    /// Anonymous telemetry: the machine, load times, frame times.
+    Telemetry = ACKEE_CONSENT_TELEMETRY,
+};
+
+/// The player's answer (ABI 1.21).
+enum class Consent {
+    /// Not asked yet: nothing is sent.
+    Unset,
+    Granted,
+    Refused,
+};
+
 /// How the window covers the screen now (ABI 1.20).
 struct WindowState {
     WindowMode mode = WindowMode::Windowed;
@@ -1425,6 +1441,39 @@ protected:
             }
         }
         return out;
+    }
+
+    // ----- ABI 1.21: consent ------------------------------------------------------------------
+    //
+    // What the player agreed to share, kept in their settings. A game that names a crash
+    // service or a telemetry endpoint asks in its own screens and records the answer here;
+    // nothing is sent until it is yes. On a host older than 1.21 every answer is unset and
+    // every request false.
+
+    [[nodiscard]] bool has_consent() const { return api().abi_minor >= ACKEE_CONSENT_MINOR; }
+    /// What the player agreed to share of `kind`.
+    [[nodiscard]] Consent consent(Sharing kind) const {
+        if (!has_consent()) {
+            return Consent::Unset;
+        }
+        switch (api().consent_get(context().host, static_cast<std::uint32_t>(kind))) {
+        case ACKEE_CONSENT_GRANTED:
+            return Consent::Granted;
+        case ACKEE_CONSENT_REFUSED:
+            return Consent::Refused;
+        default:
+            return Consent::Unset;
+        }
+    }
+    /// Records the player's answer, acted on from the end of the frame. False on an older host,
+    /// without player settings, or in a parallel tick.
+    bool set_consent(Sharing kind, bool granted) {
+        return has_consent() &&
+               api().consent_set(context().host, static_cast<std::uint32_t>(kind), granted);
+    }
+    /// How many crash reports earlier runs left unsent.
+    [[nodiscard]] std::uint32_t crash_reports_pending() const {
+        return has_consent() ? api().crash_reports_pending(context().host) : 0;
     }
 
     // ----- ABI 1.17: gamepads -----------------------------------------------------------------

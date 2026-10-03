@@ -63,7 +63,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -78,6 +78,9 @@ struct Args {
     crash_dsn: Option<String>,
     /// `--telemetry-endpoint`: where opt-in telemetry is sent (Phase 29d).
     telemetry_endpoint: Option<String>,
+    /// `--game-asks-consent`: the game asks for consent in its own screens, so the engine's
+    /// first-launch prompt stays away (Phase 29e).
+    game_asks_consent: bool,
     /// `--crash-test panic|native|stack-overflow`: crash on purpose once the crash reporter is
     /// set up, to check that a game's reports arrive.
     crash_test: Option<String>,
@@ -204,6 +207,7 @@ fn parse_args() -> Result<Args, String> {
             "--simulate" => args.simulate = true,
             "--crash-test" => args.crash_test = Some(value("--crash-test")?),
             "--crash-dsn" => args.crash_dsn = Some(value("--crash-dsn")?),
+            "--game-asks-consent" => args.game_asks_consent = true,
             "--telemetry-endpoint" => {
                 args.telemetry_endpoint = Some(value("--telemetry-endpoint")?);
             }
@@ -359,6 +363,7 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
         args.telemetry_endpoint
             .clone_from(&config.game.telemetry_endpoint);
     }
+    args.game_asks_consent |= config.game.game_asks_consent;
     args.linked.clone_from(&config.game.linked);
     if args.physics_layers.is_empty() {
         args.physics_layers = config.physics.layers.clone();
@@ -956,6 +961,12 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     physics_layers,
                     net: args.net.clone(),
                 });
+            // The engine asks for consent on first launch, in a player's window, unless the game
+            // asks itself (Phase 29e).
+            if !headless && args.replay.is_none() && !args.game_asks_consent {
+                app.world_mut()
+                    .insert_resource(ackee_engine::privacy_prompt::PrivacyPrompt::default());
+            }
             if let Some(path) = &args.replay {
                 let recording = InputRecording::load(path)?;
                 app.world_mut().insert_resource(InputReplay(recording));

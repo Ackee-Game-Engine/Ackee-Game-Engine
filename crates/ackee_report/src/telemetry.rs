@@ -118,6 +118,13 @@ pub fn telemetry_consent() -> Consent {
     telemetry().consent
 }
 
+/// Whether this run collects telemetry with consent and has somewhere to send it, so asking
+/// for consent means something.
+pub fn telemetry_configured() -> bool {
+    let t = telemetry();
+    t.enabled && t.endpoint.is_some()
+}
+
 /// Starts or stops collecting to match the consent, and on first agreement queues the
 /// session's start and sends what earlier sessions queued.
 fn update() {

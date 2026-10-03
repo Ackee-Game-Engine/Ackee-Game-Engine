@@ -389,6 +389,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if let Some(endpoint) = &project.manifest.telemetry.endpoint {
         command.args(["--telemetry-endpoint", endpoint]);
     }
+    if project.manifest.privacy.prompt == ackee_project::PrivacyPrompt::Game {
+        command.arg("--game-asks-consent");
+    }
     if !project.manifest.physics.layers.is_empty()
         || project.manifest.net != ackee_project::NetSection::default()
         || project.manifest.project.dlss_project_id.is_some()

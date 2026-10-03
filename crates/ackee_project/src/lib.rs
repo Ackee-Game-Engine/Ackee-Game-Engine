@@ -81,6 +81,8 @@ pub struct Manifest {
     pub crash: CrashSection,
     #[serde(default)]
     pub telemetry: TelemetrySection,
+    #[serde(default)]
+    pub privacy: PrivacySection,
     /// `[[graphs]]`: directories of graph assets loaded as modules after the project's
     /// module, in order.
     #[serde(default)]
@@ -300,6 +302,23 @@ pub struct TelemetrySection {
     /// An HTTPS URL that takes a POSTed JSON batch of events (the schema is in the book's
     /// "Logs and crash reports"). Sent on the next start, and only with the player's consent.
     pub endpoint: Option<String>,
+}
+
+/// `[privacy]`: who asks the player for consent to crash reports and telemetry (Phase 29e).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PrivacySection {
+    pub prompt: PrivacyPrompt,
+}
+
+/// Who asks for consent: the engine's own first-launch prompt, or the game's screens through
+/// the consent calls (ABI 1.21).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrivacyPrompt {
+    #[default]
+    Engine,
+    Game,
 }
 
 impl Default for McpSection {

@@ -37,6 +37,7 @@ pub mod lightning;
 pub mod limits;
 pub mod navigation;
 pub mod netplay;
+pub mod privacy_prompt;
 pub mod probe_keyframes;
 pub mod render_volumes;
 pub mod replication;

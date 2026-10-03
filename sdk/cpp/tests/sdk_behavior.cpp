@@ -1362,6 +1362,22 @@ bool fake_display_mode_get(void*, std::uint32_t monitor, std::uint32_t index, Ac
     return true;
 }
 
+// ABI 1.21: consent per kind as the host keeps it (-1 not asked), and two reports waiting.
+struct FakeConsent {
+    std::array<std::int32_t, 2> answers{ACKEE_CONSENT_UNSET, ACKEE_CONSENT_REFUSED};
+} g_consent;
+std::int32_t fake_consent_get(void*, std::uint32_t kind) {
+    return kind < g_consent.answers.size() ? g_consent.answers[kind] : ACKEE_CONSENT_UNSET;
+}
+bool fake_consent_set(void*, std::uint32_t kind, bool granted) {
+    if (kind >= g_consent.answers.size()) {
+        return false;
+    }
+    g_consent.answers[kind] = granted ? ACKEE_CONSENT_GRANTED : ACKEE_CONSENT_REFUSED;
+    return true;
+}
+std::uint32_t fake_crash_reports_pending(void*) { return 2; }
+
 // A component of its own, unregistered: every engine call on `ackee::Component` is
 // protected, because only a component's own code has a context to make one with. A derived
 // class is how gameplay reaches them and so is how a test does.
@@ -1391,6 +1407,14 @@ struct FrontEndProbe : ackee::Component {
     using ackee::Component::set_resolution;
     using ackee::Component::set_setting;
     using ackee::Component::setting;
+};
+
+// ABI 1.21: the consent wrappers.
+struct ConsentProbe : ackee::Component {
+    using ackee::Component::consent;
+    using ackee::Component::crash_reports_pending;
+    using ackee::Component::has_consent;
+    using ackee::Component::set_consent;
 };
 
 // ABI 1.20: the window mode and monitor wrappers.
@@ -1671,6 +1695,9 @@ const AckeeApi g_api{
     fake_monitor_get,
     fake_display_mode_count,
     fake_display_mode_get,
+    fake_consent_get,
+    fake_consent_set,
+    fake_crash_reports_pending,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2448,6 +2475,34 @@ int main() {
         check(!probe.has_display_modes() && !probe.window_mode() && probe.monitors().empty() &&
                   probe.display_modes(0).empty() && !probe.set_window_mode(ackee::WindowMode::Windowed),
               "an older host has no window modes");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.21: consent, on this host and on one from before it.
+    {
+        ConsentProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_consent(), "the fake host is ABI 1.21 or newer");
+        check(probe.consent(ackee::Sharing::CrashReports) == ackee::Consent::Unset &&
+                  probe.consent(ackee::Sharing::Telemetry) == ackee::Consent::Refused,
+              "consent read back per kind");
+        check(probe.set_consent(ackee::Sharing::CrashReports, true) &&
+                  probe.consent(ackee::Sharing::CrashReports) == ackee::Consent::Granted &&
+                  g_consent.answers[ACKEE_CONSENT_CRASH_REPORTS] == ACKEE_CONSENT_GRANTED,
+              "an answer recorded");
+        check(probe.crash_reports_pending() == 2, "the reports waiting");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_CONSENT_MINOR - 1;
+        old_api.consent_get = nullptr;
+        old_api.consent_set = nullptr;
+        old_api.crash_reports_pending = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_consent() && probe.consent(ackee::Sharing::Telemetry) == ackee::Consent::Unset &&
+                  !probe.set_consent(ackee::Sharing::Telemetry, true) && probe.crash_reports_pending() == 0,
+              "an older host has no consent calls");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

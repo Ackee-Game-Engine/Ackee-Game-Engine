@@ -246,6 +246,8 @@ pub mod labels {
     pub const TRANSFORMS: &str = "transforms";
     /// Post-update: queues the physics debug lines with the renderer, while they are on.
     pub const PHYSICS_DEBUG: &str = "physics debug";
+    /// Post-update: the engine's consent prompt, over whatever the game drew (Phase 29e).
+    pub const PRIVACY_PROMPT: &str = "privacy prompt";
     /// Post-update, after [`NAVIGATION`]: queues the navigation mesh's debug lines.
     pub const NAVIGATION_DEBUG: &str = "navigation debug";
     /// Post-update, after transforms: blends the render volumes the camera is inside.
@@ -291,6 +293,10 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         })
         .label(PHYSICS_DEBUG)
         .resource_mut::<Renderer>(),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::privacy_prompt::privacy_prompt_system).label(PRIVACY_PROMPT),
     );
     schedule
         .add_system(

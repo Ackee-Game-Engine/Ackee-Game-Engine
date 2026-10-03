@@ -56,7 +56,9 @@
 //! pre-delay, eased over a time) over whatever the scene's reverb zones give it, and handing
 //! the bus back to the zones. 1.20 adds the window's mode and the monitors: windowed, a
 //! borderless window, borderless or exclusive fullscreen on a chosen monitor, the monitors a
-//! window can be on, and the display modes exclusive fullscreen can switch each one to.
+//! window can be on, and the display modes exclusive fullscreen can switch each one to. 1.21
+//! adds consent: what the player agreed to share (crash reports and telemetry, each), read and
+//! set, and how many crash reports earlier runs left.
 
 #![allow(non_camel_case_types)]
 
@@ -65,7 +67,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 20;
+pub const ACKEE_API_VERSION_MINOR: u32 = 21;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -83,6 +85,21 @@ pub const ACKEE_REVERB_MINOR: u32 = 19;
 /// ([`AckeeApi::window_mode_get`] to [`AckeeApi::display_mode_get`]). Modules check
 /// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 pub const ACKEE_DISPLAY_MINOR: u32 = 20;
+/// The first minor version with the consent calls ([`AckeeApi::consent_get`],
+/// [`AckeeApi::consent_set`] and [`AckeeApi::crash_reports_pending`]). Modules check
+/// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+pub const ACKEE_CONSENT_MINOR: u32 = 21;
+
+/// [`AckeeApi::consent_get`]'s `kind`: crash reports, sent to the game's crash service.
+pub const ACKEE_CONSENT_CRASH_REPORTS: u32 = 0;
+/// [`AckeeApi::consent_get`]'s `kind`: telemetry, how the game runs on the player's machine.
+pub const ACKEE_CONSENT_TELEMETRY: u32 = 1;
+/// [`AckeeApi::consent_get`]'s answer: not asked yet (nothing is sent).
+pub const ACKEE_CONSENT_UNSET: i32 = -1;
+/// [`AckeeApi::consent_get`]'s answer: the player said no.
+pub const ACKEE_CONSENT_REFUSED: i32 = 0;
+/// [`AckeeApi::consent_get`]'s answer: the player agreed.
+pub const ACKEE_CONSENT_GRANTED: i32 = 1;
 
 /// [`AckeeWindowMode::mode`]: a window with a title bar and borders, that can be moved and
 /// resized.
@@ -2211,6 +2228,20 @@ pub struct AckeeApi {
         index: u32,
         out: *mut AckeeDisplayMode,
     ) -> bool,
+    /// What the player agreed to share (ABI 1.21). `kind` is [`ACKEE_CONSENT_CRASH_REPORTS`] or
+    /// [`ACKEE_CONSENT_TELEMETRY`]; the answer is [`ACKEE_CONSENT_GRANTED`],
+    /// [`ACKEE_CONSENT_REFUSED`] or [`ACKEE_CONSENT_UNSET`] (not asked yet, or not a kind). Kept
+    /// in the player's settings as `privacy.crash_reports` and `privacy.telemetry`, so it lasts
+    /// between runs and reads the same through `setting_get`.
+    pub consent_get: unsafe extern "C" fn(host: *mut c_void, kind: u32) -> i32,
+    /// Records the player's answer in their settings, written at the end of the frame: crash
+    /// reports from earlier runs start being sent and telemetry recorded from then on, and
+    /// refusing or withdrawing telemetry deletes what it had queued. False for a kind that is
+    /// not one, or a run without player settings; refused in a parallel tick.
+    pub consent_set: unsafe extern "C" fn(host: *mut c_void, kind: u32, granted: bool) -> bool,
+    /// How many crash reports earlier runs left unsent: for a prompt that says the game closed
+    /// unexpectedly last time. Zero where crash reports are not set up.
+    pub crash_reports_pending: unsafe extern "C" fn(host: *mut c_void) -> u32,
 }
 
 /// [`AckeeApi::nav_find_path`]: no path.

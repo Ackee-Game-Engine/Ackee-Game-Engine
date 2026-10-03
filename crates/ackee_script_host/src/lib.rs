@@ -20,6 +20,7 @@ mod api;
 mod api_audio;
 mod api_characters;
 mod api_display;
+mod api_privacy;
 mod api_gameplay;
 mod api_graphics;
 mod api_hierarchy;

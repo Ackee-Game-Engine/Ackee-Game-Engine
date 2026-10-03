@@ -305,11 +305,7 @@ impl<'w> SystemWorld<'w> {
         );
         self.world
             .resource_cell(TypeId::of::<R>())
-            .and_then(|cell| {
-                // SAFETY: a shared reborrow of a resource this view is allowed to read, and no
-                // other view may write it while this one exists.
-                unsafe { cell.get_unchecked() }.downcast_ref()
-            })
+            .and_then(|cell| cell.get().downcast_ref())
     }
 
     /// The resource `R` for writing, if the world has it.
@@ -768,6 +764,29 @@ mod tests {
         let access = SystemAccess::new().reads::<Health>().resolve(&mut world);
         let mut view = world.system_view(&access, "healer");
         let _ = view.get_mut::<Health>(entity);
+    }
+
+    #[test]
+    fn a_resource_can_be_read_twice_at_once() {
+        // Reads of one resource held together, in one view and across two. They are shared
+        // references: `get_unchecked`'s `&mut` promises no other reference exists, which two
+        // reads held at once would break.
+        let mut world = world();
+        let reader = SystemAccess::new().resource::<Score>().resolve(&mut world);
+        let other = SystemAccess::new().resource::<Score>().resolve(&mut world);
+        assert!(!reader.conflicts_with(&other));
+        let ticks = Ticks {
+            last_run: 0,
+            this_run: 1,
+        };
+        // SAFETY: two readers of one resource do not conflict, and neither view changes the
+        // world's structure.
+        let views =
+            unsafe { world.system_views([(&reader, "first", ticks), (&other, "second", ticks)]) };
+        let a = views[0].resource::<Score>().unwrap();
+        let b = views[0].resource::<Score>().unwrap();
+        let c = views[1].resource::<Score>().unwrap();
+        assert_eq!(a.0 + b.0 + c.0, 0);
     }
 
     #[test]

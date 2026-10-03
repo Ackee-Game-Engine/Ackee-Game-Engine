@@ -36,10 +36,15 @@ impl ResourceCell {
         Self(UnsafeCell::new(value))
     }
 
-    fn get(&self) -> &(dyn Any + Send + Sync) {
-        // SAFETY: a shared borrow of the cell is a shared borrow of the value; nothing
-        // mutable is reached through `get` and the cell is never aliased mutably while a
-        // `&World` exists outside a `SystemWorld`.
+    /// The value, shared. Every read through `&World` comes here, a
+    /// [`SystemWorld`](crate::SystemWorld)'s included: any number of shared references may
+    /// coexist, where two from [`get_unchecked`](Self::get_unchecked) would be two `&mut` to
+    /// one value.
+    pub(crate) fn get(&self) -> &(dyn Any + Send + Sync) {
+        // SAFETY: a shared borrow of the cell is a shared borrow of the value. Nothing mutable
+        // is reached through `get`, and the cell is never aliased mutably while a `&World`
+        // exists outside a `SystemWorld`; inside one, the schedule never runs a view that
+        // writes a resource beside a view that reads it.
         unsafe { &**self.0.get() }
     }
 

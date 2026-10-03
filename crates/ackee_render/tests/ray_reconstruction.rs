@@ -464,6 +464,77 @@ fn ray_reconstruction_converges_with_less_noise_on_d3d12() {
 
 /// Where the camera is `frame` frames into a slow move: a quarter turn of a degree and two
 /// centimetres sideways a frame, about a metre a second at 60 Hz.
+/// 28e: Ray Reconstruction spliced into the frame graph draws byte for byte what its older
+/// submitting path draws (`ACKEE_DLSS_SPLICE=off`), and submits nothing of the frame early.
+/// Two runs of the older path are compared first, so a difference is the path's alone.
+fn splices_and_draws_what_submitting_draws(backends: Backends, name: &str) {
+    let _gpu = gpu();
+    let draw = |splice: bool| -> Option<(Vec<ImageData>, Vec<bool>)> {
+        ackee_upscale::dlss::set_splicing(Some(splice));
+        let drawn = rr_renderer(backends, name).map(|(_instance, mut renderer)| {
+            let (world, _) = mirror_and_rough_floor(&mut renderer);
+            renderer.set_post_settings(settings(true));
+            let mut early = Vec::new();
+            let frames: Vec<ImageData> = (0..16)
+                .map(|_| {
+                    let frame = render(&mut renderer, &world);
+                    early.push(renderer.frame_submitted_early());
+                    frame
+                })
+                .collect();
+            assert!(renderer.ray_reconstruction_active(), "{name}: RR draws");
+            (frames, early)
+        });
+        ackee_upscale::dlss::set_splicing(None);
+        drawn
+    };
+    let Some((submitting, submitting_early)) = draw(false) else {
+        return;
+    };
+    assert!(
+        submitting_early.iter().all(|early| *early),
+        "{name}: ACKEE_DLSS_SPLICE=off submits the frame up to Ray Reconstruction early"
+    );
+    let (again, _) = draw(false).expect("the renderer is still there");
+    let deterministic = again == submitting;
+    let (spliced, spliced_early) = draw(true).expect("the renderer is still there");
+    if spliced_early.iter().any(|early| *early) {
+        assert_ne!(backends, Backends::VULKAN, "Vulkan always splices");
+        eprintln!("{name}: this ackee_ngx.dll is older than interface 6; D3D12 still submits");
+    }
+    let differing = spliced
+        .iter()
+        .zip(&submitting)
+        .filter(|(a, b)| a != b)
+        .count();
+    eprintln!(
+        "{name}: two submitting runs {}; spliced against submitting: {differing} of {} \
+         frames differ",
+        if deterministic {
+            "are byte-identical"
+        } else {
+            "DIFFER"
+        },
+        spliced.len()
+    );
+    if deterministic {
+        assert_eq!(differing, 0, "{name}: splicing changes no frame");
+    }
+}
+
+#[test]
+fn ray_reconstruction_splices_and_draws_what_submitting_draws_on_vulkan() {
+    splices_and_draws_what_submitting_draws(Backends::VULKAN, "Vulkan");
+}
+
+#[test]
+fn ray_reconstruction_splices_and_draws_what_submitting_draws_on_d3d12() {
+    if !cfg!(windows) {
+        return;
+    }
+    splices_and_draws_what_submitting_draws(Backends::DX12, "D3D12");
+}
+
 fn moving_eye(frame: u32) -> Transform {
     let angle = 0.004 * frame as f32;
     let offset = Vec3::new(0.02 * frame as f32, 0.0, 0.0);
@@ -475,6 +546,7 @@ fn moving_eye(frame: u32) -> Transform {
 /// it converged, so the reconstruction follows the reflections rather than smearing them.
 /// Super Resolution with the engine's denoiser is measured beside it for the record.
 fn follows_a_moving_camera(backends: Backends, name: &str) {
+    ackee_core::log::init();
     let _gpu = gpu();
     let Some((instance, mut renderer)) = rr_renderer(backends, name) else {
         return;

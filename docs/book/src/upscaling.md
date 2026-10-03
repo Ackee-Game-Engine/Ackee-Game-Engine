@@ -254,6 +254,15 @@ INFO ackee_render::renderer: DLSS is off; asking for it draws with the portable 
 could not start; drawing with the portable FSR` is the driver or NVIDIA's library turning it
 down, and the reason says which.
 
+**How DLSS's work reaches the GPU.** NVIDIA's evaluations — Super Resolution, Ray
+Reconstruction and Frame Generation — are recorded into a command buffer of their own and put
+into the frame between the renderer's own, so a DLSS frame goes to the GPU in one submission
+like any other. On D3D12 that needs the shim built from this version of Ackee (interface 6,
+which records into the engine's D3D12 command list): an older `ackee_ngx.dll` still works, but
+submits the frame up to the upscaler first and DLSS's work after it, which is how every DLSS frame
+went before. `ACKEE_DLSS_SPLICE=off` takes that older path on both backends, as an escape hatch;
+the frames are the same either way, byte for byte.
+
 `ACKEE_DLSS=off` runs a session as though the machine had no DLSS, and `ACKEE_DLSS=on` lets a
 process other than the windowed player ask for it (a test, say).
 

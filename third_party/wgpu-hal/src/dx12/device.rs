@@ -462,6 +462,12 @@ impl super::Device {
         &self.present_queue
     }
 
+    /// Ackee: what this device's instance's DXC output cache has done since the instance was
+    /// created, or `None` when it has none (no directory set, or FXC). See third_party/PATCHES.md.
+    pub fn dxc_cache_stats(&self) -> Option<super::DxcCacheStats> {
+        self.compiler_container.dxc_cache_stats()
+    }
+
     pub unsafe fn texture_from_raw(
         resource: Direct3D12::ID3D12Resource,
         format: wgt::TextureFormat,

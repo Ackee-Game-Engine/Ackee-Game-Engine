@@ -20,16 +20,18 @@
  *  - A context is single-threaded: NGX is not thread safe, so calls on one context (and its
  *    features) must not overlap.
  *
- * Interface version 5. Version 1 had DLSS Super Resolution and DLAA; version 2 adds DLSS Ray
+ * Interface version 6. Version 1 had DLSS Super Resolution and DLAA; version 2 adds DLSS Ray
  * Reconstruction (NGX's "DLSSD" feature, nvngx_dlssd.dll); version 3 adds DLSS Frame Generation
  * (NGX's "DLSSG" feature, nvngx_dlssg.dll); version 4 adds ackee_ngx_set_project_id, so each
  * game identifies itself to NGX; version 5 adds Super Resolution render presets (the model:
- * Transformer or CNN) and NGX's DLSS memory statistic. Each version changes nothing of the ones
- * before it, so a caller written for an earlier version works unchanged against a later DLL. A
- * caller that wants Ray Reconstruction checks ackee_ngx_version() >= 2, one that wants Frame
- * Generation checks ackee_ngx_version() >= 3, one that names its project checks
- * ackee_ngx_version() >= 4, and one that chooses a preset checks ackee_ngx_version() >= 5,
- * before looking the newer functions up. ackee_ngx_version()
+ * Transformer or CNN) and NGX's DLSS memory statistic; version 6 adds D3D12 evaluations recorded
+ * into a command list the caller gives, as the Vulkan ones always were. Each version changes
+ * nothing of the ones before it, so a caller written for an earlier version works unchanged
+ * against a later DLL. A caller that wants Ray Reconstruction checks ackee_ngx_version() >= 2,
+ * one that wants Frame Generation checks ackee_ngx_version() >= 3, one that names its project
+ * checks ackee_ngx_version() >= 4, one that chooses a preset checks ackee_ngx_version() >= 5,
+ * and one that records D3D12 evaluations into its own command lists checks
+ * ackee_ngx_version() >= 6, before looking the newer functions up. ackee_ngx_version()
  * returns 0 when the DLL was built without the SDK, in which case every other function returns
  * ACKEE_NGX_UNAVAILABLE.
  */
@@ -46,7 +48,7 @@ extern "C" {
 #endif
 
 /* The interface version this header describes. */
-#define ACKEE_NGX_INTERFACE_VERSION 5u
+#define ACKEE_NGX_INTERFACE_VERSION 6u
 
 /* What a call returned. */
 typedef int32_t AckeeNgxStatus;
@@ -529,6 +531,43 @@ AckeeNgxStatus ackee_ngx_vulkan_create_dlss_preset(void *context, void *command_
  * ACKEE_NGX_UNAVAILABLE when the library has no statistics callback. */
 AckeeNgxStatus ackee_ngx_dlss_vram(void *context, uint64_t *out_bytes, char *err,
                                    size_t err_len);
+
+/* ---- D3D12 evaluations on the caller's command list (interface version 6) ----------------
+ *
+ * The interface-1 to -3 D3D12 evaluations record into a command list the shim owns and execute
+ * it on the context's queue themselves, which makes the caller submit its own work first. These
+ * record the same evaluation into `command_list`, an ID3D12GraphicsCommandList* of the
+ * context's device in the recording state, and submit nothing: the caller executes the list, in
+ * order with its own work, as it does a Vulkan command buffer. The images' states before and
+ * after are as for the submitting functions.
+ *
+ * NGX sets its own descriptor heaps, root signature and pipeline state on the list; the caller
+ * records nothing after the evaluation that relies on state set before it (a list holding the
+ * evaluation alone is simplest). The shim does not track these lists, so before releasing a
+ * feature or destroying the context the caller makes sure no list holding one of its
+ * evaluations is still in flight, as on Vulkan. Feature creation still executes on the
+ * context's queue and waits (ackee_ngx_d3d12_create_*). */
+
+/* ackee_ngx_d3d12_evaluate_dlss, recorded into `command_list`. */
+AckeeNgxStatus ackee_ngx_d3d12_evaluate_dlss_on_list(void *context, void *command_list,
+                                                     void *feature, void *colour, void *depth,
+                                                     void *motion, void *exposure, void *output,
+                                                     const AckeeNgxDlssFrame *frame, char *err,
+                                                     size_t err_len);
+
+/* ackee_ngx_d3d12_evaluate_rr, recorded into `command_list`. */
+AckeeNgxStatus ackee_ngx_d3d12_evaluate_rr_on_list(void *context, void *command_list,
+                                                   void *feature,
+                                                   const AckeeNgxD3d12RrImages *images,
+                                                   const AckeeNgxRrFrame *frame, char *err,
+                                                   size_t err_len);
+
+/* ackee_ngx_d3d12_evaluate_fg, recorded into `command_list`. */
+AckeeNgxStatus ackee_ngx_d3d12_evaluate_fg_on_list(void *context, void *command_list,
+                                                   void *feature,
+                                                   const AckeeNgxD3d12FgImages *images,
+                                                   const AckeeNgxFgFrame *frame, char *err,
+                                                   size_t err_len);
 
 #ifdef __cplusplus
 }

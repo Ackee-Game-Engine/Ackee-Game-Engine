@@ -13,8 +13,8 @@ use super::dlssg::{
 };
 use super::native::{self, Api, Prepare};
 use super::shim::{D3d12FgImages, FgCreate, FgEntryPoints, FgFrame, Shim, VkFgImages};
-use crate::UpscaleError;
 use crate::frame_generation::InterpolationInputs;
+use crate::{FrameCommands, UpscaleError};
 
 type Vulkan = wgpu::hal::api::Vulkan;
 
@@ -71,6 +71,8 @@ pub(super) struct FgInner {
     /// The next frame's camera, taken by `record`.
     pub(super) camera: Option<FrameGenerationCamera>,
     pub(super) not_rendering_game_frames: bool,
+    /// Whether evaluations are spliced into the frame rather than submitted ahead of it.
+    splice: bool,
 }
 
 // SAFETY: as for Super Resolution's `Inner`: the raw pointers are an NGX context and feature,
@@ -80,10 +82,9 @@ unsafe impl Send for FgInner {}
 
 impl Drop for FgInner {
     fn drop(&mut self) {
-        if self.api == Api::Vulkan {
-            // NGX's Vulkan release and shutdown need the feature's command buffers finished.
-            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        }
+        // NGX's release and shutdown need the feature's command buffers finished (on D3D12
+        // too, when they were wgpu's).
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         self.release_feature();
         match self.api {
             // SAFETY: the context is live and its feature was just released; the D3D12 destroy
@@ -450,6 +451,7 @@ impl FgInner {
             no_ui,
             camera: None,
             not_rendering_game_frames: false,
+            splice: native::can_splice(super::splicing(), api, shim),
         };
         let luid = match api {
             Api::D3d12 => None,
@@ -468,8 +470,13 @@ impl FgInner {
         }
     }
 
+    /// Whether evaluations are spliced into the frame rather than submitted ahead of it.
+    pub(super) fn splices(&self) -> bool {
+        self.splice
+    }
+
     pub(super) fn release(&mut self) {
-        if self.api == Api::Vulkan {
+        if self.api == Api::Vulkan || self.splice {
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         }
         self.release_feature();
@@ -481,9 +488,15 @@ impl FgInner {
             return;
         };
         match self.api {
-            // SAFETY: the feature belongs to the context; the shim waits for its own queue
-            // work before releasing it.
-            Api::D3d12 => unsafe { self.fg.d3d12_release(self.context, feature.handle) },
+            Api::D3d12 => {
+                // A spliced evaluation is in a list of wgpu's, which the shim cannot wait for.
+                if self.splice {
+                    let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                }
+                // SAFETY: the feature belongs to the context; the shim waits for its own queue
+                // work before releasing it, and the poll above for wgpu's.
+                unsafe { self.fg.d3d12_release(self.context, feature.handle) }
+            }
             Api::Vulkan => {
                 // The feature's last evaluation must have executed.
                 let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
@@ -588,7 +601,7 @@ impl FgInner {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        frame: &mut dyn FrameCommands,
         inputs: &InterpolationInputs<'_>,
     ) -> Result<(), UpscaleError> {
         let camera = self.camera.take();
@@ -640,10 +653,12 @@ impl FgInner {
                     },
                 ],
             });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("ackee dlss fg import"),
-                timestamp_writes: None,
-            });
+            let mut pass = frame
+                .encoder()
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("ackee dlss fg import"),
+                    timestamp_writes: None,
+                });
             pass.set_pipeline(&import.pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(groups[0], groups[1], 1);
@@ -658,19 +673,10 @@ impl FgInner {
             .entry(working)
             .or_insert_with(|| Prepare::with_sampled_and_storage(device, 3, working));
         let bind_group = prepare.bind_group(device, &views);
-        prepare.record(encoder, &bind_group);
+        prepare.record(frame.encoder(), &bind_group);
 
-        // 3. Submit everything so far.
-        let previous = std::mem::replace(
-            encoder,
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ackee after dlss fg"),
-            }),
-        );
-        queue.submit([previous.finish()]);
-
-        // 4. Evaluate.
-        let frame = FgFrame {
+        // 3. Evaluate: spliced into the frame, or submitted after everything so far.
+        let fg_frame = FgFrame {
             clip_to_prev_clip: constants.clip_to_prev_clip,
             prev_clip_to_clip: constants.prev_clip_to_clip,
             view_to_clip: constants.view_to_clip,
@@ -697,7 +703,9 @@ impl FgInner {
             not_rendering_game_frames: i32::from(self.not_rendering_game_frames),
             orthographic: 0,
         };
-        let result = match self.api {
+        let (shim, fg, context, api, splice) =
+            (self.shim, self.fg, self.context, self.api, self.splice);
+        let result = match api {
             Api::D3d12 => {
                 let images = D3d12FgImages {
                     backbuffer: native::d3d12_resource(&backbuffer)?,
@@ -707,13 +715,27 @@ impl FgInner {
                     hudless: std::ptr::null_mut(),
                     ui: std::ptr::null_mut(),
                 };
-                // SAFETY: the resources are alive (the caller holds the depth and motion, `self`
-                // the backbuffer and generated frame) and were left in the states NGX needs by
-                // the pass submitted above; the keep-alive pass below keeps them alive until
-                // NGX's list has executed.
-                unsafe {
-                    self.fg
-                        .d3d12_evaluate(self.context, feature, &images, &frame)
+                if splice {
+                    native::raw_commands(device, api, "ackee dlss fg", |list| {
+                        let on_list = shim.on_list().ok_or_else(|| {
+                            UpscaleError::Failed(
+                                "the shim records no D3D12 evaluation into a list".into(),
+                            )
+                        })?;
+                        // SAFETY: the list is recording; the resources are alive (the caller
+                        // holds the depth and motion, `self` the backbuffer and generated
+                        // frame) and in the states NGX needs once the pass above has run,
+                        // which comes first in the frame; the pass below keeps them alive until
+                        // the list has executed.
+                        unsafe { on_list.fg(context, list, feature, &images, &fg_frame) }
+                    })
+                    .map(|commands| frame.splice(commands))
+                } else {
+                    native::submit_early(device, queue, frame, "ackee after dlss fg");
+                    // SAFETY: the resources are alive and were left in the states NGX needs by
+                    // the pass submitted above; the pass below keeps them alive until NGX's
+                    // list has executed.
+                    unsafe { fg.d3d12_evaluate(context, feature, &images, &fg_frame) }
                 }
             }
             Api::Vulkan => {
@@ -735,41 +757,30 @@ impl FgInner {
                     hudless: std::ptr::null(),
                     ui: std::ptr::null(),
                 };
-                let mut raw = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("ackee dlss fg"),
-                });
-                let (fg, context) = (self.fg, self.context);
-                // SAFETY: the encoder is fresh and used only raw; the images are alive and in
-                // the layouts NGX needs (the pass submitted above left them there), and the
-                // keep-alive pass below holds them until this command buffer has executed.
-                let result = unsafe {
-                    raw.as_hal_mut::<Vulkan, _, _>(|encoder| {
-                        let encoder = encoder.ok_or_else(|| {
-                            UpscaleError::Failed(
-                                "the Frame Generation encoder is not a Vulkan encoder".into(),
-                            )
-                        })?;
-                        fg.vulkan_evaluate(
-                            context,
-                            native::vk_pointer(encoder.raw_handle()),
-                            feature,
-                            &images,
-                            &frame,
-                        )
-                    })
-                };
-                if result.is_ok() {
-                    queue.submit([raw.finish()]);
+                if !splice {
+                    native::submit_early(device, queue, frame, "ackee after dlss fg");
                 }
-                result
+                let commands = native::raw_commands(device, api, "ackee dlss fg", |buffer| {
+                    // SAFETY: the command buffer is recording; the images are alive and in the
+                    // layouts NGX needs once the pass above has run, and the pass below holds
+                    // them until the command buffer has executed.
+                    unsafe { fg.vulkan_evaluate(context, buffer, feature, &images, &fg_frame) }
+                });
+                commands.map(|commands| {
+                    if splice {
+                        frame.splice(commands);
+                    } else {
+                        queue.submit([commands]);
+                    }
+                })
             }
         };
 
-        // 5. Keep everything alive until NGX's work has run, and order what follows after it.
-        prepare.record(encoder, &bind_group);
+        // 4. Keep everything alive until NGX's work has run, and order what follows after it.
+        prepare.record(frame.encoder(), &bind_group);
         result?;
 
-        // 6. The UI over the generated frame, into the output.
+        // 5. The UI over the generated frame, into the output.
         let generated_view = &views[3];
         let ui_view = mip0(inputs.ui.unwrap_or(&self.no_ui));
         let has_ui = inputs.ui.is_some();
@@ -803,10 +814,12 @@ impl FgInner {
                 layout: &export.layout,
                 entries: &entries(true),
             });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("ackee dlss fg composite"),
-                timestamp_writes: None,
-            });
+            let mut pass = frame
+                .encoder()
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("ackee dlss fg composite"),
+                    timestamp_writes: None,
+                });
             pass.set_pipeline(&export.pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(groups[0], groups[1], 1);
@@ -817,22 +830,24 @@ impl FgInner {
                 layout: &export.layout,
                 entries: &entries(false),
             });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ackee dlss fg composite"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &output_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = frame
+                .encoder()
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ackee dlss fg composite"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &output_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
             pass.set_viewport(0.0, 0.0, output[0] as f32, output[1] as f32, 0.0, 1.0);
             pass.set_pipeline(&export.pipeline);
             pass.set_bind_group(0, &group, &[]);

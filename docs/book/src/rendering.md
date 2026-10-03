@@ -2364,11 +2364,25 @@ backend = "auto"   # or "vulkan" or "dx12"
 `auto` is Vulkan on Windows. That is a measured choice, recorded in
 [ADR 0066](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0066-direct3d-12-as-a-first-class-backend.md):
 D3D12 draws the same frames (every renderer test and parity sample passes on it, and its
-screenshots are within SSIM 0.997 of Vulkan's, with every run report identical) but starts far slower — about thirty seconds for the villa's first
-frame against one — because wgpu compiles every pipeline's HLSL with DXC at every start and has no
-pipeline cache on D3D12, and it is no faster once running (3% cheaper on the villa's GPU frame, a sixth dearer in the
-storm's forward pass, the same on Fogbound's Main Street). A player can still pick either from the
-game's options ([The GPU backend](gameplay-api.md#the-gpu-backend)), from the next start.
+screenshots are within SSIM 0.997 of Vulkan's, with every run report identical) and is no faster
+once running (3% cheaper on the villa's GPU frame, a sixth dearer in the storm's forward pass, the
+same on Fogbound's Main Street). Its first start on a machine is far slower — half a minute or more
+for the villa's first frame — because wgpu compiles every pipeline's HLSL with DXC. A player can
+still pick either from the game's options ([The GPU backend](gameplay-api.md#the-gpu-backend)), from
+the next start.
+
+**DXC's output is kept between runs.** Ackee's patched wgpu-hal stores what DXC compiled, so only
+the first start on a machine pays for it: later starts compile nothing and draw the same frames
+byte for byte ([ADR 0076](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0076-the-engines-own-changes-to-wgpu-hal.md)).
+The cache lives beside the pipeline cache, in `%LOCALAPPDATA%\ackee\pipelines\<game title>\dxc`
+for a game's player and `...\pipelines\editor\dxc` for the editor; an entry is keyed by the HLSL,
+every compiler flag and the DXC build itself, so a changed shader or another DXC compiles again,
+and a damaged file is noticed and replaced. `ACKEE_DXC_CACHE_DIR` puts it elsewhere and
+`ACKEE_DXC_CACHE=off` turns it off. The log says where it is:
+
+```
+INFO ackee_render::backend: D3D12 keeps DXC's output across runs dir=C:\Users\...\dxc
+```
 
 If the backend asked for will not come up — no adapter, a driver that refuses the device — the
 window falls back to the other one and then to GL, and the log says why:

@@ -44,27 +44,36 @@
 //!
 //! # How an evaluation reaches the GPU
 //!
-//! wgpu 30 forbids mixing its own commands with raw backend commands in one encoder, and its
-//! D3D12 encoder has no accessor for the raw command list, so [`Dlss`] cannot record into the
-//! caller's encoder. [`Upscaler::record`] instead:
+//! wgpu 30 forbids mixing its own commands with raw backend commands in one encoder, so
+//! [`Dlss`] cannot record NGX's work into the caller's encoder. Since 28e it records it into an
+//! encoder of its own and splices that into the frame ([`Upscaler::record_into`],
+//! [`crate::FrameCommands`]):
 //!
-//! 1. Records a one-workgroup compute pass into the caller's encoder that binds the inputs as
+//! 1. A one-workgroup compute pass goes into the frame's encoder that binds the inputs as
 //!    sampled textures and the output as a storage texture. That is how wgpu is made to put
 //!    them in the states NGX requires -- `NON_PIXEL_SHADER_RESOURCE` and `UNORDERED_ACCESS` on
 //!    D3D12, `SHADER_READ_ONLY_OPTIMAL` and `GENERAL` on Vulkan -- because wgpu leaves a
 //!    resource in its last use's state at the end of a command buffer.
-//! 2. Swaps the caller's encoder for a fresh one and submits the old one.
-//! 3. Evaluates: on D3D12 the shim records into a command list of its own and executes it on
-//!    wgpu's queue; on Vulkan it records into the raw command buffer of a separate wgpu encoder
-//!    ([`wgpu::CommandEncoder::as_hal_mut`]), which is then submitted. NGX puts every resource
-//!    back in the state it found it in, so wgpu's tracking stays true.
-//! 4. Records the same compute pass into the fresh encoder. That makes wgpu's next submission
-//!    the last use of the textures, so none is freed while NGX's work may still read it, and
-//!    orders the caller's later work after NGX's writes to the output.
+//! 2. NGX records the evaluation into the raw command list of a fresh wgpu encoder
+//!    ([`wgpu::CommandEncoder::as_hal_mut`]): the `ID3D12GraphicsCommandList` the engine's
+//!    patched wgpu-hal hands out (`raw_command_list`) through the shim's interface-6 entry
+//!    points on D3D12, the `VkCommandBuffer` on Vulkan. That command buffer is spliced into the
+//!    frame straight after what was recorded so far. NGX puts every resource back in the state
+//!    it found it in, so wgpu's tracking stays true.
+//! 3. The same compute pass goes into the frame's next encoder. That makes it the textures'
+//!    last use in the submission, so none is freed while NGX's work may still read it, and
+//!    orders the frame's later work after NGX's writes to the output.
 //!
-//! The caller's work recorded before `record` is therefore submitted early, which costs one
-//! extra queue submission a frame and changes nothing else: queue writes staged before the
-//! call land before it, as they would have.
+//! Nothing is submitted early: the frame goes to the GPU in one submission, in the order it was
+//! recorded, as it does with FSR.
+//!
+//! **The submitting path.** Before 28e, step 2 submitted the frame so far and then NGX's work on
+//! its own -- on D3D12 the shim records into a command list of its own and executes it on
+//! wgpu's queue. That path remains for an `ackee_ngx.dll` older than interface 6 on D3D12, and
+//! for `ACKEE_DLSS_SPLICE=off` (or [`set_splicing`]) on both APIs, which is the escape hatch:
+//! [`Upscaler::submits`] says when it is taken, so a renderer can submit everything before the
+//! upscaler first. [`Upscaler::record`], which has only the caller's encoder, splices by
+//! submitting that encoder and then NGX's command buffer, as before.
 //!
 //! # The model: Transformer or CNN
 //!
@@ -194,6 +203,33 @@ pub fn is_project_id(text: &str) -> bool {
             8 | 13 | 18 | 23 => byte == b'-',
             _ => byte.is_ascii_hexdigit(),
         })
+}
+
+/// [`set_splicing`]'s choice: 0 while none was made, 1 on, 2 off.
+static SPLICING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Chooses whether DLSS objects created from now on splice NGX's work into the frame (28e;
+/// see the module documentation) or take the older path that submits the frame so far first.
+/// `None` goes back to `ACKEE_DLSS_SPLICE`, which is on unless it says `off`.
+pub fn set_splicing(splicing: Option<bool>) {
+    let value = match splicing {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    };
+    SPLICING.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether DLSS objects created now splice NGX's work into the frame where the shim allows it:
+/// [`set_splicing`]'s choice, else `ACKEE_DLSS_SPLICE` (on unless `off`, `0` or `false`).
+pub fn splicing() -> bool {
+    match SPLICING.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => !std::env::var("ACKEE_DLSS_SPLICE").is_ok_and(|value| {
+            matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false")
+        }),
+    }
 }
 
 #[cfg(not(windows))]
@@ -412,6 +448,9 @@ impl Upscaler for Dlss {
         "dlss"
     }
 
+    /// Records one frame's upscale. Having only `encoder`, it submits what `encoder` holds and
+    /// then NGX's work, and carries on in a fresh encoder (see the module documentation);
+    /// [`Upscaler::record_into`] submits nothing.
     fn record(
         &mut self,
         device: &wgpu::Device,
@@ -421,11 +460,45 @@ impl Upscaler for Dlss {
     ) -> Result<(), UpscaleError> {
         #[cfg(windows)]
         {
-            self.inner.record(device, queue, encoder, inputs)
+            let mut frame = crate::SubmittingEncoder {
+                device,
+                queue,
+                encoder,
+            };
+            self.inner.record(device, queue, &mut frame, inputs)
         }
         #[cfg(not(windows))]
         {
             let _ = (device, queue, encoder, inputs);
+            match self.inner {}
+        }
+    }
+
+    fn record_into(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &mut dyn crate::FrameCommands,
+        inputs: &UpscaleInputs<'_>,
+    ) -> Result<(), UpscaleError> {
+        #[cfg(windows)]
+        {
+            self.inner.record(device, queue, frame, inputs)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (device, queue, frame, inputs);
+            match self.inner {}
+        }
+    }
+
+    fn submits(&self) -> bool {
+        #[cfg(windows)]
+        {
+            !self.inner.splices()
+        }
+        #[cfg(not(windows))]
+        {
             match self.inner {}
         }
     }

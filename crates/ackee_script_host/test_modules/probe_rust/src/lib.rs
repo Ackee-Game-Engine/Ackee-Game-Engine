@@ -1063,7 +1063,7 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
-        Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward
+        Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge
     ]
 );
 
@@ -1072,9 +1072,144 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
-        Weatherman, Gamer, Navigator, Mixer, Screener, Steward
+        Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge
     ]
 );
+
+/// The text the probes lay out: a CJK word the fallback font draws, and enough Latin to wrap.
+const CONCIERGE_TEXT: &str = "你好 world, the quick brown fox";
+
+/// Every ABI 1.22 call from gameplay code, and the SDK's easing. `CppConcierge` in the C++ probe
+/// does exactly the same, so the two post the same sounds, draw the same text and debug lines
+/// and read the same answers.
+#[derive(Component, Debug, Default)]
+pub struct Concierge {
+    /// Whether the host has the four groups of 1.22 calls.
+    #[property]
+    has: bool,
+    /// The positional one-shot's and loop's handles, and whether the loop was attached.
+    #[property]
+    shot: u32,
+    #[property]
+    hum: u32,
+    #[property]
+    attached: bool,
+    /// The font `text` loaded, and the size it measured its text at.
+    #[property]
+    font: u32,
+    #[property]
+    measured_width: f32,
+    #[property]
+    measured_height: f32,
+    /// What `typing` read.
+    #[property]
+    typed: AString,
+    #[property]
+    label: AString,
+    /// What `easing` worked out.
+    #[property]
+    ease_fingerprint: u32,
+    #[property]
+    eased: f32,
+}
+
+#[ackee::functions]
+impl Concierge {
+    #[function]
+    fn sounds(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_spatial_sound()
+            && ctx.has_fonts()
+            && ctx.has_text_input()
+            && ctx.has_debug_lines();
+        let me = ctx.entity();
+        self.shot = ctx
+            .play_sound_at(
+                "sounds/shot.wav",
+                Vec3::new(4.0, 0.0, -2.0),
+                0.8,
+                Spatial::default(),
+            )
+            .0;
+        let hum = ctx.play_sound_at(
+            "sounds/hum.ogg",
+            Vec3::ZERO,
+            0.5,
+            Spatial {
+                min_distance: 2.0,
+                max_distance: 12.0,
+                rolloff: Rolloff::Linear,
+                bus: Bus::Ambience,
+                looping: true,
+            },
+        );
+        self.hum = hum.0;
+        self.attached = ctx.attach_sound(hum, me);
+    }
+
+    #[function]
+    fn text(&mut self, ctx: &mut Context<'_>) {
+        let font = ctx.ui_font("NotoSansSC-subset.otf");
+        self.font = font.0;
+        let size = ctx.ui_measure_text(font, 20.0, CONCIERGE_TEXT, 120.0);
+        self.measured_width = size.x;
+        self.measured_height = size.y;
+        ctx.ui_set_clip(Some(Rect::new(10.0, 10.0, 200.0, 100.0)));
+        ctx.ui_text_box(
+            font,
+            Vec2::new(12.0, 12.0),
+            20.0,
+            120.0,
+            CONCIERGE_TEXT,
+            Color::WHITE,
+            Align::Left,
+        );
+        ctx.ui_set_clip(None);
+    }
+
+    #[function]
+    fn typing(&mut self, ctx: &mut Context<'_>) {
+        self.typed = AString::from(ctx.input_text().as_str());
+        self.label = AString::from(ctx.key_label(Key::W).as_str());
+        ctx.set_text_capture(true);
+    }
+
+    #[function]
+    fn draw(&mut self, ctx: &mut Context<'_>) {
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        ctx.debug_line(Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0), red, true);
+        // A quarter turn about Y and a bit, so the rotation is not trivial.
+        let turn = Quat::from_xyzw(0.0, 0.38268343, 0.0, 0.9238795);
+        ctx.debug_box(
+            Vec3::new(1.0, 0.5, -1.0),
+            Vec3::new(0.5, 0.25, 1.5),
+            turn,
+            red,
+            false,
+        );
+        ctx.debug_sphere(Vec3::new(0.0, 1.0, 0.0), 0.75, Color::WHITE, false);
+        ctx.debug_capsule(
+            Vec3::new(0.3, 0.0, 0.1),
+            Vec3::new(0.7, 1.8, -0.2),
+            0.4,
+            Color::WHITE,
+            true,
+        );
+        ctx.debug_arrow(
+            Vec3::new(-1.0, 0.2, 0.0),
+            Vec3::new(2.0, 1.1, 0.7),
+            Color::rgba(0.2, 0.9, 0.2, 0.5),
+            false,
+        );
+    }
+
+    #[function]
+    fn easing(&mut self, _ctx: &mut Context<'_>) {
+        self.ease_fingerprint = ackee::ease::fingerprint();
+        self.eased = ackee::ease::lerp(2.0, 7.0, ackee::ease::bounce_out(0.3));
+    }
+}
+
+impl Behaviour for Concierge {}
 
 /// Every ABI 1.19 bus reverb call from gameplay code. `CppMixer` in the C++ probe does exactly
 /// the same, so the two post the same requests.

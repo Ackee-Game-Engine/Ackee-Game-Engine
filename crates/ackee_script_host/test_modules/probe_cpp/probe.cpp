@@ -693,6 +693,76 @@ private:
 };
 ACKEE_REGISTER(CppSteward);
 
+// Every ABI 1.22 call from gameplay code, and the SDK's easing, like `Concierge` in the Rust
+// probe: the same sounds, the same text and debug lines, the same answers.
+class CppConcierge : public ackee::Component {
+    ACKEE_COMPONENT(CppConcierge)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(std::uint32_t, shot) = 0;
+    ACKEE_PROPERTY(std::uint32_t, hum) = 0;
+    ACKEE_PROPERTY(bool, attached) = false;
+    ACKEE_PROPERTY(std::uint32_t, font) = 0;
+    ACKEE_PROPERTY(float, measured_width) = 0.0f;
+    ACKEE_PROPERTY(float, measured_height) = 0.0f;
+    ACKEE_PROPERTY(ackee::String, typed);
+    ACKEE_PROPERTY(ackee::String, label);
+    ACKEE_PROPERTY(std::uint32_t, ease_fingerprint) = 0;
+    ACKEE_PROPERTY(float, eased) = 0.0f;
+
+    static constexpr std::string_view words = "你好 world, the quick brown fox";
+
+    void sounds() {
+        has = has_spatial_sound() && has_fonts() && has_text_input() && has_debug_lines();
+        shot = play_sound_at("sounds/shot.wav", {4.0f, 0.0f, -2.0f}, 0.8f, ackee::Spatial{}).handle;
+        ackee::Spatial bed;
+        bed.min_distance = 2.0f;
+        bed.max_distance = 12.0f;
+        bed.rolloff = ackee::Rolloff::Linear;
+        bed.bus = ackee::Bus::Ambience;
+        bed.looping = true;
+        const ackee::Sound sound = play_sound_at("sounds/hum.ogg", {0.0f, 0.0f, 0.0f}, 0.5f, bed);
+        hum = sound.handle;
+        attached = attach_sound(sound, entity());
+    }
+
+    void text() {
+        const ackee::Font loaded = ui_font("NotoSansSC-subset.otf");
+        font = loaded.id;
+        const ackee::Vec2 size = ui_measure_text(loaded, 20.0f, words, 120.0f);
+        measured_width = size.x;
+        measured_height = size.y;
+        ui_set_clip(ackee::Rect{10.0f, 10.0f, 200.0f, 100.0f});
+        ui_text_box(loaded, {12.0f, 12.0f}, 20.0f, 120.0f, words, ackee::Color::white(), ackee::Align::Left);
+        ui_set_clip(std::nullopt);
+    }
+
+    void typing() {
+        typed = input_text();
+        label = key_label(ackee::Key::W);
+        set_text_capture(true);
+    }
+
+    void draw() {
+        const ackee::Color red = ackee::Color::rgb(1.0f, 0.0f, 0.0f);
+        debug_line({0.0f, 0.0f, 0.0f}, {1.0f, 2.0f, 3.0f}, red, true);
+        const ackee::Quat turn{0.0f, 0.38268343f, 0.0f, 0.9238795f};
+        debug_box({1.0f, 0.5f, -1.0f}, {0.5f, 0.25f, 1.5f}, turn, red, false);
+        debug_sphere({0.0f, 1.0f, 0.0f}, 0.75f, ackee::Color::white(), false);
+        debug_capsule({0.3f, 0.0f, 0.1f}, {0.7f, 1.8f, -0.2f}, 0.4f, ackee::Color::white(), true);
+        debug_arrow({-1.0f, 0.2f, 0.0f}, {2.0f, 1.1f, 0.7f}, ackee::Color::rgba(0.2f, 0.9f, 0.2f, 0.5f), false);
+    }
+
+    void easing() {
+        ease_fingerprint = ackee::ease::fingerprint();
+        eased = ackee::ease::lerp(2.0f, 7.0f, ackee::ease::bounce_out(0.3f));
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(sounds), ACKEE_FUNCTION(text), ACKEE_FUNCTION(typing), ACKEE_FUNCTION(draw),
+                    ACKEE_FUNCTION(easing))
+};
+ACKEE_REGISTER(CppConcierge);
+
 // A type whose ticks run on several threads at once (ABI 1.9), like `Parallel` in the Rust
 // probe. Must give the same report as it does, and the same on any thread count.
 class CppParallel : public ackee::Component {

@@ -626,7 +626,7 @@ inline constexpr std::array<std::array<float, 2>, 24> debug_circle{{
     return Vec3{x1 - x2, y1 - y2, z1 - z2};
 }
 
-/// `v` rotated by `q`, written out as the Rust SDK writes it: `v + 2w(q Ã— v) + 2 q Ã— (q Ã— v)`.
+/// `v` rotated by `q`, written out as the Rust SDK writes it: `v + 2w(q × v) + 2 q × (q × v)`.
 [[nodiscard]] inline Vec3 debug_rotate(Quat q, Vec3 v) noexcept {
     ACKEE_EASE_NO_CONTRACT
     const Vec3 axis{q.x, q.y, q.z};

@@ -66,11 +66,43 @@ const SHADOW_ERROR: f32 = 4.0;
 /// The shadowed area of orthographic cameras is centered this far in front of them.
 const SHADOW_FOCUS_DISTANCE: f32 = 10.0;
 
+/// What the meshes' geometry takes on the GPU ([`Renderer::geometry_memory_report`]).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GeometryMemoryReport {
+    /// Every region of the geometry arena, as allocated (held or not); 0 without an arena.
+    pub arena_bytes: u64,
+    /// Meshes past the arena's ceiling, given buffers of their own by the frame, and their
+    /// bytes.
+    pub overflow_meshes: u32,
+    pub overflow_bytes: u64,
+    /// Vertex and index buffers meshes hold of their own: every mesh's on a device without an
+    /// arena, and only Downlevel skin sections' and garments' on one with it.
+    pub mesh_buffer_bytes: u64,
+}
+
+impl GeometryMemoryReport {
+    /// Everything above together.
+    pub fn total(&self) -> u64 {
+        self.arena_bytes + self.overflow_bytes + self.mesh_buffer_bytes
+    }
+}
+
 /// Mesh uploaded to the GPU.
 #[derive(Debug, Clone)]
 pub struct GpuMesh {
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
+    /// Its own vertex buffer, where it has one: on a device without the geometry arena, for a
+    /// Downlevel skin section, and for a garment's per-frame copy. `None` where the arena is
+    /// the only copy of its vertices (Phase 33a): [`GpuMesh::buffers`] finds them there, or in
+    /// the arena's overflow past its ceiling.
+    vertex_buffer: Option<wgpu::Buffer>,
+    /// Its own index buffer, where it has one; `None` where the arena holds its indices.
+    index_buffer: Option<wgpu::Buffer>,
+    /// The mesh whose place in the arena holds what this one has no buffer of its own for:
+    /// `None` for itself, or the mesh a Downlevel section was folded from or a garment's copy
+    /// was made of, which share its vertices or its triangles.
+    geometry_source: Option<Handle<GpuMesh>>,
+    vertex_count: u32,
     index_count: u32,
     /// Joint indices and weights, for skinned meshes.
     skin_buffer: Option<wgpu::Buffer>,
@@ -140,12 +172,44 @@ impl GpuMesh {
         (&self.joint_spheres, self.morph_displacement)
     }
 
-    pub(crate) fn vertex_buffer(&self) -> &wgpu::Buffer {
-        &self.vertex_buffer
+    /// Where a draw of `handle` (this mesh) finds its vertices and indices: its own buffers,
+    /// or its place in the arena (Phase 33a) -- its own, or its source's where it shares one.
+    /// `None` only for a mesh the arena has not been given, which nothing draws.
+    pub(crate) fn buffers<'a>(
+        &'a self,
+        handle: Handle<GpuMesh>,
+        arena: Option<&'a GeometryArena>,
+    ) -> Option<crate::geometry::MeshBuffers<'a>> {
+        let shared = || arena?.buffers(self.geometry_source.unwrap_or(handle));
+        let (vertices, first_vertex, vertex_count) = match &self.vertex_buffer {
+            Some(buffer) => (buffer, 0, self.vertex_count),
+            None => {
+                let shared = shared()?;
+                (shared.vertices, shared.first_vertex, shared.vertex_count)
+            }
+        };
+        let (indices, first_index, index_count) = match &self.index_buffer {
+            Some(buffer) => (buffer, 0, self.index_count),
+            None => {
+                let shared = shared()?;
+                (shared.indices, shared.first_index, shared.index_count)
+            }
+        };
+        Some(crate::geometry::MeshBuffers {
+            vertices,
+            first_vertex,
+            vertex_count,
+            indices,
+            first_index,
+            index_count,
+        })
     }
 
-    pub(crate) fn index_buffer(&self) -> &wgpu::Buffer {
-        &self.index_buffer
+    /// The bytes of the vertex and index buffers this mesh holds of its own: none where the
+    /// arena is its only copy.
+    pub fn own_buffer_bytes(&self) -> u64 {
+        self.vertex_buffer.as_ref().map_or(0, wgpu::Buffer::size)
+            + self.index_buffer.as_ref().map_or(0, wgpu::Buffer::size)
     }
 
     pub(crate) fn index_count(&self) -> u32 {
@@ -9163,6 +9227,30 @@ impl Renderer {
         })
     }
 
+    /// What the meshes' geometry takes on the GPU (Phase 33a): the arena's buffers, the
+    /// overflow the frame built past its ceiling, and the vertex and index buffers meshes hold
+    /// of their own. With a render thread the arena's half is as the last frame left it.
+    #[doc(hidden)]
+    pub fn geometry_memory_report(&self) -> GeometryMemoryReport {
+        let mesh_buffer_bytes = self
+            .assets
+            .meshes
+            .iter()
+            .map(|(_, mesh)| mesh.own_buffer_bytes())
+            .sum();
+        let frame = self.frame.sync();
+        let (arena_bytes, (overflow_meshes, overflow_bytes)) =
+            frame.geometry.as_ref().map_or((0, (0, 0)), |arena| {
+                (arena.allocated_bytes(), arena.overflow_report())
+            });
+        GeometryMemoryReport {
+            arena_bytes,
+            overflow_meshes,
+            overflow_bytes,
+            mesh_buffer_bytes,
+        }
+    }
+
     /// Lowers the geometry arena's ceiling to `bytes` a region, as a device at the WebGPU floor
     /// would have it: for a test of what a full arena does, which a desktop GPU never has.
     #[doc(hidden)]
@@ -9800,27 +9888,29 @@ impl Renderer {
                 }
             })
             .collect();
-        let vertex_buffer =
-            self.assets
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        // Buffers of the mesh's own only where the device has no geometry arena. Where it has
+        // one the arena is the only copy (Phase 33a): the vertex path draws the mesh's slices
+        // of it, a BLAS is built from it and a meshlet draw fetches through it, and a mesh past
+        // its ceiling is given buffers of its own by the frame, from the bytes queued below.
+        let own_buffers = (!self.assets.arena).then(|| {
+            let device = &self.assets.device;
+            (
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("ackee mesh vertices"),
                     contents: bytemuck::cast_slice(&vertices),
                     usage: mesh_usage(wgpu::BufferUsages::VERTEX, self.assets.mesh_storage),
-                });
-        let index_buffer =
-            self.assets
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                }),
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("ackee mesh indices"),
                     contents: bytemuck::cast_slice(&mesh.indices),
                     usage: mesh_usage(wgpu::BufferUsages::INDEX, self.assets.mesh_storage),
-                });
+                }),
+            )
+        });
+        let vertex_count = u32::try_from(vertices.len()).expect("mesh has too many vertices");
         let index_count = u32::try_from(mesh.indices.len()).expect("mesh has too many indices");
-        // A second copy for the geometry arena, which is what a BLAS is built from and what a
-        // meshlet draw fetches through. The mesh goes on drawing from its own buffers: the
-        // arena is for the passes that have no draw to bind one. The arena is the frame's
-        // (ADR 0065), so the copy is queued and placed before the next frame draws.
+        // The mesh's copy for the geometry arena. The arena is the frame's (ADR 0065), so the
+        // copy is queued and placed before the next frame draws.
         //
         // Meshlets for the GPU-driven path: a mesh that arrived from a cooked pack or a glTF
         // file already carries them; one a game built itself is cut here, which costs a
@@ -9920,13 +10010,20 @@ impl Renderer {
         let downlevel = self.upload_downlevel_sections(
             mesh,
             &vertices,
-            (&vertex_buffer, &index_buffer, index_count),
+            (
+                own_buffers.as_ref().map(|(v, i)| (v, i)),
+                vertex_count,
+                index_count,
+            ),
             vertex_morphs.as_ref(),
             (bounds, &joint_spheres, morph_displacement),
         );
+        let (vertex_buffer, index_buffer) = own_buffers.unzip();
         let handle = self.assets.meshes.insert(GpuMesh {
             vertex_buffer,
             index_buffer,
+            geometry_source: None,
+            vertex_count,
             index_count,
             skin_buffer,
             bounds: Aabb::from_points(mesh.positions.iter().copied()),
@@ -9937,6 +10034,29 @@ impl Renderer {
             cloth,
             downlevel,
         });
+        // A section only folded draws the whole mesh's vertices and triangles, which are in the
+        // arena under the handle just made. The sections were inserted first, as they always
+        // were, so every handle is the one it was before the arena was the only copy.
+        let folded: Vec<Handle<GpuMesh>> = self
+            .assets
+            .meshes
+            .get(handle)
+            .map(|whole| {
+                whole
+                    .downlevel
+                    .iter()
+                    .filter(|section| section.joints.is_empty())
+                    .map(|section| section.mesh)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for section in folded {
+            if let Some(section) = self.assets.meshes.get_mut(section)
+                && section.vertex_buffer.is_none()
+            {
+                section.geometry_source = Some(handle);
+            }
+        }
         if let Some((vertices, indices, meshlets)) = arena_copy {
             self.assets
                 .pending
@@ -9966,7 +10086,7 @@ impl Renderer {
         &mut self,
         mesh: &MeshData,
         vertices: &[Vertex],
-        whole: (&wgpu::Buffer, &wgpu::Buffer, u32),
+        whole: (Option<(&wgpu::Buffer, &wgpu::Buffer)>, u32, u32),
         vertex_morphs: Option<&crate::morphs::VertexMorphs>,
         (bounds, joint_spheres, morph_displacement): (
             Aabb,
@@ -9984,10 +10104,11 @@ impl Renderer {
         } else {
             &mesh.skin_sections
         };
+        // A section's own buffers, or none where it folds a mesh whose only copy is in the
+        // arena (its source is set once that mesh has a handle).
         let section_mesh = |renderer: &mut Self,
-                            vertex_buffer: wgpu::Buffer,
-                            index_buffer: wgpu::Buffer,
-                            index_count: u32,
+                            buffers: Option<(wgpu::Buffer, wgpu::Buffer)>,
+                            (vertex_count, index_count): (u32, u32),
                             skin: &[SkinVertex],
                             rows: Option<&[u32]>| {
             let skin_buffer =
@@ -10013,9 +10134,12 @@ impl Renderer {
                         ),
                         slots: whole.slots.clone(),
                     });
+            let (vertex_buffer, index_buffer) = buffers.unzip();
             renderer.assets.meshes.insert(GpuMesh {
                 vertex_buffer,
                 index_buffer,
+                geometry_source: None,
+                vertex_count,
                 index_count,
                 skin_buffer: Some(skin_buffer),
                 bounds,
@@ -10048,12 +10172,11 @@ impl Renderer {
                     }
                 })
                 .collect();
-            let (vertex_buffer, index_buffer, index_count) = whole;
+            let (buffers, vertex_count, index_count) = whole;
             let handle = section_mesh(
                 self,
-                vertex_buffer.clone(),
-                index_buffer.clone(),
-                index_count,
+                buffers.map(|(vertices, indices)| (vertices.clone(), indices.clone())),
+                (vertex_count, index_count),
                 &skin,
                 rows.as_deref(),
             );
@@ -10110,9 +10233,8 @@ impl Renderer {
                     });
             let handle = section_mesh(
                 self,
-                vertex_buffer,
-                index_buffer,
-                local.len() as u32,
+                Some((vertex_buffer, index_buffer)),
+                (section_vertices.len() as u32, local.len() as u32),
                 &skin,
                 section_rows.as_deref(),
             );
@@ -10457,11 +10579,11 @@ impl RenderFrame {
                 let Some(target) = self.cloth_meshes.get(copy) else {
                     continue;
                 };
-                self.queue.write_buffer(
-                    target.vertex_buffer(),
-                    0,
-                    bytemuck::cast_slice(scratch.vertices()),
-                );
+                let Some(vertex_buffer) = target.vertex_buffer.as_ref() else {
+                    continue;
+                };
+                self.queue
+                    .write_buffer(vertex_buffer, 0, bytemuck::cast_slice(scratch.vertices()));
                 let particles = painted.particle_count();
                 // The cloth moved: the box it is culled by is the one it moved into rather than
                 // the one it was authored in.
@@ -10499,8 +10621,11 @@ impl RenderFrame {
             mapped_at_creation: false,
         });
         Some(GpuMesh {
-            vertex_buffer,
-            index_buffer: mesh.index_buffer().clone(),
+            vertex_buffer: Some(vertex_buffer),
+            // The source's triangles: its own index buffer, or its slice of the arena.
+            index_buffer: mesh.index_buffer.clone(),
+            geometry_source: Some(mesh.geometry_source.unwrap_or(source)),
+            vertex_count: (bytes / crate::geometry::ARENA_VERTEX_STRIDE) as u32,
             index_count: mesh.index_count(),
             skin_buffer: None,
             bounds: mesh.bounds(),
@@ -15761,6 +15886,7 @@ impl RenderFrame {
                 &voxel_objects,
                 &voxel_grounds,
                 crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes),
+                self.geometry.as_ref(),
             );
         }
         // Foliage: the trees of every layer that casts shadows, as ordinary instances of their
@@ -16348,7 +16474,9 @@ impl RenderFrame {
                 }
                 let (offset, instance) = objects.locate(b.first);
                 pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                bind_draw_vertices(&mut pass, mesh, posed, arena);
+                if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
+                    continue;
+                }
                 if let Some(skin) = skin.filter(|_| !morphing) {
                     pass.set_bind_group(3, skin_bind_group, &[skin]);
                     let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
@@ -16357,7 +16485,6 @@ impl RenderFrame {
                 if morphing {
                     bind_morphing_draw(&mut pass, morph_groups, mesh, handle, skinned, skin, morph);
                 }
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
             }
             // The cascade's own meshlets, which the GPU culled for this very view. The
@@ -16416,7 +16543,7 @@ impl RenderFrame {
                     (foliage_sets, foliage_layers),
                     &foliage_frame,
                     index,
-                    asset_meshes,
+                    (asset_meshes, arena),
                     materials,
                 );
             }
@@ -16652,22 +16779,21 @@ impl RenderFrame {
                         pass.set_bind_group(1, &material.bind_group, &[]);
                         let (offset, instance) = objects.locate(object);
                         pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                        bind_draw_vertices(
+                        if !bind_draw_geometry(
                             &mut pass,
+                            draw.mesh,
                             mesh,
                             draw.posed.map(|range| range.current),
                             arena,
-                        );
+                        ) {
+                            continue;
+                        }
                         if let Some(skin) = draw.skin_offset {
                             pass.set_bind_group(3, skin_bind_group, &[skin]);
                             let skin_buffer =
                                 mesh.skin_buffer.as_ref().expect("a skinned draw has one");
                             pass.set_vertex_buffer(1, skin_buffer.slice(..));
                         }
-                        pass.set_index_buffer(
-                            mesh.index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
                         pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
                     }
                 }
@@ -16808,7 +16934,9 @@ impl RenderFrame {
                                 screen_space.object_group(objects, b.first);
                             pass.set_bind_group(2, group, &offsets);
                             let mesh = meshes.get(handle).expect("filtered above");
-                            bind_draw_vertices(pass, mesh, posed, arena);
+                            if !bind_draw_geometry(pass, handle, mesh, posed, arena) {
+                                continue;
+                            }
                             if let Some(skin) = skin.filter(|_| !key.morphing) {
                                 pass.set_bind_group(3, screen_space.skin_group(), &[skin, skin]);
                                 let skin_buffer =
@@ -16850,10 +16978,6 @@ impl RenderFrame {
                                         .slice(u64::from(range.current) * stride..),
                                 );
                             }
-                            pass.set_index_buffer(
-                                mesh.index_buffer.slice(..),
-                                wgpu::IndexFormat::Uint32,
-                            );
                             pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                         }
                         // The camera view's meshlets, from the first cull pass. What the deferred
@@ -16887,7 +17011,7 @@ impl RenderFrame {
                             &screen_space.view_group,
                             (foliage_sets, foliage_layers),
                             foliage_frame,
-                            asset_meshes,
+                            (asset_meshes, arena),
                             materials,
                         );
                     };
@@ -17207,7 +17331,9 @@ impl RenderFrame {
                 pass.set_bind_group(1, &material.bind_group, &[]);
                 let (offset, instance) = objects.locate(b.first);
                 pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                bind_draw_vertices(pass, mesh, posed, arena);
+                if !bind_draw_geometry(pass, handle, mesh, posed, arena) {
+                    continue;
+                }
                 if let Some(skin) = skin.filter(|_| !key.morphing) {
                     pass.set_bind_group(3, skin_bind_group, &[skin]);
                     let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
@@ -17216,7 +17342,6 @@ impl RenderFrame {
                 if key.morphing {
                     bind_morphing_draw(pass, morph_groups, mesh, handle, key.skinned, skin, morph);
                 }
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 if indirect {
                     pass.draw_indexed_indirect(indirect_buffer, i as u64 * 20);
                 } else {
@@ -17240,7 +17365,7 @@ impl RenderFrame {
                     frame_bind_group,
                     (foliage_sets, foliage_layers),
                     &foliage_frame,
-                    asset_meshes,
+                    (asset_meshes, arena),
                     materials,
                     depth_reuse,
                 );
@@ -21117,12 +21242,6 @@ fn has_level_parts(lods: &crate::components::MeshLods) -> bool {
     lods.levels.len() > 1 && lods.level_parts.len() == lods.levels.len()
 }
 
-/// Binds a draw's vertices: the mesh's own, or the copy the skinning pass posed into the arena.
-///
-/// A posed copy is an ordinary mesh by the time anything draws it -- the deformation is already
-/// in the numbers -- so this is the whole of what the raster passes had to learn. The indices
-/// stay the source mesh's: posing moves vertices and never re-topologises, and the arena slice
-/// starts at the copy so a mesh-local index lands on the right one.
 /// Binds what a morphing draw needs beyond an ordinary one: the group holding its delta texture
 /// and its eight pairs, and the per-vertex rows in a vertex buffer of its own.
 ///
@@ -21159,12 +21278,29 @@ fn bind_morphing_draw(
     pass.set_vertex_buffer(morph_row_slot(skinned), table.rows.slice(..));
 }
 
-fn bind_draw_vertices(
+/// Binds a draw's vertices and indices: the mesh's slices of the arena (Phase 33a) or its own
+/// buffers, or for its vertices the copy the skinning pass posed into the arena. Returns
+/// whether there is anything to draw.
+///
+/// A posed copy is an ordinary mesh by the time anything draws it -- the deformation is already
+/// in the numbers -- so this is the whole of what the raster passes had to learn. The indices
+/// stay the source mesh's: posing moves vertices and never re-topologises, and the arena slice
+/// starts at the copy so a mesh-local index lands on the right one. A mesh drawn from the arena
+/// is bound the same way, from its first vertex and its first index, so the draw that follows is
+/// issued exactly as it was when every mesh had buffers of its own.
+fn bind_draw_geometry(
     pass: &mut wgpu::RenderPass<'_>,
+    handle: Handle<GpuMesh>,
     mesh: &GpuMesh,
     posed: Option<u32>,
     arena: Option<&GeometryArena>,
-) {
+) -> bool {
+    let Some(buffers) = mesh.buffers(handle, arena) else {
+        return false;
+    };
+    let (Some(vertices), Some(indices)) = (buffers.vertex_slice(), buffers.index_slice()) else {
+        return false;
+    };
     match posed.zip(arena) {
         Some((offset, arena)) => pass.set_vertex_buffer(
             0,
@@ -21172,8 +21308,10 @@ fn bind_draw_vertices(
                 .vertex_buffer()
                 .slice(u64::from(offset) * crate::geometry::ARENA_VERTEX_STRIDE..),
         ),
-        None => pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..)),
+        None => pass.set_vertex_buffer(0, vertices),
     }
+    pass.set_index_buffer(indices, wgpu::IndexFormat::Uint32);
+    true
 }
 
 fn model_scale(model: &Mat4) -> f32 {

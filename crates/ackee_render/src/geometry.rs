@@ -21,9 +21,12 @@
 //!   resolves to.
 //! - **meshlet triangles**, one `u32` per four local indices, packed a byte each.
 //!
-//! The arena keeps the ranges it gave each mesh ([`MeshPlacement`]), and the mesh goes on
-//! drawing from its own vertex and index buffers: the arena is a second copy, for the passes
-//! that cannot bind one.
+//! The arena keeps the ranges it gave each mesh ([`MeshPlacement`]), and it is the mesh's only
+//! copy (Phase 33a): the vertex path draws from the arena's slices too ([`MeshBuffers`]), which
+//! is why the vertex region carries `VERTEX` and the index region `INDEX`. A slice starting at
+//! the mesh's first vertex is all a draw needs, because its indices are mesh-local; the draw
+//! calls, the indirect arguments and `vertex_index` in every shader are what they were when
+//! each mesh had buffers of its own.
 //!
 //! **One owner** ([ADR 0065](../../../docs/adr/0065-the-geometry-arena-has-one-owner.md)): the
 //! arena belongs to the frame -- the draw is what reserves posed copies and terrain grids in it,
@@ -39,10 +42,15 @@
 //! **A ceiling, not a panic.** A region is one buffer, bound whole, so it can grow only as far
 //! as the device's largest buffer and storage binding (2 GiB on a desktop GPU, which the
 //! renderer asks for; 128 MiB at the WebGPU floor). A mesh whose copy would take a region past
-//! that is not placed: it draws from its own vertex and index buffers on the vertex path, as
-//! every mesh did before the arena, and is left out of the ray scene and the GPU-driven cull.
-//! The arena says so once, with how much it holds. A posed character or a traced terrain tile
-//! that would not fit is skinned in the vertex shader or left untraced the same way.
+//! that is not placed: the frame builds it a vertex and an index buffer of its own from the
+//! bytes the upload queued (the arena's *overflow*), it draws from those on the vertex path as
+//! every mesh did before the arena, and it is left out of the ray scene and the GPU-driven
+//! cull. The arena says so once, with how much it holds. A posed character or a traced terrain
+//! tile that would not fit is skinned in the vertex shader or left untraced the same way.
+//!
+//! The arena follows the adapter, not the tier, so a renderer switched to the Downlevel tier
+//! draws from it as well; a device that has no arena at all (no ray queries and no GPU-driven
+//! path, every Downlevel-only one) gives each mesh its own buffers at upload, as before.
 
 use std::collections::HashMap;
 
@@ -348,6 +356,55 @@ pub(crate) struct GeometryArena {
     unplaced: u32,
     /// Where each placed mesh sits.
     placements: HashMap<Handle<GpuMesh>, MeshPlacement>,
+    /// The meshes past the ceiling, in buffers of their own (Phase 33a).
+    overflow: HashMap<Handle<GpuMesh>, Overflow>,
+}
+
+/// A mesh the arena could not place, in buffers of its own.
+#[derive(Debug)]
+struct Overflow {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    vertex_count: u32,
+    index_count: u32,
+}
+
+/// Where a draw finds a mesh's vertices and indices (Phase 33a): its slices of the arena, the
+/// arena's overflow, or, on a device without an arena, the mesh's own buffers.
+///
+/// Both are bound as slices that start at the mesh, so a mesh-local index lands on its vertex
+/// and a draw is issued exactly as it was when every mesh had buffers of its own: from index 0,
+/// with no base vertex, and with the same `vertex_index` in the shader.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MeshBuffers<'a> {
+    pub vertices: &'a wgpu::Buffer,
+    /// First vertex, counted in [`ARENA_VERTEX_STRIDE`]-byte vertices.
+    pub first_vertex: u32,
+    pub vertex_count: u32,
+    pub indices: &'a wgpu::Buffer,
+    /// First index, counted in `u32`s.
+    pub first_index: u32,
+    pub index_count: u32,
+}
+
+impl<'a> MeshBuffers<'a> {
+    /// The vertices from the mesh's first on. `None` for a mesh without any, which draws
+    /// nothing (a slice may not be empty).
+    pub fn vertex_slice(&self) -> Option<wgpu::BufferSlice<'a>> {
+        (self.vertex_count > 0).then(|| {
+            self.vertices
+                .slice(u64::from(self.first_vertex) * ARENA_VERTEX_STRIDE..)
+        })
+    }
+
+    /// The mesh's indices and nothing past them. `None` for a mesh without any.
+    pub fn index_slice(&self) -> Option<wgpu::BufferSlice<'a>> {
+        (self.index_count > 0).then(|| {
+            let first = u64::from(self.first_index) * 4;
+            self.indices
+                .slice(first..first + u64::from(self.index_count) * 4)
+        })
+    }
 }
 
 impl GeometryArena {
@@ -372,7 +429,8 @@ impl GeometryArena {
                 4,
                 ARENA_MIN_INDICES,
                 traces,
-                wgpu::BufferUsages::empty(),
+                // The vertex path draws a placed mesh's slice of it (Phase 33a).
+                wgpu::BufferUsages::INDEX,
             ),
             meshlets: Region::new(
                 device,
@@ -401,6 +459,79 @@ impl GeometryArena {
             generation: 0,
             unplaced: 0,
             placements: HashMap::new(),
+            overflow: HashMap::new(),
+        }
+    }
+
+    /// Where the vertex path finds `mesh`'s vertices and indices: its slices of the arena, or
+    /// the overflow buffers the frame built it past the ceiling. `None` for a mesh the arena
+    /// has never been given.
+    pub fn buffers(&self, mesh: Handle<GpuMesh>) -> Option<MeshBuffers<'_>> {
+        if let Some(range) = self.placements.get(&mesh).and_then(|p| p.vertices) {
+            return Some(MeshBuffers {
+                vertices: &self.vertices.buffer,
+                first_vertex: range.vertex_offset,
+                vertex_count: range.vertex_count,
+                indices: &self.indices.buffer,
+                first_index: range.index_offset,
+                index_count: range.index_count,
+            });
+        }
+        self.overflow.get(&mesh).map(|own| MeshBuffers {
+            vertices: &own.vertices,
+            first_vertex: 0,
+            vertex_count: own.vertex_count,
+            indices: &own.indices,
+            first_index: 0,
+            index_count: own.index_count,
+        })
+    }
+
+    /// The overflow: how many meshes the frame built buffers of their own for, past the
+    /// ceiling, and the bytes those take.
+    pub fn overflow_report(&self) -> (u32, u64) {
+        let bytes = self
+            .overflow
+            .values()
+            .map(|own| own.vertices.size() + own.indices.size())
+            .sum();
+        (self.overflow.len() as u32, bytes)
+    }
+
+    /// The bytes every region's buffer takes on the GPU, held or not: what the arena costs.
+    pub fn allocated_bytes(&self) -> u64 {
+        [
+            &self.vertices,
+            &self.indices,
+            &self.meshlets,
+            &self.meshlet_vertices,
+            &self.meshlet_triangles,
+        ]
+        .iter()
+        .map(|region| region.buffer.size())
+        .sum()
+    }
+
+    /// Buffers of a mesh's own, for one the arena cannot place: made from the bytes the upload
+    /// queued, as `upload_mesh` made every mesh's before the arena became the only copy.
+    fn build_overflow(device: &wgpu::Device, upload: &ArenaUpload) -> Overflow {
+        use wgpu::util::DeviceExt as _;
+        // Storage as well, as an arena slice is: the voxelizer reads a mesh's triangles there.
+        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ackee mesh vertices (past the arena)"),
+            contents: &upload.vertices,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
+        });
+        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ackee mesh indices (past the arena)"),
+            contents: bytemuck::cast_slice(&upload.indices),
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE,
+        });
+        Overflow {
+            vertices,
+            indices,
+            vertex_count: (upload.vertices.len() as u64 / ARENA_VERTEX_STRIDE) as u32,
+            index_count: upload.indices.len() as u32,
         }
     }
 
@@ -648,7 +779,8 @@ impl GeometryArena {
         for command in commands {
             match command {
                 ArenaCommand::Place(upload) => {
-                    // Past the ceiling: the mesh keeps its own buffers and the vertex path.
+                    // Past the ceiling: buffers of the mesh's own, made here from the bytes
+                    // the upload queued, and the vertex path.
                     if !self.fits_upload(&upload) {
                         if self.unplaced == 0 {
                             let (held, limit) = self.vertex_bytes();
@@ -659,6 +791,8 @@ impl GeometryArena {
                             );
                         }
                         self.unplaced += 1;
+                        self.overflow
+                            .insert(upload.mesh, Self::build_overflow(device, &upload));
                         continue;
                     }
                     let range = self.insert(device, queue, &upload.vertices, &upload.indices);
@@ -686,8 +820,15 @@ impl GeometryArena {
                     if let Some(new) = self.placements.remove(&from) {
                         self.placements.insert(to, new);
                     }
+                    // The same for a mesh past the ceiling: its old buffers go, its new ones
+                    // move to the handle everything names.
+                    self.overflow.remove(&to);
+                    if let Some(new) = self.overflow.remove(&from) {
+                        self.overflow.insert(to, new);
+                    }
                 }
                 ArenaCommand::Remove(mesh) => {
+                    self.overflow.remove(&mesh);
                     if let Some(old) = self.placements.remove(&mesh) {
                         if let Some(range) = old.vertices {
                             self.remove(range);

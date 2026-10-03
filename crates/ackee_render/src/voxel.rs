@@ -273,7 +273,8 @@ struct ObjectUniform {
     model: [[f32; 4]; 4],
     base_color: [f32; 4],
     emissive: [f32; 4],
-    /// x: triangles, y: the cascade to voxelize into
+    /// x: triangles, y: the cascade to voxelize into, z: the mesh's first index and w its first
+    /// vertex in the buffers bound (the arena's; zero for a mesh's own)
     counts: [u32; 4],
 }
 
@@ -534,6 +535,7 @@ impl VoxelClipmap {
         objects: &[VoxelObject],
         grounds: &[VoxelGround<'_>],
         meshes: crate::frame_meshes::Meshes<'_>,
+        arena: Option<&crate::geometry::GeometryArena>,
     ) {
         let VoxelView {
             camera,
@@ -562,10 +564,15 @@ impl VoxelClipmap {
                 if !placement.reaches(min, max) {
                     continue;
                 }
-                let Some(mesh) = meshes.get(object.mesh) else {
+                // The mesh's own buffers, or the arena's with where the mesh starts in them
+                // (Phase 33a): the shader adds those back, as a slice cannot be bound here.
+                let Some(buffers) = meshes
+                    .get(object.mesh)
+                    .and_then(|mesh| mesh.buffers(object.mesh, arena))
+                else {
                     continue;
                 };
-                let triangles = mesh.index_count() / 3;
+                let triangles = buffers.index_count / 3;
                 if triangles == 0 || self.dispatches.len() >= MAX_DISPATCHES {
                     continue;
                 }
@@ -588,11 +595,11 @@ impl VoxelClipmap {
                             },
                             wgpu::BindGroupEntry {
                                 binding: 2,
-                                resource: mesh.vertex_buffer().as_entire_binding(),
+                                resource: buffers.vertices.as_entire_binding(),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 3,
-                                resource: mesh.index_buffer().as_entire_binding(),
+                                resource: buffers.indices.as_entire_binding(),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 4,
@@ -612,7 +619,12 @@ impl VoxelClipmap {
                         object.emissive[2],
                         0.0,
                     ],
-                    counts: [triangles, cascade as u32, 0, 0],
+                    counts: [
+                        triangles,
+                        cascade as u32,
+                        buffers.first_index,
+                        buffers.first_vertex,
+                    ],
                 }));
                 self.dispatches.push((
                     group.clone(),

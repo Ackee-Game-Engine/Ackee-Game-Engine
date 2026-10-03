@@ -731,6 +731,17 @@ fn report_presents(world: &mut World) {
             report.total_reserved_bytes as f64 / (1u64 << 30) as f64,
         );
     }
+    // Of which the meshes' geometry (Phase 33a: the arena is the only copy where there is one).
+    let geometry = renderer.geometry_memory_report();
+    println!(
+        "mesh geometry: {:.1} MiB (the arena {:.1} MiB, {} meshes past its ceiling in {:.1} MiB, \
+         meshes' own buffers {:.1} MiB)",
+        geometry.total() as f64 / (1024.0 * 1024.0),
+        geometry.arena_bytes as f64 / (1024.0 * 1024.0),
+        geometry.overflow_meshes,
+        geometry.overflow_bytes as f64 / (1024.0 * 1024.0),
+        geometry.mesh_buffer_bytes as f64 / (1024.0 * 1024.0),
+    );
     // Whether virtual models traced their full-detail clusters (RTX Mega Geometry), where the
     // GPU could, and what the clusters held at the end.
     if renderer.caps().mega_geometry {

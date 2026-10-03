@@ -163,8 +163,9 @@ pub use renderer::{
     WIND_REFERENCE_SPEED, WindFrame,
 };
 pub use renderer::{
-    GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
-    TextureOptions, TextureStreamingStats, read_texture, read_texture_async,
+    GeometryMemoryReport, GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback,
+    Renderer, RendererInfo, TextureOptions, TextureStreamingStats, read_texture,
+    read_texture_async,
 };
 pub use rooms::{Portal, Room, RoomReport};
 pub use scalability::Scalability;

@@ -1072,7 +1072,10 @@ impl FoliageGpu {
         buffers: &[LayerGpu],
         layer: usize,
         lod: usize,
-        meshes: &PoolSnapshot<GpuMesh>,
+        meshes: (
+            &PoolSnapshot<GpuMesh>,
+            Option<&crate::geometry::GeometryArena>,
+        ),
         materials: &PoolSnapshot<Material>,
         pipeline: &dyn Fn(bool, bool) -> Option<&'p wgpu::RenderPipeline>,
         instances: Instances,
@@ -1084,8 +1087,16 @@ impl FoliageGpu {
         let Some(lod_desc) = layer_desc.lods.get(lod) else {
             return;
         };
+        let (meshes, arena) = meshes;
         let (Some(mesh), Some(material)) =
             (meshes.get(lod_desc.mesh), materials.get(lod_desc.material))
+        else {
+            return;
+        };
+        // Its slices of the geometry arena, or its own buffers (Phase 33a).
+        let Some((vertices, indices)) = mesh
+            .buffers(lod_desc.mesh, arena)
+            .and_then(|buffers| buffers.vertex_slice().zip(buffers.index_slice()))
         else {
             return;
         };
@@ -1097,8 +1108,8 @@ impl FoliageGpu {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(1, material.bind_group(), &[]);
         pass.set_bind_group(2, &layer_gpu.wind_group, &[]);
-        pass.set_vertex_buffer(0, mesh.vertex_buffer().slice(..));
-        pass.set_index_buffer(mesh.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(0, vertices);
+        pass.set_index_buffer(indices, wgpu::IndexFormat::Uint32);
         fn block(buffer: &wgpu::Buffer, start: u64, end: u64) -> wgpu::BufferSlice<'_> {
             buffer.slice(start * INSTANCE_SIZE..end * INSTANCE_SIZE)
         }
@@ -1150,7 +1161,10 @@ impl FoliageGpu {
         frame_group: &wgpu::BindGroup,
         (foliage, buffers): (&PoolSnapshot<GpuFoliage>, &FoliageLayers),
         frame: &FoliageFrame,
-        meshes: &PoolSnapshot<GpuMesh>,
+        meshes: (
+            &PoolSnapshot<GpuMesh>,
+            Option<&crate::geometry::GeometryArena>,
+        ),
         materials: &PoolSnapshot<Material>,
         reuse: bool,
     ) {
@@ -1192,7 +1206,10 @@ impl FoliageGpu {
         view_group: &wgpu::BindGroup,
         (foliage, buffers): (&PoolSnapshot<GpuFoliage>, &FoliageLayers),
         frame: &FoliageFrame,
-        meshes: &PoolSnapshot<GpuMesh>,
+        meshes: (
+            &PoolSnapshot<GpuMesh>,
+            Option<&crate::geometry::GeometryArena>,
+        ),
         materials: &PoolSnapshot<Material>,
     ) {
         let Some(pipelines) = &self.pipelines else {
@@ -1228,7 +1245,10 @@ impl FoliageGpu {
         (foliage, buffers): (&PoolSnapshot<GpuFoliage>, &FoliageLayers),
         frame: &FoliageFrame,
         cascade: usize,
-        meshes: &PoolSnapshot<GpuMesh>,
+        meshes: (
+            &PoolSnapshot<GpuMesh>,
+            Option<&crate::geometry::GeometryArena>,
+        ),
         materials: &PoolSnapshot<Material>,
     ) {
         let (Some(pipelines), Some(draws)) = (&self.pipelines, frame.shadows.get(cascade)) else {

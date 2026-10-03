@@ -146,43 +146,31 @@ fn ray_down_at(mesh: &MeshData, origin: Vec3, triangle: usize, u: f64, v: f64) -
     }
 }
 
-/// The layout proof: a micromap written by hand — level 3, its 64 states a pattern that has no
-/// symmetry — over a quad whose material passes the alpha test everywhere. A ray at the centre
-/// of each micro-triangle, found through `micro_triangle`, must come back as its state says:
-/// through a transparent one with nothing, off an opaque one with a hit and no candidate, off an
-/// unknown one with a hit the shader confirmed. Wrong bird-curve order, the barycentrics read the
-/// wrong way round or a driver ignoring the micromap in a ray query all fail it.
-#[test]
-fn the_traversal_reads_the_bird_curve() {
-    let _lock = lock();
-    let Some(mut renderer) = renderer(true) else {
-        return;
-    };
-    const LEVEL: u32 = 3;
-    let count = 1u32 << (2 * LEVEL);
-    let state_of = |micro: u32| match (micro * 7 + micro / 5) % 4 {
+/// The state the layout proof writes for micro-triangle `micro` of triangle `triangle`: a
+/// pattern with no symmetry, and a different one for each triangle.
+fn pattern(triangle: usize, micro: u32) -> MicroState {
+    let seed = micro * 7 + micro / 5 + triangle as u32 * 3 + (micro >> 6) * triangle as u32;
+    match seed % 4 {
         0 => MicroState::Transparent,
         1 => MicroState::Opaque,
         2 => MicroState::UnknownOpaque,
         _ => MicroState::UnknownTransparent,
-    };
-    let mut data = vec![0u8; (count as usize * 2).div_ceil(8)];
-    for micro in 0..count {
-        data[micro as usize / 4] |= (state_of(micro) as u8) << ((micro % 4) * 2);
     }
-    // The second triangle reads the same micromap; one more triangle-level check rides along.
-    let micromap = OpacityMicromap {
-        descs: vec![MicromapDesc {
-            offset: 0,
-            level: LEVEL as u16,
-            format: FORMAT_4_STATE,
-        }],
-        data,
-        indices: vec![0, 0],
+}
+
+/// The layout proof: micromaps written by hand — one a triangle, each a pattern with no
+/// symmetry, side by side in the data — over a quad a level, whose material passes the alpha
+/// test everywhere. A ray at the centre of each micro-triangle, found through `micro_triangle`,
+/// must come back as its state says: through a transparent one with nothing, off an opaque one
+/// with a hit and no candidate, off an unknown one with a hit the shader confirmed. Wrong
+/// bird-curve order, the barycentrics read the wrong way round, a descriptor's offset misread or
+/// a driver ignoring the micromap in a ray query all fail it.
+fn layout_proof(levels: &[u32]) {
+    let _lock = lock();
+    let Some(mut renderer) = renderer(true) else {
+        return;
     };
-    micromap.validate().unwrap();
     let quad = MeshData::plane(2.0, 1.0);
-    let mesh = renderer.upload_mesh(&quad);
     let material = renderer.create_material(MaterialDesc {
         template: MaterialTemplate::Masked,
         alpha_cutoff: 0.5,
@@ -190,28 +178,55 @@ fn the_traversal_reads_the_bird_curve() {
         double_sided: true,
         ..Default::default()
     });
-    renderer.set_opacity_micromap(
-        mesh,
-        &quad,
-        Some(OpacityMicromapBinding {
-            micromap: Arc::new(micromap),
-            texture: None,
-            key: MaterialKey::new(None, (0, 0, 0), 0, 0.5, 1.0),
-        }),
-    );
     let mut world = stage(Transform::from_xyz(0.0, 3.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y));
-    world.spawn_bundle((Transform::default(), MeshRenderer { mesh, material }));
-    renderer.set_post_settings(traced());
-
     let mut rays = Vec::new();
     let mut expected = Vec::new();
-    for triangle in 0..2 {
-        for micro in 0..count {
-            let [u, v] = micro_triangle(micro, LEVEL).centroid(LEVEL);
-            rays.push(ray_down_at(&quad, Vec3::ZERO, triangle, u, v));
-            expected.push(state_of(micro));
+    for (slot, &level) in levels.iter().enumerate() {
+        let count = 1u32 << (2 * level);
+        let bytes = OpacityMicromap::data_bytes(level);
+        let mut data = vec![0u8; bytes * 2];
+        for triangle in 0..2 {
+            for micro in 0..count {
+                data[triangle * bytes + micro as usize / 4] |=
+                    (pattern(triangle, micro) as u8) << ((micro % 4) * 2);
+            }
+        }
+        let micromap = OpacityMicromap {
+            descs: (0..2)
+                .map(|triangle| MicromapDesc {
+                    offset: (triangle * bytes) as u32,
+                    level: level as u16,
+                    format: FORMAT_4_STATE,
+                })
+                .collect(),
+            data,
+            indices: vec![0, 1],
+        };
+        micromap.validate().unwrap();
+        let mesh = renderer.upload_mesh(&quad);
+        renderer.set_opacity_micromap(
+            mesh,
+            &quad,
+            Some(OpacityMicromapBinding {
+                micromap: Arc::new(micromap),
+                texture: None,
+                key: MaterialKey::new(None, (0, 0, 0), 0, 0.5, 1.0),
+            }),
+        );
+        let origin = Vec3::new(slot as f32 * 3.0, 0.0, 0.0);
+        world.spawn_bundle((
+            Transform::from_translation(origin),
+            MeshRenderer { mesh, material },
+        ));
+        for triangle in 0..2 {
+            for micro in 0..count {
+                let [u, v] = micro_triangle(micro, level).centroid(level);
+                rays.push(ray_down_at(&quad, origin, triangle, u, v));
+                expected.push((level, pattern(triangle, micro)));
+            }
         }
     }
+    renderer.set_post_settings(traced());
     let trace = |renderer: &mut Renderer, on: bool| -> Vec<TracedHit> {
         renderer.set_opacity_micromaps(on);
         render(renderer, &world, 2);
@@ -220,14 +235,16 @@ fn the_traversal_reads_the_bird_curve() {
     let with = trace(&mut renderer, true);
     let without = trace(&mut renderer, false);
     let mut wrong = Vec::new();
-    for (index, ((hit, state), plain)) in with.iter().zip(&expected).zip(&without).enumerate() {
+    for (index, ((hit, (level, state)), plain)) in
+        with.iter().zip(&expected).zip(&without).enumerate()
+    {
         let (should_hit, candidates) = match state {
             MicroState::Transparent => (false, 0),
             MicroState::Opaque => (true, 0),
             MicroState::UnknownOpaque | MicroState::UnknownTransparent => (true, 1),
         };
         if hit.is_hit() != should_hit || hit.candidates != candidates {
-            wrong.push((index, *state, hit.is_hit(), hit.candidates));
+            wrong.push((index, *level, *state, hit.is_hit(), hit.candidates));
         }
         // Without the micromap every ray is a candidate the shader confirms.
         assert!(
@@ -237,12 +254,22 @@ fn the_traversal_reads_the_bird_curve() {
     }
     assert!(
         wrong.is_empty(),
-        "{} of {} micro-triangles answered against their state (index, state, hit, candidates): \
-         {:?}",
+        "{} of {} micro-triangles answered against their state (index, level, state, hit,          candidates): {:?}",
         wrong.len(),
         rays.len(),
         &wrong[..wrong.len().min(16)]
     );
+}
+
+#[test]
+fn the_traversal_reads_the_bird_curve() {
+    layout_proof(&[0, 1, 2, 3]);
+}
+
+/// The finer levels the bake writes, up to its cap.
+#[test]
+fn the_traversal_reads_every_level_the_bake_writes() {
+    layout_proof(&[4, 5, 6, 7, 8, 9]);
 }
 
 /// An opaque material's geometry is marked opaque (step 0): a ray at it gives the shader no

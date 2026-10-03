@@ -219,7 +219,7 @@ mod backend {
     /// The micromaps of one device, on its backend.
     #[derive(Debug)]
     pub(crate) enum Micromaps {
-        Vulkan(super::vulkan::Builder),
+        Vulkan(Box<super::vulkan::Builder>),
         Dx12(super::dx12::Builder),
     }
 
@@ -229,7 +229,8 @@ mod backend {
         /// Model 6.9.
         pub fn new(device: &wgpu::Device) -> Result<Self, String> {
             match device.adapter_info().backend {
-                wgpu::Backend::Vulkan => super::vulkan::Builder::new(device).map(Self::Vulkan),
+                wgpu::Backend::Vulkan => super::vulkan::Builder::new(device)
+                    .map(|builder| Self::Vulkan(Box::new(builder))),
                 wgpu::Backend::Dx12 => super::dx12::Builder::new(device).map(Self::Dx12),
                 other => Err(format!("the {other:?} backend has no opacity micromaps")),
             }

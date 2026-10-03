@@ -1137,22 +1137,19 @@ impl RayScene {
                     _ => None,
                 };
                 let key = (instance.mesh, kind);
-                if !self.blas.contains_key(&key) {
+                if let std::collections::hash_map::Entry::Vacant(slot) = self.blas.entry(key) {
                     let opaque = kind == BlasKind::Opaque;
                     let blas = match &micromap_size {
                         Some(size) => create_blas_sized(device, size.clone(), false),
                         None => create_blas(device, &range, false, opaque),
                     };
-                    self.blas.insert(
-                        key,
-                        MeshBlas {
-                            blas,
-                            size: micromap_size.unwrap_or_else(|| blas_size(&range, opaque)),
-                            range,
-                            generation,
-                            built: false,
-                        },
-                    );
+                    slot.insert(MeshBlas {
+                        blas,
+                        size: micromap_size.unwrap_or_else(|| blas_size(&range, opaque)),
+                        range,
+                        generation,
+                        built: false,
+                    });
                 }
             }
             let key = (instance.mesh, kind);

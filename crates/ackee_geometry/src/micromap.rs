@@ -298,7 +298,7 @@ impl AlphaPlane {
         Self {
             width,
             height,
-            alpha: rgba8.chunks_exact(4).map(|texel| texel[3]).collect(),
+            alpha: rgba8.as_chunks::<4>().0.iter().map(|texel| texel[3]).collect(),
         }
     }
 

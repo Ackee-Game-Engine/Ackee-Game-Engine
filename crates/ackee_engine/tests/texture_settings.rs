@@ -1,6 +1,8 @@
 //! Texture settings files through the cook and the loose load: a DirectX normal map flipped by
 //! its settings is its OpenGL twin either way, a Downlevel size limit halves a texture on that
 //! tier alone, an EXR emissive map cooks to BC6H, and a broken settings file fails the cook.
+//! And the cook's split for texture streaming (Phase 28i): a large texture's top levels become
+//! side entries, which read back as the whole texture, and identical ones are stored once.
 
 use std::path::{Path, PathBuf};
 
@@ -27,7 +29,7 @@ fn picture(size: u32) -> ImageData {
         for x in 0..size {
             let noise = ((x * 7 + y * 13) % 5) as u8;
             rgba8.extend_from_slice(&[
-                (x * 255 / size) as u8 + noise,
+                ((x * 255 / size) as u8).saturating_add(noise),
                 (y * 255 / size) as u8,
                 200 + noise,
                 255,
@@ -61,6 +63,71 @@ fn cook_pack(root: &Path, compress_textures: bool) -> (vfs::Pack, ackee_engine::
 
 fn cooked_texture(pack: &vfs::Pack, name: &str) -> ackee_engine::asset::CookedTexture {
     cooked::decode_texture(&pack.read(name).unwrap().unwrap()).unwrap()
+}
+
+/// A material texture of 512² cooks to a streamed texture: its tail and the hashes of its two
+/// top levels under its own name, the levels as side entries beside it. Read back through the
+/// VFS -- the loose load a game makes from a pack -- it is exactly the whole texture a cook
+/// without streaming writes; and two identical textures store their levels once.
+#[test]
+fn a_large_texture_cooks_to_side_entries_that_read_back_whole() {
+    let root = scratch("streamed");
+    let image = picture(512);
+    image.save_png(root.join("textures/wall.png")).unwrap();
+    image.save_png(root.join("textures/wall_copy.png")).unwrap();
+    picture(128).save_png(root.join("textures/small.png")).unwrap();
+    for name in ["wall", "wall_copy", "small"] {
+        material(
+            &root,
+            name,
+            MaterialDesc {
+                texture: Some(format!("textures/{name}.png")),
+                ..Default::default()
+            },
+        );
+    }
+    let (whole, _) = cook(&CookOptions {
+        root: root.clone(),
+        stream_textures: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let whole = vfs::Pack::from_bytes(whole.to_bytes()).unwrap();
+    let expected = cooked_texture(&whole, "textures/wall.png");
+    assert_eq!(expected.levels.len(), 10);
+    assert!(!whole.contains("textures/wall.png.m0"));
+
+    let (writer, report) = cook(&CookOptions {
+        root: root.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(report.count(CookKind::TextureLevel), 4, "two levels each, two textures");
+    let bytes = writer.to_bytes();
+    let pack = vfs::Pack::from_bytes(bytes.clone()).unwrap();
+    for name in ["textures/wall.png.m0", "textures/wall.png.m1"] {
+        assert!(pack.contains(name), "{name}");
+    }
+    assert!(!pack.contains("textures/wall.png.m2"), "the 128² level is the tail");
+    assert!(!pack.contains("textures/small.png.m0"), "a 128² texture is all tail");
+    assert!(cooked::decode_texture(&pack.read("textures/small.png").unwrap().unwrap()).is_ok());
+    // The copy's levels are the same bytes, stored once.
+    for level in ["m0", "m1"] {
+        let entry = |texture: &str| pack.entry(&format!("textures/{texture}.png.{level}")).unwrap();
+        assert_eq!(entry("wall").offset(), entry("wall_copy").offset(), "{level}");
+    }
+
+    // Mounted, the texture loads as streamed and reads back whole.
+    let mounted = root.join("mounted");
+    vfs::mount(&mounted, pack);
+    let loaded = load_material_texture(&mounted.join("textures/wall.png"), ColorSpace::Srgb, false)
+        .unwrap();
+    let TextureData::Streamed(streamed) = &loaded.data else {
+        panic!("a streamed texture loads as one");
+    };
+    assert_eq!(streamed.streamed(), 2);
+    assert_eq!(streamed.to_cooked().unwrap(), expected);
+    vfs::unmount(&mounted);
 }
 
 #[test]

@@ -47,6 +47,12 @@ impl PackEntry {
     pub fn hash(&self) -> u64 {
         self.hash
     }
+
+    /// Where the entry's stored bytes start in the pack. Two entries with the same contents
+    /// share one copy ([`PackWriter::to_bytes`]), and so an offset.
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
 }
 
 /// Builds a pack in memory.

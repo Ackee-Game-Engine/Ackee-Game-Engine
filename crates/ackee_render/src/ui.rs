@@ -795,6 +795,136 @@ mod tests {
         );
     }
 
+    /// The text drawing before Phase 31, line for line (`git show 5daef0df:crates/ackee_render/
+    /// src/ui.rs`): one atlas, Hack alone, one line. Kept here to prove the new builder draws
+    /// Hack text to the same vertices, bit for bit, which is what keeps every sample's
+    /// screenshots unchanged.
+    fn old_text_vertices(
+        commands: &[(f32, f32, f32, TextAlign, &str)],
+        (width, height): (u32, u32),
+    ) -> Vec<UiVertex> {
+        let font = fontdue::Font::from_bytes(
+            crate::text::DEFAULT_FONT_BYTES,
+            fontdue::FontSettings::default(),
+        )
+        .unwrap();
+        let mut glyphs: HashMap<(char, u32), Option<Glyph>> = HashMap::new();
+        let (mut cursor, mut row_height) = ((6u32, 0u32), 4u32);
+        let mut glyph = |character: char, px: u32| -> Option<Glyph> {
+            if let Some(glyph) = glyphs.get(&(character, px)) {
+                return *glyph;
+            }
+            let (metrics, _) = font.rasterize(character, px as f32);
+            let (w, h) = (metrics.width as u32, metrics.height as u32);
+            let mut glyph = Glyph {
+                page: 0,
+                uv: [0.0; 4],
+                width: w as f32,
+                height: h as f32,
+                xmin: metrics.xmin as f32,
+                ymin: metrics.ymin as f32,
+                advance: metrics.advance_width,
+            };
+            if w > 0 && h > 0 {
+                if cursor.0 + w + 1 > ATLAS_SIZE {
+                    cursor = (0, cursor.1 + row_height + 1);
+                    row_height = 0;
+                }
+                assert!(cursor.1 + h + 1 <= ATLAS_SIZE, "the old atlas would have cleared");
+                let (x0, y0) = cursor;
+                let size = ATLAS_SIZE as f32;
+                glyph.uv = [
+                    x0 as f32 / size,
+                    y0 as f32 / size,
+                    (x0 + w) as f32 / size,
+                    (y0 + h) as f32 / size,
+                ];
+                cursor.0 += w + 1;
+                row_height = row_height.max(h);
+            }
+            glyphs.insert((character, px), Some(glyph));
+            Some(glyph)
+        };
+        let scale = height as f32 / UI_HEIGHT;
+        let (w, h) = (width as f32, height as f32);
+        let clip = |x: f32, y: f32| [x / w * 2.0 - 1.0, 1.0 - y / h * 2.0];
+        let mut vertices = Vec::new();
+        for &(x, y, size, align, text) in commands {
+            let px = (size * scale).round().max(1.0) as u32;
+            let line = font.horizontal_line_metrics(px as f32);
+            let ascent = line.map_or(px as f32 * 0.8, |m| m.ascent);
+            let drawn: Vec<Option<Glyph>> = text.chars().map(|c| glyph(c, px)).collect();
+            let text_width: f32 = drawn.iter().flatten().map(|g| g.advance).sum();
+            let left = x * scale
+                - match align {
+                    TextAlign::Left => 0.0,
+                    TextAlign::Center => text_width * 0.5,
+                    TextAlign::Right => text_width,
+                };
+            let baseline = (y * scale + ascent).round();
+            let mut pen = left.round();
+            for glyph in drawn.into_iter().flatten() {
+                if glyph.width > 0.0 {
+                    let x0 = pen + glyph.xmin;
+                    let y1 = baseline - glyph.ymin;
+                    let [x0, y0, x1, y1] = [x0, y1 - glyph.height, x0 + glyph.width, y1];
+                    let uv = glyph.uv;
+                    let corners = [
+                        (x0, y0, uv[0], uv[1]),
+                        (x1, y0, uv[2], uv[1]),
+                        (x1, y1, uv[2], uv[3]),
+                        (x0, y1, uv[0], uv[3]),
+                    ];
+                    for i in [0, 1, 2, 0, 2, 3] {
+                        let (x, y, u, v) = corners[i];
+                        vertices.push(UiVertex {
+                            position: clip(x, y),
+                            uv: [u, v],
+                            color: [1.0; 4],
+                        });
+                    }
+                }
+                pen += glyph.advance;
+            }
+        }
+        vertices
+    }
+
+    #[test]
+    fn hack_text_draws_the_vertices_it_always_did() {
+        // HUD lines like the samples': scores, timers, prompts, every alignment, odd sizes.
+        let lines: [(f32, f32, f32, TextAlign, &str); 8] = [
+            (28.0, 20.0, 36.0, TextAlign::Left, "SCORE 01200"),
+            (640.0, 380.0, 30.0, TextAlign::Center, "Final score 4350"),
+            (640.0, 430.0, 26.0, TextAlign::Center, "Press R to play again"),
+            (1260.0, 16.0, 18.0, TextAlign::Right, "FPS 59.9 | 16.70 ms"),
+            (20.0, 690.0, 15.0, TextAlign::Left, "Lives: 3   Wave 7/12   [E] Interact"),
+            (300.5, 211.25, 21.7, TextAlign::Left, "Mixed Case, punctuation!? (0-9) #&*@"),
+            (640.0, 100.0, 48.0, TextAlign::Center, "PAUSED"),
+            (900.0, 600.0, 12.0, TextAlign::Right, "v0.1.0 ~ ackee"),
+        ];
+        for size in [(1280, 720), (1920, 1080), (2560, 1440), (853, 480)] {
+            let mut canvas = UiCanvas::default();
+            for &(x, y, text_size, align, text) in &lines {
+                canvas.text([x, y], text_size, [1.0; 4], align, text);
+            }
+            let fonts = UiFonts::default();
+            let mut atlas = GlyphAtlas::default();
+            let mesh = UiBuilder {
+                fonts: &fonts,
+                atlas: &mut atlas,
+                size,
+            }
+            .build(&canvas, |_| true);
+            let old = old_text_vertices(&lines, size);
+            let bits = |vertices: &[UiVertex]| -> Vec<u32> {
+                bytemuck::cast_slice::<UiVertex, u32>(vertices).to_vec()
+            };
+            assert_eq!(bits(&mesh.vertices), bits(&old), "at {size:?}");
+            assert_eq!(atlas.pages.len(), 1);
+        }
+    }
+
     #[test]
     fn a_cut_quad_keeps_its_texture_where_it_was() {
         let (rect, uv) = clip_quad(

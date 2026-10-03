@@ -1043,40 +1043,22 @@ mod tests {
 
     #[test]
     fn ui_and_debug_sections_parse() {
-        let minimal = Manifest::parse("[project]
-name = \"x\"
-language = \"rust\"
-").unwrap();
+        let minimal = Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n").unwrap();
         assert!(minimal.ui.fonts.is_empty());
-        assert!(minimal.debug.lines, "gameplay's debug lines are drawn unless switched off");
+        assert!(
+            minimal.debug.lines,
+            "gameplay's debug lines are drawn unless switched off"
+        );
         assert_eq!(minimal.debug.overlay_key, "F10");
         let set = Manifest::parse(
-            "[project]
-name = \"x\"
-language = \"rust\"
-
-[ui]
-fonts = [\"fonts/NotoSansJP.otf\", \"fonts/NotoSansSC.otf\"]
-
-[debug]
-lines = false
-overlay_key = \"Backquote\"
-",
+            "[project]\nname = \"x\"\nlanguage = \"rust\"\n\n[ui]\nfonts = [\"fonts/NotoSansJP.otf\", \"fonts/NotoSansSC.otf\"]\n\n[debug]\nlines = false\noverlay_key = \"Backquote\"\n",
         )
         .unwrap();
-        assert_eq!(
-            set.ui.fonts,
-            ["fonts/NotoSansJP.otf", "fonts/NotoSansSC.otf"]
-        );
+        assert_eq!(set.ui.fonts, ["fonts/NotoSansJP.otf", "fonts/NotoSansSC.otf"]);
         assert!(!set.debug.lines);
         assert_eq!(set.debug.overlay_key, "Backquote");
         assert!(
-            Manifest::parse("[project]
-name = \"x\"
-language = \"rust\"
-[debug]
-line = false
-")
+            Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n[debug]\nline = false\n")
                 .is_err(),
             "a misspelt key is an error"
         );

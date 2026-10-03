@@ -286,6 +286,9 @@ pub fn fingerprint() -> u32 {
     hash
 }
 
+/// [`fingerprint`]'s value, pinned: the SDKs check theirs against it.
+pub const EASE_FINGERPRINT: u32 = 0xaace_a850;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,6 +338,3 @@ mod tests {
         assert_eq!(fingerprint(), EASE_FINGERPRINT, "{:#010x}", fingerprint());
     }
 }
-
-/// [`fingerprint`]'s value, pinned: the SDKs check theirs against it.
-pub const EASE_FINGERPRINT: u32 = 0xaace_a850;

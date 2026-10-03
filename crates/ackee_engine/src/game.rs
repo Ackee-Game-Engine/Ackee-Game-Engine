@@ -2301,6 +2301,21 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
     let family = ackee_scene::hierarchy::with_descendants(world, entity);
     ackee_scene::hierarchy::detach(world, entity);
     for &member in family.iter().rev() {
+        release_entity(world, member);
+        world.despawn(member);
+    }
+    true
+}
+
+/// Gives back what the engine holds for one entity about to be despawned: its materials, its
+/// terrain and foliage, its groom, a light probe volume, its place in the scene's id map. Not
+/// its children, and not the entity itself.
+///
+/// [`despawn_entity`] runs it for each entity it despawns, and the script host for each one a
+/// script despawns ([`ackee_script_host::ScriptHost::set_despawn_cleanup`]), so every way an
+/// entity leaves frees the same things.
+pub fn release_entity(world: &mut World, member: Entity) {
+    {
         if world.get::<LightProbes>(member).is_some() {
             world.remove_resource::<LoadedLightProbes>();
             world.remove_resource::<crate::probe_keyframes::ProbeKeyframes>();
@@ -2372,9 +2387,7 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
         {
             map.remove(id);
         }
-        world.despawn(member);
     }
-    true
 }
 
 /// Which levels of detail are the model itself rather than a file of their own: the levels

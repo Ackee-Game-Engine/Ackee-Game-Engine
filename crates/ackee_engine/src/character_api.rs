@@ -49,6 +49,9 @@ pub fn ensure_script_host(world: &mut World) {
     }
     if let Some(host) = world.resource_mut::<ScriptHost>() {
         install(host);
+        // An entity a script despawns gives back what the engine holds for it, as one the
+        // engine despawns does (Phase 30a).
+        host.set_despawn_cleanup(Some(crate::game::release_entity));
     }
 }
 

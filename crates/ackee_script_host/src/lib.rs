@@ -139,6 +139,9 @@ pub struct ScriptHost {
     character_api: Option<Box<dyn CharacterApi>>,
     /// Answers the ABI 1.15 weather, clock and looping-sound calls (see [`WeatherApi`]).
     weather_api: Option<Box<dyn WeatherApi>>,
+    /// What the engine frees for each entity a script despawns (see
+    /// [`ScriptHost::set_despawn_cleanup`]).
+    despawn_cleanup: Option<DespawnCleanup>,
     /// Function libraries of graph modules, by name.
     graph_libraries: HashMap<String, Arc<ackee_graph::vm::Program>>,
     /// The assets of loaded graph modules by the name graphs use for them, with their module.
@@ -396,6 +399,9 @@ pub struct WeatherEventValues {
     pub tick: u64,
 }
 
+/// What the engine frees for an entity a script despawns ([`ScriptHost::set_despawn_cleanup`]).
+pub type DespawnCleanup = fn(&mut World, Entity);
+
 /// Answers the ABI 1.15 weather, clock and looping-sound calls.
 ///
 /// A second bridge beside [`CharacterApi`] rather than more methods on it, and deliberately:
@@ -531,6 +537,7 @@ impl ScriptHost {
             function_router: None,
             character_api: None,
             weather_api: None,
+            despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
             graph_events: Vec::new(),
@@ -577,6 +584,14 @@ impl ScriptHost {
     /// Answers the ABI 1.14 character calls through `api` (see [`CharacterApi`]). The engine
     /// installs one once, when it starts the scripts; `None` makes every one of those calls
     /// answer as it does for an entity with none of the character components.
+    /// Sets what runs for each entity a script despawns, after its `on_end_play` and before it
+    /// goes: the engine's own cleanup (`ackee_engine::game::release_entity`), which gives back
+    /// materials, terrain, foliage and grooms. Without it, a script despawn frees only the
+    /// entity's components.
+    pub fn set_despawn_cleanup(&mut self, cleanup: Option<DespawnCleanup>) {
+        self.despawn_cleanup = cleanup;
+    }
+
     pub fn set_character_api(&mut self, api: Option<Box<dyn CharacterApi>>) {
         self.character_api = api;
     }
@@ -1928,18 +1943,31 @@ impl ScriptHost {
                 report_failure(status, "on_end_play", ty, entity);
             }
         }
-        // Despawns requested from on_end_play are applied too (without recursion limits
-        // they could cascade forever, so only direct requests are honoured).
+        // Despawns requested from on_end_play are applied too, with their children, but
+        // without running theirs: without a limit they could cascade forever, so only direct
+        // requests are honoured.
         let events = std::mem::take(&mut state.events);
         let extra = state.take_despawns();
+        self.release(world, entity);
         let despawned = world.despawn(entity);
         for other in extra {
-            if other != entity {
-                world.despawn(other);
+            if other != entity && world.is_alive(other) {
+                let family = ackee_scene::hierarchy::with_descendants(world, other);
+                ackee_scene::hierarchy::detach(world, other);
+                for &member in family.iter().rev() {
+                    self.release(world, member);
+                    world.despawn(member);
+                }
             }
         }
         self.deliver(events);
         despawned
+    }
+
+    fn release(&self, world: &mut World, entity: Entity) {
+        if let Some(cleanup) = self.despawn_cleanup {
+            cleanup(world, entity);
+        }
     }
 
     // ----- Hot reload --------------------------------------------------------------------

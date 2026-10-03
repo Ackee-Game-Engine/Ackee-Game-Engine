@@ -962,6 +962,12 @@ fn upscale_cost_at_1080p() {
 /// Transformer, and for CNN the CNN model where NGX takes it (a driver-side override such as
 /// the NVIDIA app's model presets can refuse it, which reads as the Transformer model). Every
 /// frame after a switch is still close to native TAA.
+///
+/// Whether NGX takes CNN is the driver's setting, not the engine's, and NGX has no query that
+/// says an override is on (only its log does: "Using DRS Overridden Preset K"). So
+/// `ACKEE_REQUIRE_DLSS` holds DLSS to running and the asked-for model to be kept, and only
+/// `ACKEE_DLSS_EXPECT_CNN=1`, set on a machine whose driver overrides no DLSS model, holds NGX
+/// to running CNN when asked.
 fn the_dlss_model_switches_while_drawing(backends: ackee_render::wgpu::Backends) {
     use ackee_render::DlssModel;
     let _gpu = one_at_a_time();
@@ -1028,10 +1034,19 @@ fn the_dlss_model_switches_while_drawing(backends: ackee_render::wgpu::Backends)
             steady.as_secs_f64() * 1e3
         );
         match model {
-            DlssModel::Cnn => assert!(
-                active == DlssModel::Cnn || std::env::var_os("ACKEE_REQUIRE_DLSS").is_none(),
-                "NGX did not take the CNN preset"
-            ),
+            DlssModel::Cnn => {
+                if active != DlssModel::Cnn {
+                    assert!(
+                        std::env::var_os("ACKEE_DLSS_EXPECT_CNN").is_none(),
+                        "NGX did not take the CNN preset, and ACKEE_DLSS_EXPECT_CNN says this \
+                         machine's driver overrides no DLSS model"
+                    );
+                    eprintln!(
+                        "{backends:?}: NGX ran {active:?} for CNN: a driver-side override (the \
+                         NVIDIA app's DLSS model preset) is the usual reason"
+                    );
+                }
+            }
             _ => assert_eq!(active, DlssModel::Transformer),
         }
         assert!(similarity > 0.9, "SSIM against native TAA: {similarity}");

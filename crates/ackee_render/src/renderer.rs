@@ -9742,7 +9742,7 @@ impl Renderer {
     /// `data` — the mesh as it was uploaded — and the material `binding` names; `None` takes it
     /// away. The ray scene builds the mesh's BLAS over it for every instance drawn with that
     /// material as it was baked, and the ordinary masked BLAS for any other
-    /// ([`crate::opacity_micromap::OpacityMicromapBinding::matches`]). A mesh replaced under its
+    /// (`OpacityMicromapBinding::matches`). A mesh replaced under its
     /// handle loses its micromap, which is attached again with the new data.
     pub fn set_opacity_micromap(
         &mut self,

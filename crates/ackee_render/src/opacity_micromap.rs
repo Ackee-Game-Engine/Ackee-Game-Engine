@@ -11,7 +11,7 @@
 //!
 //! - **Asking for it** ([`allow_opacity_micromaps`], `ACKEE_OPACITY_MICROMAPS=on|off`), as RTX
 //!   Mega Geometry and DLSS are asked for: on Vulkan the device is made with
-//!   `VK_EXT_opacity_micromap` (through [`crate::vulkan_device`]), so a renderer that did not
+//!   `VK_EXT_opacity_micromap` (through `vulkan_device.rs`), so a renderer that did not
 //!   ask — a test, a screenshot, a parity run — is made exactly as before. The windowed player
 //!   asks.
 //! - **The binding** ([`OpacityMicromapBinding`]): a mesh's micromap and the material it was

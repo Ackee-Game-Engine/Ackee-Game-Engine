@@ -746,6 +746,100 @@ fn dlss_generates(backends: ackee_render::wgpu::Backends) {
     save(generated[generated.len() - 1], "fg_dlss_generated.png");
 }
 
+/// 28e: DLSS Super Resolution and Frame Generation spliced into the frame graph present byte
+/// for byte what their older submitting path presents (`ACKEE_DLSS_SPLICE=off`), real and
+/// generated frames alike, and submit nothing of the frame early. Two runs of the older path
+/// are compared first, so a difference is the path's alone.
+fn dlss_generation_splices(backends: ackee_render::wgpu::Backends) {
+    ackee_core::log::init();
+    let _gpu = one_at_a_time();
+    let _dlss = DlssAllowed::new();
+    let draw = |splice: bool| -> Option<(Vec<PresentedImage>, Vec<bool>)> {
+        ackee_upscale::dlss::set_splicing(Some(splice));
+        let instance = Renderer::create_instance_on(backends);
+        let made = pollster::block_on(Renderer::recording(&instance, 640, 360));
+        let drawn = match made {
+            Ok(mut renderer) if renderer.caps().dlss => {
+                renderer.set_frame_generation(true);
+                set(&mut renderer, AntiAliasing::Dlss);
+                let mut scene = Scene::new(&mut renderer, true);
+                scene.add_ui();
+                let mut early = Vec::new();
+                for frame in 0..10 {
+                    scene.place(frame as f32);
+                    renderer.render_world(&scene.world).unwrap();
+                    early.push(renderer.frame_submitted_early());
+                    renderer.present_pending().unwrap();
+                }
+                (renderer.frame_generator() == Some("dlss frame generation"))
+                    .then(|| (renderer.take_presented_images(), early))
+            }
+            _ => None,
+        };
+        ackee_upscale::dlss::set_splicing(None);
+        drawn
+    };
+    let Some((submitting, submitting_early)) = draw(false) else {
+        assert!(
+            std::env::var_os("ACKEE_REQUIRE_DLSS").is_none(),
+            "ACKEE_REQUIRE_DLSS is set, but DLSS Frame Generation cannot run on {backends:?}"
+        );
+        eprintln!("skipping on {backends:?}: DLSS Frame Generation does not run here");
+        return;
+    };
+    // The first frame generates nothing (there is no frame before it to start from).
+    assert!(
+        submitting_early.iter().skip(1).all(|early| *early),
+        "{backends:?}: ACKEE_DLSS_SPLICE=off submits the frame up to DLSS early"
+    );
+    let (again, _) = draw(false).expect("the renderer is still there");
+    let images = |run: &[PresentedImage]| -> Vec<(bool, ImageData)> {
+        run.iter()
+            .map(|presented| (presented.generated, presented.image.clone()))
+            .collect()
+    };
+    let deterministic = images(&again) == images(&submitting);
+    let (spliced, spliced_early) = draw(true).expect("the renderer is still there");
+    if spliced_early.iter().any(|early| *early) {
+        assert_ne!(
+            backends,
+            ackee_render::wgpu::Backends::VULKAN,
+            "Vulkan always splices"
+        );
+        eprintln!("{backends:?}: this ackee_ngx.dll is older than interface 6; D3D12 submits");
+    }
+    let (spliced, submitting) = (images(&spliced), images(&submitting));
+    assert_eq!(spliced.len(), submitting.len());
+    let differing = spliced
+        .iter()
+        .zip(&submitting)
+        .filter(|(a, b)| a != b)
+        .count();
+    eprintln!(
+        "{backends:?}: two submitting runs {}; spliced against submitting: {differing} of {} \
+         presented frames differ",
+        if deterministic {
+            "are byte-identical"
+        } else {
+            "DIFFER"
+        },
+        spliced.len()
+    );
+    if deterministic {
+        assert_eq!(differing, 0, "{backends:?}: splicing changes no frame");
+    }
+}
+
+#[test]
+fn dlss_frame_generation_splices_on_vulkan() {
+    dlss_generation_splices(ackee_render::wgpu::Backends::VULKAN);
+}
+
+#[test]
+fn dlss_frame_generation_splices_on_d3d12() {
+    dlss_generation_splices(ackee_render::wgpu::Backends::DX12);
+}
+
 #[test]
 fn dlss_frame_generation_through_the_renderer_on_vulkan() {
     dlss_generates(ackee_render::wgpu::Backends::VULKAN);

@@ -13,9 +13,9 @@ use ackee_core::math::{Vec3, Vec4};
 use ackee_ecs::World;
 use ackee_render::decals::DecalDesc;
 use ackee_render::{
-    AmbientOcclusion, AntiAliasing, Camera, Decal, DirectionalLight, GpuTerrain,
-    PostSettings, RenderError, Renderer, TerrainDesc, TerrainLayerLook, TerrainLayerTextures,
-    TerrainRenderer, TerrainTextureMisfit, Tier,
+    AmbientOcclusion, AntiAliasing, Camera, Decal, DirectionalLight, GpuTerrain, PostSettings,
+    RenderError, Renderer, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
+    TerrainTextureMisfit, Tier,
 };
 use ackee_scene::Transform;
 use ackee_terrain::{TerrainAsset, TerrainLayer, TextureKind};

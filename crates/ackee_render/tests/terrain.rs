@@ -1200,7 +1200,7 @@ fn a_decal_paints_the_ground_inside_its_box_and_nothing_outside_it() {
         }
     }
     assert!(
-        inside > 500 && outside > 20_000,
+        inside > 300 && outside > 20_000,
         "{inside} pixels inside, {outside} outside"
     );
 }

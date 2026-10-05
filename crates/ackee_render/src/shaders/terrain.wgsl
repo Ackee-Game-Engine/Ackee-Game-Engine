@@ -195,6 +195,23 @@ fn value_noise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(d, e, u.x), u.y);
 }
 
+#ifdef TIER_FULL
+// The tangent and bitangent a decal's normal map is read along on the ground. A height field
+// has no vertex tangents, so they are world X and -Z made perpendicular to the ground's
+// normal: on ground facing up, exactly the frame the top projection reads the layers' normal
+// maps in (`normal_offset`), so a decal's relief and the ground's lean the same way. Ground
+// facing straight along X, where X has nothing perpendicular left, takes the X projection's
+// frame instead.
+fn decal_tangent_frame(n: vec3<f32>) -> array<vec3<f32>, 2> {
+    var tangent = vec3<f32>(1.0, 0.0, 0.0) - n * n.x;
+    if dot(tangent, tangent) < 1e-4 {
+        tangent = vec3<f32>(0.0, 0.0, select(1.0, -1.0, n.x >= 0.0));
+    }
+    tangent = normalize(tangent);
+    return array<vec3<f32>, 2>(tangent, cross(n, tangent));
+}
+#endif
+
 @fragment
 fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     let position = in.world_position;
@@ -254,7 +271,35 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     }
     let macro_noise = value_noise(position.xz / 47.0) * 0.6 + value_noise(position.xz / 173.0 + 31.7) * 0.4;
     albedo *= mix(1.0, 0.7 + 0.6 * macro_noise, terrain.material.y);
-    let painted_normal = normalize(geometry_normal + offset);
+    var painted_normal = normalize(geometry_normal + offset);
+    var surface_roughness = max(orm.g, 0.04);
+    var surface_metallic = orm.b;
+
+#ifdef TIER_FULL
+    // The decals whose box holds this point, painted onto the ground the way the forward
+    // shader paints them onto a mesh (`common/forward_shading.wgsl`): after the layers have
+    // made the surface and before the weather lies on top of it, so a tyre track fills with
+    // rain like the mud around it. The decals are clustered, so where none is near the loop is
+    // empty and the surface goes through untouched.
+    if frame.light_counts.z > 0u {
+        let frame_axes = decal_tangent_frame(geometry_normal);
+        let decalled = apply_decals(
+            in.clip_position,
+            position,
+            geometry_normal,
+            frame_axes[0],
+            frame_axes[1],
+            vec4<f32>(albedo, 1.0),
+            surface_roughness,
+            surface_metallic,
+            painted_normal,
+        );
+        albedo = decalled.albedo.rgb;
+        surface_roughness = decalled.roughness;
+        surface_metallic = decalled.metallic;
+        painted_normal = decalled.normal;
+    }
+#endif
 
     // The weather over the painted layers: a virtual layer, and not one of the eight a terrain
     // paints. Wet darkens the ground by its porosity and polishes it, the cooked hollows fill
@@ -269,8 +314,8 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         geometry_normal,
         painted_normal,
         albedo,
-        max(orm.g, 0.04),
-        orm.b,
+        surface_roughness,
+        surface_metallic,
         v,
         l,
         TERRAIN_POROSITY,

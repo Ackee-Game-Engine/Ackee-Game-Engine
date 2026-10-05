@@ -8,7 +8,7 @@ use ackee_graph::compile::SlotType;
 use ackee_graph::{
     ANIMATION_GRAPH_EXTENSION, CompileOutput, EventOp, Function, GraphAsset, GraphKind, Host, Link,
     Node, NodeId, Param, PinRef, PinType, Program, PropertyLiteral, RuntimeError, State,
-    StateMachine, Transition, TypeExpr, Value, Variable, animation_nodes, vm,
+    StateMachine, Transition, TransitionBlend, TypeExpr, Value, Variable, animation_nodes, vm,
 };
 use ackee_reflect::PropertyType;
 
@@ -201,8 +201,8 @@ fn a_blend_space_and_a_state_machine_build_one_pose_expression() {
     assert_eq!(
         host.transcript(),
         [
-            "anim.clip(3870564319, idle, 1, true, 0)",
-            "anim.blend_space_1d(1902865267, [walk, run], [1.5, 5], 3.25, 1)",
+            "anim.clip(3870564319, idle, 1, true, 0, )",
+            "anim.blend_space_1d(1902865267, [walk, run], [1.5, 5], 3.25, 1, )",
             "anim.state_machine(902308111, Locomotion, [pose 1, pose 2], [true, false])",
             "anim.output(885530492, pose 3)",
         ]
@@ -368,9 +368,9 @@ fn every_pose_node_reaches_the_host_under_its_own_id() {
     assert_eq!(
         without_ids,
         [
-            "anim.clip(<node>, walk, 1, true, 0)",
+            "anim.clip(<node>, walk, 1, true, 0, )",
             "anim.blend(<node>, rest pose, pose 1, 0)",
-            "anim.blend_space_2d(<node>, [strafe], [(1, -2)], (0, 0), 1)",
+            "anim.blend_space_2d(<node>, [strafe], [(1, -2)], (0, 0), 1, )",
             "anim.layer(<node>, pose 2, pose 3, 1, )",
             "anim.additive(<node>, pose 4, rest pose, 1)",
             "anim.ragdoll_blend(<node>, pose 5, 0)",
@@ -530,6 +530,164 @@ fn state_machines_are_checked_against_the_functions_they_name() {
     let mut asset = sound();
     asset.state_machines[0].transitions.push(automatic);
     assert_eq!(asset.validate(), []);
+
+    // An inertialization says so, and one over no time is a cut, which it warns about.
+    let inertialized = |duration: f32| {
+        let mut transition = Transition::new("Idle", "Idle", "", duration);
+        transition.automatic = true;
+        transition.blend = TransitionBlend::Inertialize;
+        let mut asset = sound();
+        asset.state_machines[0].transitions.push(transition);
+        asset
+            .validate()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(inertialized(0.2), Vec::<String>::new());
+    assert_eq!(
+        inertialized(-1.0),
+        ["error: state machine `Machine`: the transition Idle -> Idle inertializes over `-1` seconds, which is not a length of time"]
+    );
+    assert_eq!(
+        inertialized(0.0),
+        ["warning: state machine `Machine`: the transition Idle -> Idle inertializes over no time, which is a cut; give it a duration"]
+    );
+}
+
+#[test]
+fn a_transition_blends_by_cross_fade_unless_it_says_inertialize() {
+    let text = r#"(
+    version: 1,
+    kind: Animation,
+    state_machines: [
+        (
+            name: "M",
+            entry: "A",
+            states: [(name: "A", pose: "P"), (name: "B", pose: "P")],
+            transitions: [
+                (from: "A", to: "B", condition: "C", duration: 0.2),
+                (from: "B", to: "A", condition: "C", duration: 0.3, blend: inertialize),
+                (from: "B", to: "A", condition: "C", duration: 0.3, blend: cross_fade),
+            ],
+        ),
+    ],
+)"#;
+    let asset = GraphAsset::parse(text, Path::new("m.animgraph.ron")).unwrap();
+    let blends: Vec<TransitionBlend> = asset.state_machines[0]
+        .transitions
+        .iter()
+        .map(|t| t.blend)
+        .collect();
+    assert_eq!(
+        blends,
+        [
+            TransitionBlend::CrossFade,
+            TransitionBlend::Inertialize,
+            TransitionBlend::CrossFade,
+        ]
+    );
+    // Written back, a cross-fade is left out (so every file written before keeps its
+    // bytes) and an inertialization is spelled out.
+    let written = asset.to_ron();
+    assert_eq!(written.matches("blend: inertialize").count(), 1);
+    assert!(!written.contains("cross_fade"));
+    assert_eq!(GraphAsset::parse(&written, Path::new("m.animgraph.ron")).unwrap(), asset);
+    assert!(
+        GraphAsset::parse(
+            &text.replace("blend: inertialize", "blend: snap"),
+            Path::new("m.animgraph.ron")
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_motion_match_node_passes_its_clips_and_trajectory_and_clips_pass_their_sync_group() {
+    let mut asset = GraphAsset::new(GraphKind::Animation);
+    let mut graph = ackee_graph::EventGraph {
+        name: "EventGraph".into(),
+        ..Default::default()
+    };
+    let node = |id: u32, key: &str| Node::new(NodeId(id), key, [0.0, 0.0]);
+    graph.nodes = vec![
+        node(1, "event.Evaluate"),
+        node(2, "anim.MotionMatch"),
+        node(3, "anim.Clip"),
+        node(4, "anim.Blend"),
+        node(5, "anim.Output"),
+    ];
+    graph.nodes[1].settings.insert(
+        "clips".into(),
+        PropertyLiteral::List(vec![
+            PropertyLiteral::Text("Run".into()),
+            PropertyLiteral::Map(
+                [
+                    ("clip".to_owned(), PropertyLiteral::Text("Stop".into())),
+                    ("looping".to_owned(), PropertyLiteral::Bool(false)),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        ]),
+    );
+    graph.nodes[1]
+        .pins
+        .insert("Velocity".into(), PropertyLiteral::Vector(vec![0.0, -3.0]));
+    graph.nodes[2]
+        .pins
+        .insert("Clip".into(), PropertyLiteral::Text("Walk".into()));
+    graph.nodes[2]
+        .pins
+        .insert("SyncGroup".into(), PropertyLiteral::Text("feet".into()));
+    graph.links = vec![
+        Link::new(
+            PinRef::new(NodeId(1), "then"),
+            PinRef::new(NodeId(5), "exec"),
+        ),
+        Link::new(PinRef::new(NodeId(2), "Pose"), PinRef::new(NodeId(4), "A")),
+        Link::new(PinRef::new(NodeId(3), "Pose"), PinRef::new(NodeId(4), "B")),
+        Link::new(
+            PinRef::new(NodeId(4), "Pose"),
+            PinRef::new(NodeId(5), "Pose"),
+        ),
+    ];
+    asset.event_graphs.push(graph);
+    let program = built(&asset);
+    let mut instance = program.instantiate();
+    let (host, result) = evaluate(&program, &mut instance, 1.0 / 60.0);
+    result.unwrap();
+    let without_ids: Vec<String> = host
+        .transcript()
+        .iter()
+        .map(|call| {
+            let (name, rest) = call.split_once('(').expect("a call");
+            let rest = rest.split_once(", ").map_or("", |(_, rest)| rest);
+            format!("{name}(<node>, {rest}")
+        })
+        .collect();
+    assert_eq!(
+        without_ids,
+        [
+            "anim.motion_match(<node>, [Run, Stop], [true, false], (0, -3), (0, 0), false, 0.1, 0.1, 0.2)",
+            "anim.clip(<node>, Walk, 1, true, 0, feet)",
+            "anim.blend(<node>, pose 1, pose 2, 0)",
+            "anim.output(<node>, pose 3)",
+        ]
+    );
+
+    // Its clips are a setting the panel edits; its trajectory, pins a graph wires up.
+    let entry = animation_nodes()
+        .iter()
+        .find(|n| n.key == "anim.MotionMatch")
+        .unwrap();
+    assert_eq!(entry.settings[0].what, ackee_graph::SettingKind::Clips);
+    assert_eq!(entry.pins[0].name, "Velocity");
+
+    // With no clips listed (every clip the character has) it compiles all the same.
+    asset.event_graphs[0].nodes[1].settings.clear();
+    let output = compile(&asset);
+    assert!(output.graph.is_some(), "{:#?}", support::messages(&output));
 }
 
 #[test]

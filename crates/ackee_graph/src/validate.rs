@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 use ackee_reflect::PropertyType;
 
 use crate::asset::{
-    FunctionFlag, GraphAsset, GraphBody, GraphKind, Param, VariableFlag, literal_value,
+    FunctionFlag, GraphAsset, GraphBody, GraphKind, Param, TransitionBlend, VariableFlag,
+    literal_value,
 };
 use crate::diagnostic::{Diagnostic, Location, Section};
 use crate::types::{PinType, TypeExpr, is_identifier, is_path};
@@ -196,12 +197,25 @@ impl GraphAsset {
                 } else {
                     self.check_state_function(&transition.condition, false, &what, &here, out);
                 }
+                let verb = match transition.blend {
+                    TransitionBlend::CrossFade => "cross-fades",
+                    TransitionBlend::Inertialize => "inertializes",
+                };
                 if transition.duration < 0.0 || transition.duration.is_nan() {
                     out.push(Diagnostic::error(
                         here(),
                         format!(
-                            "{what} cross-fades over `{}` seconds, which is not a length of time",
+                            "{what} {verb} over `{}` seconds, which is not a length of time",
                             transition.duration
+                        ),
+                    ));
+                } else if transition.duration == 0.0
+                    && transition.blend == TransitionBlend::Inertialize
+                {
+                    out.push(Diagnostic::warning(
+                        here(),
+                        format!(
+                            "{what} inertializes over no time, which is a cut; give it a duration"
                         ),
                     ));
                 }

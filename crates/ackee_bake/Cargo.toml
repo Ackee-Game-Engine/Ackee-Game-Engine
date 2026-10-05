@@ -1,6 +1,6 @@
 [package]
 name = "ackee_bake"
-description = "Light baking: a deterministic CPU path tracer that fills light probe volumes."
+description = "Light baking: a deterministic path tracer, on the CPU or a GPU, that fills light probe volumes."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,9 @@ ackee_terrain.workspace = true
 glam.workspace = true
 ackee_core.workspace = true
 rayon.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
 
 [lints]
 workspace = true

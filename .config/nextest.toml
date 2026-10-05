@@ -28,7 +28,7 @@ retries = 2
 gpu = { max-threads = 4 }
 
 [[profile.default.overrides]]
-filter = 'rdeps(ackee_render) | package(ackee_upscale) | package(ackee_ngx)'
+filter = 'rdeps(ackee_render) | package(ackee_upscale) | package(ackee_ngx) | (package(ackee_bake) & binary(gpu))'
 test-group = 'gpu'
 slow-timeout = { period = "120s", terminate-after = 15 }
 

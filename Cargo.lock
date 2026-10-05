@@ -80,8 +80,11 @@ dependencies = [
  "ackee_core",
  "ackee_scene",
  "ackee_terrain",
+ "bytemuck",
  "glam 0.33.7",
+ "pollster",
  "rayon",
+ "wgpu",
 ]
 
 [[package]]

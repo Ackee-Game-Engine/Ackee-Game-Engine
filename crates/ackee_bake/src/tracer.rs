@@ -8,6 +8,8 @@
 //!
 //! Every probe seeds its own generator from the bake seed and its index, and rayon keeps
 //! results in probe order, so a bake is the same for any number of threads.
+//!
+//! [`crate::gpu`] runs the same paths, with the same random numbers, on a GPU.
 
 use std::f32::consts::PI;
 
@@ -79,7 +81,7 @@ pub fn bake_probe(
     index: usize,
     settings: BakeSettings,
 ) -> Probe {
-    let mut rng = Rng::new(settings.seed ^ (index as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let mut rng = Rng::new(crate::gpu::random::probe_seed(settings.seed, index));
     let samples = settings.samples.max(1);
     let mut sh = [Vec3::ZERO; 4];
     let mut distance = 0.0;
@@ -105,6 +107,13 @@ pub fn bake_probe(
             *coefficient += radiance * b;
         }
     }
+    finish_probe(sh, distance, backfaces, samples)
+}
+
+/// A probe from its sums over `samples` paths: the radiance projected onto each SH basis
+/// function, the first-hit distances and the back-face count. The CPU and GPU bakes both end
+/// here, so they agree about everything after the sums.
+pub(crate) fn finish_probe(sh: [Vec3; 4], distance: f32, backfaces: u32, samples: u32) -> Probe {
     // Radiance coefficients (4π / samples per ray), convolved with the clamped cosine lobe
     // (π for band 0, 2π/3 for band 1) and divided by π.
     let weight = 4.0 * PI / samples as f32;

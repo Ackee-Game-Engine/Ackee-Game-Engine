@@ -41,8 +41,10 @@ struct Params {
     sky_size: u32,
     // The atmosphere table's rows in each half (below and above the horizon).
     sky_rows: u32,
-    pad0: u32,
-    pad1: u32,
+    // The first invocation of this dispatch of the lengths or shade pass, and how many it has:
+    // they are split into dispatches short enough to stay clear of the driver's timeout.
+    thread_offset: u32,
+    thread_count: u32,
     // Hemisphere: the ambient colour. Environment: the intensity in x. Atmosphere: the sun's
     // direction across the ground in x and z, and the horizon's elevation in y.
     sky: vec4<f32>,
@@ -526,8 +528,14 @@ fn sky_radiance(d: vec3<f32>) -> vec3<f32> {
 
 // ---- The passes ---------------------------------------------------------------------------
 
+// This invocation's place in a sliced pass, or NONE past the end of its slice (a dispatch is
+// rounded up to whole workgroups and whole rows of them).
 fn flat_index(id: vec3<u32>, groups: vec3<u32>) -> u32 {
-    return id.x + id.y * groups.x * 64u;
+    let local = id.x + id.y * groups.x * 64u;
+    if local >= params.thread_count {
+        return NONE;
+    }
+    return params.thread_offset + local;
 }
 
 @compute @workgroup_size(64)

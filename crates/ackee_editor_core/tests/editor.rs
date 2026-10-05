@@ -1148,9 +1148,18 @@ fn bakes_lighting_from_the_unsaved_document() {
         .unwrap();
     assert!(editor.is_dirty(), "the volume isn't saved yet");
     let lines = editor.bake_lighting().wait().unwrap();
-    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        lines.len(),
+        2,
+        "the volume, and the time it took: {lines:?}"
+    );
     assert!(
         lines[0].starts_with("baked Probes: 3x2x3 probes"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with("baked 18 probes on the CPU in ")
+            && lines[1].contains(" ms tracing ("),
         "{lines:?}"
     );
     let volume = ackee_engine::asset::load_light_probes(dir.join("lighting/level.probes")).unwrap();

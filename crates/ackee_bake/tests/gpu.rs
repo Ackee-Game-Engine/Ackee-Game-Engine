@@ -404,6 +404,10 @@ fn bakes_on_one_gpu_are_the_same_bytes() {
         bytes(&bake(&mut gpu)),
         "the same device twice"
     );
+    // Split into a dispatch for every 64 invocations and a group for every three probes.
+    let mut fine = GpuBaker::new().unwrap();
+    fine.split_finely(64, 3);
+    assert_eq!(bytes(&first), bytes(&bake(&mut fine)), "split finely");
     // A second device: a new process's bake, as far as one process can tell.
     let mut again = GpuBaker::new().unwrap();
     assert_eq!(bytes(&first), bytes(&bake(&mut again)), "a second device");

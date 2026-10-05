@@ -13,7 +13,7 @@
 //! ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
 //! ackee lipsync <audio.wav> [--rhubarb path] [--cues file.tsv] [--blend 0.06]
 //!               [--out file.facecap.ron]
-//! ackee bake [project-dir] [--scene level.ron]
+//! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server]
 //! ackee parity [name...] [--samples dir] [--out dir]
@@ -115,9 +115,13 @@ USAGE:
         then on PATH, and an error says where to get it. --cues converts a TSV somebody
         else produced and needs no executable. --blend is the cross-fade into each shape
         in seconds. The duration comes from the WAV header, or the last cue without one.
-    ackee bake [project-dir] [--scene level.ron]
+    ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
+        --cpu (the default) traces on the CPU, the same bytes on every machine; --gpu
+        traces the same paths in a compute shader on the best GPU (Vulkan, Direct3D 12 or
+        Metal), the same bytes run to run on that GPU and within a small tolerance of the
+        CPU's. Prints the time taken and the probes baked a second.
     ackee nav bake [project-dir] [--scene level.ron]
         Bake the navigation of the startup scene (or --scene, relative to the project) for
         every agent type its environment.navigation names, and write <scene>.nav beside it:
@@ -858,7 +862,14 @@ fn asset_root_for(file: &Path, root: Option<&Path>) -> PathBuf {
 }
 
 fn cmd_bake(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &[], &["--scene"])?;
+    let parsed = parse(args, &["--cpu", "--gpu"], &["--scene"])?;
+    if parsed.has("--cpu") && parsed.has("--gpu") {
+        return Err("`ackee bake` takes --cpu or --gpu, not both".to_owned());
+    }
+    let device = match parsed.has("--gpu") {
+        true => ackee_bake::BakeDevice::Gpu,
+        false => ackee_bake::BakeDevice::Cpu,
+    };
     let dir = parsed.project_dir()?;
     let scene = match parsed.value("--scene") {
         Some(scene) => dir.join(scene),
@@ -873,7 +884,12 @@ fn cmd_bake(args: &[String]) -> Result<(), String> {
         }
     };
     let started = std::time::Instant::now();
-    let baked = ackee_bake::bake_scene_file(&scene)?;
+    // A GPU asked for and not there is an error, not a quiet CPU bake: whoever typed --gpu
+    // wants to know.
+    let mut baker = ackee_bake::Baker::new(device)
+        .map_err(|e| format!("{e}\n(leave out --gpu to bake on the CPU)"))?;
+    let opened = started.elapsed();
+    let baked = baker.bake_scene_file(&scene)?;
     if baked.is_empty() {
         return Err(format!(
             "`{}` has no light probe volumes; give an entity `light_probes`",
@@ -894,7 +910,22 @@ fn cmd_bake(args: &[String]) -> Result<(), String> {
             volume.path.display()
         );
     }
-    println!("baked in {:.1} s", started.elapsed().as_secs_f32());
+    let probes: usize = baked.iter().map(|volume| volume.data.probes.len()).sum();
+    let traced = baker.traced().as_secs_f64();
+    let opening = match baker.device() {
+        ackee_bake::BakeDevice::Gpu => format!(
+            ", {:.0} ms opening the GPU and building its shaders",
+            opened.as_secs_f64() * 1000.0
+        ),
+        ackee_bake::BakeDevice::Cpu => String::new(),
+    };
+    println!(
+        "baked {probes} probes on the {} in {:.0} ms: {:.0} ms tracing ({} probes/s){opening}",
+        baker.description(),
+        started.elapsed().as_secs_f64() * 1000.0,
+        traced * 1000.0,
+        ackee_bake::format_rate(probes as f64 / traced.max(1e-9)),
+    );
     Ok(())
 }
 

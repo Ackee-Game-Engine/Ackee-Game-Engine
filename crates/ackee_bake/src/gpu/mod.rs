@@ -13,10 +13,12 @@
 //! invocation, every sum is taken in sample order by one invocation, nothing is atomic, and
 //! how the work is split into dispatches changes nothing.
 //!
-//! Large bakes are split into dispatches of whole probes, sized as the bake goes so that each
-//! one takes about [`TARGET_DISPATCH_MS`] -- far inside the two seconds Windows gives a GPU
-//! before it resets the driver -- and so that the buffers they need stay inside
-//! [`WORK_BUDGET`], which a 4 GB card can spare beside a running editor.
+//! Large bakes are split twice. The probes go in groups whose work buffers stay inside
+//! [`WORK_BUDGET`], which a 4 GB card can spare beside a running editor; and the two heavy
+//! passes of a group go in dispatches sized as the bake goes so that each takes about
+//! [`TARGET_DISPATCH_MS`] -- far inside the two seconds Windows gives a GPU before it resets
+//! the driver (TDR) -- starting from a guess of [`FIRST_DISPATCH_RAYS`] rays that counts the
+//! scene's lights.
 
 pub(crate) mod random;
 pub mod sky;
@@ -47,8 +49,12 @@ pub const WORK_BUDGET: u64 = 96 << 20;
 /// The largest buffer the bake asks the device for, whatever the adapter allows.
 const LARGEST_BUFFER: u64 = 1 << 30;
 
-/// Possible starts the first dispatch of a bake traces, before it has timed anything.
-const FIRST_DISPATCH_CANDIDATES: u64 = 1 << 18;
+/// Rays the first dispatch of each heavy pass is sized for, before it has timed anything: a few
+/// milliseconds on a fast GPU, far inside the limit on a slow one.
+const FIRST_DISPATCH_RAYS: u64 = 1 << 20;
+
+/// The most invocations one dispatch is given, however fast the GPU.
+const MAX_SLICE: u64 = 1 << 26;
 
 const WORKGROUP: u32 = 64;
 
@@ -61,6 +67,9 @@ pub struct GpuBaker {
     lost: Arc<AtomicBool>,
     /// The last atmosphere tabulated, and its table: the volumes of one scene share a sky.
     atmosphere: Option<(Sky, Arc<AtmosphereTable>)>,
+    /// The most invocations a dispatch and probes a group may have (for the tests, which
+    /// split a bake finely to show that splitting changes nothing).
+    split: (u64, u64),
 }
 
 impl std::fmt::Debug for GpuBaker {
@@ -95,46 +104,62 @@ pub struct GpuTimings {
     pub dispatches: u32,
     /// The slowest of them, in milliseconds.
     pub slowest_ms: f32,
+    /// Milliseconds in each pass, summed over the dispatches: the lengths of every possible
+    /// path, the chains of starts, the paths themselves and the sums.
+    pub lengths_ms: f32,
+    pub chain_ms: f32,
+    pub shade_ms: f32,
+    pub reduce_ms: f32,
+    /// Milliseconds tabulating the sky on the CPU (an atmosphere's table; 0 when it was
+    /// already made for this sky, or the sky needs none).
+    pub sky_ms: f32,
 }
 
 impl GpuBaker {
-    /// Makes a headless device on the best GPU of the Full tier: a discrete GPU before an
-    /// integrated one, Vulkan before Direct3D 12 before Metal. `WGPU_BACKEND` narrows the
-    /// backends tried. Software adapters (WARP, llvmpipe) are not used: the CPU bake is
-    /// faster than a GPU emulated on the CPU.
+    /// Makes a headless device on the best GPU of the Full tier: the first backend of Vulkan,
+    /// Direct3D 12 and Metal that has one, and on it a discrete GPU before an integrated one.
+    /// `WGPU_BACKEND` narrows the backends tried. Software adapters (WARP, llvmpipe) are not
+    /// used: the CPU bake is faster than a GPU emulated on the CPU.
     pub fn new() -> Result<Self, String> {
         pollster::block_on(Self::create())
     }
 
     async fn create() -> Result<Self, String> {
-        let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY)
-            & (wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL);
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends,
-            ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
-        });
-        let mut adapters: Vec<wgpu::Adapter> = instance
-            .enumerate_adapters(backends)
-            .await
-            .into_iter()
-            .filter(full_tier)
-            .collect();
-        adapters.sort_by_key(|adapter| {
-            let info = adapter.get_info();
-            let kind = match info.device_type {
+        let allowed = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        // One backend at a time, in order, stopping at the first with a GPU: listing
+        // Direct3D 12's adapters takes two seconds on this machine, four times what Vulkan
+        // takes, and a machine with Vulkan never needs it.
+        let mut chosen = None;
+        for backend in [
+            wgpu::Backends::VULKAN,
+            wgpu::Backends::DX12,
+            wgpu::Backends::METAL,
+        ] {
+            if !allowed.contains(backend) {
+                continue;
+            }
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: backend,
+                ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+            });
+            let mut adapters: Vec<wgpu::Adapter> = instance
+                .enumerate_adapters(backend)
+                .await
+                .into_iter()
+                .filter(full_tier)
+                .collect();
+            adapters.sort_by_key(|adapter| match adapter.get_info().device_type {
                 wgpu::DeviceType::DiscreteGpu => 0,
                 wgpu::DeviceType::IntegratedGpu => 1,
                 wgpu::DeviceType::VirtualGpu => 2,
                 _ => 3,
-            };
-            let backend = match info.backend {
-                wgpu::Backend::Vulkan => 0,
-                wgpu::Backend::Dx12 => 1,
-                _ => 2,
-            };
-            (kind, backend)
-        });
-        let Some(adapter) = adapters.into_iter().next() else {
+            });
+            if let Some(adapter) = adapters.into_iter().next() {
+                chosen = Some(adapter);
+                break;
+            }
+        }
+        let Some(adapter) = chosen else {
             return Err(
                 "no GPU of the Full tier was found (Vulkan, Direct3D 12 or Metal with compute \
                  shaders and eight storage buffers a stage); bake on the CPU instead"
@@ -201,7 +226,16 @@ impl GpuBaker {
             pipelines,
             lost,
             atmosphere: None,
+            split: (MAX_SLICE, u64::MAX),
         })
+    }
+
+    /// Splits every bake into dispatches of at most `invocations` invocations and groups of at
+    /// most `probes` probes, however fast the GPU and however much memory it has. For the
+    /// tests: the results are the same bytes however a bake is split.
+    #[doc(hidden)]
+    pub fn split_finely(&mut self, invocations: u64, probes: u64) {
+        self.split = (invocations.max(u64::from(WORKGROUP)), probes.max(1));
     }
 
     /// The GPU and backend, for messages: "NVIDIA GeForce RTX 4070 (Vulkan)".
@@ -328,7 +362,8 @@ impl GpuBaker {
         if let Some(error) = invalid {
             return Err(format!("the GPU bake failed: {error}"));
         }
-        let (sums, timings) = result?;
+        let (sums, mut timings) = result?;
+        timings.sky_ms = uploaded.sky_ms;
         let probes = sums
             .as_chunks::<16>()
             .0
@@ -394,6 +429,7 @@ impl GpuBaker {
             table.push(direction.extend(scale).to_array());
         }
 
+        let mut sky_ms = 0.0;
         let (sky_kind, sky_size, sky_rows, sky_vector, sky_data) = match &scene.sky {
             Sky::None => (0, 0, 0, [0.0; 4], Vec::new()),
             Sky::Hemisphere(ambient) => (1, 0, 0, ambient.extend(0.0).to_array(), Vec::new()),
@@ -413,9 +449,11 @@ impl GpuBaker {
                 let table = match &self.atmosphere {
                     Some((cached, table)) if *cached == scene.sky => Arc::clone(table),
                     _ => {
+                        let started = Instant::now();
                         let table =
                             Arc::new(AtmosphereTable::build(air, *altitude_km, *sun, *sun_colour));
                         self.atmosphere = Some((scene.sky.clone(), Arc::clone(&table)));
+                        sky_ms = started.elapsed().as_secs_f32() * 1000.0;
                         table
                     }
                 };
@@ -478,6 +516,7 @@ impl GpuBaker {
         };
         Ok(Uploaded {
             header,
+            sky_ms,
             sky: sky_vector,
             nodes: storage("BVH nodes", bytemuck::cast_slice(&nodes))?,
             triangles: storage("triangles", bytemuck::cast_slice(&triangles))?,
@@ -511,6 +550,7 @@ impl GpuBaker {
             // one dimension.
             .min((1u64 << 31) / candidates)
             .min(u64::from(limits.max_compute_workgroups_per_dimension) * u64::from(WORKGROUP))
+            .min(self.split.1)
             .min(count);
         if most == 0 {
             return Err(format!(
@@ -563,41 +603,49 @@ impl GpuBaker {
         ];
 
         let mut timings = GpuTimings::default();
+        // How many invocations of each heavy pass go in one dispatch, learned as the bake goes.
+        // A path of the lengths pass is at most `bounces` closest-hit rays; a path of the shade
+        // pass is up to `bounces + 1` of them, each with a shadow ray to every light.
+        let lights = (scene.header[8] + scene.header[10]) as u64;
+        let mut lengths_slice = FIRST_DISPATCH_RAYS / u64::from(bounces.max(1));
+        let mut shade_slice = FIRST_DISPATCH_RAYS / ((u64::from(bounces) + 1) * (1 + lights));
         let mut base = 0u64;
-        let mut chunk = (FIRST_DISPATCH_CANDIDATES / candidates).clamp(1, most);
         while base < count {
-            let probes = chunk.min(count - base);
+            let probes = most.min(count - base);
             let mut header = scene.header;
             header[0] = base as u32;
             header[1] = probes as u32;
             header[2] = samples;
             header[3] = bounces;
             header[4] = candidates as u32;
-            let mut bytes: Vec<u8> = bytemuck::cast_slice(&header).to_vec();
-            bytes.extend_from_slice(bytemuck::cast_slice(&scene.sky));
-            self.queue.write_buffer(&params, 0, &bytes);
-
-            let lengths_ms = self.run(
+            let sliced = Sliced {
+                params: &params,
+                header,
+                sky: scene.sky,
+            };
+            timings.lengths_ms += self.run_sliced(
                 &self.pipelines.lengths,
                 &groups[0],
+                &sliced,
                 probes * candidates,
+                &mut lengths_slice,
                 &mut timings,
             )?;
-            self.run(&self.pipelines.chain, &groups[1], probes, &mut timings)?;
-            let shade_ms = self.run(
+            sliced.write(&self.queue, 0, 0);
+            timings.chain_ms +=
+                self.run(&self.pipelines.chain, &groups[1], probes, &mut timings)?;
+            timings.shade_ms += self.run_sliced(
                 &self.pipelines.shade,
                 &groups[2],
+                &sliced,
                 probes * u64::from(samples),
+                &mut shade_slice,
                 &mut timings,
             )?;
-            self.run(&self.pipelines.reduce, &groups[3], probes, &mut timings)?;
+            sliced.write(&self.queue, 0, 0);
+            timings.reduce_ms +=
+                self.run(&self.pipelines.reduce, &groups[3], probes, &mut timings)?;
             base += probes;
-
-            // The next dispatch, sized on this one: the timings change how the bake is split,
-            // never what it computes.
-            let slowest = lengths_ms.max(shade_ms).max(0.05);
-            let scale = (TARGET_DISPATCH_MS / slowest).clamp(0.5, 4.0);
-            chunk = ((probes as f32 * scale) as u64).clamp(1, most);
         }
 
         let staging = work(
@@ -631,6 +679,39 @@ impl GpuBaker {
         drop(view);
         staging.unmap();
         Ok((floats, timings))
+    }
+
+    /// One heavy pass over `threads` invocations, in dispatches of `slice` that each take
+    /// about [`TARGET_DISPATCH_MS`]: the slice is resized on every dispatch from how long the
+    /// last one took. The timings change how the work is split, never what it computes.
+    /// Returns the time the pass took in all.
+    fn run_sliced(
+        &self,
+        pipeline: &wgpu::ComputePipeline,
+        group: &wgpu::BindGroup,
+        sliced: &Sliced,
+        threads: u64,
+        slice: &mut u64,
+        timings: &mut GpuTimings,
+    ) -> Result<f32, String> {
+        let mut total = 0.0;
+        let mut offset = 0u64;
+        while offset < threads {
+            let largest = self.split.0;
+            let count = (*slice)
+                .clamp(u64::from(WORKGROUP), largest)
+                .min(threads - offset);
+            sliced.write(&self.queue, offset as u32, count as u32);
+            let ms = self.run(pipeline, group, count, timings)?;
+            total += ms;
+            offset += count;
+            // Only a full slice says how long one takes.
+            if count == (*slice).clamp(u64::from(WORKGROUP), largest) {
+                let scale = (TARGET_DISPATCH_MS / ms.max(0.05)).clamp(0.5, 4.0);
+                *slice = ((count as f32 * scale) as u64).clamp(u64::from(WORKGROUP), largest);
+            }
+        }
+        Ok(total)
     }
 
     /// One pass over `threads` invocations, waited for; returns how long it took.
@@ -802,12 +883,33 @@ fn describe(info: &wgpu::AdapterInfo) -> String {
     format!("{} ({backend})", info.name)
 }
 
+/// The uniform header of one group of probes, written before each dispatch with the first of
+/// its invocations and how many there are.
+struct Sliced<'a> {
+    params: &'a wgpu::Buffer,
+    header: [u32; 16],
+    sky: [f32; 4],
+}
+
+impl Sliced<'_> {
+    fn write(&self, queue: &wgpu::Queue, offset: u32, count: u32) {
+        let mut header = self.header;
+        header[14] = offset;
+        header[15] = count;
+        let mut bytes: Vec<u8> = bytemuck::cast_slice(&header).to_vec();
+        bytes.extend_from_slice(bytemuck::cast_slice(&self.sky));
+        queue.write_buffer(self.params, 0, &bytes);
+    }
+}
+
 /// A scene on the GPU.
 struct Uploaded {
     /// The uniform header's 16 words; the per-dispatch ones are filled in as it goes.
     header: [u32; 16],
     /// The sky's vector (see `Params::sky` in `bake.wgsl`).
     sky: [f32; 4],
+    /// How long tabulating the sky took, in milliseconds.
+    sky_ms: f32,
     nodes: wgpu::Buffer,
     triangles: wgpu::Buffer,
     table: wgpu::Buffer,

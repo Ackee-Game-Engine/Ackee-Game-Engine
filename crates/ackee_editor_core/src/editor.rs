@@ -2332,10 +2332,16 @@ impl Editor {
         )
     }
 
-    /// Starts baking the scene's light probe volumes (the document as it is now) in the
-    /// background. Call [`Editor::reload_light_probes`] when it has finished.
+    /// Starts baking the scene's light probe volumes (the document as it is now) on the CPU
+    /// in the background. Call [`Editor::reload_light_probes`] when it has finished.
     pub fn bake_lighting(&self) -> crate::bake::BakeJob {
-        crate::bake::BakeJob::spawn(self.document.clone(), self.asset_root().to_owned())
+        self.bake_lighting_on(crate::bake::BakeDevice::Cpu)
+    }
+
+    /// [`Editor::bake_lighting`] on `device`; a GPU that cannot be opened bakes on the CPU,
+    /// and the job's first line says why.
+    pub fn bake_lighting_on(&self, device: crate::bake::BakeDevice) -> crate::bake::BakeJob {
+        crate::bake::BakeJob::spawn_on(self.document.clone(), self.asset_root().to_owned(), device)
     }
 
     /// Bakes the scene's light probe volumes from the dynamic probes as they stand, instead

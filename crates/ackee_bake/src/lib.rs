@@ -66,17 +66,28 @@ impl BakeDevice {
     }
 }
 
+/// A rate (probes a second) as a bake's summary prints it: whole numbers from 10 up, and two
+/// decimals below, where an outdoor bake on the CPU can be.
+pub fn format_rate(rate: f64) -> String {
+    if rate >= 10.0 {
+        format!("{rate:.0}")
+    } else {
+        format!("{rate:.2}")
+    }
+}
+
 /// A tracer to bake with: the CPU, or a GPU device made for baking. The GPU's device and
 /// shaders are made once, in [`Baker::new`], and serve every volume baked with it.
 #[derive(Debug, Default)]
 pub struct Baker {
     gpu: Option<GpuBaker>,
+    traced: std::time::Duration,
 }
 
 impl Baker {
     /// The CPU path tracer.
     pub fn cpu() -> Self {
-        Self { gpu: None }
+        Self::default()
     }
 
     /// A baker on `device`. Asking for the GPU fails, with the reason, where no GPU of the
@@ -84,7 +95,10 @@ impl Baker {
     pub fn new(device: BakeDevice) -> Result<Self, String> {
         match device {
             BakeDevice::Cpu => Ok(Self::cpu()),
-            BakeDevice::Gpu => GpuBaker::new().map(|gpu| Self { gpu: Some(gpu) }),
+            BakeDevice::Gpu => GpuBaker::new().map(|gpu| Self {
+                gpu: Some(gpu),
+                ..Self::default()
+            }),
         }
     }
 
@@ -111,6 +125,13 @@ impl Baker {
         }
     }
 
+    /// The time spent tracing so far: in [`Self::bake_volume`], which for the GPU includes
+    /// uploading the scene and tabulating its sky, but not loading the scene or opening the
+    /// device. The measure of a bake's speed, as probes over it.
+    pub fn traced(&self) -> std::time::Duration {
+        self.traced
+    }
+
     /// The GPU, when baking on one.
     pub fn gpu(&mut self) -> Option<&mut GpuBaker> {
         self.gpu.as_mut()
@@ -125,10 +146,13 @@ impl Baker {
         counts: [u32; 3],
         settings: BakeSettings,
     ) -> Result<ProbeVolumeData, String> {
-        match &mut self.gpu {
+        let started = std::time::Instant::now();
+        let volume = match &mut self.gpu {
             Some(gpu) => gpu.bake_volume(scene, min, max, counts, settings),
             None => Ok(tracer::bake_volume(scene, min, max, counts, settings)),
-        }
+        };
+        self.traced += started.elapsed();
+        volume
     }
 
     /// [`bake_scene`] on this baker.

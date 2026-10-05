@@ -13,6 +13,15 @@
 //! when it is reached again, which is what makes re-entering a state replay its clip from
 //! the start. Everything is keyed and iterated in a fixed order and stepped by the tick's
 //! delta alone, so the same inputs give the same poses on every machine.
+//!
+//! **Keeping in step.** A blend space advances one phase for all its clips. Where every clip
+//! it is playing has the same [sync markers](crate::sync), the phase runs through the
+//! markers' segments, so the clips' feet land together however differently their contacts
+//! are spaced; otherwise it is normalized time. A *sync group* does the same across nodes:
+//! clips and blend spaces naming the same group share one phase, which the member with the
+//! most weight last tick (the leader) advances, so a state machine's walk fading to a run
+//! keeps step, and a state entered in a group starts at the group's phase rather than at
+//! its start. A node with no group and clips with no markers play exactly as before.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,14 +30,21 @@ use ackee_asset::animation::{AnimationClip, JointMask, Skeleton};
 use glam::{Quat, Vec3};
 
 use crate::blend_space::{weights_1d, weights_2d};
+use crate::inertialize::Inertializer;
+use crate::motion_matching::MotionDatabase;
 use crate::pose::{Pose, RootMotion};
-use crate::state_machine::{MachineState, StateMachineDef};
+use crate::state_machine::{Blending, MachineState, StateMachineDef};
+use crate::sync::{SyncMarker, SyncTrack, advance_segments, foot_markers};
 
 /// A handle to an expression in a [`PoseArena`]. Zero is the rest pose.
 pub type PoseHandle = u32;
 
 /// The rest pose's handle.
 pub const REST: PoseHandle = 0;
+
+/// How quickly a motion-matching node expects the character to take up a new velocity:
+/// halfway in this many seconds.
+pub const MATCH_HALFLIFE: f32 = 0.2;
 
 /// One node of a pose expression. `node` fields are graph node ids: the key of whatever
 /// state the node keeps between ticks.
@@ -41,6 +57,8 @@ pub enum PoseExpr {
         speed: f32,
         looping: bool,
         start: f32,
+        /// The sync group the clip plays in, if any.
+        sync_group: Option<Arc<str>>,
     },
     BlendSpace {
         node: u32,
@@ -48,6 +66,7 @@ pub enum PoseExpr {
         /// One weight per clip, already worked out from the sample positions.
         weights: Vec<f32>,
         speed: f32,
+        sync_group: Option<Arc<str>>,
     },
     Blend {
         a: PoseHandle,
@@ -73,6 +92,23 @@ pub enum PoseExpr {
         states: Vec<PoseHandle>,
         /// Whether each transition's condition holds, in the machine's transition order.
         conditions: Vec<bool>,
+    },
+    /// Plays the frame of `database` that best continues the pose along the trajectory
+    /// asked for (see [`crate::motion_matching`]).
+    MotionMatch {
+        node: u32,
+        database: Arc<MotionDatabase>,
+        /// The velocity wanted on the ground: x and z of the character's space, m/s.
+        velocity: [f32; 2],
+        /// The direction wanted, x and z of the character's space; zero faces along
+        /// `velocity`.
+        facing: [f32; 2],
+        /// Seconds between searches.
+        interval: f32,
+        /// How much less a match must cost than carrying on for the node to switch to it.
+        bias: f32,
+        /// Seconds a switch inertializes over.
+        blend: f32,
     },
 }
 
@@ -138,6 +174,7 @@ impl PoseArena {
             clips,
             weights,
             speed,
+            sync_group: None,
         })
     }
 
@@ -157,7 +194,39 @@ impl PoseArena {
             clips,
             weights,
             speed,
+            sync_group: None,
         })
+    }
+
+    /// Puts the clip or blend space behind `handle` in a sync group (an empty name is none).
+    pub fn set_sync_group(&mut self, handle: PoseHandle, group: &str) {
+        let group = (!group.is_empty()).then(|| Arc::from(group));
+        match self.nodes.get_mut(handle as usize) {
+            Some(PoseExpr::Clip { sync_group, .. } | PoseExpr::BlendSpace { sync_group, .. }) => {
+                *sync_group = group;
+            }
+            _ => {}
+        }
+    }
+
+    /// The member of `group` that graph node `node` built this tick, if it did.
+    fn member(&self, group: &str, node: u32) -> Option<PoseHandle> {
+        self.nodes
+            .iter()
+            .position(|expr| match expr {
+                PoseExpr::Clip {
+                    node: n,
+                    sync_group: Some(g),
+                    ..
+                }
+                | PoseExpr::BlendSpace {
+                    node: n,
+                    sync_group: Some(g),
+                    ..
+                } => *n == node && **g == *group,
+                _ => false,
+            })
+            .map(|index| index as PoseHandle)
     }
 }
 
@@ -177,8 +246,8 @@ pub struct FiredEvent {
     pub name: String,
 }
 
-/// What a character can play: its skeleton, its clips by name, where their events are, and
-/// how many morph targets a pose carries.
+/// What a character can play: its skeleton, its clips by name, where their events and sync
+/// markers are, and how many morph targets a pose carries.
 #[derive(Debug, Clone)]
 pub struct ClipSet {
     pub skeleton: Arc<Skeleton>,
@@ -186,6 +255,7 @@ pub struct ClipSet {
     pub morphs: usize,
     index: BTreeMap<String, usize>,
     events: BTreeMap<String, Vec<ClipEvent>>,
+    markers: BTreeMap<String, SyncTrack>,
     /// The joint whose travel is root motion, if root motion is on.
     pub root_joint: Option<usize>,
 }
@@ -204,6 +274,7 @@ impl ClipSet {
             morphs,
             index,
             events: BTreeMap::new(),
+            markers: BTreeMap::new(),
             root_joint: None,
         }
     }
@@ -212,6 +283,52 @@ impl ClipSet {
     pub fn set_events(&mut self, clip: &str, mut events: Vec<ClipEvent>) {
         events.sort_by(|a, b| a.time.total_cmp(&b.time));
         self.events.insert(clip.to_owned(), events);
+    }
+
+    /// Sets a clip's sync markers; none takes them away. Ignored for a clip the set has not
+    /// got.
+    pub fn set_markers(&mut self, clip: &str, markers: &[SyncMarker]) {
+        let Some(duration) = self.clip(clip).map(|c| c.duration) else {
+            return;
+        };
+        match SyncTrack::new(markers, duration) {
+            Some(track) => {
+                self.markers.insert(clip.to_owned(), track);
+            }
+            None => {
+                self.markers.remove(clip);
+            }
+        }
+    }
+
+    /// A clip's sync markers, if it has any.
+    pub fn markers(&self, clip: &str) -> Option<&SyncTrack> {
+        self.markers.get(clip)
+    }
+
+    /// Finds `LeftFoot` and `RightFoot` markers (see [`foot_markers`]) for every clip that has
+    /// no markers yet, in name order. Returns how many clips got some.
+    pub fn detect_foot_markers(
+        &mut self,
+        left_foot: Option<usize>,
+        right_foot: Option<usize>,
+        root: Option<usize>,
+    ) -> usize {
+        let found: Vec<(String, Vec<SyncMarker>)> = self
+            .index
+            .iter()
+            .filter(|(name, _)| !self.markers.contains_key(*name))
+            .map(|(name, &i)| {
+                let markers =
+                    foot_markers(&self.skeleton, &self.clips[i], [left_foot, right_foot], root);
+                (name.clone(), markers)
+            })
+            .filter(|(_, markers)| !markers.is_empty())
+            .collect();
+        for (name, markers) in &found {
+            self.set_markers(name, markers);
+        }
+        found.len()
     }
 
     pub fn clip(&self, name: &str) -> Option<&AnimationClip> {
@@ -231,11 +348,43 @@ struct Playback {
     seen: u64,
 }
 
+/// A machine's books, and its inertialization if any of its transitions inertialize.
+#[derive(Debug, Clone, PartialEq)]
+struct MachineSlot {
+    state: MachineState,
+    seen: u64,
+    inertia: Option<Box<Inertializer>>,
+}
+
+/// A sync group's phase.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GroupPhase {
+    /// Last tick's phase and this tick's.
+    previous: f32,
+    phase: f32,
+    seen: u64,
+    /// The heaviest member this tick, which leads the next: its weight and node.
+    leader: (f32, u32),
+}
+
+/// What a motion-matching node is playing.
+#[derive(Debug, Clone, PartialEq)]
+struct MatchSlot {
+    /// An index into the database's clips.
+    clip: usize,
+    time: f32,
+    since_search: f32,
+    seen: u64,
+    inertia: Inertializer,
+}
+
 /// What a graph instance keeps between ticks.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GraphState {
     playback: BTreeMap<u32, Playback>,
-    machines: BTreeMap<u32, (MachineState, u64)>,
+    machines: BTreeMap<u32, MachineSlot>,
+    groups: BTreeMap<Arc<str>, GroupPhase>,
+    matches: BTreeMap<u32, MatchSlot>,
     tick: u64,
 }
 
@@ -278,7 +427,9 @@ impl GraphState {
         // and the maps do not grow with every node a graph ever visited.
         let tick = self.tick;
         self.playback.retain(|_, playback| playback.seen == tick);
-        self.machines.retain(|_, (_, seen)| *seen == tick);
+        self.machines.retain(|_, slot| slot.seen == tick);
+        self.groups.retain(|_, group| group.seen == tick);
+        self.matches.retain(|_, slot| slot.seen == tick);
         (
             pose,
             TickOutput {
@@ -290,7 +441,20 @@ impl GraphState {
 
     /// The state a machine node is in, for the debugger and the tests.
     pub fn machine(&self, node: u32) -> Option<&MachineState> {
-        self.machines.get(&node).map(|(state, _)| state)
+        self.machines.get(&node).map(|slot| &slot.state)
+    }
+
+    /// A sync group's phase as of the last tick, for the debugger and the tests.
+    pub fn sync_phase(&self, group: &str) -> Option<f32> {
+        self.groups.get(group).map(|g| g.phase)
+    }
+
+    /// The clip (an index into the database's clips) and time a motion-matching node is
+    /// playing, and whether it is inertializing.
+    pub fn motion_match(&self, node: u32) -> Option<(usize, f32, bool)> {
+        self.matches
+            .get(&node)
+            .map(|slot| (slot.clip, slot.time, slot.inertia.active()))
     }
 
     /// `weight` is how much of the final pose this branch can still reach: events only fire
@@ -315,13 +479,27 @@ impl GraphState {
                 speed,
                 looping,
                 start,
+                sync_group,
             } => {
-                let Some(source) = e.set.clip(&clip) else {
+                let set = e.set;
+                let Some(source) = set.clip(&clip) else {
                     return (e.rest.clone(), RootMotion::default());
                 };
                 let duration = source.duration.max(0.0);
-                let from = self.playback_time(node, start.clamp(0.0, duration));
-                let to = advance(from, e.delta * speed, duration, looping);
+                let (from, to) = match &sync_group {
+                    None => {
+                        let from = self.playback_time(node, start.clamp(0.0, duration));
+                        (from, advance(from, e.delta * speed, duration, looping))
+                    }
+                    Some(group) => {
+                        let (a, b) = self.sync(e, group, node, handle, weight);
+                        let track = looping.then(|| set.markers(&clip)).flatten();
+                        (
+                            clip_time(track, a, duration, looping),
+                            clip_time(track, b, duration, looping),
+                        )
+                    }
+                };
                 self.playback.insert(
                     node,
                     Playback {
@@ -332,8 +510,8 @@ impl GraphState {
                 if weight > 0.0 {
                     fire(e, &clip, from, to, duration, looping && speed > 0.0);
                 }
-                let mut pose = Pose::sample(&e.set.skeleton, e.set.morphs, source, to);
-                let motion = root_motion(e.set, source, &mut pose, from, to, looping);
+                let mut pose = Pose::sample(&set.skeleton, set.morphs, source, to);
+                let motion = root_motion(set, source, &mut pose, from, to, looping);
                 (pose, motion)
             }
             PoseExpr::BlendSpace {
@@ -341,19 +519,19 @@ impl GraphState {
                 clips,
                 weights,
                 speed,
+                sync_group,
             } => {
                 // One phase for every sample: each clip plays at the rate that keeps it in
                 // step with the others, so the feet agree whatever the weights.
-                let cycle: f32 = clips
-                    .iter()
-                    .zip(&weights)
-                    .filter_map(|(clip, &w)| e.set.clip(clip).map(|c| w * c.duration.max(1e-4)))
-                    .sum();
-                let from = self.playback_time(node, 0.0);
-                let to = if cycle > 0.0 {
-                    (from + e.delta * speed / cycle).rem_euclid(1.0)
-                } else {
-                    from
+                let set = e.set;
+                let tracks = synced_tracks(set, &clips, &weights);
+                let (from, to) = match &sync_group {
+                    None => {
+                        let from = self.playback_time(node, 0.0);
+                        let to = blend_advance(set, &clips, &weights, speed, from, e.delta);
+                        (from, to)
+                    }
+                    Some(group) => self.sync(e, group, node, handle, weight),
                 };
                 self.playback.insert(
                     node,
@@ -364,17 +542,21 @@ impl GraphState {
                 );
                 let mut out: Option<(Pose, RootMotion)> = None;
                 let mut total = 0.0;
-                for (clip, &w) in clips.iter().zip(&weights) {
-                    let Some(source) = e.set.clip(clip).filter(|_| w > 0.0) else {
+                for (index, (clip, &w)) in clips.iter().zip(&weights).enumerate() {
+                    let Some(source) = set.clip(clip).filter(|_| w > 0.0) else {
                         continue;
                     };
                     let duration = source.duration.max(0.0);
-                    let (t0, t1) = (from * duration, to * duration);
+                    let track = tracks.as_ref().and_then(|t| t.get(index).copied().flatten());
+                    let (t0, t1) = match track {
+                        Some(track) => (track.time_at(from), track.time_at(to)),
+                        None => (from * duration, to * duration),
+                    };
                     if weight * w > 0.0 {
                         fire(e, clip, t0, t1, duration, speed > 0.0);
                     }
-                    let mut pose = Pose::sample(&e.set.skeleton, e.set.morphs, source, t1);
-                    let motion = root_motion(e.set, source, &mut pose, t0, t1, true);
+                    let mut pose = Pose::sample(&set.skeleton, set.morphs, source, t1);
+                    let motion = root_motion(set, source, &mut pose, t0, t1, true);
                     total += w;
                     match &mut out {
                         None => out = Some((pose, motion)),
@@ -434,33 +616,328 @@ impl GraphState {
                 };
                 let resumed = self
                     .machines
-                    .get(&node)
-                    .filter(|(_, seen)| *seen + 1 == self.tick)
-                    .map(|(state, _)| state.clone());
-                let mut state = resumed.unwrap_or_else(|| MachineState::enter(def));
+                    .remove(&node)
+                    .filter(|slot| slot.seen + 1 == self.tick);
+                let (state, inertia) = match resumed {
+                    Some(slot) => (Some(slot.state), slot.inertia),
+                    None => (None, None),
+                };
+                let mut state = state.unwrap_or_else(|| MachineState::enter(def));
+                let mut inertia = def
+                    .inertializes()
+                    .then(|| inertia.unwrap_or_default());
                 // Whether the current state has played out, as far as last tick knew.
                 let remaining = states
                     .get(state.current)
                     .map_or(f32::INFINITY, |&h| self.remaining(e, h, 0));
                 state.step(def, &conditions, remaining, e.delta);
-                self.machines.insert(node, (state.clone(), self.tick));
+                self.machines.insert(
+                    node,
+                    MachineSlot {
+                        state: state.clone(),
+                        seen: self.tick,
+                        inertia: None,
+                    },
+                );
 
-                let pose_of = |this: &mut Self, e: &mut Evaluation<'_>, index: usize, w: f32| {
-                    let handle = states.get(index).copied().unwrap_or(REST);
-                    this.pose(e, handle, w, depth + 1)
-                };
-                match state.fade() {
-                    Some((from, alpha)) => {
-                        let (mut pose, mut motion) = pose_of(self, e, from, weight * (1.0 - alpha));
-                        let (to, to_motion) = pose_of(self, e, state.current, weight * alpha);
-                        pose.blend(&to, alpha);
-                        motion.blend(&to_motion, alpha);
-                        (pose, motion)
+                let blending = state.blending();
+                let leaving = state.leaving().cloned();
+                let shown = leaving.as_ref().map_or(&blending, |(b, _)| b);
+                // Every state the tick needs, each sampled once: what is shown, and on the
+                // tick an inertialization fires, the state it goes to, which plays in full.
+                let mut needed = shown.weights();
+                if leaving.is_some() {
+                    match needed.iter_mut().find(|(s, _)| *s == state.current) {
+                        Some((_, w)) => *w += 1.0,
+                        None => needed.push((state.current, 1.0)),
                     }
-                    None => pose_of(self, e, state.current, weight),
+                }
+                let mut poses: Vec<(usize, (Pose, RootMotion))> = Vec::with_capacity(needed.len());
+                for (index, share) in needed {
+                    let handle = states.get(index).copied().unwrap_or(REST);
+                    let pose = self.pose(e, handle, weight * share, depth + 1);
+                    poses.push((index, pose));
+                }
+                let output = match inertia.as_deref_mut() {
+                    None => fold(shown, &poses),
+                    Some(inertia) => {
+                        // On the tick an inertialization fires, what was shown carries on
+                        // being shown; the new state takes over from the next.
+                        let output = inertia.output(fold(shown, &poses), e.delta);
+                        if let Some((_, duration)) = leaving {
+                            let target = fold(&blending, &poses);
+                            inertia.start(&output, target, duration, e.delta);
+                        }
+                        inertia.shown(&output);
+                        output
+                    }
+                };
+                if let Some(slot) = self.machines.get_mut(&node) {
+                    slot.inertia = inertia;
+                }
+                output
+            }
+            PoseExpr::MotionMatch {
+                node,
+                database,
+                velocity,
+                facing,
+                interval,
+                bias,
+                blend,
+            } => self.motion_match_pose(e, node, &database, velocity, facing, interval, bias, blend, weight),
+        }
+    }
+
+    /// The phases a member of a sync group plays from and to this tick.
+    ///
+    /// The first member reached in a tick advances the group, by the rule of last tick's
+    /// leader if it is in this tick's arena (and by its own otherwise, which is also how a
+    /// group starts: from where its first member is). Later members take the phase as it
+    /// is. Every member offers its weight for leading the next tick; the heaviest wins, the
+    /// first reached among equals.
+    fn sync(
+        &mut self,
+        e: &Evaluation<'_>,
+        group: &Arc<str>,
+        node: u32,
+        handle: PoseHandle,
+        weight: f32,
+    ) -> (f32, f32) {
+        let tick = self.tick;
+        if let Some(g) = self.groups.get_mut(group) {
+            if g.seen == tick {
+                if weight > g.leader.0 {
+                    g.leader = (weight, node);
+                }
+                return (g.previous, g.phase);
+            }
+        }
+        let (from, lead) = match self.groups.get(group).filter(|g| g.seen + 1 == tick) {
+            Some(g) => (
+                g.phase,
+                e.arena.member(group, g.leader.1).unwrap_or(handle),
+            ),
+            None => (self.own_phase(e, handle), handle),
+        };
+        let to = self.advance_phase(e, lead, from);
+        self.groups.insert(
+            group.clone(),
+            GroupPhase {
+                previous: from,
+                phase: to,
+                seen: tick,
+                leader: (weight, node),
+            },
+        );
+        (from, to)
+    }
+
+    /// Where a clip or blend space is in its cycle on its own: its phase if it played last
+    /// tick, its start if not.
+    fn own_phase(&self, e: &Evaluation<'_>, handle: PoseHandle) -> f32 {
+        match e.arena.get(handle) {
+            PoseExpr::Clip {
+                node,
+                clip,
+                looping,
+                start,
+                ..
+            } => {
+                let Some(source) = e.set.clip(clip) else {
+                    return 0.0;
+                };
+                let duration = source.duration.max(0.0);
+                let time = self.playback_time(*node, start.clamp(0.0, duration));
+                let track = looping.then(|| e.set.markers(clip)).flatten();
+                clip_phase(track, time, duration, *looping)
+            }
+            PoseExpr::BlendSpace { node, .. } => self.playback_time(*node, 0.0),
+            _ => 0.0,
+        }
+    }
+
+    /// A clip or blend space's phase `phase` moved on by a tick at its own rate.
+    fn advance_phase(&self, e: &Evaluation<'_>, handle: PoseHandle, phase: f32) -> f32 {
+        match e.arena.get(handle) {
+            PoseExpr::Clip {
+                clip,
+                speed,
+                looping,
+                ..
+            } => {
+                let Some(source) = e.set.clip(clip) else {
+                    return phase;
+                };
+                let duration = source.duration.max(0.0);
+                if duration <= 0.0 {
+                    return phase;
+                }
+                let track = looping.then(|| e.set.markers(clip)).flatten();
+                let time = clip_time(track, phase, duration, *looping);
+                let next = advance(time, e.delta * speed, duration, *looping);
+                clip_phase(track, next, duration, *looping)
+            }
+            PoseExpr::BlendSpace {
+                clips,
+                weights,
+                speed,
+                ..
+            } => blend_advance(e.set, clips, weights, *speed, phase, e.delta),
+            _ => phase,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn motion_match_pose(
+        &mut self,
+        e: &mut Evaluation<'_>,
+        node: u32,
+        db: &MotionDatabase,
+        velocity: [f32; 2],
+        facing: [f32; 2],
+        interval: f32,
+        bias: f32,
+        blend: f32,
+        weight: f32,
+    ) -> (Pose, RootMotion) {
+        if db.is_empty() {
+            return (e.rest.clone(), RootMotion::default());
+        }
+        let tick = self.tick;
+        let delta = e.delta;
+        let resumed = self
+            .matches
+            .remove(&node)
+            .filter(|slot| slot.seen + 1 == tick);
+        let fresh = resumed.is_none();
+        let mut slot = resumed.unwrap_or(MatchSlot {
+            clip: 0,
+            time: 0.0,
+            since_search: 0.0,
+            seen: tick,
+            inertia: Inertializer::default(),
+        });
+        let set = e.set;
+        let length = |clip: usize| {
+            db.clips
+                .get(clip)
+                .and_then(|c| set.clip(&c.name))
+                .map_or((0.0, false), |source| {
+                    (source.duration.max(0.0), db.clips[clip].looping)
+                })
+        };
+
+        // Where the clip playing has got to.
+        let from = slot.time;
+        let (duration, looping) = length(slot.clip);
+        let to = if fresh {
+            from
+        } else {
+            advance(from, delta, duration, looping)
+        };
+        let ended = !fresh && !looping && to >= duration;
+        if !fresh {
+            slot.since_search += delta;
+        }
+
+        // A search, now and then, and a switch if it found something clearly better.
+        let mut switch = None;
+        if fresh || ended || slot.since_search >= interval {
+            slot.since_search = 0.0;
+            let current = if fresh {
+                None
+            } else {
+                db.frame_near(slot.clip, to)
+            };
+            let moving = current.map_or([0.0, 0.0], |f| db.root_velocity[f]);
+            let trajectory = db.desired_trajectory(moving, velocity, facing, MATCH_HALFLIFE);
+            let query = db.query(current, &trajectory);
+            if let Some((best, cost)) = db.search(&query) {
+                let keep = current.is_some_and(|current| {
+                    let same_clip = db.frames[best].clip == db.frames[current].clip;
+                    let close = (best as f32 - current as f32).abs() <= db.rate * 0.2;
+                    !ended && ((same_clip && close) || db.cost(&query, current) <= cost + bias)
+                });
+                if !keep {
+                    switch = Some(best);
                 }
             }
         }
+
+        let output = match switch {
+            Some(best) if fresh => {
+                let frame = db.frames[best];
+                slot.clip = frame.clip as usize;
+                slot.time = frame.time;
+                let first = self.match_sample(e, db, slot.clip, frame.time, frame.time, 0.0);
+                slot.inertia.output(first, delta)
+            }
+            Some(best) => {
+                let riding = self.match_sample(e, db, slot.clip, from, to, weight);
+                let shown = slot.inertia.output(riding, delta);
+                let frame = db.frames[best];
+                slot.clip = frame.clip as usize;
+                slot.time = frame.time;
+                let (duration, looping) = length(slot.clip);
+                let before = advance(frame.time, -delta, duration, looping);
+                let target = self.match_sample(e, db, slot.clip, before, frame.time, 0.0);
+                slot.inertia.start(&shown, target, blend, delta);
+                shown
+            }
+            None => {
+                slot.time = to;
+                let riding = self.match_sample(e, db, slot.clip, from, to, weight);
+                slot.inertia.output(riding, delta)
+            }
+        };
+        slot.inertia.shown(&output);
+        slot.seen = tick;
+        self.matches.insert(node, slot);
+        output
+    }
+
+    /// A database clip from `from` to `to`, its root's travel taken out of the pose (and
+    /// handed on as root motion if root motion is on), firing its events if `weight` says
+    /// it is seen.
+    fn match_sample(
+        &self,
+        e: &mut Evaluation<'_>,
+        db: &MotionDatabase,
+        clip: usize,
+        from: f32,
+        to: f32,
+        weight: f32,
+    ) -> (Pose, RootMotion) {
+        let set = e.set;
+        let Some((entry, source)) = db
+            .clips
+            .get(clip)
+            .and_then(|entry| set.clip(&entry.name).map(|source| (entry, source)))
+        else {
+            return (e.rest.clone(), RootMotion::default());
+        };
+        let duration = source.duration.max(0.0);
+        if weight > 0.0 && !set.events(&entry.name).is_empty() {
+            let name: Arc<str> = Arc::from(entry.name.as_str());
+            fire(e, &name, from, to, duration, entry.looping);
+        }
+        let mut pose = Pose::sample(&set.skeleton, set.morphs, source, to);
+        let motion = root_motion_at(
+            &set.skeleton,
+            db.joints.root,
+            source,
+            &mut pose,
+            from,
+            to,
+            entry.looping,
+        );
+        let motion = if set.root_joint.is_some() {
+            motion
+        } else {
+            RootMotion::default()
+        };
+        (pose, motion)
     }
 
     fn playback_time(&self, node: u32, start: f32) -> f32 {
@@ -504,10 +981,114 @@ impl GraphState {
             PoseExpr::StateMachine { node, states, .. } => self
                 .machines
                 .get(node)
-                .and_then(|(state, _)| states.get(state.current))
+                .and_then(|slot| states.get(slot.state.current))
                 .map_or(f32::INFINITY, |&h| self.remaining(e, h, depth + 1)),
             _ => f32::INFINITY,
         }
+    }
+}
+
+/// A machine's blend from the states' poses, sampled once each: the base, and each layer
+/// blended over it in turn.
+fn fold(blending: &Blending, poses: &[(usize, (Pose, RootMotion))]) -> (Pose, RootMotion) {
+    let get = |state: usize| {
+        poses
+            .iter()
+            .find(|(s, _)| *s == state)
+            .map(|(_, pose)| pose)
+    };
+    let Some(base) = get(blending.base) else {
+        return (Pose::default(), RootMotion::default());
+    };
+    let (mut pose, mut motion) = base.clone();
+    for (state, alpha) in &blending.layers {
+        if let Some((to, to_motion)) = get(*state) {
+            pose.blend(to, *alpha);
+            motion.blend(to_motion, *alpha);
+        }
+    }
+    (pose, motion)
+}
+
+/// The tracks of a blend space's clips, if every clip it is playing has markers and they are
+/// the same markers: one per clip, `None` for a clip it is not playing.
+fn synced_tracks<'a>(
+    set: &'a ClipSet,
+    clips: &[Arc<str>],
+    weights: &[f32],
+) -> Option<Vec<Option<&'a SyncTrack>>> {
+    let mut names: Option<&[String]> = None;
+    let mut out = Vec::with_capacity(clips.len());
+    for (clip, &w) in clips.iter().zip(weights) {
+        if w > 0.0 && set.clip(clip).is_some() {
+            let track = set.markers(clip)?;
+            match names {
+                None => names = Some(track.names()),
+                Some(names) if names == track.names() => {}
+                Some(_) => return None,
+            }
+            out.push(Some(track));
+        } else {
+            out.push(None);
+        }
+    }
+    names.map(|_| out)
+}
+
+/// A blend space's phase moved on by `delta` seconds: through the weighted segments of its
+/// clips' markers where they have the same markers, by the weighted cycle otherwise.
+fn blend_advance(
+    set: &ClipSet,
+    clips: &[Arc<str>],
+    weights: &[f32],
+    speed: f32,
+    from: f32,
+    delta: f32,
+) -> f32 {
+    if let Some(tracks) = synced_tracks(set, clips, weights) {
+        let mut lengths: Vec<f32> = Vec::new();
+        for (track, &w) in tracks.iter().zip(weights) {
+            let Some(track) = track else {
+                continue;
+            };
+            if lengths.is_empty() {
+                lengths = vec![0.0; track.names().len()];
+            }
+            for (length, segment) in lengths.iter_mut().zip(track.segments()) {
+                *length += w * segment;
+            }
+        }
+        return advance_segments(from, delta * speed, &lengths);
+    }
+    let cycle: f32 = clips
+        .iter()
+        .zip(weights)
+        .filter_map(|(clip, &w)| set.clip(clip).map(|c| w * c.duration.max(1e-4)))
+        .sum();
+    if cycle > 0.0 {
+        (from + delta * speed / cycle).rem_euclid(1.0)
+    } else {
+        from
+    }
+}
+
+/// A clip's time at a phase: through its markers if it has them, as a fraction of its
+/// length if not.
+fn clip_time(track: Option<&SyncTrack>, phase: f32, duration: f32, looping: bool) -> f32 {
+    match track {
+        Some(track) => track.time_at(phase),
+        None if looping => phase.rem_euclid(1.0) * duration,
+        None => phase.clamp(0.0, 1.0) * duration,
+    }
+}
+
+/// The inverse of [`clip_time`].
+fn clip_phase(track: Option<&SyncTrack>, time: f32, duration: f32, looping: bool) -> f32 {
+    match track {
+        Some(track) => track.phase_at(time),
+        None if duration <= 0.0 => 0.0,
+        None if looping => (time / duration).rem_euclid(1.0),
+        None => (time / duration).clamp(0.0, 1.0),
     }
 }
 
@@ -566,11 +1147,27 @@ fn root_motion(
     let Some(root) = set.root_joint else {
         return RootMotion::default();
     };
+    root_motion_at(&set.skeleton, root, clip, pose, from, to, looping)
+}
+
+/// [`root_motion`] for a given root joint.
+fn root_motion_at(
+    skeleton: &Skeleton,
+    root: usize,
+    clip: &AnimationClip,
+    pose: &mut Pose,
+    from: f32,
+    to: f32,
+    looping: bool,
+) -> RootMotion {
     let at = |time: f32| {
-        let mut joints = set.skeleton.rest_pose();
+        let mut joints = skeleton.rest_pose();
         clip.sample(time, &mut joints);
         joints[root]
     };
+    if root >= skeleton.joints.len() {
+        return RootMotion::default();
+    }
     let (start, end) = (at(0.0), at(clip.duration));
     let (a, b) = (at(from), at(to));
     let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);

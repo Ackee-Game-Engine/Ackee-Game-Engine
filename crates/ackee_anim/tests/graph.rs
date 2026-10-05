@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ackee_anim::{
-    ClipEvent, ClipSet, GraphState, Pose, PoseArena, PoseExpr, StateMachineDef, TransitionDef,
+    ClipEvent, ClipSet, GraphState, Pose, PoseArena, PoseExpr, StateMachineDef, TransitionBlend,
+    TransitionDef,
 };
 use ackee_asset::animation::{AnimationClip, Channel, Joint, JointPose, Keyframes, Skeleton};
 use glam::{Mat4, Quat, Vec3};
@@ -142,6 +143,7 @@ fn root_motion_leaves_the_pose_and_comes_out_as_travel_even_across_the_loop() {
             speed: 1.0,
             looping: true,
             start: 0.0,
+            sync_group: None,
         });
         let (pose, out) = state.evaluate(&arena, &set, &machines, 1.0 / 60.0);
         assert!(
@@ -172,6 +174,7 @@ fn a_state_machine_transitions_on_a_condition_fires_a_notify_and_returns_by_itse
                     duration: 0.1,
                     priority: 0,
                     automatic: false,
+                    blend: TransitionBlend::CrossFade,
                 },
                 TransitionDef {
                     from: 1,
@@ -179,6 +182,7 @@ fn a_state_machine_transitions_on_a_condition_fires_a_notify_and_returns_by_itse
                     duration: 0.1,
                     priority: 0,
                     automatic: true,
+                    blend: TransitionBlend::CrossFade,
                 },
             ],
         },
@@ -193,6 +197,7 @@ fn a_state_machine_transitions_on_a_condition_fires_a_notify_and_returns_by_itse
             speed: 1.0,
             looping: true,
             start: 0.0,
+            sync_group: None,
         });
         let land = arena.push(PoseExpr::Clip {
             node: 2,
@@ -200,6 +205,7 @@ fn a_state_machine_transitions_on_a_condition_fires_a_notify_and_returns_by_itse
             speed: 1.0,
             looping: false,
             start: 0.0,
+            sync_group: None,
         });
         arena.output = arena.push(PoseExpr::StateMachine {
             node: 3,

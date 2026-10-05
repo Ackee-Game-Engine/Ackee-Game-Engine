@@ -213,7 +213,7 @@ fn source_path(session: &Session, text: &str) -> Result<PathBuf, ToolError> {
     }
     let kind = SourceKind::of(&path).ok_or_else(|| {
         ToolError::new(format!(
-            "`{text}` is neither a model (glTF, GLB, FBX, OBJ) nor an image"
+            "`{text}` is neither a model (glTF, GLB, FBX, OBJ, BVH) nor an image"
         ))
     })?;
     let inside = session

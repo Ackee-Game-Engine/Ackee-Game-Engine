@@ -1518,6 +1518,10 @@ mod tests {
             SourceKind::of(Path::new("a/crate.FBX")),
             Some(SourceKind::Model(SourceFormat::Fbx))
         );
+        // Motion capture: a skeleton and a clip, which the dialog imports like any model.
+        let take = SourceKind::of(Path::new("mocap/02_01.bvh"));
+        assert_eq!(take, Some(SourceKind::Model(SourceFormat::Bvh)));
+        assert_eq!(take.unwrap().label(), "BVH");
         assert_eq!(
             SourceKind::of(Path::new("rock_diff.png")),
             Some(SourceKind::Image)

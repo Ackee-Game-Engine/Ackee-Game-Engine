@@ -1938,7 +1938,9 @@ impl EditorApp {
             ui.separator();
             if ui
                 .button("Import...")
-                .on_hover_text("Bring models (glTF, FBX, OBJ) and images into the asset directory")
+                .on_hover_text(
+                    "Bring models (glTF, FBX, OBJ, BVH) and images into the asset directory",
+                )
                 .clicked()
             {
                 self.open_import(Vec::new(), None, None);

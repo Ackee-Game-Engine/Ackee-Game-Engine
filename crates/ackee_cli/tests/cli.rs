@@ -1504,6 +1504,47 @@ fn import_into_a_project_with_presets_batches_and_reimport() {
     assert_ne!(vertices, &first_vertices);
 }
 
+/// `ackee import` takes a BVH take: a skeleton and a clip with no mesh, in the CMU preset's
+/// unit, and a batch picks `.bvh` files up with the rest.
+#[test]
+fn import_takes_a_bvh_motion_capture_file() {
+    let dir = scratch("import_bvh");
+    std::fs::create_dir_all(dir.join("mocap")).unwrap();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../ackee_import/tests/fixtures/cmu_style.bvh");
+    std::fs::copy(&fixture, dir.join("mocap/02_01.bvh")).unwrap();
+
+    let out = ackee(
+        &[
+            "import",
+            "mocap/02_01.bvh",
+            "--into",
+            "anims",
+            "--preset",
+            "cmu_bvh",
+        ],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let settings = std::fs::read_to_string(dir.join("anims/02_01.glb.model.ron")).unwrap();
+    assert!(settings.contains("preset: Some(\"cmu_bvh\")"), "{settings}");
+    assert!(settings.contains("scale: 5.644"), "{settings}");
+
+    let out = ackee(&["import", "anims/02_01.glb", "--json"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    assert_eq!(report[0]["joints"], 38);
+    assert_eq!(report[0]["primitives"].as_array().unwrap().len(), 0);
+    assert_eq!(report[0]["animations"].as_array().unwrap().len(), 1);
+
+    let out = ackee(
+        &["import", "--batch", "mocap", "--into", "batch", "--json"],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(dir.join("batch/02_01.glb").is_file());
+}
+
 /// A skeleton over the limit is an import error, and the message says how many joints it has.
 #[test]
 fn import_fails_on_a_skeleton_over_the_joint_limit() {

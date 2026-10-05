@@ -94,7 +94,7 @@ Returns: the path written, its kind and its size.
 
 Imports models and images into a folder under the asset root, as one undo step.
 
-Models (glTF, GLB, FBX, OBJ) are written as the glTF the engine loads with a `<model>.model.ron` recording the source and settings; images are copied, and two or more maps named as one texture set (`rock_diff.png`, `rock_nor_gl.png`) become a material. A source is relative to the project, or an absolute path anywhere on disk; one outside the project has to be a model or an image that reads as one. A file that fails is named with why and the rest go on. `scene.undo` takes back the files, the `LICENSES.md` line and any entity placed, together.
+Models (glTF, GLB, FBX, OBJ, BVH) are written as the glTF the engine loads with a `<model>.model.ron` recording the source and settings; images are copied, and two or more maps named as one texture set (`rock_diff.png`, `rock_nor_gl.png`) become a material. A source is relative to the project, or an absolute path anywhere on disk; one outside the project has to be a model or an image that reads as one. A file that fails is named with why and the rest go on. `scene.undo` takes back the files, the `LICENSES.md` line and any entity placed, together.
 
 Permission: `edit`
 

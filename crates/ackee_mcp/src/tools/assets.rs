@@ -98,7 +98,7 @@ pub const TOOLS: &[ToolDesc] = &[
         name: "assets.import",
         title: "Import files",
         summary: "Imports models and images into a folder under the asset root, as one undo step.",
-        details: "Models (glTF, GLB, FBX, OBJ) are written as the glTF the engine loads with a \
+        details: "Models (glTF, GLB, FBX, OBJ, BVH) are written as the glTF the engine loads with a \
                   `<model>.model.ron` recording the source and settings; images are copied, \
                   and two or more maps named as one texture set (`rock_diff.png`, \
                   `rock_nor_gl.png`) become a material. A source is relative to the project, \

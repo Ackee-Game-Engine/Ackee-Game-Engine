@@ -210,7 +210,7 @@ impl ImportDialog {
         }
         self.message = (!skipped.is_empty()).then(|| {
             format!(
-                "Not something this imports: {} (models are glTF, FBX and OBJ; images PNG, \
+                "Not something this imports: {} (models are glTF, FBX, OBJ and BVH; images PNG, \
                  JPEG, HDR, EXR, TGA, TIFF, WebP and DDS)",
                 skipped.join(", ")
             )

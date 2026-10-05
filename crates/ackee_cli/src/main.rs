@@ -78,7 +78,7 @@ USAGE:
         would have shown. Default: 1920x1080, 60 frames, 1 sample, into --out.
         Nothing here reads a clock, so two runs write the same files.
     ackee import <model.glb | character.character.ron> [--json]
-    ackee import <model.fbx|.obj|.gltf|.glb> --into <dir> [--name N] [--scale S]
+    ackee import <model.fbx|.obj|.bvh|.gltf|.glb> --into <dir> [--name N] [--scale S]
                  [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--json]
     ackee import --reimport <model>
     ackee import --batch <dir> --into <dir> [--preset P] [--overwrite] [--json]
@@ -88,7 +88,7 @@ USAGE:
         the settings in <model>.model.ron. --reimport does it again from what that file
         records. Both print the model's report. --preset starts from a named import preset
         (maya_fbx, max_fbx, blender_fbx, blender_gltf, houdini, zbrush, substance_gltf,
-        substance_unreal, marmoset, or the project's own in import_presets/), and the
+        substance_unreal, marmoset, cmu_bvh, or the project's own in import_presets/), and the
         other flags apply on top. --batch imports every model under <dir> into --into,
         keeping its folders, for a build machine: a file that fails does not stop the
         rest, and the command exits non-zero if any did.

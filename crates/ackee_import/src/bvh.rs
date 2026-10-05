@@ -26,14 +26,15 @@
 //!
 //! # Units
 //!
-//! A BVH declares no unit. It is read as **centimetres** — what MotionBuilder and most capture
-//! tools write — and converted to metres in every joint's offset and every key, so joint
-//! translations are metres as an FBX's are. A file in another unit is scaled with the import's
-//! `scale`, which multiplies on top as it does for every format and is recorded in the
-//! model's settings: 2.54 for inches, 100 for metres, and 5.644 for the conversions of the
-//! CMU motion-capture database that are in wide circulation, which keep the ASF's own unit of
-//! 1/0.45 inch. Nothing in a file says which it is, so nothing guesses; a skeleton that stands
-//! less than half a metre or more than three metres tall is warned about with these numbers.
+//! A BVH declares no unit. It is read as **centimetres** — the unit MotionBuilder and many
+//! capture tools write — and converted to metres in every joint's offset and every key, so
+//! joint translations are metres as an FBX's are. A file in another unit is scaled with the
+//! import's `scale`, which multiplies on top as it does for every format (above the skeleton)
+//! and is recorded in the model's settings: 2.54 for inches, 100 for metres, and 5.644 for the
+//! conversions of the CMU motion-capture database that are in wide circulation, which keep the
+//! ASF's own unit of 1/0.45 inch (the `cmu_bvh` preset). Nothing in a file says which it is,
+//! so nothing guesses; a skeleton that stands less than half a metre or more than three metres
+//! tall is warned about with these numbers.
 //! A retarget does not mind either way — it scales the hips' travel by the ratio of the two
 //! skeletons' hip heights — but anything that plays the clip on the BVH's own skeleton does.
 //!
@@ -704,7 +705,8 @@ fn convert(bvh: &Bvh, clip_name: &str, scale: f64) -> Result<(ModelData, Vec<Str
         warnings.push(format!(
             "the skeleton stands {height:.2} m tall with the file read as centimetres; if it is \
              in another unit, set the import's scale (2.54 for inches, 100 for metres, 5.644 for \
-             the CMU database's usual conversions, which keep its ASF unit of 1/0.45 inch)"
+             the CMU database's usual conversions, which keep its ASF unit of 1/0.45 inch: the \
+             `cmu_bvh` preset)"
         ));
     }
 

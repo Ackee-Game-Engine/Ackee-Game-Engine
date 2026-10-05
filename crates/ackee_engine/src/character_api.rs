@@ -12,12 +12,20 @@
 use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{Entity, World};
 use ackee_render::MorphWeights;
-use ackee_script_host::{CharacterApi, CharacterParameter, ScriptHost};
+use ackee_script_host::{CharacterApi, CharacterParameter, FootState, ScriptHost};
 
 use crate::animation_graph::{self, ParameterValue};
 use crate::characters::{self, MorphNames};
 use crate::faces::{self, FacePlayer};
 use crate::rigs;
+
+// The engine's foot feature bits are the ABI's (1.24), so they pass through unchanged.
+const _: () = {
+    use ackee_script_host::ffi;
+    assert!(rigs::FOOT_LOCK == ffi::ACKEE_FOOT_LOCK);
+    assert!(rigs::FOOT_TOE_ROLL == ffi::ACKEE_FOOT_TOE_ROLL);
+    assert!(rigs::FOOT_STRIDE_WARP == ffi::ACKEE_FOOT_STRIDE_WARP);
+};
 
 /// The engine's character systems, as the ABI 1.14 calls reach them.
 ///
@@ -165,6 +173,28 @@ impl CharacterApi for EngineCharacters {
 
     fn set_foot_placement(&self, world: &mut World, entity: Entity, enabled: bool) -> bool {
         rigs::set_foot_placement(world, entity, enabled)
+    }
+
+    fn set_foot_features(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        foot: Option<&str>,
+        features: u32,
+        enabled: bool,
+    ) -> bool {
+        rigs::set_foot_features(world, entity, foot, features, enabled)
+    }
+
+    fn foot_state(&self, world: &World, entity: Entity, foot: &str) -> Option<FootState> {
+        let report = rigs::foot_report(world, entity, foot)?;
+        Some(FootState {
+            locked: report.locked,
+            pinned_at: report.pinned_at,
+            toe_roll: report.toe_roll,
+            stride_ratio: report.stride_ratio,
+            features: rigs::foot_features(world, entity, foot)?,
+        })
     }
 
     fn socket_transform(&self, world: &World, entity: Entity, name: &str) -> Option<(Vec3, Quat)> {

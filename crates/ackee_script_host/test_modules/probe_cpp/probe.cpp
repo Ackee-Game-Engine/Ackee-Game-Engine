@@ -813,6 +813,57 @@ public:
 };
 ACKEE_REGISTER(CppTimekeeper);
 
+// Every ABI 1.24 call from gameplay code, like `Strider` in the Rust probe: the same feet left
+// behind, the same answers.
+class CppStrider : public ackee::Component {
+    ACKEE_COMPONENT(CppStrider)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, all_on) = false;
+    ACKEE_PROPERTY(bool, stride_on) = false;
+    ACKEE_PROPERTY(bool, lock_off) = false;
+    ACKEE_PROPERTY(bool, refused) = false;
+    ACKEE_PROPERTY(std::uint32_t, left_features) = 0;
+    ACKEE_PROPERTY(std::uint32_t, right_features) = 0;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, locked) = false;
+    ACKEE_PROPERTY(float, pinned_x) = 0.0f;
+    ACKEE_PROPERTY(float, pinned_y) = 0.0f;
+    ACKEE_PROPERTY(float, pinned_z) = 0.0f;
+    ACKEE_PROPERTY(float, roll) = 0.0f;
+    ACKEE_PROPERTY(float, ratio) = 0.0f;
+
+    void toggle() {
+        using ackee::FootFeatures;
+        const ackee::Entity me = entity();
+        has = has_foot_features();
+        all_on = set_foot_features(me, {}, FootFeatures::lock() | FootFeatures::toe_roll(), true);
+        stride_on = set_foot_features(me, "left_leg", FootFeatures::stride_warp(), true);
+        lock_off = set_foot_features(me, "right_leg", FootFeatures::lock(), false);
+        refused = !set_foot_features(me, "tail", FootFeatures::lock(), true) &&
+                  !set_foot_features(me, {}, FootFeatures{8}, true);
+        const auto left = foot_state(me, "left_leg");
+        const auto right = foot_state(me, "right_leg");
+        left_features = left ? left->features.bits : 99u;
+        right_features = right ? right->features.bits : 99u;
+        missing = !foot_state(me, "tail").has_value();
+    }
+
+    void observe() {
+        if (const auto state = foot_state(entity(), "left_leg")) {
+            locked = state->locked;
+            pinned_x = state->pinned_at.x;
+            pinned_y = state->pinned_at.y;
+            pinned_z = state->pinned_at.z;
+            roll = state->toe_roll;
+            ratio = state->stride_ratio;
+        }
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(toggle), ACKEE_FUNCTION(observe))
+};
+ACKEE_REGISTER(CppStrider);
+
 // A type whose ticks run on several threads at once (ABI 1.9), like `Parallel` in the Rust
 // probe. Must give the same report as it does, and the same on any thread count.
 class CppParallel : public ackee::Component {

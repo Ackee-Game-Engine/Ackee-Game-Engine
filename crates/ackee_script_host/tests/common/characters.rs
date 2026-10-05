@@ -435,3 +435,124 @@ pub fn check_character(host: &mut ScriptHost, world: &mut World, type_name: &str
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ----- ABI 1.24: feet that stay put ----------------------------------------------------------
+
+/// What a module's run of the 1.24 calls left: its properties in name order (compared to the bit
+/// between languages) and the features the engine holds on each foot afterwards.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeetRun {
+    pub properties: Vec<(String, PropertyValue)>,
+    pub features: [u32; 2],
+}
+
+/// The hero standing on a ground collider with foot placement on, so that a locked foot has
+/// somewhere to plant.
+const FEET_SCENE: &str = r#"(entities: [
+    (name: Some("Ground"),
+     transform: (translation: (0.0, -0.1, 0.0)),
+     collider: Some((shape: Cuboid(half_extents: (3.0, 0.2, 3.0)))) ),
+    (name: Some("Hero"), character: Some((asset: "hero.character.ron", foot_placement: true))),
+])"#;
+
+/// Drives a real character through every ABI 1.24 call from `type_name` (`Strider` or
+/// `CppStrider`), and checks what the engine did: the switches set the features the module asked
+/// for and refused the rest, and after a second of standing the left foot is pinned where the
+/// engine says it is.
+pub fn check_feet(host: &mut ScriptHost, world: &mut World, type_name: &str) -> FeetRun {
+    use ackee_engine::physics::Physics;
+    use ackee_scene::format::SceneFile;
+
+    let short = type_name.replace('.', "-");
+    let dir = super::workspace_root()
+        .join("target/ackee-test-scratch/abi-1-24")
+        .join(&short);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    write_assets(&dir);
+    let file = SceneFile::parse(FEET_SCENE, &dir.join("level.ron")).unwrap();
+    world.insert_resource(FixedTime::default());
+    world.insert_resource(Physics::default());
+    ackee_engine::game::spawn_scene(world, &file, &dir).unwrap();
+    character_api::install(host);
+    let hero = named(world, "Hero");
+    host.add_script(world, hero, type_name).unwrap();
+    let physics_step = |world: &mut World| {
+        world.resource_scope::<Physics, _>(|world, physics| physics.step_fixed(world));
+        step(world);
+    };
+    physics_step(world);
+
+    host.call_function(world, hero, type_name, "toggle", &[])
+        .unwrap_or_else(|error| panic!("{type_name}.toggle: {error}"));
+    let get = |host: &ScriptHost, world: &World, name: &str| {
+        host.get_property(world, hero, type_name, name)
+            .unwrap_or_else(|| panic!("{type_name}.{name} missing"))
+    };
+    for flag in ["has", "all_on", "stride_on", "lock_off", "refused", "missing"] {
+        assert_eq!(
+            get(host, world, flag),
+            PropertyValue::Bool(true),
+            "{type_name}.{flag}"
+        );
+    }
+    let all = rigs::FOOT_LOCK | rigs::FOOT_TOE_ROLL | rigs::FOOT_STRIDE_WARP;
+    assert_eq!(get(host, world, "left_features"), PropertyValue::U32(all));
+    assert_eq!(
+        get(host, world, "right_features"),
+        PropertyValue::U32(rigs::FOOT_TOE_ROLL)
+    );
+    let features = [
+        rigs::foot_features(world, hero, "left_leg").unwrap(),
+        rigs::foot_features(world, hero, "right_leg").unwrap(),
+    ];
+    assert_eq!(features, [all, rigs::FOOT_TOE_ROLL], "{type_name}");
+
+    // A second of standing: the left foot plants and is pinned.
+    for _ in 0..60 {
+        physics_step(world);
+    }
+    host.call_function(world, hero, type_name, "observe", &[])
+        .unwrap_or_else(|error| panic!("{type_name}.observe: {error}"));
+    let report = rigs::foot_report(world, hero, "left_leg").unwrap();
+    assert!(report.locked, "{type_name}: the engine pinned the left foot");
+    assert_eq!(get(host, world, "locked"), PropertyValue::Bool(true));
+    for (name, value) in [
+        ("pinned_x", report.pinned_at.x),
+        ("pinned_y", report.pinned_at.y),
+        ("pinned_z", report.pinned_at.z),
+        ("roll", report.toe_roll),
+        ("ratio", report.stride_ratio),
+    ] {
+        assert_eq!(
+            get(host, world, name),
+            PropertyValue::F32(value),
+            "{type_name}.{name}"
+        );
+    }
+    assert!(report.pinned_at.y > 0.1, "{type_name}: pinned above the ground");
+
+    let names = [
+        "has",
+        "all_on",
+        "stride_on",
+        "lock_off",
+        "refused",
+        "left_features",
+        "right_features",
+        "missing",
+        "locked",
+        "pinned_x",
+        "pinned_y",
+        "pinned_z",
+        "roll",
+        "ratio",
+    ];
+    FeetRun {
+        properties: names
+            .iter()
+            .map(|name| (name.to_string(), get(host, world, name)))
+            .collect(),
+        features,
+    }
+}

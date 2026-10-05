@@ -1063,7 +1063,8 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
-        Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper
+        Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper,
+        Strider
     ]
 );
 
@@ -1072,9 +1073,83 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
-        Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper
+        Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper, Strider
     ]
 );
+
+/// Every ABI 1.24 call from gameplay code, on its own character: foot locking, toe roll and
+/// stride warping switched per foot and for every foot, what is refused, and what each foot is
+/// doing. `CppStrider` in the C++ probe does exactly the same, so the two leave the same feet
+/// behind and read the same answers.
+#[derive(Component, Debug, Default)]
+pub struct Strider {
+    /// Whether the host has the per-foot switches.
+    #[property]
+    has: bool,
+    /// What switching answered: lock and toe roll on every foot, stride warping on the left,
+    /// the lock off on the right, and every refusal refused.
+    #[property]
+    all_on: bool,
+    #[property]
+    stride_on: bool,
+    #[property]
+    lock_off: bool,
+    #[property]
+    refused: bool,
+    /// The features each foot reports afterwards, and whether a foot it has not got is nothing.
+    #[property]
+    left_features: u32,
+    #[property]
+    right_features: u32,
+    #[property]
+    missing: bool,
+    /// What the left foot was doing when `observe` asked.
+    #[property]
+    locked: bool,
+    #[property]
+    pinned_x: f32,
+    #[property]
+    pinned_y: f32,
+    #[property]
+    pinned_z: f32,
+    #[property]
+    roll: f32,
+    #[property]
+    ratio: f32,
+}
+
+#[ackee::functions]
+impl Strider {
+    #[function]
+    fn toggle(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.has = ctx.has_foot_features();
+        self.all_on =
+            ctx.set_foot_features(me, "", FootFeatures::LOCK | FootFeatures::TOE_ROLL, true);
+        self.stride_on = ctx.set_foot_features(me, "left_leg", FootFeatures::STRIDE_WARP, true);
+        self.lock_off = ctx.set_foot_features(me, "right_leg", FootFeatures::LOCK, false);
+        self.refused = !ctx.set_foot_features(me, "tail", FootFeatures::LOCK, true)
+            && !ctx.set_foot_features(me, "", FootFeatures(8), true);
+        self.left_features = ctx.foot_state(me, "left_leg").map_or(99, |s| s.features.0);
+        self.right_features = ctx.foot_state(me, "right_leg").map_or(99, |s| s.features.0);
+        self.missing = ctx.foot_state(me, "tail").is_none();
+    }
+
+    #[function]
+    fn observe(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        if let Some(state) = ctx.foot_state(me, "left_leg") {
+            self.locked = state.locked;
+            self.pinned_x = state.pinned_at.x;
+            self.pinned_y = state.pinned_at.y;
+            self.pinned_z = state.pinned_at.z;
+            self.roll = state.toe_roll;
+            self.ratio = state.stride_ratio;
+        }
+    }
+}
+
+impl Behaviour for Strider {}
 
 /// The assets the probes preload and ask about: two they ask for, one the empty path the host
 /// refuses, and two whose preloads the test has already finished (one well, one badly).

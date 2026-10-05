@@ -393,6 +393,62 @@ pub(crate) unsafe extern "C" fn foot_placement_set(
     })
 }
 
+pub(crate) unsafe extern "C" fn foot_features_set(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    foot: *const c_char,
+    length: usize,
+    features: u32,
+    enabled: bool,
+) -> AckeeStatus {
+    // Zero length is every foot, and needs no string.
+    let foot = if length == 0 {
+        None
+    } else {
+        // SAFETY: the module passes a valid string.
+        match unsafe { text(foot, length) } {
+            Some(foot) => Some(foot),
+            None => return ACKEE_ERROR,
+        }
+    };
+    status(host, |api, world| {
+        api.set_foot_features(world, from_abi_entity(entity), foot, features, enabled)
+    })
+}
+
+pub(crate) unsafe extern "C" fn foot_state(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    foot: *const c_char,
+    length: usize,
+    out: *mut AckeeFootState,
+) -> AckeeStatus {
+    if out.is_null() {
+        return ACKEE_ERROR;
+    }
+    // SAFETY: the module passes a valid string.
+    let Some(foot) = (unsafe { text(foot, length) }) else {
+        return ACKEE_ERROR;
+    };
+    let found = with_characters(host, None, |api, world| {
+        api.foot_state(world, from_abi_entity(entity), foot)
+    });
+    let Some(state) = found else {
+        return ACKEE_ERROR;
+    };
+    // SAFETY: checked non-null above; the module guarantees it is writable.
+    unsafe {
+        out.write(AckeeFootState {
+            pinned_at: abi_vec3(state.pinned_at),
+            toe_roll: state.toe_roll,
+            stride_ratio: state.stride_ratio,
+            features: state.features,
+            locked: state.locked,
+        });
+    }
+    ACKEE_OK
+}
+
 // ----- Sockets, blendshapes, faces and variants ----------------------------------------------
 
 pub(crate) unsafe extern "C" fn socket_transform(

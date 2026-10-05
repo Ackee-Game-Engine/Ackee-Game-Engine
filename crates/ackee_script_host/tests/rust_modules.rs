@@ -49,6 +49,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Rig",
             "probe_rust.Screener",
             "probe_rust.Steward",
+            "probe_rust.Strider",
             "probe_rust.Surveyor",
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
@@ -202,6 +203,50 @@ fn frozen_abi_1_22_module_still_loads() {
     host.unload_all(&mut world);
 }
 
+/// A module built against ABI 1.23 — the last minor before Phase 35's — loads and runs under
+/// this host unchanged: its description is read as 1.23's, the table it is handed is at least as
+/// long as 1.23's, and the 1.23 calls are where 1.23 put them, because 1.24's were appended
+/// after them.
+#[test]
+fn frozen_abi_1_23_module_still_loads() {
+    let mut world = World::new();
+    let mut time = ackee_core::Time::default();
+    assert!(time.set_scale(0.25));
+    time.set_paused(true);
+    world.insert_resource(time);
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_23())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_23");
+    let ty = "probe_abi_1_23.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("height"), Some(PropertyValue::F32(5.0)));
+    assert_eq!(
+        get("host_minor"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_API_VERSION_MINOR as i32
+        ))
+    );
+    assert_eq!(get("table_holds_1_23"), Some(PropertyValue::Bool(true)));
+    // `time_paused`, `time_scale` and `asset_state` answered from where 1.23 put them.
+    assert_eq!(get("paused"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("scale"), Some(PropertyValue::F32(0.25)));
+    assert_eq!(
+        get("state"),
+        Some(PropertyValue::I32(ackee_script_api::ACKEE_ASSET_NONE as i32))
+    );
+    assert_eq!(translation(&world, entity).y, 5.0);
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn fixed_ticks_and_hierarchy() {
     let path = common::probe_rust("a");
@@ -262,6 +307,19 @@ fn characters_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_character(&mut host, &mut world, "probe_rust.Actor");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.24: foot locking, toe roll and stride warping switched per foot from Rust gameplay code,
+/// and what a foot is doing read back. The C++ half is `cpp_feet_from_gameplay_code`, which
+/// compares its run with this one.
+#[test]
+fn feet_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_feet(&mut host, &mut world, "probe_rust.Strider");
     host.unload_all(&mut world);
 }
 
@@ -525,6 +583,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Rig",
             "probe_rust.Screener",
             "probe_rust.Steward",
+            "probe_rust.Strider",
             "probe_rust.Surveyor",
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",

@@ -1,8 +1,8 @@
 //! Importing assets from other tools (Phase 24).
 //!
 //! The engine loads one model format, glTF 2.0, and this crate is how everything else becomes
-//! it. An import reads a source file — an FBX, an OBJ, a glTF that needs decoding, or a glTF
-//! that needs nothing — into [`ModelData`], applies the [`ImportSettings`], and writes the
+//! it. An import reads a source file — an FBX, an OBJ, a BVH, a glTF that needs decoding, or a
+//! glTF that needs nothing — into [`ModelData`], applies the [`ImportSettings`], and writes the
 //! result into the asset directory as a plain `.glb` (or copies a plain glTF as it was), with
 //! a `<model>.model.ron` beside it whose `import` section records the source and the settings.
 //! That settings file is the whole recipe: [`reimport`] reads it and nothing else.
@@ -24,6 +24,7 @@ pub use ackee_scene::format::{
 };
 use glam::Mat4;
 
+pub mod bvh;
 mod colliders;
 pub mod conventions;
 mod fbx;
@@ -54,11 +55,13 @@ pub enum SourceFormat {
     Fbx,
     /// Wavefront OBJ, with its MTL where it names one.
     Obj,
+    /// Biovision hierarchy: motion capture, a skeleton and a clip with no mesh.
+    Bvh,
 }
 
 impl SourceFormat {
     /// Every extension an import accepts, lower case, without the dot.
-    pub const EXTENSIONS: &'static [&'static str] = &["gltf", "glb", "fbx", "obj"];
+    pub const EXTENSIONS: &'static [&'static str] = &["gltf", "glb", "fbx", "obj", "bvh"];
 
     /// The format of a file, by its extension.
     pub fn of(path: &Path) -> Option<Self> {
@@ -68,6 +71,7 @@ impl SourceFormat {
             "glb" => Self::Glb,
             "fbx" => Self::Fbx,
             "obj" => Self::Obj,
+            "bvh" => Self::Bvh,
             _ => return None,
         })
     }
@@ -78,6 +82,7 @@ impl SourceFormat {
             Self::Glb => "glTF (binary)",
             Self::Fbx => "FBX",
             Self::Obj => "OBJ",
+            Self::Bvh => "BVH",
         }
     }
 
@@ -238,6 +243,7 @@ pub fn read_source(path: &Path, settings: &ImportSettings) -> Result<SourceModel
         SourceFormat::Gltf | SourceFormat::Glb => gltf_source::read(path, settings)?,
         SourceFormat::Fbx => fbx::read(path, settings)?,
         SourceFormat::Obj => obj::read(path, settings)?,
+        SourceFormat::Bvh => bvh::read(path, settings)?,
     };
     source.format = format;
     if format.is_gltf() {

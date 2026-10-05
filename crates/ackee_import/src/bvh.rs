@@ -237,16 +237,6 @@ impl Bvh {
             .collect()
     }
 
-    /// The zero-rotation pose's positions, roots at their offsets.
-    pub fn rest_positions(&self) -> Vec<DVec3> {
-        let locals: Vec<(DVec3, DQuat)> = self
-            .joints
-            .iter()
-            .map(|joint| (joint.offset, DQuat::IDENTITY))
-            .collect();
-        self.positions(&locals)
-    }
-
     /// The lowest point the motion reaches: the floor the feet were captured on.
     pub fn floor(&self) -> Option<f64> {
         self.frames

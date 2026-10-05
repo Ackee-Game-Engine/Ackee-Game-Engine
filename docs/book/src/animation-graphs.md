@@ -433,6 +433,14 @@ stripping namespaces and rig prefixes and splitting the side off either end. **T
 convention and nothing else**: recognising a bone name is not redistributing anybody's animation,
 and no file from any of those sources is in this repository.
 
+Two rigs are read as a whole skeleton rather than a bone at a time, because one of their names
+means a different bone elsewhere: MakeHuman's, whose spine is numbered from the pelvis up, and the
+CMU motion-capture database's, whose `Spine` is the chest above `LowerBack`. The CMU names are read
+in both of its common BVH conversions — `LowerBack`, `LHipJoint`, `LeftFingerBase`, `LThumb` in
+one, `lCollar`, `lShldr`, `rThigh` in the Daz-friendly one — and a BVH take, imported as a
+skeleton with one clip ([Importing assets](importing.md#what-an-import-reads)), is a clip library
+like any other.
+
 Name a clip library in the character and the engine bakes its clips for this skeleton at load, at
 60 frames a second:
 

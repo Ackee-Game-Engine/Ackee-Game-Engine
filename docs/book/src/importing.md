@@ -31,6 +31,7 @@ Nothing in the engine depends on a paid tool. They are reached through what they
 | **Compressed glTF** | `KHR_mesh_quantization`, `EXT_meshopt_compression` and `KHR_meshopt_compression`, `KHR_draco_mesh_compression` and `KHR_texture_basisu` (KTX2 in UASTC or ETC1S) are decoded into a plain `.glb`: what gltf-transform, Sketchfab and the stores often ship. |
 | **FBX** (binary and ASCII, 6.x to 7.7) | Meshes, per-face materials, two UV sets, vertex colours, skins with up to eight influences, blend shapes, every animation stack, embedded and external textures. PBR materials (Stingray PBS, Arnold and OpenPBR standard surface, 3ds Max's physical material, Blender's exports) become metallic-roughness; Phong and Lambert become the nearest rough dielectric, with a warning. |
 | **OBJ** with its MTL | Meshes, materials, `map_Kd`, `map_Bump`/`norm`, and the PBR extension (`Pr`, `Pm`, `map_Pr`, `map_Pm`). Missing normals are generated smooth, with a 60° crease. |
+| **BVH** (Biovision motion capture) | The hierarchy, every joint's channels in the order the file gives them (a root with six, limbs in ZXY or ZYX or any other), and the motion, as a skeleton with no mesh and one clip at the file's frame rate, named after the file. A character's `animations` list [retargets](animation-graphs.md#retargeting) it by body part. |
 | **Images** | PNG, JPEG, EXR, TIFF, TGA, WebP and DDS (DXT1–5), anywhere a texture is named. 16-bit and float images keep their precision through the mip chain. |
 
 FBX arrives in metres with Y up whatever it was saved in: the importer honours the units and
@@ -38,6 +39,23 @@ axes the file records and converts the geometry itself, so a joint's translation
 keys are in metres too and a rig, a ragdoll or a shared animation reads them as it expects. A
 file saved in centimetres with Z up lands at exactly the size and orientation of its metre, Y-up
 twin.
+
+A BVH says nothing about its unit, so it is read as **centimetres** and converted to metres. The
+`scale` setting takes a file in another unit: 2.54 for inches, 100 for metres, and 5.644 for the
+CMU motion-capture database's BVH conversions, which keep its own unit of 1/0.45 inch (the
+`cmu_bvh` preset). A skeleton that comes out under half a metre or over three metres tall is
+warned about, naming these. A retarget does not mind the unit, since it scales the hips' travel
+by the two skeletons' hip heights; playing the clip on the imported skeleton itself does.
+
+A BVH's rest pose is the one where every rotation is zero, and the import makes two changes so
+that it is the standing rest a retarget expects. The legs are stood straight down: the CMU
+skeleton splays its thighs twenty degrees at zero rotation and takes the splay out in every frame,
+and a source shorter at rest than when it stands would leave the character floating. And the take
+is stood on the ground: the rest is raised until its lowest point is at zero (a CMU root's offset
+is zero, which would put the hips on the floor), and the root's keys are moved down by the lowest
+point the motion reaches, the floor it was captured on. Only rest rotations of joints the motion
+turns are changed, so the clip itself is the file's. A malformed file is refused with the line
+that is wrong.
 
 ## Importing
 
@@ -136,6 +154,7 @@ adds its own — or replaces one of these by using its name — as `*.importpres
 | `substance_gltf` | Substance 3D Painter's glTF PBR preset: packed ORM, OpenGL normal maps |
 | `substance_unreal` | Substance's Unreal preset and anything textured for Unreal: DirectX normal maps, flipped |
 | `marmoset` | Marmoset Toolbag bakes: MikkTSpace tangents to match the bake |
+| `cmu_bvh` | The CMU motion-capture database's BVH files: its 1/0.45-inch unit to metres |
 
 ```ron
 // import_presets/studio.importpreset.ron

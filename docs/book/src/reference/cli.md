@@ -105,14 +105,14 @@ the command still succeeds:
 ### Bringing a model in
 
 ```text
-ackee import <model.fbx|.obj|.gltf|.glb> --into <dir> [--name N] [--preset P] [--scale S]
+ackee import <model.fbx|.obj|.bvh|.gltf|.glb> --into <dir> [--name N] [--preset P] [--scale S]
              [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--json]
 ackee import --reimport <model> [--json]
 ackee import --batch <dir> --into <dir> [--preset P] [--overwrite] [--json]
 ```
 
-With `--into`, the command reads a model another tool wrote — FBX, OBJ, a compressed glTF, or a
-plain glTF — writes the glTF the engine loads into `<dir>` (a glTF with nothing to decode and
+With `--into`, the command reads a model another tool wrote — FBX, OBJ, a BVH motion-capture
+take, a compressed glTF, or a plain glTF — writes the glTF the engine loads into `<dir>` (a glTF with nothing to decode and
 settings that change nothing is copied as it is, with the files it names), records the source and
 the settings in `<model>.model.ron`, and prints the model's report. See
 [Importing assets](../importing.md).
@@ -120,7 +120,7 @@ the settings in `<model>.model.ron`, and prints the model's report. See
 | Option | |
 |---|---|
 | `--name N` | The model's file name without its extension (default: the source's) |
-| `--preset P` | Start from an import preset: the engine's (`maya_fbx`, `max_fbx`, `blender_fbx`, `blender_gltf`, `houdini`, `zbrush`, `substance_gltf`, `substance_unreal`, `marmoset`) or the project's own in `import_presets/`. The other options apply on top. |
+| `--preset P` | Start from an import preset: the engine's (`maya_fbx`, `max_fbx`, `blender_fbx`, `blender_gltf`, `houdini`, `zbrush`, `substance_gltf`, `substance_unreal`, `marmoset`, `cmu_bvh`) or the project's own in `import_presets/`. The other options apply on top. |
 | `--scale S` | A multiplier on the file's own units |
 | `--up y\|z` | Which way is up in a file that says the wrong thing, or nothing |
 | `--merge` | Merge rigid primitives that share a material |

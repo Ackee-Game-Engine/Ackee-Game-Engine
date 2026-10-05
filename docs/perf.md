@@ -3262,3 +3262,61 @@ went from 29.0 to 28.5–28.7 ms (34.5 to 34.8–35.0 fps).
   reading it. The bench stays (`cargo run -p ackee_render --example shadow_fetch_bench -- --meshes
   256 [--masked]`) to measure the cascades again; quantizing vertices remains the separate decision
   the roadmap left it, since it changes every image.
+
+## Baking on the GPU (Phase 34)
+
+`ackee bake --gpu` against the CPU bake on the three samples whose levels have light probe
+volumes (`samples/*_assets/level.ron` with `light_probes`; the warehouse, villa, terrain and
+showroom have none on this branch), on the RTX 4070 (Vulkan, driver as of 2026-10-04) and the 12
+threads of this machine's CPU. Taken with `cargo run --release -p ackee_bake --example
+gpu_bake_bench -- <level.ron> [--samples 2048 --bounces 4]`, which loads the scene and opens the
+GPU outside the times, bakes every volume as `ackee bake` does (a keyframed volume once per hour),
+times the CPU once and the GPU three times on a fresh device each (the best is shown, and every
+run must be the same bytes). The machine was otherwise idle.
+
+| Scene, volume | Probes | Samples, bounces | CPU | GPU | GPU faster |
+|---|---:|---|---:|---:|---:|
+| Cornell box (`gi`): 1,232 triangles, 2 lights, hemisphere sky | 486 | 128, 2 | 11 ms (45,650 probes/s) | 4 ms (113,600 probes/s) | 2.5× |
+| | | 2,048, 4 | 251 ms (1,933 probes/s) | 32 ms (15,080 probes/s) | 7.8× |
+| Night market (`lights`): 589,202 triangles, 501 lights, HDR sky | 891 | 192, 2 | 273 ms (3,263 probes/s) | 70 ms (12,660 probes/s) | 3.9× |
+| | | 2,048, 4 | 3,490 ms (255 probes/s) | 455 ms (1,960 probes/s) | 7.7× |
+| Island (`seasons`): 798 triangles, 2 lights, `sky_atmosphere`, 4 keyframe hours | 4 × 120 | 128, 2 | 62,608 ms (7.7 probes/s) | 8,222 ms (58 probes/s) | 7.6× |
+| | | 2,048, 4 | 1,022,602 ms, 17 min (0.47 probes/s) | 8,225 ms (58 probes/s) | 124× |
+
+The island's CPU bake at 2,048 samples is `ackee bake`'s own tracing time (the bench was not
+waited for), on the same build.
+
+Where the GPU's time goes, summed over the dispatches (ms):
+
+| | Sky table (CPU) | Lengths | Chain | Paths | Sums | Dispatches (slowest) |
+|---|---:|---:|---:|---:|---:|---|
+| Cornell box, 2,048 / 4 | 0 | 18 | 0.9 | 10 | 0.8 | 8 (13.0 ms) |
+| Night market, 192 / 2 | 0 | 2 | 0.2 | 53 | 0.2 | 8 (25.1 ms) |
+| Night market, 2,048 / 4 | 0 | 23 | 0.8 | 415 | 0.9 | 15 (129 ms) |
+| Island, 2,048 / 4, one daylight hour | 2,662–2,725 | 1–2 | 0.5 | 1 | 0.5 | 6 (0.9 ms) |
+
+- **Under an atmosphere, the table is the bake.** The CPU evaluates `Atmosphere::radiance` -- some
+  15 ms of one thread, with its multiple scattering -- for every ray that reaches the sky; the GPU
+  tabulates it once per sky (2,178 evaluations, 2.7 s on the CPU's pool; 0.15 s for the night
+  keyframe, whose sun is down) and then traces the island's 480 probes in about 3 ms an hour.
+  That is why the island gains 7.6× at its own settings and 124× at 2,048 samples: the GPU's time
+  hardly moves with the samples.
+- **Shadow rays are the market's cost.** With 501 lights, the paths pass (direct light at every
+  hit, a shadow ray to each light in range) is nine-tenths of the GPU's time, and it is what the
+  CPU spends its time on too; the GPU is 7.7× faster at 2,048 samples, less at the scene's own
+  192, where 891 probes are too little work to fill the GPU.
+- **Reproducing the CPU's random numbers costs the lengths pass**: every possible start of every
+  probe's stream traced up to the last bounce, of which at most one in five is used at four
+  bounces (one in three at two). On the Cornell box, where nearly every path bounces to the end, it is the larger pass
+  (18 ms of 32); in the market it is 5%.
+- **Opening the GPU** (instance, adapter, device and the five pipelines) takes 570–830 ms on
+  Vulkan, which `ackee bake --gpu` prints and which the times above leave out. On Direct3D 12 it
+  takes 3.7 s, 2.3 s of it listing the adapters, which is why the baker tries Vulkan first. For
+  a bake of a few hundred milliseconds -- the Cornell box and the market at their own settings,
+  whose `ackee bake` is mostly loading the scene (1.2 s of the market's 1.4 s) -- the CPU is the
+  quicker way to the file; the GPU pays off at many samples and under an atmosphere.
+- **The dispatches stay short**: the slowest of any bake here was 129 ms against the 100 ms the
+  splitting aims for, far inside Windows' two-second TDR.
+- **Agreement with the CPU** (`crates/ackee_bake/tests/gpu.rs`, on the test scenes): the worst
+  SH coefficient 7e-7 of its probe's brightness without an atmosphere, 2.2e-3 under one at
+  sunset (the table), distances within 2.2 paths' worth, validity never different.

@@ -185,12 +185,24 @@ stopping on the last cue. A file that is not a WAV falls back to the last cue's 
 ## `ackee bake`
 
 ```text
-ackee bake [project-dir] [--scene level.ron]
+ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
 ```
 
 Bakes the light probe volumes of the startup scene (or `--scene`, relative to the project
 directory) and writes each volume's `file` ([Baked lighting](../rendering.md#baked-lighting)).
 Bakes are deterministic: the same scene gives the same files.
+
+`--cpu`, the default, traces on the CPU, and its files are the same bytes on every machine.
+`--gpu` traces the same paths in a compute shader on the best GPU of the Full tier (Vulkan first,
+then Direct3D 12, then Metal; `WGPU_BACKEND` narrows the choice): the same bytes every run on that
+GPU and driver, and within a fraction of a percent of the CPU's
+([Baking on the GPU](../rendering.md#baking-on-the-gpu)). Without a suitable GPU, `--gpu` fails
+and says why. The last line gives the whole time, the time spent tracing (with the probes baked
+a second over it) and, on the GPU, the time spent opening it:
+
+```text
+baked 891 probes on the GPU: NVIDIA GeForce RTX 4070 (Vulkan) in 1785 ms: 61 ms tracing (14561 probes/s), 573 ms opening the GPU and building its shaders
+```
 
 ## `ackee nav`
 

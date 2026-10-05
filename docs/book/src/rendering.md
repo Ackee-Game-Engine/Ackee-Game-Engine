@@ -1149,6 +1149,28 @@ objects are lit by the probes too.
 - Direct light and shadows still come from the lights at runtime; the probes add the bounced
   light and the sky's light.
 
+#### Baking on the GPU
+
+`ackee bake --gpu` (or **Project > Bake Lighting on the GPU** in the editor, then Bake Lighting)
+traces the same paths in a compute shader instead: the same rays, bounces and random numbers as
+the CPU, on any GPU that runs the Full tier — no ray-tracing hardware needed. It is several times
+faster where the tracing is the work (seven times on the night market at 2,048 samples and four
+bounces, on an RTX 4070 against 12 CPU threads), and many times faster under a `sky_atmosphere`,
+whose sky the CPU computes for every ray that reaches it and the GPU reads from a table computed
+once; `ackee bake` prints the time it took and the probes it baked a second, and
+[`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md#baking-on-the-gpu-phase-34)
+has the numbers.
+
+The CPU stays the default, and the probe files it writes are the same bytes on every machine. A
+GPU bake is the same bytes every time *on the same GPU and driver*, and within a fraction of a
+percent of the CPU's: GPU arithmetic rounds a little differently, so now and then a ray that
+grazes an edge goes the other way, and the procedural sky comes from a table (within a quarter of
+a percent of the model where it reaches a probe). Bake on the CPU for files you commit and compare; use the GPU
+while you iterate, or for a final bake at many more samples than the CPU would finish.
+
+Without a suitable GPU, `ackee bake --gpu` stops and says why; the editor bakes on the CPU instead
+and says why in the log.
+
 #### Keyframes by hour
 
 A bake freezes one sun position, which is exactly wrong for a scene whose sun moves: the bounce

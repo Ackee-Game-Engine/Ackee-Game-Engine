@@ -13,6 +13,8 @@ publish = false
 # keeps passing the wasm check.
 
 [dependencies]
+# Which joints of a BVH are its legs, by the humanoid names a retarget reads them by.
+ackee_anim.workspace = true
 ackee_asset.workspace = true
 ackee_geometry.workspace = true
 ackee_scene.workspace = true

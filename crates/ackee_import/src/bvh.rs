@@ -39,16 +39,25 @@
 //!
 //! # Rest pose
 //!
-//! The zero-rotation pose the `OFFSET`s describe is the rest pose, every joint's rest rotation
-//! the identity, so the retargeter lines each bone up by the direction its offsets give. One
-//! thing is brought into line with what the retargeter assumes, the rest's height. The
-//! retargeter takes a skeleton's rest as standing on the ground its clips are played on, and
-//! moves the target's hips by how far the source's hips are from their rest, scaled by the
-//! ratio of the two hips' heights at rest. A CMU file's root `OFFSET` is zero, which would put
-//! the hips on the floor at rest and make that ratio meaningless. So the root's rest height is
-//! set so that the zero-rotation pose's lowest point — joint or end site — is at the lowest
-//! point the motion reaches, the floor its feet were captured on (y = 0 for a file with no
-//! frames). A file whose root already stands on its floor keeps its `OFFSET`.
+//! The zero-rotation pose the `OFFSET`s describe is the rest pose, with every joint's frame the
+//! file's, so the retargeter lines each bone up by the direction its offsets give. The
+//! retargeter assumes two more things of a rest pose, which a capture skeleton's need not
+//! satisfy, so they are brought into line:
+//!
+//! - **It stands on the ground its clips are played on.** The retargeter moves the target's
+//!   hips by how far the source's are from their rest, scaled by the ratio of the two hips'
+//!   heights above y = 0. A CMU file's root `OFFSET` is zero, which puts the hips on the floor
+//!   at rest and makes that ratio meaningless, and its motion stands on whatever floor the
+//!   capture volume had. So the root's rest is raised until the rest's lowest point — joint or
+//!   end site — is at y = 0, and the root's position keys are moved down by the lowest point the
+//!   motion reaches, the floor its feet were captured on. A file already standing on y = 0
+//!   keeps its numbers.
+//! - **It stands.** The CMU database's skeleton splays the thighs twenty degrees outwards at
+//!   zero rotation (its ASF does) and every frame takes the splay out again, so its rest is
+//!   shorter than it stands and a target would float by the difference. The rest rotations of
+//!   each leg the humanoid names find — thigh, shin and foot, where all three are turned by the
+//!   motion — are set so the leg points straight down and the foot as it did ([`stand_legs`]).
+//!   Every key of those joints is a whole rotation, so the clip itself is unchanged.
 //!
 //! An `End Site` becomes a joint named after its parent with `_end`, so the last bone of a
 //! chain keeps its length and its direction.
@@ -644,37 +653,6 @@ fn convert(bvh: &Bvh, clip_name: &str, scale: f64) -> Result<(ModelData, Vec<Str
         names.push(name);
     }
 
-    // The rest stands on the motion's floor.
-    let rest_positions = bvh.rest_positions();
-    let lowest = rest_positions
-        .iter()
-        .map(|p| p.y)
-        .reduce(f64::min)
-        .unwrap_or(0.0);
-    let floor = bvh.floor().unwrap_or(0.0);
-    let lift = floor - lowest;
-    let rest_offset = |index: usize| {
-        let joint = &bvh.joints[index];
-        match joint.parent {
-            None => joint.offset + DVec3::Y * lift,
-            Some(_) => joint.offset,
-        }
-    };
-
-    let highest = rest_positions
-        .iter()
-        .map(|p| p.y)
-        .reduce(f64::max)
-        .unwrap_or(0.0);
-    let height = (highest - lowest) * UNIT * scale;
-    if bvh.joints.len() > 1 && !PLAUSIBLE_HEIGHT.contains(&height) {
-        warnings.push(format!(
-            "the skeleton stands {height:.2} m tall with the file read as centimetres; if it is \
-             in another unit, set the import's scale (2.54 for inches, 100 for metres, 5.644 for \
-             the CMU database's usual conversions, which keep its ASF unit of 1/0.45 inch)"
-        ));
-    }
-
     let to_metres = |v: DVec3| (v * UNIT).as_vec3();
     let mut skeleton = Skeleton {
         joints: bvh
@@ -685,7 +663,7 @@ fn convert(bvh: &Bvh, clip_name: &str, scale: f64) -> Result<(ModelData, Vec<Str
                 name: names[index].clone(),
                 parent: joint.parent,
                 rest: JointPose {
-                    translation: to_metres(rest_offset(index)),
+                    translation: to_metres(joint.offset),
                     rotation: Quat::IDENTITY,
                     scale: Vec3::ONE,
                 },
@@ -694,16 +672,43 @@ fn convert(bvh: &Bvh, clip_name: &str, scale: f64) -> Result<(ModelData, Vec<Str
         inverse_bind: Vec::new(),
         root: Mat4::IDENTITY,
     };
+    let turns = |index: usize| {
+        bvh.joints[index]
+            .channels
+            .iter()
+            .any(|c| matches!(c, ChannelKind::Rotation(_)))
+    };
+    stand_legs(&mut skeleton, &turns);
+
+    // The rest stands on the ground, and so does the motion: the rest's lowest point and the
+    // lowest point the motion reaches are both put at y = 0.
+    let rest_heights: Vec<f32> = skeleton
+        .global_poses(&skeleton.rest_pose())
+        .iter()
+        .map(|m| m.w_axis.y)
+        .collect();
+    let lowest = rest_heights.iter().copied().reduce(f32::min).unwrap_or(0.0);
+    let highest = rest_heights.iter().copied().reduce(f32::max).unwrap_or(0.0);
+    let floor = (bvh.floor().unwrap_or(0.0) * UNIT) as f32;
+    for joint in skeleton.joints.iter_mut().filter(|j| j.parent.is_none()) {
+        joint.rest.translation.y -= lowest;
+    }
     skeleton.inverse_bind = skeleton
         .global_poses(&skeleton.rest_pose())
         .iter()
         .map(Mat4::inverse)
         .collect();
 
-    let mut model = ModelData {
-        skeleton: Some(skeleton),
-        ..Default::default()
-    };
+    let height = f64::from(highest - lowest) * scale;
+    if bvh.joints.len() > 1 && !PLAUSIBLE_HEIGHT.contains(&height) {
+        warnings.push(format!(
+            "the skeleton stands {height:.2} m tall with the file read as centimetres; if it is \
+             in another unit, set the import's scale (2.54 for inches, 100 for metres, 5.644 for \
+             the CMU database's usual conversions, which keep its ASF unit of 1/0.45 inch)"
+        ));
+    }
+
+    let mut model = ModelData::default();
     if bvh.extra_frames > 0 {
         warnings.push(format!(
             "the file has {} more lines of values than its `Frames` line gives; they are not \
@@ -713,6 +718,7 @@ fn convert(bvh: &Bvh, clip_name: &str, scale: f64) -> Result<(ModelData, Vec<Str
     }
     if bvh.frames.is_empty() {
         warnings.push("the file has no frames, so the skeleton has no clip".into());
+        model.skeleton = Some(skeleton);
         return Ok((model, warnings));
     }
 
@@ -730,18 +736,22 @@ fn convert(bvh: &Bvh, clip_name: &str, scale: f64) -> Result<(ModelData, Vec<Str
         ..Default::default()
     };
     for (index, joint) in bvh.joints.iter().enumerate() {
+        let rest = skeleton.joints[index].rest;
         let moves = joint
             .channels
             .iter()
             .any(|c| matches!(c, ChannelKind::Position(_)));
-        let turns = joint
-            .channels
-            .iter()
-            .any(|c| matches!(c, ChannelKind::Rotation(_)));
         if moves {
-            let rest = to_metres(rest_offset(index));
-            let keys: Vec<Vec3> = poses.iter().map(|pose| to_metres(pose[index].0)).collect();
-            if keys.iter().any(|key| !key.abs_diff_eq(rest, 1e-6)) {
+            // A root's keys move down with the floor.
+            let down = if joint.parent.is_none() { floor } else { 0.0 };
+            let keys: Vec<Vec3> = poses
+                .iter()
+                .map(|pose| to_metres(pose[index].0) - Vec3::Y * down)
+                .collect();
+            if keys
+                .iter()
+                .any(|key| !key.abs_diff_eq(rest.translation, 1e-6))
+            {
                 clip.channels.push(Channel {
                     joint: index,
                     times: times.clone(),
@@ -750,7 +760,7 @@ fn convert(bvh: &Bvh, clip_name: &str, scale: f64) -> Result<(ModelData, Vec<Str
                 });
             }
         }
-        if turns {
+        if turns(index) {
             let mut keys: Vec<Quat> = poses
                 .iter()
                 .map(|pose| pose[index].1.as_quat().normalize())
@@ -761,7 +771,10 @@ fn convert(bvh: &Bvh, clip_name: &str, scale: f64) -> Result<(ModelData, Vec<Str
                     keys[i] = -keys[i];
                 }
             }
-            if keys.iter().any(|key| key.w.abs() < 1.0 - 1e-7) {
+            if keys
+                .iter()
+                .any(|key| key.dot(rest.rotation).abs() < 1.0 - 1e-7)
+            {
                 clip.channels.push(Channel {
                     joint: index,
                     times: times.clone(),
@@ -771,8 +784,74 @@ fn convert(bvh: &Bvh, clip_name: &str, scale: f64) -> Result<(ModelData, Vec<Str
             }
         }
     }
+    model.skeleton = Some(skeleton);
     model.animations.push(clip);
     Ok((model, warnings))
+}
+
+/// Turns each humanoid leg of the rest pose straight down: the thigh and the shin are turned
+/// to point at the ground, and the foot back to how it pointed before, so its toes still point
+/// where the file's do.
+///
+/// A capture skeleton's zero-rotation pose need not be a standing one. The CMU database's
+/// splays the thighs twenty degrees outwards, as its ASF does, and every frame's hip rotations
+/// take the splay out again. The retargeter turns the target's bones to point where the
+/// source's do and scales the hips' travel by the ratio of the two skeletons' hip heights at
+/// rest, so a source whose rest legs are splayed is a source shorter at rest than when it
+/// stands, and the target would float by the difference. Standing the rest's legs up makes its
+/// hip height the height the source stands at.
+///
+/// Only rest rotations change, and only of joints the motion turns, whose every key is a whole
+/// rotation: the clip plays on this skeleton exactly as the file says. A leg any of whose three
+/// joints has no rotation channel, or that the names do not find, is left as it is.
+fn stand_legs(skeleton: &mut Skeleton, turns: &dyn Fn(usize) -> bool) {
+    use ackee_anim::humanoid::{HumanoidRole, Side};
+    let profile = ackee_anim::retarget::RetargetProfile::detect(skeleton);
+    let joint = |role: HumanoidRole| {
+        profile
+            .roles
+            .get(&role.to_string())
+            .and_then(|name| skeleton.joint_index(name))
+    };
+    let legs: Vec<[usize; 3]> = [Side::Left, Side::Right]
+        .into_iter()
+        .filter_map(|side| {
+            Some([
+                joint(HumanoidRole::UpperLeg(side))?,
+                joint(HumanoidRole::LowerLeg(side))?,
+                joint(HumanoidRole::Foot(side))?,
+            ])
+        })
+        .filter(|leg| leg.iter().all(|&j| turns(j)))
+        .collect();
+    for [upper, lower, foot] in legs {
+        let foot_rotation = rotation_of(&skeleton.global_poses(&skeleton.rest_pose())[foot]);
+        for (bone, next) in [(upper, lower), (lower, foot)] {
+            let globals = skeleton.global_poses(&skeleton.rest_pose());
+            let along = globals[next].w_axis.truncate() - globals[bone].w_axis.truncate();
+            let Some(along) = along.try_normalize() else {
+                continue;
+            };
+            let turned = Quat::from_rotation_arc(along, Vec3::NEG_Y) * rotation_of(&globals[bone]);
+            let parent = parent_rotation(skeleton, &globals, bone);
+            skeleton.joints[bone].rest.rotation = (parent.inverse() * turned).normalize();
+        }
+        let globals = skeleton.global_poses(&skeleton.rest_pose());
+        let parent = parent_rotation(skeleton, &globals, foot);
+        skeleton.joints[foot].rest.rotation = (parent.inverse() * foot_rotation).normalize();
+    }
+}
+
+fn rotation_of(matrix: &Mat4) -> Quat {
+    matrix.to_scale_rotation_translation().1
+}
+
+fn parent_rotation(skeleton: &Skeleton, globals: &[Mat4], joint: usize) -> Quat {
+    skeleton.joints[joint]
+        .parent
+        .map_or(rotation_of(&skeleton.root), |parent| {
+            rotation_of(&globals[parent])
+        })
 }
 
 #[cfg(test)]
@@ -841,13 +920,12 @@ mod tests {
         let bvh = parse(TWO_BONES).unwrap();
         let (model, warnings) = convert(&bvh, "take", 1.0).unwrap();
         let skeleton = model.skeleton.unwrap();
-        // The lowest the motion reaches is the tip at frame 0, at 90 - 85 = 5 cm; at rest it
-        // is 85 cm below the root, so the root rests 90 cm up.
+        // The tip is 85 cm below the root at rest, so the root rests 85 cm up.
         assert!(
             skeleton.joints[0]
                 .rest
                 .translation
-                .abs_diff_eq(Vec3::new(0.0, 0.9, 0.0), 1e-6)
+                .abs_diff_eq(Vec3::new(0.0, 0.85, 0.0), 1e-6)
         );
         assert_eq!(
             skeleton.joints[1].rest.translation,
@@ -861,7 +939,10 @@ mod tests {
         let Keyframes::Translation(keys) = &clip.channels[0].values else {
             panic!("the root's first channel is its translation");
         };
-        assert!(keys[1].abs_diff_eq(Vec3::new(0.1, 0.85, -0.05), 1e-6));
+        // The lowest the motion reaches is the tip at frame 0, at 90 - 85 = 5 cm, and the
+        // root's keys come down by it, so that floor is the ground.
+        assert!(keys[0].abs_diff_eq(Vec3::new(0.0, 0.85, 0.0), 1e-6));
+        assert!(keys[1].abs_diff_eq(Vec3::new(0.1, 0.8, -0.05), 1e-6));
         // 85 cm from the root to the tip, which is a plausible height.
         assert!(warnings.is_empty(), "{warnings:?}");
     }

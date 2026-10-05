@@ -308,19 +308,14 @@ impl ClipSet {
 
     /// Finds `LeftFoot` and `RightFoot` markers (see [`foot_markers`]) for every clip that has
     /// no markers yet, in name order. Returns how many clips got some.
-    pub fn detect_foot_markers(
-        &mut self,
-        left_foot: Option<usize>,
-        right_foot: Option<usize>,
-        root: Option<usize>,
-    ) -> usize {
+    pub fn detect_foot_markers(&mut self, left_foot: Option<usize>, right_foot: Option<usize>) -> usize {
         let found: Vec<(String, Vec<SyncMarker>)> = self
             .index
             .iter()
             .filter(|(name, _)| !self.markers.contains_key(*name))
             .map(|(name, &i)| {
                 let markers =
-                    foot_markers(&self.skeleton, &self.clips[i], [left_foot, right_foot], root);
+                    foot_markers(&self.skeleton, &self.clips[i], [left_foot, right_foot]);
                 (name.clone(), markers)
             })
             .filter(|(_, markers)| !markers.is_empty())
@@ -442,6 +437,11 @@ impl GraphState {
     /// The state a machine node is in, for the debugger and the tests.
     pub fn machine(&self, node: u32) -> Option<&MachineState> {
         self.machines.get(&node).map(|slot| &slot.state)
+    }
+
+    /// Where a clip node is (seconds) or a blend space (its phase), as of the last tick.
+    pub fn clip_time(&self, node: u32) -> Option<f32> {
+        self.playback.get(&node).map(|playback| playback.time)
     }
 
     /// A sync group's phase as of the last tick, for the debugger and the tests.

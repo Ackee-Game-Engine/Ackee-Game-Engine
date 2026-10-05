@@ -149,16 +149,15 @@ pub fn advance_segments(phase: f32, seconds: f32, lengths: &[f32]) -> f32 {
 /// Where each foot comes down in a clip, as `LeftFoot` and `RightFoot` markers.
 ///
 /// The clip is sampled at 60 Hz around its cycle. Each foot gets a score per sample, its
-/// height above its lowest point plus half its speed relative to `root` over the ground, both
-/// as fractions of their range over the clip, and is on the ground where the score is in the
-/// bottom quarter of its range. A marker goes where a stretch on the ground begins, placed
-/// between samples where the score crosses the threshold. A foot that never leaves the ground
-/// (or never touches it) gets none.
+/// height above its lowest point plus a quarter of its speed over the ground (in model
+/// space), both as fractions of their range over the clip, and is on the ground where the
+/// score is in the bottom 30% of its range. A marker goes where a stretch on the ground
+/// begins, placed between samples where the score crosses the threshold. A foot that never
+/// leaves the ground (or never touches it) gets none.
 pub fn foot_markers(
     skeleton: &Skeleton,
     clip: &AnimationClip,
     feet: [Option<usize>; 2],
-    root: Option<usize>,
 ) -> Vec<SyncMarker> {
     let duration = clip.duration;
     if duration <= 0.0 || !duration.is_finite() {
@@ -183,18 +182,11 @@ pub fn foot_markers(
         let Some(foot) = foot.filter(|&f| f < skeleton.joints.len()) else {
             continue;
         };
-        let relative = |i: usize| {
-            let p = positions[i][foot];
-            match root {
-                Some(root) if root < skeleton.joints.len() => p - flat(positions[i][root]),
-                _ => p,
-            }
-        };
         let heights: Vec<f32> = (0..samples).map(|i| positions[i][foot].y).collect();
         let speeds: Vec<f32> = (0..samples)
             .map(|i| {
                 let next = (i + 1) % samples;
-                flat(relative(next) - relative(i)).length() / step
+                flat(positions[next][foot] - positions[i][foot]).length() / step
             })
             .collect();
         let range = |values: &[f32]| {
@@ -205,13 +197,13 @@ pub fn foot_markers(
         let (low_h, span_h) = range(&heights);
         let (low_s, span_s) = range(&speeds);
         let scores: Vec<f32> = (0..samples)
-            .map(|i| (heights[i] - low_h) / span_h + 0.5 * (speeds[i] - low_s) / span_s)
+            .map(|i| (heights[i] - low_h) / span_h + 0.25 * (speeds[i] - low_s) / span_s)
             .collect();
         let (low, span) = range(&scores);
         if span <= 1e-4 {
             continue;
         }
-        let threshold = low + 0.25 * span;
+        let threshold = low + 0.3 * span;
         for i in 0..samples {
             let previous = (i + samples - 1) % samples;
             let (before, now) = (scores[previous], scores[i]);

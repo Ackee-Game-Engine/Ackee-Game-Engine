@@ -416,9 +416,9 @@ struct RigInput {
     /// Ground under each foot, in model space: the point, the normal and how planted the foot
     /// is; `None` where no ground was found within the foot's reach.
     ground: Vec<Option<(f32, Vec3, f32)>>,
-    /// Each foot's animated ankle in model space, moved along the direction of travel where
-    /// stride warping is on.
-    ankles: Vec<Option<Vec3>>,
+    /// Each foot's animated ankle in model space, moved along the direction of travel, where
+    /// stride warping is on for some foot; `None` reads the ankles from the pose as before.
+    ankles: Option<Vec<Option<Vec3>>>,
     /// The smoothed stride ratio after this step.
     stride_ratio: f32,
     /// Resolved socket targets, in model space.
@@ -458,7 +458,7 @@ pub fn update_rigs(world: &mut World) {
         let skeleton = animator.skeleton().clone();
         let matrix = world_matrix(world, entity);
         let (ankles, stride_ratio) = warped_ankles(world, entity, &skeleton, &pose, matrix, step);
-        let ground = ground_under_feet(world, entity, &skeleton, &pose, &ankles, matrix);
+        let ground = ground_under_feet(world, entity, &skeleton, &pose, ankles.as_deref(), matrix);
         let sockets = socket_points(world, entity);
         inputs.push(RigInput {
             entity,
@@ -494,7 +494,7 @@ pub fn update_rigs(world: &mut World) {
             &skeleton,
             &input.pose,
             &input.ground,
-            &input.ankles,
+            input.ankles.as_deref(),
             &motion,
         );
         // The ground under the balls of the feet, found where the legs are about to put them:
@@ -590,7 +590,7 @@ fn ground_under_feet(
     entity: Entity,
     skeleton: &Skeleton,
     pose: &[JointPose],
-    ankles: &[Option<Vec3>],
+    ankles: Option<&[Option<Vec3>]>,
     matrix: Mat4,
 ) -> Vec<Option<(f32, Vec3, f32)>> {
     let Some(rig) = world.get::<CharacterRig>(entity) else {
@@ -620,7 +620,10 @@ fn ground_under_feet(
         .enumerate()
         .map(|(index, foot)| {
             // Where stride warping has moved it, which is where the foot is going to be.
-            let ankle = ankles.get(index).copied().flatten()?;
+            let ankle = match ankles {
+                Some(ankles) => ankles.get(index).copied().flatten()?,
+                None => model.positions.get(foot.ankle).copied()?,
+            };
             let origin_model = ankle + Vec3::new(0.0, foot.max_step, 0.0);
             let origin = matrix.transform_point3(origin_model);
             let reach = foot.max_step * 2.0 + foot.ankle_height;
@@ -647,7 +650,9 @@ fn ground_under_feet(
 }
 
 /// Each foot's animated ankle in model space, moved along the direction of travel where stride
-/// warping is on, and the smoothed stride ratio after this step.
+/// warping is on, and the smoothed stride ratio after this step. `None` where no foot of the
+/// character warps (or foot placement is off): the ankles are then the pose's own, read where
+/// they always were, and nothing here costs a thing.
 ///
 /// The ratio is the entity's speed along its root motion's direction — however it moved: its
 /// controller, the root motion itself, or gameplay — over the root motion's own speed. A foot's
@@ -662,10 +667,13 @@ fn warped_ankles(
     pose: &[JointPose],
     matrix: Mat4,
     step: f32,
-) -> (Vec<Option<Vec3>>, f32) {
+) -> (Option<Vec<Option<Vec3>>>, f32) {
     let Some(rig) = world.get::<CharacterRig>(entity) else {
-        return (Vec::new(), 1.0);
+        return (None, 1.0);
     };
+    if !rig.feet.enabled || !rig.rig.feet.iter().any(|foot| foot.stride.enabled) {
+        return (None, 1.0);
+    }
     let model = ModelPose::new(skeleton, pose);
     let animated: Vec<Option<Vec3>> = rig
         .rig
@@ -673,9 +681,6 @@ fn warped_ankles(
         .iter()
         .map(|foot| model.positions.get(foot.ankle).copied())
         .collect();
-    if !rig.feet.enabled || !rig.rig.feet.iter().any(|foot| foot.stride.enabled) {
-        return (animated, 1.0);
-    }
     // The root motion's travel this step, in the character's space, and as the entity would
     // have been moved by it in the world (root motion turns but does not scale).
     let travel = world
@@ -706,7 +711,7 @@ fn warped_ankles(
     };
     let ratio = rig.stride_ratio + (raw - rig.stride_ratio) * alpha;
     let Some(direction) = direction else {
-        return (animated, ratio);
+        return (Some(animated), ratio);
     };
     let pelvis = rig
         .rig
@@ -728,7 +733,7 @@ fn warped_ankles(
             Some(ankle + direction * (along * scale))
         })
         .collect();
-    (ankles, ratio)
+    (Some(ankles), ratio)
 }
 
 /// A stride ratio held to a foot's limits.
@@ -744,7 +749,7 @@ fn apply_foot_placement(
     skeleton: &Skeleton,
     pose: &[JointPose],
     ground: &[Option<(f32, Vec3, f32)>],
-    ankles: &[Option<Vec3>],
+    ankles: Option<&[Option<Vec3>]>,
     motion: &Motion,
 ) -> Vec<Option<Vec3>> {
     let step = motion.step;
@@ -791,7 +796,11 @@ fn apply_foot_placement(
         state.normal = normal;
         state.weight += (weight - state.weight) * smoothing_alpha(FOOT_SMOOTHING, step);
         offsets.push(state.offset.min(0.0) * state.weight);
-        let Some(ankle) = ankles.get(index).copied().flatten() else {
+        let ankle = match ankles {
+            Some(ankles) => ankles.get(index).copied().flatten(),
+            None => model.positions.get(foot.ankle).copied(),
+        };
+        let Some(ankle) = ankle else {
             continue;
         };
         let rotation = model

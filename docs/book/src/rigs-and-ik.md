@@ -79,10 +79,26 @@ closed form — two bones, a target, a pole — and reaches an in-range target e
 | Field | Default | |
 |---|---|---|
 | `limb` | — | The name of a limb in `limbs`; anything else is an error |
-| `toes` | none | The toe joint, for the roll |
+| `toes` | none | The joint at the ball of the foot, which toe roll bends |
 | `ankle_height` | `0.08` | How far the ankle sits above the sole, metres |
 | `max_step` | `0.35` | The furthest above or below the animated height a foot looks for ground |
 | `max_slope` | `0.7` | The steepest slope the foot tilts to, **radians** (0.7 rad is about 40°) |
+| `lock` | off | Foot locking: see [Feet that stay put](#feet-that-stay-put) |
+| `toe_roll` | off | Toe roll, likewise |
+| `stride` | off | Stride warping, likewise |
+
+The last three are each a small record, every field of which has a default, so a rig written
+before them (or one that leaves them out) is exactly what it was:
+
+```ron
+(
+    limb: "left_leg",
+    toes: Some("leftToes"),
+    lock: (enabled: true, speed: 0.2, weight: 0.95, release_time: 0.15, max_distance: 0.3),
+    toe_roll: (enabled: true, max_angle: 0.6),
+    stride: (enabled: true, min_ratio: 0.5, max_ratio: 2.0),
+),
+```
 
 ### `pelvis`, `pelvis_max_drop`
 
@@ -287,6 +303,88 @@ has to reach *downwards* drops the pelvis, since that is the case where the leg 
 straighten and leave the sole in the air. The ground ray's collision layers can be narrowed on the
 `FootPlacement` component from engine code.
 
+## Feet that stay put
+
+Foot placement puts a sole on the ground under it; it does not stop the foot sliding along that
+ground. Three more corrections do, each per foot, each off unless the rig file or gameplay turns
+it on, and each acting only while foot placement is on (they need its ground).
+
+**Foot locking** pins a planted foot where it planted. A foot plants when its planted weight
+(step 3 above) is at least `lock.weight` and its animated ankle moves over the ground no faster
+than `lock.speed` metres a second. That speed counts the character's travel, so a walking
+character's planted foot (which moves backwards under the body as fast as the body moves forwards)
+is still, but not its turn, so a character turning on the spot plants both feet rather than
+spinning them round with it. The pin is a world-space position and rotation, and the leg reaches
+for it every step until the animation lifts the foot (its weight falls below `lock.weight`), the
+lock is switched off, or the animated foot has gone more than `lock.max_distance` metres from it —
+a turn further than a leg can twist steps rather than tearing. Then the foot blends back to the
+animation over `lock.release_time` seconds, and may plant again once it has. A character that
+moves a metre or more in one step has been teleported: its pins are dropped on the spot.
+
+| `lock` field | Default | |
+|---|---|---|
+| `enabled` | `false` | |
+| `speed` | `0.2` | The fastest the animated ankle may move over the ground and still plant, m/s |
+| `weight` | `0.95` | The planted weight a foot must reach to plant; it lifts below it |
+| `release_time` | `0.15` | How long a lifted foot takes to blend back to the animation, seconds |
+| `max_distance` | `0.3` | How far the animation may take the foot from its pin before it lets go, metres |
+
+**Toe roll** needs the foot's `toes` — the joint at the ball of the foot, which the detected rig
+finds — under its ankle. A second ray is cast under the ball, where the leg is about to put it.
+Where the heel is higher than the ground under the toes (the heel on a step and the ball over the
+edge, or a heel the clip has lifted), the foot pivots down about the ankle until the ball meets
+its ground, and the toes bend back by as much, so they lie flat. The roll stops at
+`toe_roll.max_angle` radians (0.6 by default), which is also as far as the toes bend; a foot over
+a drop deeper than that leaves its ball short of the ground. Ground that rises under the toes is
+not a roll: the ankle's own tilt handles it. Asking for toe roll on a foot without toes is an
+error that names the foot.
+
+**Stride warping** is for a walk played at a speed it was not authored at. It compares how far
+the character actually moved in the step (whatever moved it: its controller, the root motion
+itself, or gameplay) along the root motion's direction with how far the root motion says it
+moved, smooths that ratio with the same 0.1 s filter, holds it between `stride.min_ratio` and
+`stride.max_ratio`, and scales each foot's distance from the pelvis along the direction of travel
+by it; the leg is solved to that point with two-bone IK and the ground ray is cast there. A walk
+whose character is pushed along at 1.4 times its clip's speed takes strides 1.4 times as long, and
+its planted foot stays where it landed. It needs root motion to compare with — a character file
+with `root_motion: true`, whose graph takes the travel out of the clips whether or not it then
+moves the entity by it — and does nothing while the root motion is slower than 5 cm a second.
+A much longer stride needs the pelvis lower than the clip has it, which stride warping does not
+do: a leg that cannot reach straightens towards its target.
+
+All three switch at run time, for one foot (by its leg's limb name) or for every foot (an empty
+name), and each foot can be asked what it is doing:
+
+```rust
+// Rust
+let me = ctx.entity();
+ctx.set_foot_features(me, "", FootFeatures::LOCK | FootFeatures::TOE_ROLL, true);
+ctx.set_foot_features(me, "left_leg", FootFeatures::STRIDE_WARP, true);
+if let Some(left) = ctx.foot_state(me, "left_leg")
+    && left.locked
+{
+    ctx.debug_line(left.pinned_at, left.pinned_at + Vec3::Y * 0.2, Color::rgb(1.0, 0.0, 0.0), true);
+}
+```
+
+```cpp
+// C++
+const ackee::Entity me = entity();
+set_foot_features(me, {}, ackee::FootFeatures::lock() | ackee::FootFeatures::toe_roll(), true);
+set_foot_features(me, "left_leg", ackee::FootFeatures::stride_warp(), true);
+if (const auto left = foot_state(me, "left_leg"); left && left->locked) {
+    // left->pinned_at, left->toe_roll, left->stride_ratio, left->features
+}
+```
+
+`set_foot_features` answers `false`, changing nothing, for an entity with no rig, a foot the rig
+has not got, and toe roll on a named foot without toes; for every foot, toe roll goes to the feet
+that have toes. Everything else in each setting stays as the rig file has it. These are ABI 1.24
+calls; on an older engine they answer `false` and `None`.
+
+With all three off — the default — a character's feet are placed exactly as they were before
+them, bit for bit.
+
 ## Sockets
 
 A socket is a named place on the skeleton with an offset, declared in the character file, and it
@@ -335,8 +433,9 @@ warned about once and then left alone — a typo should be one line in the log, 
 
 Everything here repeats. Targets live in `BTreeMap`s and are applied in name order, entities are
 walked in entity order, the ground rays are cast against the physics world as it stands after
-the last step, the smoothing filters and the springs are stepped by the fixed step alone, and
-nothing reads the frame time, the camera or the thread count. A replay of a walk across the
+the last step, the smoothing filters, the springs, the foot locks' blends and the stride ratio
+are stepped by the fixed step alone, and nothing reads the frame time, the camera or the thread
+count. A replay of a walk across the
 island puts the feet in the same places on every machine and at every thread count, which is what
 `ackee parity` compares.
 

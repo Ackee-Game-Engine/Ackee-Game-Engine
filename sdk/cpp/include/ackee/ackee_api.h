@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 23
+#define ACKEE_API_VERSION_MINOR 24
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -68,6 +68,21 @@
 
 // The first minor version with [`AckeeApi::asset_preload`] and [`AckeeApi::asset_state`].
 #define ACKEE_PRELOAD_MINOR 23
+
+// The first minor version with [`AckeeApi::foot_features_set`] and [`AckeeApi::foot_state`].
+#define ACKEE_FOOT_FEATURES_MINOR 24
+
+// [`AckeeApi::foot_features_set`]: foot locking, a planted foot pinned where it landed until
+// the animation lifts it.
+#define ACKEE_FOOT_LOCK 1
+
+// [`AckeeApi::foot_features_set`]: toe roll, the foot pivoting onto its ball where the heel is
+// higher than the ground under the toes.
+#define ACKEE_FOOT_TOE_ROLL 2
+
+// [`AckeeApi::foot_features_set`]: stride warping, the stride scaled to the speed the character
+// actually moves at over its root motion's.
+#define ACKEE_FOOT_STRIDE_WARP 4
 
 // [`AckeeApi::asset_state`]: nothing has asked for the asset, or it is not one a preload knows.
 #define ACKEE_ASSET_NONE 0
@@ -615,6 +630,10 @@
 // module built against 1.22 reads nothing past it.
 #define ACKEE_API_1_22_SIZE 1528
 
+// The size of [`AckeeApi`] as ABI 1.23 laid it out, which is where the 1.24 entries begin: a
+// module built against 1.23 reads nothing past it.
+#define ACKEE_API_1_23_SIZE 1584
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -905,6 +924,21 @@ typedef struct {
     // [`ACKEE_SOUND_LOOP`], or zero for a one-shot.
     uint32_t flags;
 } AckeeSoundSpatial;
+
+// What one of a character's feet is doing ([`AckeeApi::foot_state`], ABI 1.24).
+typedef struct {
+    // Where the foot is pinned, in world space; zero while it is not.
+    AckeeVec3 pinned_at;
+    // How far the foot rolled onto its ball at the last fixed step, radians.
+    float toe_roll;
+    // The ratio its stride is scaled by along the direction of travel: one unless stride
+    // warping is on and the character outpaces or lags its root motion.
+    float stride_ratio;
+    // The `ACKEE_FOOT_*` features on for the foot.
+    uint32_t features;
+    // Whether the foot is pinned where it planted.
+    bool locked;
+} AckeeFootState;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -1987,6 +2021,28 @@ typedef struct {
     // How far a preload got (`ACKEE_ASSET_*`), for a loading screen. [`ACKEE_ASSET_NONE`] for
     // an asset nothing preloaded.
     uint32_t (*asset_state)(void *host, const char *path, size_t length);
+    // Turns foot features on or off (ABI 1.24): any of [`ACKEE_FOOT_LOCK`],
+    // [`ACKEE_FOOT_TOE_ROLL`] and [`ACKEE_FOOT_STRIDE_WARP`] in `features`, for the foot on the
+    // leg `foot` names (`left_leg`), or for every foot when `length` is zero. The rest of each
+    // setting stays as the rig file has it; all three act while foot placement is on.
+    //
+    // Fails, changing nothing, for an entity with no rig, a foot the rig has not got, bits it
+    // does not know, and toe roll on a named foot without toes; for every foot, toe roll goes to
+    // the feet that have toes and fails only where none has.
+    AckeeStatus (*foot_features_set)(void *host,
+                                     AckeeEntity entity,
+                                     const char *foot,
+                                     size_t length,
+                                     uint32_t features,
+                                     bool enabled);
+    // What the foot on the leg `foot` names is doing: whether it is pinned and where, how far
+    // it rolled onto its ball, its stride ratio, and which features are on. Fails for an entity
+    // with no rig, a foot the rig has not got, and a null `out`.
+    AckeeStatus (*foot_state)(void *host,
+                              AckeeEntity entity,
+                              const char *foot,
+                              size_t length,
+                              AckeeFootState *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

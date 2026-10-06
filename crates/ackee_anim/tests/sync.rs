@@ -169,8 +169,11 @@ fn clips_whose_left_foot_lands_at_a_tenth_and_six_tenths_blend_without_the_feet_
     assert!(reach < 0.25 * SWING, "{reach}");
 }
 
+/// Where the walk's clip and the run's are, each tick (seconds), when they are playing.
+type Times = (Option<f32>, Option<f32>);
+
 /// A machine walking with `Early`, which cross-fades to `Late` at tick 40.
-fn walk_to_run(group: Option<&str>) -> (Vec<Pose>, Vec<(Option<f32>, Option<f32>)>, ClipSet) {
+fn walk_to_run(group: Option<&str>) -> (Vec<Pose>, Vec<Times>, ClipSet) {
     let set = set(true);
     let machines = BTreeMap::from([(
         "Gait".to_owned(),

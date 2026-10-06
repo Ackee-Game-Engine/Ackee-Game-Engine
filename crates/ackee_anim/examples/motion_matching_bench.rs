@@ -18,6 +18,9 @@ use ackee_anim::{
 use ackee_asset::animation::{AnimationClip, Channel, Joint, JointPose, Keyframes, Skeleton};
 use glam::{Mat4, Quat, Vec3};
 
+/// A search, for timing.
+type Search<'a> = dyn Fn(&[f32; 30]) -> Option<(usize, f32)> + 'a;
+
 /// A root, hips, two feet and 61 more joints in a chain under the hips: 65, a humanoid's
 /// count, every one of them animated.
 const EXTRA: usize = 61;
@@ -166,7 +169,7 @@ fn main() {
                 queries.push(database.query(Some(frame), &trajectory));
             }
         }
-        let time = |f: &dyn Fn(&[f32; 30]) -> Option<(usize, f32)>| {
+        let time = |f: &Search<'_>| {
             let start = Instant::now();
             let mut sink = 0usize;
             for _ in 0..3 {

@@ -201,11 +201,10 @@ impl PoseArena {
     /// Puts the clip or blend space behind `handle` in a sync group (an empty name is none).
     pub fn set_sync_group(&mut self, handle: PoseHandle, group: &str) {
         let group = (!group.is_empty()).then(|| Arc::from(group));
-        match self.nodes.get_mut(handle as usize) {
-            Some(PoseExpr::Clip { sync_group, .. } | PoseExpr::BlendSpace { sync_group, .. }) => {
-                *sync_group = group;
-            }
-            _ => {}
+        if let Some(PoseExpr::Clip { sync_group, .. } | PoseExpr::BlendSpace { sync_group, .. }) =
+            self.nodes.get_mut(handle as usize)
+        {
+            *sync_group = group;
         }
     }
 
@@ -710,13 +709,13 @@ impl GraphState {
         weight: f32,
     ) -> (f32, f32) {
         let tick = self.tick;
-        if let Some(g) = self.groups.get_mut(group) {
-            if g.seen == tick {
-                if weight > g.leader.0 {
-                    g.leader = (weight, node);
-                }
-                return (g.previous, g.phase);
+        if let Some(g) = self.groups.get_mut(group)
+            && g.seen == tick
+        {
+            if weight > g.leader.0 {
+                g.leader = (weight, node);
             }
+            return (g.previous, g.phase);
         }
         let (from, lead) = match self.groups.get(group).filter(|g| g.seen + 1 == tick) {
             Some(g) => (g.phase, e.arena.member(group, g.leader.1).unwrap_or(handle)),

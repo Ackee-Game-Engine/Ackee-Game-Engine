@@ -345,8 +345,8 @@ impl MotionDatabase {
         for ((start, end), weight) in GROUPS.iter().zip(weights.groups()) {
             let mut variance = 0.0f32;
             for f in &raw {
-                for d in *start..*end {
-                    let x = f[d] - mean[d];
+                for (v, m) in f[*start..*end].iter().zip(&mean[*start..*end]) {
+                    let x = v - m;
                     variance += x * x;
                 }
             }
@@ -362,8 +362,8 @@ impl MotionDatabase {
             .iter()
             .map(|f| {
                 let mut out = [0.0f32; FEATURES];
-                for d in 0..FEATURES {
-                    out[d] = (f[d] - mean[d]) * scale[d];
+                for (((o, v), m), k) in out.iter_mut().zip(f).zip(&mean).zip(&scale) {
+                    *o = (v - m) * k;
                 }
                 out
             })
@@ -419,9 +419,9 @@ impl MotionDatabase {
                 let mut min = [f32::INFINITY; FEATURES];
                 let mut max = [f32::NEG_INFINITY; FEATURES];
                 for f in &self.features[run..stop] {
-                    for d in 0..FEATURES {
-                        min[d] = min[d].min(f[d]);
-                        max[d] = max[d].max(f[d]);
+                    for ((lo, hi), v) in min.iter_mut().zip(&mut max).zip(f) {
+                        *lo = lo.min(*v);
+                        *hi = hi.max(*v);
                     }
                 }
                 self.bounds.push(Bounds {
@@ -531,8 +531,8 @@ impl MotionDatabase {
     pub fn cost(&self, query: &[f32; FEATURES], frame: usize) -> f32 {
         self.features.get(frame).map_or(f32::INFINITY, |f| {
             let mut sum = 0.0f32;
-            for d in 0..FEATURES {
-                let x = query[d] - f[d];
+            for (q, v) in query.iter().zip(f) {
+                let x = q - v;
                 sum += x * x;
             }
             sum
@@ -559,12 +559,11 @@ impl MotionDatabase {
         for bounds in &self.bounds {
             if let Some((_, b)) = best {
                 let mut floor = 0.0f32;
-                for d in 0..FEATURES {
-                    let q = query[d];
-                    let x = if q < bounds.min[d] {
-                        bounds.min[d] - q
-                    } else if q > bounds.max[d] {
-                        q - bounds.max[d]
+                for ((&q, &lo), &hi) in query.iter().zip(&bounds.min).zip(&bounds.max) {
+                    let x = if q < lo {
+                        lo - q
+                    } else if q > hi {
+                        q - hi
                     } else {
                         0.0
                     };
@@ -580,8 +579,8 @@ impl MotionDatabase {
                 let limit = best.map_or(f32::INFINITY, |(_, b)| b);
                 let mut sum = 0.0f32;
                 let mut beaten = false;
-                for d in 0..FEATURES {
-                    let x = query[d] - f[d];
+                for (q, v) in query.iter().zip(f) {
+                    let x = q - v;
                     sum += x * x;
                     if sum >= limit {
                         beaten = true;

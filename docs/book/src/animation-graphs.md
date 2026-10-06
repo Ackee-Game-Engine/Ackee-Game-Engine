@@ -214,13 +214,14 @@ animation graph has **exactly one** event graph and **exactly one** Output Pose 
 
 | Key | Title | Pins (defaults) | Settings |
 |---|---|---|---|
-| `anim.Clip` | Clip Player | `Clip` (`""`), `Speed` (1.0), `Looping` (true), `Start` (0.0) | — |
-| `anim.BlendSpace1D` | Blend Space 1D | `X` (0.0), `Speed` (1.0) | `samples`: `[{clip, position}]` with a number position |
-| `anim.BlendSpace2D` | Blend Space 2D | `Point` ((0,0)), `Speed` (1.0) | `samples`: `[{clip, position}]` with a `(x, y)` position |
+| `anim.Clip` | Clip Player | `Clip` (`""`), `Speed` (1.0), `Looping` (true), `Start` (0.0), `SyncGroup` (`""`) | — |
+| `anim.BlendSpace1D` | Blend Space 1D | `X` (0.0), `Speed` (1.0), `SyncGroup` (`""`) | `samples`: `[{clip, position}]` with a number position |
+| `anim.BlendSpace2D` | Blend Space 2D | `Point` ((0,0)), `Speed` (1.0), `SyncGroup` (`""`) | `samples`: `[{clip, position}]` with a `(x, y)` position |
 | `anim.Blend` | Blend | `A`, `B` (poses), `Alpha` (0.0) | — |
 | `anim.LayeredBlend` | Layered Blend | `Base`, `Layer` (poses), `Weight` (1.0), `MaskRoot` (`""`) | — |
 | `anim.Additive` | Additive | `Base`, `Additive` (poses), `Weight` (1.0) | — |
 | `anim.StateMachine` | State Machine | — | `machine`: the name of one of the asset's state machines |
+| `anim.MotionMatch` | Motion Match | `Velocity` ((0,0)), `Facing` ((0,0)), `FromController` (false), `Interval` (0.1), `Bias` (0.1), `Blend` (0.2) | `clips`: `[clip]` or `[{clip, looping}]`; empty is every clip |
 | `anim.RagdollBlend` | Ragdoll Blend | `Pose`, `Weight` (0.0) | — |
 | `anim.RestPose` | Rest Pose | — | — |
 | `anim.Output` | Output Pose | `exec`, `Pose` | — |
@@ -238,6 +239,141 @@ above zero puts a kinematic ragdoll into `Powered` over 0.2 s, at or below zero 
 `Kinematic`. The weight is acted on when it *crosses* zero rather than written every tick, because
 the ragdoll owns its own blend — it fades it, it replicates it, and a get-up drives it. See
 [Ragdolls](ragdolls.md).
+
+## Transitions: cross-fade or inertialize
+
+A transition says how its two states meet with `blend`:
+
+```ron
+transitions: [
+    (from: "Idle", to: "Walk", condition: "Moving", duration: 0.25),                       // cross-fade
+    (from: "Walk", to: "Idle", condition: "Still", duration: 0.3, blend: inertialize),
+],
+```
+
+- **`cross_fade`** (the default, and what a transition without `blend` does) plays both states
+  for `duration` seconds and mixes them along a smoothstep. Both are sampled for the length of
+  the fade.
+- **`inertialize`** switches to the new state at once and hides the jump: on the tick the
+  transition fires, the difference between the pose that was on screen and the new state's pose
+  — per joint, in rotation, translation and scale, per morph weight, and in the root's travel —
+  becomes an offset that is added back and decays to nothing over `duration`. The decay is a
+  quintic that starts at the offset's own velocity and ends with no velocity and no
+  acceleration, so the pose is continuous in position *and* velocity, and only the new state is
+  sampled. It suits a stop, a turn, a reaction: anything where the new animation should start
+  at once rather than fade in.
+
+Inertialization matches velocity by reading the new state's velocity, which takes it one tick:
+the tick a transition fires shows the outgoing pose exactly, and the decay starts on the next one
+from the outgoing pose carried on at its velocity. It ends on the same tick a cross-fade of the
+same duration would, and the two agree to the bit before the transition, on the tick it fires,
+and once it is over.
+
+**A transition taken during another blends from what is on screen.** A cross-fade that fires
+while an earlier one is still running fades over that blend — the earlier fade carries on
+underneath and finishes on its own schedule — so the pose and its velocity carry on through. An
+inertialization that fires mid-fade takes the blend as it stands as its outgoing pose. (Up to four
+cross-fades can be stacked like this; a fifth drops the oldest.) An inertialization still
+decaying when another transition fires stays on top of whatever comes next, so nothing pops in
+either order. A transition with no `duration` is a cut either way, and the validator warns about
+`blend: inertialize` with no duration because that is what it would be.
+
+A graph whose transitions say nothing about `blend` evaluates exactly as it did before
+inertialization existed; the replay test in `crates/ackee_anim/tests/replay.rs` holds it to the
+bit.
+
+## Keeping in step: sync markers and sync groups
+
+A blend space keeps its clips on one phase, so a walk and a run reach the end of their cycles
+together. That only puts the feet down together if both clips' contacts are at the same fraction
+of their cycles; a walk whose left foot lands a tenth of the way in and a run whose left foot lands
+six tenths in would blend a planted foot with a swinging one. **Sync markers** fix that.
+
+```ron
+// characters/guard.character.ron
+(
+    model: "models/guard.glb",
+    animation_graph: "guard.animgraph.ron",
+    sync_markers: {
+        "Walk": [(time: 0.1, name: "LeftFoot"), (time: 0.6, name: "RightFoot")],
+        "Run":  [(time: 0.43, name: "LeftFoot"), (time: 0.08, name: "RightFoot")],
+    },
+    foot_sync_markers: true,   // and find them from the feet for every clip not listed
+)
+```
+
+A clip's markers split its cycle into segments, and its **sync phase** runs evenly through each
+segment: with markers at 0.1 s and 0.6 s, phase 0 is the left foot landing and phase 0.5 the
+right. Phase 0 is the first marker, in time, of the alphabetically first name, so clips with the
+same markers agree on it without being told. When every clip a blend space is playing has the
+same markers in the same order, the blend space advances the sync phase — each segment at the
+weighted mean of its clips' segment lengths — and samples each clip at its own time for that
+phase, so the feet meet whatever the mix. Clips without markers, or with markers that do not
+match, blend by normalized time as before.
+
+`foot_sync_markers: true` finds `LeftFoot` and `RightFoot` markers when the clip set is built:
+each foot is scored by its height above its lowest point plus a quarter of its speed over the
+ground, and a marker goes where a stretch in the bottom 30% of that score begins. Markers written
+in `sync_markers` win over found ones. The feet are the skeleton's humanoid `leftFoot` and
+`rightFoot` roles.
+
+**Sync groups** keep step across nodes. Give a Clip Player or a blend space a `SyncGroup` name
+and every node with that name shares one phase: the member that had the most weight last tick
+leads, advancing the phase at its own rate, and the others follow it. A state machine's walk
+fading to a run therefore stays foot for foot through the fade, and a state entered in a group
+starts at the group's phase rather than at its start. A blend between two blend spaces in one
+group stays in step the same way.
+
+A graph with no markers and no groups evaluates exactly as before.
+
+## Motion matching
+
+A state machine says which clip plays. Motion matching asks instead: of every frame of a set of
+clips, which one best continues the current pose along the path gameplay wants? A `Motion Match`
+node plays from that frame, searches again every `Interval` seconds, and switches when it finds a
+frame clearly better than carrying on, inertializing (as above) over `Blend` seconds.
+
+```ron
+(id: 4, key: "anim.MotionMatch", pos: (300.0, 100.0),
+ settings: {"clips": ["Idle", "Walk", "Run", "TurnLeft", "TurnRight", (clip: "Stop", looping: false)]},
+ pins: {"FromController": true}),
+```
+
+**The database** is built from the listed clips (or every clip the character has, when the list
+is empty) the first time the node runs, sampled at 30 frames a second. Each frame is described by
+30 numbers, all in the character's space at that frame: both feet's positions and velocities, the
+hips' position and velocity, and where the root will be and which way it will face 0.2, 0.4 and
+0.6 s later. Each group of numbers is normalized by the database's spread and weighted, so a
+centimetre of foot and a metre a second of trajectory count as intended. A clip marked
+`looping: false` (a start, a stop) plays to its last frame and is searched only up to 0.6 s before
+it, where its trajectory is still known; when it ends the node searches again.
+
+**The query** is the current frame's pose with the trajectory replaced by the one asked for: the
+`Velocity` pin (x and z of the character's own space, metres a second; this engine's characters
+face -Z, so `(0, -2)` is walking forward) and the `Facing` pin (a direction; zero faces along the
+velocity). The trajectory starts from the velocity the current frame is moving at and takes up the
+new one over about 0.2 s. With `FromController` on, `Velocity` is replaced by how fast the entity
+actually moved over the last step, in its own space — which is how a character moved by gameplay
+(a character controller, a path follower) is animated by matching: the simulation leads and the
+animation follows. Run motion matching with root motion off for that; with root motion on, the
+clips move the entity and the request comes from gameplay through `Velocity`.
+
+**The search** finds the frame at the least squared distance. Frames are grouped in runs of 16
+with a bounding box each, and a run whose box is already farther than the best frame so far is
+skipped; the bound is exact, so the answer is the brute-force answer, the lowest index among
+equal costs. A switch happens only if the best frame is not just ahead of the current one in the
+same clip and costs at least `Bias` less than the current frame, which keeps a character from
+dithering between near-equal frames. The root's travel is always taken out of the pose; with root
+motion on it moves the entity, as for any clip.
+
+It is deterministic: features are summed in a fixed order in `f32`, frames are visited in index
+order, nothing is hashed, and the trajectory model uses no `exp` or trigonometry, so the same
+inputs pick the same frames on every machine. A search of a 6,000-frame database (a few minutes of
+capture) costs about 0.02 ms in a release build, and a node searching every 0.1 s adds about 3 µs a tick to what a clip player costs; see [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md#motion-matching-phase-35d).
+
+What it is not: there is no learned (neural) matching, and the database is only as good as the
+clips — a set without start, stop and turn clips cannot start, stop or turn well, and motion
+matching will keep running where a state machine would cut to a stop.
 
 ## Setting parameters
 
@@ -485,7 +621,9 @@ A client's own `set_animation_parameter` changes only its copy, as with everythi
 An animation graph opens in the graph editor tab, with the same canvas, node search, wiring rules,
 copy and paste, comments and compile diagnostics as any other graph. Pose pins join pose pins
 only, and the panel gains a **State Machines** section where machines, their states and their
-transitions are added, renamed and removed through the same undo history as everything else. A
+transitions are added, renamed and removed through the same undo history as everything else; each
+transition has its condition, its duration, a **cross-fade / inertialize** choice, its priority and
+whether it is automatic. A
 diagnostic names the section, the node and the pin:
 
 ```
@@ -506,8 +644,9 @@ state a machine is in, and `animation_parameter` says what the graph is being to
 ## Determinism
 
 Everything here runs in `FixedUpdate`, stepped by the fixed step alone. Entities are walked in
-entity order, machines and playback times are keyed by graph node id in sorted maps, and nothing
-reads the frame time, the camera or the thread count. Two runs of one replay, at any thread count,
+entity order, machines, playback times, sync groups and motion-matching players are keyed by graph
+node id (or group name) in sorted maps, and nothing reads the frame time, the camera or the thread
+count. Two runs of one replay, at any thread count,
 produce the same poses — which is what `ackee parity` compares and what the report's pose hashes
 record.
 

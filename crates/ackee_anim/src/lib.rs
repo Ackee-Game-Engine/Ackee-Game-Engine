@@ -6,7 +6,10 @@
 //!   pose pins, and their lazy, deterministic evaluation: clip players, blend spaces kept in
 //!   step, layers, additive poses, state machines, root motion and clip events.
 //! - [`blend_space`] -- sample weights on a line and on a plane.
-//! - [`state_machine`] -- states, transitions and cross-fades.
+//! - [`state_machine`] -- states, transitions, cross-fades and inertializations.
+//! - [`inertialize`] -- switching animations at once and decaying the difference away.
+//! - [`sync`] -- sync markers: where feet land, so clips with different timings keep step.
+//! - [`motion_matching`] -- a database of frames and the search that picks the next one.
 //! - [`humanoid`] and [`retarget`] -- the roles a human skeleton's joints play, under any
 //!   tool's names, and clips baked from one humanoid onto another.
 //! - [`author`] -- posing a humanoid by role in model space, which is how a generated clip is
@@ -29,20 +32,27 @@ pub mod face;
 pub mod graph;
 pub mod humanoid;
 pub mod ik;
+pub mod inertialize;
+pub mod motion_matching;
 pub mod pose;
 pub mod retarget;
 pub mod rig;
 pub mod state_machine;
+pub mod sync;
 pub mod xpbd;
 
 pub use author::{RolePose, clip_from_poses};
 pub use graph::{
-    ClipEvent, ClipSet, FiredEvent, GraphState, PoseArena, PoseExpr, PoseHandle, REST, TickOutput,
+    ClipEvent, ClipSet, FiredEvent, GraphState, MATCH_HALFLIFE, PoseArena, PoseExpr, PoseHandle,
+    REST, TickOutput,
 };
 pub use humanoid::HumanoidRole;
+pub use inertialize::Inertializer;
+pub use motion_matching::{DatabaseClip, FeatureWeights, MatchJoints, MotionDatabase};
 pub use pose::{Pose, RootMotion};
 pub use retarget::{RETARGET_SUFFIX, RetargetProfile, retarget_clip};
 pub use rig::{
     FootDesc, FootLockDesc, IkTarget, RIG_SUFFIX, Rig, RigAsset, StrideDesc, ToeGround, ToeRollDesc,
 };
-pub use state_machine::{MachineState, StateMachineDef, TransitionDef};
+pub use state_machine::{MachineState, StateMachineDef, TransitionBlend, TransitionDef};
+pub use sync::{SyncMarker, SyncTrack};

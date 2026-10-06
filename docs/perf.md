@@ -3362,3 +3362,35 @@ whole-frame times are noisier than the pass times.
   the same whatever surface they land on.
 - **D3D12's terrain pass is 1.6× Vulkan's** with or without decals, on this driver; the decals
   scale it by the same ratio, so the gap is the pass's and not the loop's.
+
+## Motion matching (Phase 35d)
+
+`cargo run --release -p ackee_anim --example motion_matching_bench`, on the development
+machine while other builds were running, so these are upper
+bounds. A synthetic humanoid of 65 animated joints; clips of 5 s sampled at 30 Hz (30 features a
+frame); queries from every seventh frame with four requested velocities; the node ticking at
+60 Hz, searching every 0.1 s and asked for a new direction every second.
+
+| Database | Build | Size (`to_bytes`) | Search | Brute force | Node tick | Clip player tick |
+|---|---|---|---|---|---|---|
+| 1,200 frames (40 s) | 18.1 ms | 160 KiB | 0.006 ms | 0.013 ms | 0.009 ms | 0.009 ms |
+| 6,000 frames (3 min 20 s) | 88.7 ms | 798 KiB | 0.021 ms | 0.057 ms | 0.011 ms | 0.008 ms |
+| 24,000 frames (13 min 20 s) | 325 ms | 3.1 MiB | 0.042 ms | 0.228 ms | 0.014 ms | 0.008 ms |
+
+- **Per character per tick** the node costs what a clip player costs (sampling one clip) plus a
+  sixth of a search and the inertialization's offset: about 3 µs more at 6,000 frames, 6 µs at
+  24,000. At 60 fps (16.7 ms a frame) a hundred matching characters on a 6,000-frame database
+  spend about 1.1 ms of it, 0.3 ms more than a hundred plain clip players. That is the stated
+  budget: **a search under 0.05 ms and a node tick under 0.02 ms per character at 6,000 frames**
+  (the debug test `a_search_fits_its_budget` holds a search to 1 ms at opt-level 1, where it
+  measured 0.026 ms).
+- **The bounding boxes** (runs of 16 frames) cut the search 2.7x at 6,000 frames and 5.4x at
+  24,000, and give the brute-force answer exactly (the example asserts it, the tests check 300
+  random queries).
+- **The database is built once per clip list** the first time a node asks for it and shared by
+  every character with the same clips; 0.09 s for 6,000 frames is a load-time cost, and
+  `to_bytes` is there for a cook that wants to keep it (136 bytes a frame).
+- Inertialization in a state machine (35b) keeps the last output pose and a per-joint offset per
+  machine that has an inertializing transition; a machine without one keeps nothing new and costs
+  what it did. Sync markers (35c) change only how a phase is advanced: a few segment lookups per
+  blend space per tick.

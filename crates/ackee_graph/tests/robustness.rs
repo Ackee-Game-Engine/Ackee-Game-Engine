@@ -118,18 +118,23 @@ fn every_target_takes_empty_extreme_and_oversized_inputs() {
 #[test]
 fn built_graphs_read_back_and_some_compile() {
     let fixture = Fixture::new();
-    let mut rng = Rng::new(0x0ACE_E0A5_5E75);
     let mut compiled = 0;
-    for _ in 0..300 {
-        let asset = build(&fixture, &mut rng);
-        let text = asset.to_ron();
-        let reread = ackee_graph::GraphAsset::parse(&text, Path::new("random.graph.ron"))
-            .unwrap_or_else(|e| panic!("a written asset doesn't read back: {e}\n{text}"));
-        assert_eq!(reread.to_ron(), text);
-        compiled += usize::from(asset.compile(fixture.registry()).graph.is_some());
+    // Two streams: how many of a stream's graphs compile depends on how many nodes the
+    // catalog offers (a node added anywhere reshuffles every pick after it), and one stream
+    // can be unlucky -- across seeds it ranges from 6 to 26 in 300.
+    for seed in [0x0ACE_E0A5_5E75, 2] {
+        let mut rng = Rng::new(seed);
+        for _ in 0..300 {
+            let asset = build(&fixture, &mut rng);
+            let text = asset.to_ron();
+            let reread = ackee_graph::GraphAsset::parse(&text, Path::new("random.graph.ron"))
+                .unwrap_or_else(|e| panic!("a written asset doesn't read back: {e}\n{text}"));
+            assert_eq!(reread.to_ron(), text);
+            compiled += usize::from(asset.compile(fixture.registry()).graph.is_some());
+        }
     }
     // The generator should reach code generation sometimes, not only the checks.
-    assert!(compiled > 10, "{compiled} of 300 compiled");
+    assert!(compiled > 20, "{compiled} of 600 compiled");
 }
 
 #[test]

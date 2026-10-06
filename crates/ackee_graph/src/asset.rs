@@ -153,7 +153,7 @@ pub struct Transition {
     /// which is only useful together with `automatic`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub condition: String,
-    /// Seconds to cross-fade over.
+    /// Seconds to cross-fade (or inertialize) over.
     pub duration: f32,
     /// Transitions are tried by falling priority; equal priorities keep file order.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -162,6 +162,35 @@ pub struct Transition {
     /// condition.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub automatic: bool,
+    /// How the states meet: a cross-fade (the default, left out of the file) or an
+    /// inertialization.
+    #[serde(default, skip_serializing_if = "TransitionBlend::is_cross_fade")]
+    pub blend: TransitionBlend,
+}
+
+/// How a transition gets from one state's pose to the next: `blend: cross_fade` plays both
+/// for the duration and mixes them; `blend: inertialize` plays the new state at once and
+/// lets the difference from the pose that was shown decay to nothing over the duration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionBlend {
+    #[default]
+    CrossFade,
+    Inertialize,
+}
+
+impl TransitionBlend {
+    pub fn is_cross_fade(&self) -> bool {
+        *self == Self::CrossFade
+    }
+
+    /// What the editor and diagnostics call it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CrossFade => "cross-fade",
+            Self::Inertialize => "inertialize",
+        }
+    }
 }
 
 fn is_zero(value: &i32) -> bool {
@@ -182,6 +211,7 @@ impl Transition {
             duration,
             priority: 0,
             automatic: false,
+            blend: TransitionBlend::CrossFade,
         }
     }
 }

@@ -790,3 +790,217 @@ fn a_character_with_no_graph_is_left_exactly_as_it_was() {
 fn the_fixed_step_is_the_only_clock() {
     assert!((FixedTime::default().step_secs() - STEP).abs() < 1e-6);
 }
+
+// ----- Phase 35: inertialization, sync markers, motion matching --------------------------
+
+/// The leg's angle about X in degrees, which tells the clips here apart.
+fn leg_angle(world: &World, hero: Entity) -> f32 {
+    let (axis, angle) = joint_rotation(world, hero, "leftUpperLeg").to_axis_angle();
+    angle.to_degrees() * axis.x.signum()
+}
+
+#[test]
+fn an_inertialized_transition_leaves_smoothly_and_settles_where_a_cross_fade_does() {
+    let run = |blend: &str| -> Vec<f32> {
+        let dir = scratch(&format!("inertialize_{blend}"));
+        write_human(&dir, |skeleton| {
+            vec![
+                held(skeleton, "Stroll", "leftUpperLeg", 10.0),
+                held(skeleton, "Sprint", "leftUpperLeg", 60.0),
+            ]
+        });
+        let graph = MACHINE.replace("duration: 0.0)", &format!("duration: 0.3, blend: {blend})"));
+        write(&dir, "hero.animgraph.ron", &graph);
+        write(
+            &dir,
+            "hero.character.ron",
+            "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"))",
+        );
+        let mut world = world_with(&dir, SCENE);
+        let hero = named(&world, "Hero");
+        let mut angles = Vec::new();
+        for tick in 0..60 {
+            if tick == 10 {
+                set_parameter(&mut world, hero, "is_moving", ParameterValue::Bool(true));
+            }
+            step(&mut world);
+            angles.push(leg_angle(&world, hero));
+        }
+        angles
+    };
+    let faded = run("cross_fade");
+    let inertialized = run("inertialize");
+    // Before, on the tick it fires (which shows the pose being left), and once the 0.3 s are
+    // over, the two agree to the bit.
+    for tick in (0..=10).chain(30..60) {
+        assert_eq!(faded[tick], inertialized[tick], "tick {tick}");
+    }
+    assert!((inertialized[59] - 60.0).abs() < 0.5);
+    // In between, the inertialization moves from one clip to the other without a jump: no
+    // tick moves the leg more than a sixth of the way.
+    for tick in 10..30 {
+        let step = (inertialized[tick + 1] - inertialized[tick]).abs();
+        assert!(step < 50.0 / 6.0, "tick {tick}: {step} degrees");
+    }
+    assert!(inertialized[20] > 10.5 && inertialized[20] < 59.5);
+}
+
+#[test]
+fn sync_markers_from_the_character_reach_the_clips_and_feet_find_their_own() {
+    use ackee_engine::animation_graph::build_clip_set;
+    use ackee_engine::scene::character::CharacterAsset;
+    use std::sync::Arc;
+
+    let mut model = human();
+    let skeleton = Arc::new(model.skeleton.clone().expect("the figure is skinned"));
+    // A stride: each upper leg swings forward and back, half a cycle apart, and each knee
+    // bends as its leg swings through, lifting the foot.
+    let swing = |name: &str, offset: f32, knee: bool| {
+        let joint = skeleton.joint_index(name).unwrap();
+        let times: Vec<f32> = (0..=32).map(|i| i as f32 / 32.0).collect();
+        Channel {
+            joint,
+            values: Keyframes::Rotation(
+                times
+                    .iter()
+                    .map(|t| {
+                        let phase = (t + offset) * std::f32::consts::TAU;
+                        if knee {
+                            Quat::from_rotation_x(1.2 * phase.sin().max(0.0))
+                        } else {
+                            Quat::from_rotation_x(0.4 * phase.cos())
+                        }
+                    })
+                    .collect(),
+            ),
+            times,
+            step: false,
+        }
+    };
+    model.animations.push(AnimationClip {
+        name: "Stride".into(),
+        duration: 1.0,
+        channels: vec![
+            swing("leftUpperLeg", 0.0, false),
+            swing("rightUpperLeg", 0.5, false),
+            swing("leftLowerLeg", 0.0, true),
+            swing("rightLowerLeg", 0.5, true),
+        ],
+        morph_channels: Vec::new(),
+    });
+    model
+        .animations
+        .push(held(&skeleton, "Stroll", "leftUpperLeg", 10.0));
+    let clips = Arc::new(model.animations.clone());
+    let asset = CharacterAsset::parse(
+        "(model: \"m.glb\", sync_markers: {\"Stroll\": [(time: 0.1, name: \"LeftFoot\"), \
+         (time: 0.6, name: \"RightFoot\")]}, foot_sync_markers: true)",
+        Path::new("hero.character.ron"),
+    )
+    .unwrap();
+    let set = build_clip_set(skeleton.clone(), clips.clone(), 0, &asset, &[], None);
+    // What the file says, as it says it.
+    let stroll = set.markers("Stroll").expect("the file's markers");
+    assert_eq!(stroll.names(), ["LeftFoot", "RightFoot"]);
+    assert!((stroll.time_at(0.0) - 0.1).abs() < 1e-6);
+    // What the feet say, for the clip the file says nothing about.
+    let stride = set.markers("Stride").expect("found from the feet");
+    assert_eq!(stride.names(), ["LeftFoot", "RightFoot"]);
+
+    // Neither without asking.
+    let plain =
+        CharacterAsset::parse("(model: \"m.glb\")", Path::new("hero.character.ron")).unwrap();
+    let set = build_clip_set(skeleton, clips, 0, &plain, &[], None);
+    assert!(set.markers("Stroll").is_none() && set.markers("Stride").is_none());
+}
+
+/// A motion-matching node over three of the character's clips, following the entity. (The
+/// figure has clips of its own too -- a walk on the spot, a face talking -- which a node listing
+/// nothing would search as well.)
+const MATCHING: &str = r#"(
+    version: 1,
+    kind: Animation,
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Evaluate", pos: (0.0, 0.0)),
+                (id: 2, key: "anim.MotionMatch", pos: (240.0, 120.0), settings: {"clips": ["March", "Stand", {"clip": "Start", "looping": false}]}, pins: {"FromController": true}),
+                (id: 3, key: "anim.Output", pos: (600.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Pose"), to: (3, "Pose")),
+            ],
+        ),
+    ],
+)
+"#;
+
+#[test]
+fn motion_matching_follows_the_entity_gameplay_moves() {
+    // Marching travels two metres a second; standing travels nowhere; starting gets from one
+    // to the other over a second and does not loop. Each holds an arm at its own angle, which
+    // the features do not look at and the test does.
+    let dir = scratch("motion_matching");
+    write_human(&dir, |skeleton| {
+        let arm = |degrees: f32| {
+            held(skeleton, "", "leftUpperArm", degrees)
+                .channels
+                .remove(0)
+        };
+        let mut march = travelling(skeleton, "March", 2.0);
+        march.channels.push(arm(0.0));
+        let hips = skeleton.joint_index("hips").unwrap();
+        let times: Vec<f32> = (0..=30).map(|i| i as f32 / 30.0).collect();
+        let start = AnimationClip {
+            name: "Start".into(),
+            duration: 1.0,
+            channels: vec![
+                Channel {
+                    joint: hips,
+                    values: Keyframes::Translation(
+                        times.iter().map(|t| Vec3::new(0.0, 0.95, -t * t)).collect(),
+                    ),
+                    times,
+                    step: false,
+                },
+                arm(20.0),
+            ],
+            morph_channels: Vec::new(),
+        };
+        vec![march, start, held(skeleton, "Stand", "leftUpperArm", 40.0)]
+    });
+    write(&dir, "hero.animgraph.ron", MATCHING);
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"))",
+    );
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+    let arm = |world: &World| {
+        let (axis, angle) = joint_rotation(world, hero, "leftUpperArm").to_axis_angle();
+        angle.to_degrees() * axis.x.signum()
+    };
+
+    // Standing still, it stands.
+    for _ in 0..20 {
+        step(&mut world);
+    }
+    assert!((arm(&world) - 40.0).abs() < 0.5, "{}", arm(&world));
+
+    // Moved forward (-Z) at two metres a second by gameplay, it starts, then marches.
+    let mut started = false;
+    for _ in 0..150 {
+        world.get_mut::<Transform>(hero).unwrap().translation.z -= 2.0 * STEP;
+        step(&mut world);
+        started |= (arm(&world) - 20.0).abs() < 0.5;
+    }
+    assert!(started, "it went through the start");
+    assert!(arm(&world).abs() < 0.5, "{}", arm(&world));
+    // In place: the clips' travel is not in the pose.
+    let animator = world.get::<Animator>(hero).unwrap();
+    let hips = animator.joint_index("hips").unwrap();
+    assert!(animator.final_pose()[hips].translation.z.abs() < 1e-3);
+}
